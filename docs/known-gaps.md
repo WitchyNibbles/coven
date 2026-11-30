@@ -308,7 +308,7 @@ closed four holes and slice 2 gave the three guards one test of whether a receiv
 as shell commands (`wrapper_commands.runs_stdin_as_commands`); the CHANGELOG lists what both
 closed. Slice 3 is not built:
 
-- Slice 2 left three things open for slice 3, all pinned in the cross-guard corpus:
+- Slice 2 left four things open for slice 3, all pinned in the cross-guard corpus:
   - The OpenCode server guard asks the shared test on a receiver's words as written, and keeps its
     own walk past wrappers and assignments. A receiver behind a wrapper or an assignment is
     still allowed there: `echo 'opencode db' | nice -5 doas -n ls`, `| A=1 doas -n ls`,
@@ -319,6 +319,9 @@ closed. Slice 3 is not built:
     refused when it is a plain argument: `echo 'git push -f origin main' | screen '<in' cat`
     (pm-permissions), `echo 'opencode db' | doas '<in' ls` (the OpenCode server guard). A false
     refusal, never an allow; one shell tree that tells a real redirect from a quoted word closes it.
+  - The OpenCode server guard refuses a body piped into `parallel` given only input sources
+    (`echo 'opencode db' | parallel ::: ls`), where the `:::` arguments, not the piped text, are
+    the commands parallel runs. A false refusal, never an allow.
 - Slice 3: each guard still builds its own shell tree and its own Moves analysis (what a command
   writes, where it runs). The guards can still disagree on a command that none of the shared
   pieces covers.

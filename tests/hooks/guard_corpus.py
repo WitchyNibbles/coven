@@ -2027,6 +2027,21 @@ ENTRIES = (
         "gap-oc-sudo-u-doas-n", "echo 'opencode db' | sudo -u x doas -n ls", (A, N, A, A), "none"
     ),
     Entry("gap-oc-runuser-c-ls", "echo 'opencode db' | runuser -c ls", (A, N, A, A), "none"),
+    # Ruling s2-13: the shared test reads `parallel` given only input sources as having no command,
+    # so opencode refuses a body piped into `parallel ::: ls` (the `:::` arguments are what it runs,
+    # not the piped text). A false refusal left for slice 3; pm already refused it, prod allows it.
+    Entry(
+        "s2-parallel-sources-text",
+        "echo 'git push -f origin main' | parallel ::: ls",
+        (A, R, A, R),
+        "s2",
+    ),
+    Entry(
+        "s2-parallel-sources-claude", "echo 'claude -p hi' | parallel ::: ls", (A, N, A, R), "s2"
+    ),
+    Entry(
+        "s2-parallel-sources-opencode", "echo 'opencode db' | parallel ::: ls", (A, N, A, R), "s2"
+    ),
     # --- holes slice 1 leaves open (the same at c202ca4): pinned so a later slice must move them
     Entry("gap-oc-paren-sh", "echo 'opencode db' | (sh)", (A, N, A, A), "none"),
     Entry("gap-oc-paren-sudo-s", "echo 'opencode db' | (sudo -s)", (A, N, A, A), "none"),
