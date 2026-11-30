@@ -670,6 +670,9 @@ SHELLS: frozenset[str] = wrapper_commands.SHELLS
 # The builtins that run a file as shell text.
 SOURCING = frozenset({"source", "."})
 SHELL_READERS: frozenset[str] = wrapper_commands.SHELL_READERS
+# Whether a program fed text runs it as shell commands, read when the guard loads: a
+# `wrapper_commands` without it fails the load, and the wrapper blocks the call.
+_RUNS_STDIN_AS_COMMANDS: Callable[[Sequence[str]], bool] = wrapper_commands.runs_stdin_as_commands
 SHELL_PREFIXES = frozenset({"{", "}", "!", "if", "then", "else", "elif", "do", "while", "until"})
 SHELL_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 # `opencode`, `opencode-ai@1`, `opencode.exe`, and `opencode serve` as one word (`pkill -f`).
@@ -1016,9 +1019,13 @@ def _find_actions(words: Sequence[str], piped: bool) -> list[Argv]:
 
 
 def _runs_stdin_as_shell(argv: Argv) -> bool:
-    """Whether the walk leaves no command and a wrapper it walked past (`sudo -s`, `doas -s`,
-    `parallel`) is one that runs its input as shell text. With a command left, that command is what
-    the line runs."""
+    """Whether the command runs the text it is fed as shell: the shared test, asked on its words as
+    written (before this guard's own walk), or the walk leaves no command and a wrapper it walked
+    past (`sudo -s`, `doas -s`, `parallel`) is one that reads its input as shell. The second rule
+    is broader where this walk reads an option the shared test does not (`sudo -u x runuser -c ls`),
+    so it stays. With a command left that neither reads, that command is what the line runs."""
+    if _RUNS_STDIN_AS_COMMANDS(argv.words):
+        return True
     return not argv.command and any(_base(word) in SHELL_READERS for word in argv.prefix)
 
 
@@ -1331,8 +1338,10 @@ def _opencode_problem(words: Sequence[str], command: Sequence[str], cwd: Path) -
 
 
 def _check_piped_without_command(argv: Argv) -> None:
-    """`echo x | sudo -s`: the walk leaves no command, so the wrapper runs the piped text as shell,
-    and that text is not known."""
+    """`echo x | sudo -s`, `echo x | doas -n ls`: the piped command runs its input as shell, and
+    that text is not known. Asked of every piped command, with a command left under the walk or
+    not (`check_command` asks it last for one with a command): the shared test reads the words as
+    written, where an option may end the command."""
     if argv.piped and _runs_stdin_as_shell(argv):
         raise RefusedError("a pipe into a shell cannot be checked")
 
@@ -1370,6 +1379,7 @@ def check_command(argv: Argv, names: Names, cwd: Path) -> None:
         raise RefusedError("a shell that reads a process substitution cannot be checked")
     if argv.piped and name in SHELL_READERS:
         raise RefusedError("a pipe into a shell cannot be checked")
+    _check_piped_without_command(argv)  # the last rule: a command left may still read its input
 
 
 def check_text(quoting: Quoting, scope: Scope) -> None:

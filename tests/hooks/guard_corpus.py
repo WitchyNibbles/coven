@@ -1751,33 +1751,33 @@ ENTRIES = (
     Entry("b-hole-past-cap-env", "cat .{e,x}{n,x}{v,x}{,a}{,a}{,a}{,a}", (R, N, A, R), "none"),
     Entry("b-hole-at-cap-env", "cat .{e,x}{n,x}{v,x}{,a}{,a}{,a}", (R, N, A, A), "none"),
     # --- slice 2 of phase 2: the readers each guard walks, as the guards judge them today
-    Entry("s2-doas-n-ls-push", "git push -f origin main | doas -n ls", (A, R, A, A), "s2"),
-    Entry("s2-doas-n-ls-claude", "echo 'claude -p hi' | doas -n ls", (A, N, R, A), "s2"),
-    Entry("s2-doas-n-ls-opencode", "echo 'opencode db' | doas -n ls", (A, N, A, A), "s2"),
-    Entry("s2-doas-L-ls-push", "git push -f origin main | doas -L ls", (A, R, A, A), "none"),
-    Entry("s2-doas-L-ls-claude", "echo 'claude -p hi' | doas -L ls", (A, N, R, A), "s2"),
-    Entry("s2-doas-L-ls-opencode", "echo 'opencode db' | doas -L ls", (A, N, A, A), "s2"),
-    Entry("s2-doas-s-ls-push", "git push -f origin main | doas -s ls", (A, R, A, A), "none"),
-    Entry("s2-doas-s-ls-claude", "echo 'claude -p hi' | doas -s ls", (A, N, R, A), "s2"),
-    Entry("s2-doas-s-ls-opencode", "echo 'opencode db' | doas -s ls", (A, N, A, A), "s2"),
+    Entry("s2-doas-n-ls-push", "git push -f origin main | doas -n ls", (A, R, A, R), "s2"),
+    Entry("s2-doas-n-ls-claude", "echo 'claude -p hi' | doas -n ls", (A, N, R, R), "s2"),
+    Entry("s2-doas-n-ls-opencode", "echo 'opencode db' | doas -n ls", (A, N, A, R), "s2"),
+    Entry("s2-doas-L-ls-push", "git push -f origin main | doas -L ls", (A, R, A, R), "s2"),
+    Entry("s2-doas-L-ls-claude", "echo 'claude -p hi' | doas -L ls", (A, N, R, R), "s2"),
+    Entry("s2-doas-L-ls-opencode", "echo 'opencode db' | doas -L ls", (A, N, A, R), "s2"),
+    Entry("s2-doas-s-ls-push", "git push -f origin main | doas -s ls", (A, R, A, R), "s2"),
+    Entry("s2-doas-s-ls-claude", "echo 'claude -p hi' | doas -s ls", (A, N, R, R), "s2"),
+    Entry("s2-doas-s-ls-opencode", "echo 'opencode db' | doas -s ls", (A, N, A, R), "s2"),
     Entry(
         "s2-doas-u-root-n-ls-push",
         "git push -f origin main | doas -u root -n ls",
-        (A, R, A, A),
+        (A, R, A, R),
         "s2",
     ),
     Entry(
-        "s2-doas-u-root-n-ls-claude", "echo 'claude -p hi' | doas -u root -n ls", (A, N, R, A), "s2"
+        "s2-doas-u-root-n-ls-claude", "echo 'claude -p hi' | doas -u root -n ls", (A, N, R, R), "s2"
     ),
     Entry(
         "s2-doas-u-root-n-ls-opencode",
         "echo 'opencode db' | doas -u root -n ls",
-        (A, N, A, A),
+        (A, N, A, R),
         "s2",
     ),
-    Entry("s2-sudo-h-h-ls-push", "git push -f origin main | sudo -h h ls", (A, R, A, A), "s2"),
-    Entry("s2-sudo-h-h-ls-claude", "echo 'claude -p hi' | sudo -h h ls", (A, N, R, A), "s2"),
-    Entry("s2-sudo-h-h-ls-opencode", "echo 'opencode db' | sudo -h h ls", (A, N, A, A), "s2"),
+    Entry("s2-sudo-h-h-ls-push", "git push -f origin main | sudo -h h ls", (A, R, A, R), "s2"),
+    Entry("s2-sudo-h-h-ls-claude", "echo 'claude -p hi' | sudo -h h ls", (A, N, R, R), "s2"),
+    Entry("s2-sudo-h-h-ls-opencode", "echo 'opencode db' | sudo -h h ls", (A, N, A, R), "s2"),
     Entry(
         "s2-su-session-command-ls-push",
         "git push -f origin main | su --session-command ls",
@@ -1891,22 +1891,22 @@ ENTRIES = (
     Entry("s2-su-c-sh-push", "git push -f origin main | su -c sh", (A, R, A, R), "none"),
     Entry("s2-su-c-sh-claude", "echo 'claude -p hi' | su -c sh", (A, N, R, R), "none"),
     Entry("s2-su-c-sh-opencode", "echo 'opencode db' | su -c sh", (A, N, A, R), "none"),
-    Entry("s2-runuser-x-push", "git push -f origin main | runuser x", (A, R, A, A), "s2"),
-    Entry("s2-runuser-x-claude", "echo 'claude -p hi' | runuser x", (A, N, R, A), "s2"),
-    Entry("s2-runuser-x-opencode", "echo 'opencode db' | runuser x", (A, N, A, A), "s2"),
+    Entry("s2-runuser-x-push", "git push -f origin main | runuser x", (A, R, A, R), "s2"),
+    Entry("s2-runuser-x-claude", "echo 'claude -p hi' | runuser x", (A, N, R, R), "s2"),
+    Entry("s2-runuser-x-opencode", "echo 'opencode db' | runuser x", (A, N, A, R), "s2"),
     # --- the same receivers fed the text of a push: pm reads the text form; the push rows above
     # are its controls (pm refuses a real push whatever the receiver)
-    Entry("s2-doas-n-ls-text", "echo 'git push -f origin main' | doas -n ls", (A, R, A, A), "s2"),
-    Entry("s2-doas-L-ls-text", "echo 'git push -f origin main' | doas -L ls", (A, R, A, A), "none"),
-    Entry("s2-doas-s-ls-text", "echo 'git push -f origin main' | doas -s ls", (A, R, A, A), "none"),
+    Entry("s2-doas-n-ls-text", "echo 'git push -f origin main' | doas -n ls", (A, R, A, R), "s2"),
+    Entry("s2-doas-L-ls-text", "echo 'git push -f origin main' | doas -L ls", (A, R, A, R), "s2"),
+    Entry("s2-doas-s-ls-text", "echo 'git push -f origin main' | doas -s ls", (A, R, A, R), "s2"),
     Entry(
         "s2-doas-u-root-n-ls-text",
         "echo 'git push -f origin main' | doas -u root -n ls",
-        (A, R, A, A),
+        (A, R, A, R),
         "s2",
     ),
     Entry(
-        "s2-sudo-h-h-ls-text", "echo 'git push -f origin main' | sudo -h h ls", (A, R, A, A), "s2"
+        "s2-sudo-h-h-ls-text", "echo 'git push -f origin main' | sudo -h h ls", (A, R, A, R), "s2"
     ),
     Entry(
         "s2-su-session-command-ls-text",
@@ -1951,7 +1951,7 @@ ENTRIES = (
         "none",
     ),
     Entry("s2-su-c-sh-text", "echo 'git push -f origin main' | su -c sh", (A, R, A, R), "none"),
-    Entry("s2-runuser-x-text", "echo 'git push -f origin main' | runuser x", (A, R, A, A), "s2"),
+    Entry("s2-runuser-x-text", "echo 'git push -f origin main' | runuser x", (A, R, A, R), "s2"),
     # pm reads a command string given to runuser as no command (its table takes -c's value), so a
     # pipe into it is guarded; the shared test alone would let it through (Ruling s2-6).
     Entry(
@@ -1960,11 +1960,25 @@ ENTRIES = (
         (A, R, A, A),
         "none",
     ),
+    # opencode's own walk reads runuser's options (and sudo's) where the shared test, asked on the
+    # words as written, sees a command: its old rule keeps refusing these (Task 5).
+    Entry(
+        "s2-sudo-u-x-runuser-c-ls-opencode",
+        "echo 'opencode db' | sudo -u x runuser -c ls",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "s2-sudo-assign-f-A-opencode",
+        "echo 'opencode db' | sudo A=1 -f- -A",
+        (A, N, A, R),
+        "none",
+    ),
     # --- holes slice 1 leaves open (the same at c202ca4): pinned so a later slice must move them
     Entry("gap-oc-paren-sh", "echo 'opencode db' | (sh)", (A, N, A, A), "none"),
     Entry("gap-oc-paren-sudo-s", "echo 'opencode db' | (sudo -s)", (A, N, A, A), "none"),
     Entry("gap-oc-if-sh", "echo 'opencode db' | if true; then sh; fi", (A, N, A, A), "none"),
-    Entry("gap-pm-runuser", "echo 'git push -f origin main' | runuser x", (A, R, A, A), "s2"),
+    Entry("gap-pm-runuser", "echo 'git push -f origin main' | runuser x", (A, R, A, R), "s2"),
     Entry(
         "gap-pm-busybox-login",
         "echo 'git push -f origin main' | busybox login",
@@ -1996,6 +2010,6 @@ ENTRIES = (
     Entry("gap-oc-sg", "echo 'opencode db' | sg grp", (A, N, A, A), "none"),
     Entry("gap-prod-nsenter", "echo 'claude -p hi' | nsenter -t 1 -m", (A, N, A, A), "none"),
     Entry("gap-oc-nsenter", "echo 'opencode db' | nsenter -t 1 -m", (A, N, A, A), "none"),
-    Entry("gap-prod-runuser", "echo 'claude -p hi' | runuser x", (A, N, R, A), "s2"),
-    Entry("gap-oc-runuser", "echo 'opencode db' | runuser x", (A, N, A, A), "s2"),
+    Entry("gap-prod-runuser", "echo 'claude -p hi' | runuser x", (A, N, R, R), "s2"),
+    Entry("gap-oc-runuser", "echo 'opencode db' | runuser x", (A, N, A, R), "s2"),
 )
