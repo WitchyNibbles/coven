@@ -325,25 +325,6 @@ closed. Slice 3 is not built:
   - The OpenCode server guard refuses a body piped into `parallel` given only input sources
     (`echo 'opencode db' | parallel ::: ls`), where the `:::` arguments, not the piped text, are
     the commands parallel runs. A false refusal, never an allow.
-- Slice 2 leaves three more holes open. Each was there at 1e124b6 (the same on main), slice 2 did
-  not change it, and each is an allow: a guarded body gets through. Fixing them is behaviour work
-  that is not scheduled.
-  - The shared test reads only the first word of a `-c` string (`_starts_a_shell` in
-    `hooks/wrapper_commands.py`). A string whose first word is a shell is closed (`sh -c sh`,
-    `script -qc sh /dev/null`); a string that starts a shell later, or through another program,
-    is not. The production guard allows a claude start piped into `sh -c 'exec sh'`,
-    `sh -c 'true; sh'`, `sh -c '(sh)'`, `su -c su` and `script -qc 'sudo -s' /dev/null`.
-    pm-permissions allows a push piped into `su -c su`, `su -c 'sudo -s'`, `script -qc su
-    /dev/null` and `script -qc 'sudo -s' /dev/null`. The OpenCode server guard refuses all of
-    these.
-  - The OpenCode server guard's own walk reads a glued cluster of options that it does not list as
-    a flag. It allows `echo 'opencode db' | sudo -nu x sh`, `| sudo -Hnu x sh` and `| env -iu A
-    sh`; the unclustered `| sudo -n -u x sh` is refused. The production guard and pm-permissions
-    refuse the clustered forms.
-  - The OpenCode server guard stops unwrapping after `MAX_UNWRAP = 16` wrappers
-    (`hooks/opencode_server_guard.py`) and allows what is left. `echo 'opencode db' | ` and 17
-    `nice ` words in front of `sh` is allowed; 16 are refused. The same for `exec`, `command`,
-    `time` and `env A=1`. The production guard and pm-permissions refuse the 17-word chains.
 - Slice 3: each guard still builds its own shell tree and its own Moves analysis (what a command
   writes, where it runs). The guards can still disagree on a command that none of the shared
   pieces covers.
@@ -367,9 +348,8 @@ Holes that were there before slice 1 and are the same on main (c202ca4):
   `cat .{"en",x}v`, `cat ~/.s"s"h/id_rsa`) or by `${y}` splicing (`cat .e${y}nv`).
 - The production guard allows a claude start behind a shell named by `$(echo sh)` in command
   position, and `eval "$(cat)" < x.txt; echo <claude start>` (the `$(` splits the redirect off).
-  (A claude start piped into `script -qc sh /dev/null` or `sh -c sh` is refused since slice 2: a
-  `-c` string whose first word is a shell is closed, any other `-c` string is the first hole
-  listed under slice 2 above.)
+  (A claude start piped into `script -qc sh /dev/null`, `sh -c sh` or `sh -c 'exec sh'` is refused:
+  the shared test reads the whole `-c` string.)
 - The production guard and the OpenCode server guard allow a body (a claude start, `opencode db`)
   piped into `chroot /r`, `unshare`, `pkexec`, `firejail`, `sg grp` or `nsenter -t 1 -m`,
   programs that start a shell when they are given no command. (`runuser x` is refused since
@@ -386,6 +366,13 @@ Holes that were there before slice 1 and are the same on main (c202ca4):
   (a body piped into 999 words of it took about 4 s, 1,998 words about 17 s and 3,000 words about
   36 s, then refused; the same at 1e124b6 and now; the time depends on the machine). The plugin's
   5 s timeout (`opencode/src/guard.ts`) is the only bound; a call that reaches it is refused.
+  A chain of 5,000 `sudo -nu x` words takes about 13.8 s (2.2 s before the glued options were read
+  letter by letter), and the plugin blocks on its timeout, so that call is refused too.
+- The shared `-c` test fails closed, so it refuses some harmless lines, only where a guarded body
+  (a push, a claude start, `opencode db`) is piped into the shell: an expansion anywhere in the
+  string (`su -c 'ls $x'`, `sh -c "$(cat)"`), the production guard's cut at a quoted `;`
+  (`sh -c 'ls; ls'` reads as a string it cannot follow) and a bare `bash -c` with no string. A
+  false refusal, never an allow.
 - The wrapper table's entries for `strace`, `ltrace`, `parallel`, `doas`, `busybox`, `unbuffer`,
   `bunx` and `pnpx` come from upstream pages or help text, because these programs' man pages were
   not on the machine that wrote them. The other entries cite a man page or upstream source.

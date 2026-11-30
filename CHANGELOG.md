@@ -147,6 +147,25 @@
   heredoc) against the guards before this slice shows none moving from refused to allowed and no
   change in pm-permissions' approval path. It refuses 1,043 more in pm-permissions, 1,986 more in
   the production guard and 7,922 more in the OpenCode server guard.
+- Guard holes closed. Each was an allow: a guarded body (a push, a claude start, `opencode db`)
+  got through to a shell.
+  - The shared reads-its-input test reads the whole `-c` string, after any options or `--` and
+    through a glued cluster such as `-co posix`: the production guard refuses a claude start piped
+    into `sh -c 'exec sh'`, `sh -c 'true; sh'`, `su -c su` and `script -qc 'sudo -s' /dev/null`,
+    and pm-permissions a push piped into `su -c su` and `script -qc su /dev/null`. The OpenCode
+    server guard refused these already.
+  - The OpenCode server guard reads a glued option cluster letter by letter, so
+    `| sudo -nu x sh`, `| sudo -Hnu x sh` and `| env -iu A sh` are refused as a piped shell.
+  - The OpenCode server guard refuses a command under more than 16 wrappers, whatever it ends in
+    (17 `nice` words before `sh` or `ls`); it used to allow what was left after the 16th.
+- The `-c` change refuses some harmless lines, only where a guarded body is piped into the shell:
+  an expansion in the string (`su -c 'ls $x'`), the production guard's cut at a quoted `;`
+  (`sh -c 'ls; ls'`) and a bare `bash -c`. They are listed in `docs/known-gaps.md`.
+- No command that was refused before is allowed now. A differential of 267,796 commands (the
+  corpus and generated lines for each hole) against the guards before this change shows none
+  moving from refused to allowed in any guard and no change in pm-permissions' approval path. It
+  refuses 5,518 more in pm-permissions, 20,680 more in the production guard and 8,630 more in the
+  OpenCode server guard; deny-secrets does not move.
 
 ## 0.2.0 (2026-11-25)
 
