@@ -534,6 +534,26 @@ READS_STDIN = [
     ["sh", "-c", "--"],  # no string: it cannot be read
     ["sh", "-c", "-x"],
     ["bash", "-c"],
+    # A glued cluster takes its option values first, letter by letter (fix round 2).
+    ["bash", "-co", "posix", "sh"],
+    ["bash", "-lco", "posix", "sh"],
+    ["bash", "-ceo", "pipefail", "sh"],
+    ["bash", "-cO", "extglob", "sh"],
+    ["bash", "-oc", "posix", "sh"],
+    ["bash", "-coO", "posix", "extglob", "sh"],
+    ["bash", "+co", "posix", "sh"],
+    ["bash", "-co", "2>&1", "posix", "sh"],  # a redirect is not a value
+    ["bash", "-eo", "pipefail", "-c", "sh"],
+    ["bash", "-eo", "pipefail", "-o", "posix", "-c", "sh"],
+    ["bash", "--rcfile", "file", "-c", "sh"],
+    ["bash", "-c", "-eo", "pipefail", "sh"],  # glued and separate forms agree
+    ["bash", "-c", "-oe", "pipefail", "sh"],
+    ["bash", "-co"],  # the values run out
+    ["bash", "-co", "posix"],
+    ["bash", "-coO", "posix", "extglob"],
+    ["bash", "-c", "-o"],
+    ["bash", "-eo"],
+    ["bash", "-c5", "ls"],  # a letter it cannot read
     ["sh", "-c", "sh -c 'exec sh'"],
     ["su", "-c", "su"],
     ["su", "-c", "sudo -s"],
@@ -649,6 +669,15 @@ READS_NO_STDIN = [
     ["bash", "-c", "-l", "cat"],
     ["sh", "-c", "", "exec sh"],  # an empty string is the string
     ["bash", "-c", "-o", "pipefail", "ls"],
+    ["bash", "-co", "posix", "ls"],
+    ["bash", "-lco", "posix", "ls"],
+    ["bash", "-ceo", "pipefail", "ls"],
+    ["bash", "-cO", "extglob", "ls"],
+    ["bash", "-oc", "posix", "ls"],
+    ["bash", "-coO", "posix", "extglob", "ls"],
+    ["bash", "-eo", "pipefail", "-c", "ls"],
+    ["bash", "--rcfile", "file", "-c", "ls"],
+    ["bash", "-c", "-eo", "pipefail", "ls"],
     # su, runuser and script take the next word as the value, even `--`: no change.
     ["su", "-c", "--", "su"],
     ["script", "-qc", "--", "/dev/null"],

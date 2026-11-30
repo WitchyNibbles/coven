@@ -2445,4 +2445,94 @@ ENTRIES = (
     Entry(
         "holes-sh-c-dashdash-only-opencode", "echo 'opencode db' | sh -c --", (A, N, A, R), "none"
     ),
+    Entry(
+        "holes-bash-co-posix-sh-text",
+        "echo 'git push -f origin main' | bash -co posix sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-co-posix-sh-claude",
+        "echo 'claude -p hi' | bash -co posix sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-bash-co-posix-sh-opencode",
+        "echo 'opencode db' | bash -co posix sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-lco-posix-sh-text",
+        "echo 'git push -f origin main' | bash -lco posix sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-lco-posix-sh-claude",
+        "echo 'claude -p hi' | bash -lco posix sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-bash-lco-posix-sh-opencode",
+        "echo 'opencode db' | bash -lco posix sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-ceo-pipefail-sh-text",
+        "echo 'git push -f origin main' | bash -ceo pipefail sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-ceo-pipefail-sh-claude",
+        "echo 'claude -p hi' | bash -ceo pipefail sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-bash-ceo-pipefail-sh-opencode",
+        "echo 'opencode db' | bash -ceo pipefail sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-cO-extglob-sh-text",
+        "echo 'git push -f origin main' | bash -cO extglob sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-cO-extglob-sh-claude",
+        "echo 'claude -p hi' | bash -cO extglob sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-bash-cO-extglob-sh-opencode",
+        "echo 'opencode db' | bash -cO extglob sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-co-posix-ls-text",
+        "echo 'git push -f origin main' | bash -co posix ls",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-co-posix-ls-claude",
+        "echo 'claude -p hi' | bash -co posix ls",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-co-posix-ls-opencode",
+        "echo 'opencode db' | bash -co posix ls",
+        (A, N, A, R),
+        "none",
+    ),
 )

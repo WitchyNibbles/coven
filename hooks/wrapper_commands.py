@@ -371,7 +371,6 @@ _REDIRECT = re.compile(r"\d*(?:<|>|&>)")
 _REDIRECT_OPERATOR = re.compile(r"\d*(?:[<>]{1,3}[&|]?|&>{1,2})")
 _STDIN_REDIRECT = re.compile(r"0?<")
 _STDIN_FILES = ("/dev/stdin", "/dev/fd/", "/proc/self/fd/")
-_SHELL_VALUE_OPTIONS = frozenset({"-o", "+o", "-O", "+O"})  # `bash -o pipefail`
 _SHELL_LONG_VALUE_OPTIONS = frozenset({"--rcfile", "--init-file"})  # `bash --rcfile file`
 
 
@@ -467,25 +466,50 @@ def _command_reads_stdin(words: Sequence[str], depth: int) -> bool:
     return False
 
 
+def _skip_redirects(words: Sequence[str], index: int) -> int:
+    """The index of the first word from `index` that is not a redirect (or a redirect's target)."""
+    while index < len(words) and _REDIRECT.match(words[index]):
+        index += 2 if _REDIRECT_OPERATOR.fullmatch(words[index]) else 1
+    return index
+
+
+def _after_option(words: Sequence[str], index: int) -> int | None:
+    """The index after the option word at `index` and the values it takes, in order: `--rcfile`
+    takes one word, and each `o` or `O` of a short cluster takes one (`-o pipefail`, `-eo
+    pipefail`, `-cO extglob`, `-oO a b`). None when the values run out or a letter of the
+    cluster cannot be read."""
+    word = words[index]
+    if word[1:2] == "-":
+        values = int(word in _SHELL_LONG_VALUE_OPTIONS)
+    elif word[1:].isascii() and word[1:].isalpha():
+        values = word.count("o") + word.count("O")
+    else:
+        return None
+    index += 1
+    for _ in range(values):
+        index = _skip_redirects(words, index)
+        if index >= len(words):
+            return None
+        index += 1
+    return index
+
+
 def _first_operand(words: Sequence[str], start: int) -> str | None:
-    """The first operand of a shell's words from `start` (just after its `-c`): the command
-    string, past option words (`-x`, `-l`, `-o pipefail`, `--norc`), redirects, and past `--` or `-`
-    (which end the options). None when no operand follows."""
-    index = start
+    """The first operand of a shell's words from `start` (just after its `-c` and the values the
+    cluster took): the command string, past option words (`-x`, `-l`, `-o pipefail`, `--norc`),
+    redirects, and past `--` or `-` (which end the options). None when no operand follows or an
+    option cannot be read."""
+    index = _skip_redirects(words, start)
     while index < len(words):
         word = words[index]
         if word in ("--", "-"):
             return words[index + 1] if index + 1 < len(words) else None
-        if _REDIRECT.match(word):
-            index += 2 if _REDIRECT_OPERATOR.fullmatch(word) else 1
-        elif word in _SHELL_LONG_VALUE_OPTIONS or (
-            word[:1] in ("-", "+") and word[-1:] in ("o", "O")
-        ):
-            index += 2  # an option that takes the next word (`-o pipefail`, `-eo pipefail`)
-        elif word[:1] in ("-", "+"):
-            index += 1
-        else:
+        if word[:1] not in ("-", "+"):
             return word
+        after = _after_option(words, index)
+        if after is None:
+            return None
+        index = _skip_redirects(words, after)
     return None
 
 
@@ -494,23 +518,27 @@ def _shell_reads_stdin(words: Sequence[str], depth: int = 0) -> bool:
     redirect, `-` or `-s` before a `-c` or a script argument, or a script that is stdin
     (`/dev/stdin`, `/dev/fd/0`). A `-c` string is not stdin, unless it runs a shell
     (`sh -c sh`, `sh -c 'exec sh'`: `_string_reads_stdin`); the string is the first operand after
-    `-c`, past options and `--` (`sh -c -- 'exec sh'`), and none counts as stdin. Words it cannot
-    read count as stdin."""
-    skip = False
-    for index, word in enumerate(words):
-        if skip:
-            skip = False
-        elif word == "-" or _STDIN_REDIRECT.match(word):
+    `-c`, past the values its cluster takes, options and `--` (`bash -co posix sh`, `sh -c --
+    'exec sh'`), and none counts as stdin. Words it cannot read count as stdin."""
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word == "-" or _STDIN_REDIRECT.match(word):
             return True
-        elif _REDIRECT.match(word) or word in _SHELL_VALUE_OPTIONS:
-            skip = word in _SHELL_VALUE_OPTIONS or bool(_REDIRECT_OPERATOR.fullmatch(word))
+        if _REDIRECT.match(word):
+            index += 2 if _REDIRECT_OPERATOR.fullmatch(word) else 1
         elif word[:1] not in ("-", "+"):
             return word.startswith(_STDIN_FILES)  # a script, which may be stdin itself
         elif word[1:2] != "-" and "s" in word:
             return True
-        elif word[1:2] != "-" and "c" in word:
-            operand = _first_operand(words, index + 1)
-            return operand is None or _string_reads_stdin(operand, depth + 1)
+        else:
+            after = _after_option(words, index)
+            if after is None:
+                return True
+            if word[1:2] != "-" and "c" in word:
+                operand = _first_operand(words, after)
+                return operand is None or _string_reads_stdin(operand, depth + 1)
+            index = after
     return True
 
 
