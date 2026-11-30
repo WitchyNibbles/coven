@@ -321,9 +321,7 @@ SOURCES = frozenset({"source", "."})
 # program from stdin (make `-f -`, eval): wrapper_commands.runs_stdin_as_commands decides each from
 # the words as the receiver is given them, read when this module loads so that a copy of
 # wrapper_commands without it fails closed.
-_RUNS_STDIN_AS_COMMANDS: Callable[[Sequence[str]], bool] = (
-    _WRAPPER_COMMANDS.runs_stdin_as_commands
-)
+_RUNS_STDIN_AS_COMMANDS: Callable[[Sequence[str]], bool] = _WRAPPER_COMMANDS.runs_stdin_as_commands
 FIRST_ONLY_READERS = frozenset({"su", "runuser", "script", "make"})  # each holds the rest's words
 STDIN_READERS = frozenset({*_WRAPPER_COMMANDS.READER_SYNTAX, *FIRST_ONLY_READERS, "eval"})
 INPUT_RUNNERS = frozenset({"xargs", "parallel"})
