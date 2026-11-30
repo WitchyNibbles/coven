@@ -350,6 +350,10 @@ Holes that were there before slice 1 and are the same on main (c202ca4):
   position, and `eval "$(cat)" < x.txt; echo <claude start>` (the `$(` splits the redirect off).
   (A claude start piped into `script -qc sh /dev/null`, `sh -c sh` or `sh -c 'exec sh'` is refused:
   the shared test reads the whole `-c` string.)
+- The production guard allows a claude start piped into an `env` whose split string is glued to
+  its option inside one word: `env -S'sh -s'`, `env -iS'sh -s'` and `env --split-string='sh -s'`.
+  (The same with a space, `env -S 'sh -s'`, is refused. The OpenCode server guard refuses every
+  form.) Pinned by the `gap-prod-env-` rows of the corpus.
 - The production guard and the OpenCode server guard allow a body (a claude start, `opencode db`)
   piped into `chroot /r`, `unshare`, `pkexec`, `firejail`, `sg grp` or `nsenter -t 1 -m`,
   programs that start a shell when they are given no command. (`runuser x` is refused since
@@ -366,13 +370,22 @@ Holes that were there before slice 1 and are the same on main (c202ca4):
   (a body piped into 999 words of it took about 4 s, 1,998 words about 17 s and 3,000 words about
   36 s, then refused; the same at 1e124b6 and now; the time depends on the machine). The plugin's
   5 s timeout (`opencode/src/guard.ts`) is the only bound; a call that reaches it is refused.
-  A chain of 5,000 `sudo -nu x` words takes about 13.8 s (2.2 s before the glued options were read
-  letter by letter), and the plugin blocks on its timeout, so that call is refused too.
+  A chain of 5,000 `sudo -nu x` words is refused in about 0.05 s: the walk stops at the 16th
+  wrapper (`MAX_UNWRAP`), so the chain is no longer read to its end.
 - The shared `-c` test fails closed, so it refuses some harmless lines, only where a guarded body
-  (a push, a claude start, `opencode db`) is piped into the shell: an expansion anywhere in the
-  string (`su -c 'ls $x'`, `sh -c "$(cat)"`), the production guard's cut at a quoted `;`
-  (`sh -c 'ls; ls'` reads as a string it cannot follow) and a bare `bash -c` with no string. A
-  false refusal, never an allow.
+  (a push, a claude start, `opencode db`) is piped into the shell. A false refusal, never an
+  allow:
+  - an expansion anywhere in the string (`su -c 'ls $x'`, `sh -c "$(cat)"`), a string nested more
+    than 8 deep, and a bare `bash -c` with no string;
+  - the production guard's cut at a quoted `;` (`sh -c 'ls; ls'` reads as a string it cannot
+    follow) and its read of an empty string (`sh -c ''`);
+  - a `-c` cluster with a character that is no letter (`bash -c5`);
+  - an empty quoted word where a command is due (`nice ''`, `sh -c "env ''"`);
+  - `xargs` or `parallel` in the string that runs a wrapper, `ssh` or a shell
+    (`su -c 'xargs ssh host'`, `sh -c 'xargs sh -c "echo hi"'`), or has an option the table does
+    not list (`xargs -e`).
+- The OpenCode server guard refuses a command under more than 16 wrappers, plain or piped: 17
+  `nice` words before `ls` with nothing fed to it are refused too, though harmless.
 - The wrapper table's entries for `strace`, `ltrace`, `parallel`, `doas`, `busybox`, `unbuffer`,
   `bunx` and `pnpx` come from upstream pages or help text, because these programs' man pages were
   not on the machine that wrote them. The other entries cite a man page or upstream source.

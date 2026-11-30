@@ -158,9 +158,22 @@
     `| sudo -nu x sh`, `| sudo -Hnu x sh` and `| env -iu A sh` are refused as a piped shell.
   - The OpenCode server guard refuses a command under more than 16 wrappers, whatever it ends in
     (17 `nice` words before `sh` or `ls`); it used to allow what was left after the 16th.
+  - The OpenCode server guard splits the string of an `env -S` glued in a cluster (`env -iS 'sh -s'`,
+    `env -iS'sh -s'`) as it splits a bare `-S`, and reads `--split-string` by any unique prefix
+    (`--split`); a body piped into them used to get through.
+  - The shared `-c` reading applies the rule the guards use for a top-level `xargs` or `parallel`:
+    a shell, or a wrapper left with no command, runs the lines it reads. The production guard and
+    pm-permissions refuse a body piped into `script -qc 'xargs -I% sh -c %' /dev/null` and
+    `su -c 'xargs env'`.
+  - The production guard no longer stops with an internal error on an empty quoted word where a
+    command is due (`| nice ''`): the call is refused as a pipe into a command it cannot follow.
 - The `-c` change refuses some harmless lines, only where a guarded body is piped into the shell:
-  an expansion in the string (`su -c 'ls $x'`), the production guard's cut at a quoted `;`
-  (`sh -c 'ls; ls'`) and a bare `bash -c`. They are listed in `docs/known-gaps.md`.
+  an expansion in the string (`su -c 'ls $x'`), a string nested more than 8 deep, a bare
+  `bash -c` or `bash -c5`, the production guard's cut at a quoted `;` (`sh -c 'ls; ls'`) and its
+  read of `sh -c ''`, an empty quoted word where a command is due (`nice ''`), and `xargs` or
+  `parallel` in the string running a wrapper, `ssh` or a shell (`su -c 'xargs ssh host'`). The
+  OpenCode server guard also refuses 17 `nice` words before a plain `ls`. They are listed in
+  `docs/known-gaps.md`.
 - No command that was refused before is allowed now. A differential of 267,796 commands (the
   corpus and generated lines for each hole) against the guards before this change shows none
   moving from refused to allowed in any guard and no change in pm-permissions' approval path. It
