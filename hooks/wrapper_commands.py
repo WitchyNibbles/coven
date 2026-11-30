@@ -372,6 +372,7 @@ _REDIRECT_OPERATOR = re.compile(r"\d*(?:[<>]{1,3}[&|]?|&>{1,2})")
 _STDIN_REDIRECT = re.compile(r"0?<")
 _STDIN_FILES = ("/dev/stdin", "/dev/fd/", "/proc/self/fd/")
 _SHELL_VALUE_OPTIONS = frozenset({"-o", "+o", "-O", "+O"})  # `bash -o pipefail`
+_SHELL_LONG_VALUE_OPTIONS = frozenset({"--rcfile", "--init-file"})  # `bash --rcfile file`
 
 
 def _starts_a_shell(text: str) -> bool:
@@ -380,13 +381,18 @@ def _starts_a_shell(text: str) -> bool:
     return bool(first) and os.path.basename(first[0].rstrip("'\"")) in SHELLS
 
 
+_LOGGED: set[str] = set()
+
+
 def _shell_words() -> ModuleType | None:
     """The shell_words scanner next to this file, loaded on first use, or None when it cannot be
     (a missing or damaged copy): a caller then reads what it cannot parse as running stdin."""
     try:
         scanner: ModuleType = importlib.import_module("hook_support").sibling("shell_words")
     except Exception:
-        logging.exception("coven wrapper_commands: shell_words cannot be loaded")
+        if not _LOGGED:  # once per process: every `-c` string asks again
+            _LOGGED.add("shell_words")
+            logging.exception("coven wrapper_commands: shell_words cannot be loaded")
         return None
     return scanner
 
@@ -461,11 +467,35 @@ def _command_reads_stdin(words: Sequence[str], depth: int) -> bool:
     return False
 
 
+def _first_operand(words: Sequence[str], start: int) -> str | None:
+    """The first operand of a shell's words from `start` (just after its `-c`): the command
+    string, past option words (`-x`, `-l`, `-o pipefail`, `--norc`), redirects, and past `--` or `-`
+    (which end the options). None when no operand follows."""
+    index = start
+    while index < len(words):
+        word = words[index]
+        if word in ("--", "-"):
+            return words[index + 1] if index + 1 < len(words) else None
+        if _REDIRECT.match(word):
+            index += 2 if _REDIRECT_OPERATOR.fullmatch(word) else 1
+        elif word in _SHELL_LONG_VALUE_OPTIONS or (
+            word[:1] in ("-", "+") and word[-1:] in ("o", "O")
+        ):
+            index += 2  # an option that takes the next word (`-o pipefail`, `-eo pipefail`)
+        elif word[:1] in ("-", "+"):
+            index += 1
+        else:
+            return word
+    return None
+
+
 def _shell_reads_stdin(words: Sequence[str], depth: int = 0) -> bool:
     """Whether a shell given the words after its name reads its program from stdin: a stdin
     redirect, `-` or `-s` before a `-c` or a script argument, or a script that is stdin
     (`/dev/stdin`, `/dev/fd/0`). A `-c` string is not stdin, unless it runs a shell
-    (`sh -c sh`, `sh -c 'exec sh'`: `_string_reads_stdin`). Words it cannot read count as stdin."""
+    (`sh -c sh`, `sh -c 'exec sh'`: `_string_reads_stdin`); the string is the first operand after
+    `-c`, past options and `--` (`sh -c -- 'exec sh'`), and none counts as stdin. Words it cannot
+    read count as stdin."""
     skip = False
     for index, word in enumerate(words):
         if skip:
@@ -479,7 +509,8 @@ def _shell_reads_stdin(words: Sequence[str], depth: int = 0) -> bool:
         elif word[1:2] != "-" and "s" in word:
             return True
         elif word[1:2] != "-" and "c" in word:
-            return index + 1 < len(words) and _string_reads_stdin(words[index + 1], depth + 1)
+            operand = _first_operand(words, index + 1)
+            return operand is None or _string_reads_stdin(operand, depth + 1)
     return True
 
 

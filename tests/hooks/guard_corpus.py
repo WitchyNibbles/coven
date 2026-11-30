@@ -2366,4 +2366,83 @@ ENTRIES = (
     Entry(
         "holes-sh-c-two-cmds-opencode", "echo 'opencode db' | sh -c 'ls; cat'", (A, N, A, R), "none"
     ),
+    # --- hole 1, fix round 1: the string of `sh -c` is the first operand after the options
+    Entry(
+        "holes-sh-c-dashdash-exec-sh-text",
+        "echo 'git push -f origin main' | sh -c -- 'exec sh'",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-dashdash-exec-sh-claude",
+        "echo 'claude -p hi' | sh -c -- 'exec sh'",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sh-c-dashdash-exec-sh-opencode",
+        "echo 'opencode db' | sh -c -- 'exec sh'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-option-exec-sh-text",
+        "echo 'git push -f origin main' | sh -c -x 'exec sh'",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-option-exec-sh-claude",
+        "echo 'claude -p hi' | sh -c -x 'exec sh'",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sh-c-option-exec-sh-opencode",
+        "echo 'opencode db' | sh -c -x 'exec sh'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-c-option-sh-text",
+        "echo 'git push -f origin main' | bash -c -l sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-c-option-sh-claude",
+        "echo 'claude -p hi' | bash -c -l sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-bash-c-option-sh-opencode",
+        "echo 'opencode db' | bash -c -l sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-dashdash-ls-text",
+        "echo 'git push -f origin main' | sh -c -- ls",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-dashdash-ls-claude", "echo 'claude -p hi' | sh -c -- ls", (A, N, A, R), "none"
+    ),
+    Entry(
+        "holes-sh-c-dashdash-ls-opencode", "echo 'opencode db' | sh -c -- ls", (A, N, A, R), "none"
+    ),
+    Entry(
+        "holes-sh-c-dashdash-only-text",
+        "echo 'git push -f origin main' | sh -c --",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-dashdash-only-claude", "echo 'claude -p hi' | sh -c --", (A, N, R, R), "holes"
+    ),
+    Entry(
+        "holes-sh-c-dashdash-only-opencode", "echo 'opencode db' | sh -c --", (A, N, A, R), "none"
+    ),
 )

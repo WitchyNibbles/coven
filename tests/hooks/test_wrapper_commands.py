@@ -524,6 +524,16 @@ READS_STDIN = [
     ["bash", "-c", "env A=1 nice -n 5 sh"],
     ["bash", "-c", "time sudo -s"],
     ["bash", "-lc", "exec sh"],
+    # The string is the first operand after `-c`, past options and `--` (fix round 1).
+    ["sh", "-c", "--", "exec sh"],
+    ["sh", "-c", "-x", "exec sh"],
+    ["bash", "-c", "-l", "sh"],
+    ["bash", "-c", "-o", "pipefail", "exec sh"],
+    ["bash", "-c", "--norc", "--", "exec sh"],
+    ["sh", "-c", "-", "exec sh"],
+    ["sh", "-c", "--"],  # no string: it cannot be read
+    ["sh", "-c", "-x"],
+    ["bash", "-c"],
     ["sh", "-c", "sh -c 'exec sh'"],
     ["su", "-c", "su"],
     ["su", "-c", "sudo -s"],
@@ -618,7 +628,6 @@ READS_NO_STDIN = [
     ["bash", "-c", "git status", "-s"],
     ["sh", "script.sh"],
     ["bash", ">out", "script.sh"],
-    ["bash", "-c"],
     # make without -f -.
     ["make"],
     ["make", "-C", "x"],
@@ -635,6 +644,14 @@ READS_NO_STDIN = [
     ["sh", "-c", "cat"],
     ["sh", "-c", "ls; cat"],
     ["sh", "-c", "echo sh"],
+    ["sh", "-c", "--", "ls"],
+    ["sh", "-c", "-x", "ls"],
+    ["bash", "-c", "-l", "cat"],
+    ["sh", "-c", "", "exec sh"],  # an empty string is the string
+    ["bash", "-c", "-o", "pipefail", "ls"],
+    # su, runuser and script take the next word as the value, even `--`: no change.
+    ["su", "-c", "--", "su"],
+    ["script", "-qc", "--", "/dev/null"],
     ["sh", "-c", "{ ls; }"],  # a brace is no expansion
     ["sh", "-c", "(ls)"],
     ["sh", "-c", "if true; then ls; fi"],
@@ -860,8 +877,24 @@ def test_a_damaged_shell_words_makes_a_command_string_run_stdin(
     damaged = ModuleType("hook_support")
     vars(damaged)["sibling"] = missing
     monkeypatch.setitem(sys.modules, "hook_support", damaged)
+    monkeypatch.setattr(table, "_LOGGED", set())
     assert table.runs_stdin_as_commands(["su", "-c", "ls"]) is True
     assert table.runs_stdin_as_commands(["sh", "-c", "cat"]) is True
     assert table.runs_stdin_as_commands(["sh", "-c", "sh"]) is True
     assert table.runs_stdin_as_commands(["sh", "script.sh"]) is False
     assert "shell_words cannot be loaded" in caplog.text
+
+
+def test_a_damaged_shell_words_is_logged_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def missing(name: str) -> None:
+        raise ImportError(name)
+
+    damaged = ModuleType("hook_support")
+    vars(damaged)["sibling"] = missing
+    monkeypatch.setitem(sys.modules, "hook_support", damaged)
+    monkeypatch.setattr(table, "_LOGGED", set())
+    for _ in range(3):
+        assert table.runs_stdin_as_commands(["su", "-c", "ls"]) is True
+    assert caplog.text.count("shell_words cannot be loaded") == 1
