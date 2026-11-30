@@ -13,9 +13,12 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
      moves: `doas -n ls`, `doas -L ls`, `doas -s ls`, `doas -u root -n ls` and `sudo -h h ls` (an
      unlisted option, so no command), and a `script -qc sh`, `sh -c sh` or `runuser x` start in prod or opencode (a
      shell `-c` string whose first word is a shell reads stdin), and `runuser x` in pm (the
-     shared test reads a runuser with no command string as a shell). The `-push` rows are controls:
-     pm refuses a real push whatever the receiver; the `-text` rows feed it the text of one.
-     Tasks 3-5 confirm the tags
+     shared test reads a runuser with no command string as a shell), `doas A=1` (an assignment,
+     no command: s2-8), `su -c` and `script -qc` with no string (s2-9) and a quoted word shaped
+     like a redirect, `screen '<in' cat` and `doas '<in' ls` (s2-10, a false refusal left open for
+     slice 3, like the `gap-oc-` rows for a receiver behind a wrapper in opencode). The `-push`
+     rows are controls: pm refuses a real push whatever the receiver; the `-text` rows feed it the
+     text of one. Tasks 3-5 confirm the tags
   none  no task may move it; the `gap-` entries pin holes the slices leave open (each was allowed
      at c202ca4 and is now): a later slice that closes one moves its entry toward refuse
 Slice 1's tag (h) and phase 1's (3, 4 and 5) are gone: every entry they named is at its end state.
@@ -1974,6 +1977,56 @@ ENTRIES = (
         (A, N, A, R),
         "none",
     ),
+    # Ruling s2-8: `doas A=1` (an assignment, no command) is read as no command, so a guarded body
+    # piped into it is refused. prod and pm moved against main; opencode refused it already.
+    Entry("s2-doas-assign-push", "git push -f origin main | doas A=1", (A, R, A, R), "none"),
+    Entry("s2-doas-assign-claude", "echo 'claude -p hi' | doas A=1", (A, N, R, R), "s2"),
+    Entry("s2-doas-assign-opencode", "echo 'opencode db' | doas A=1", (A, N, A, R), "none"),
+    Entry("s2-doas-assign-text", "echo 'git push -f origin main' | doas A=1", (A, R, A, R), "s2"),
+    # Ruling s2-9: `su -c` and `script -qc` with no string after the option are read as no command
+    # (the shell fails on them anyway). prod and pm moved; opencode's name rule refuses `su` and
+    # `script` piped into whatever their options.
+    Entry("s2-su-c-bare-push", "git push -f origin main | su -c", (A, R, A, R), "none"),
+    Entry("s2-su-c-bare-claude", "echo 'claude -p hi' | su -c", (A, N, R, R), "s2"),
+    Entry("s2-su-c-bare-opencode", "echo 'opencode db' | su -c", (A, N, A, R), "none"),
+    Entry("s2-su-c-bare-text", "echo 'git push -f origin main' | su -c", (A, R, A, R), "s2"),
+    Entry("s2-script-qc-bare-push", "git push -f origin main | script -qc", (A, R, A, R), "none"),
+    Entry("s2-script-qc-bare-claude", "echo 'claude -p hi' | script -qc", (A, N, R, R), "s2"),
+    Entry("s2-script-qc-bare-opencode", "echo 'opencode db' | script -qc", (A, N, A, R), "none"),
+    Entry(
+        "s2-script-qc-bare-text", "echo 'git push -f origin main' | script -qc", (A, R, A, R), "s2"
+    ),
+    # Ruling s2-10: the shared test reads a quoted word shaped like a redirect (`'<in'`) as a
+    # redirect, so `screen '<in' cat` has no command in pm, and `doas '<in' ls` has none in
+    # opencode. A false refusal on a quoted literal, open for slice 3 (one tree knows a real
+    # redirect from a quoted word). prod and the other redirect shapes did not move.
+    Entry("s2-screen-quoted-in-push", "git push -f origin main | screen '<in' cat", (A, R, A, R)),
+    Entry("s2-screen-quoted-in-claude", "echo 'claude -p hi' | screen '<in' cat", (A, N, R, R)),
+    Entry("s2-screen-quoted-in-opencode", "echo 'opencode db' | screen '<in' cat", (A, N, A, R)),
+    Entry(
+        "s2-screen-quoted-in-text",
+        "echo 'git push -f origin main' | screen '<in' cat",
+        (A, R, A, R),
+        "s2",
+    ),
+    Entry("s2-doas-quoted-in-push", "git push -f origin main | doas '<in' ls", (A, R, A, R), "s2"),
+    Entry("s2-doas-quoted-in-claude", "echo 'claude -p hi' | doas '<in' ls", (A, N, R, R), "s2"),
+    Entry("s2-doas-quoted-in-opencode", "echo 'opencode db' | doas '<in' ls", (A, N, A, R), "s2"),
+    Entry(
+        "s2-doas-quoted-in-text",
+        "echo 'git push -f origin main' | doas '<in' ls",
+        (A, R, A, R),
+        "s2",
+    ),
+    # Left open for slice 3: opencode's own walk, not the shared test, reads a receiver behind a
+    # wrapper or an assignment, so these stay allowed in opencode (prod and pm refuse the claude
+    # and text forms). A later slice moves them toward refuse.
+    Entry("gap-oc-nice-doas-n", "echo 'opencode db' | nice -5 doas -n ls", (A, N, A, A), "none"),
+    Entry("gap-oc-assign-doas-n", "echo 'opencode db' | A=1 doas -n ls", (A, N, A, A), "none"),
+    Entry(
+        "gap-oc-sudo-u-doas-n", "echo 'opencode db' | sudo -u x doas -n ls", (A, N, A, A), "none"
+    ),
+    Entry("gap-oc-runuser-c-ls", "echo 'opencode db' | runuser -c ls", (A, N, A, A), "none"),
     # --- holes slice 1 leaves open (the same at c202ca4): pinned so a later slice must move them
     Entry("gap-oc-paren-sh", "echo 'opencode db' | (sh)", (A, N, A, A), "none"),
     Entry("gap-oc-paren-sudo-s", "echo 'opencode db' | (sudo -s)", (A, N, A, A), "none"),

@@ -386,13 +386,13 @@ def test_prod_reads_nice_past_one_option_only() -> None:
 
 # --- the shared option walker and the reads-its-input test ---------------------------------------
 
+# The new names pm reads (it no longer reads MAKE_GLUED_FILE or COMMAND_STRING_OPTIONS, so its
+# damaged-hooks stub does not define them).
 NEW_NAMES = (
     "option_words",
     "READER_SYNTAX",
     "STDIN_PATHS",
-    "MAKE_GLUED_FILE",
     "INPUT_SOURCES",
-    "COMMAND_STRING_OPTIONS",
     "runs_stdin_as_commands",
 )
 
@@ -734,8 +734,8 @@ def test_a_long_word_is_read_in_linear_time(words: list[str], reads: bool) -> No
 def test_pm_refuses_through_its_stub_when_wrapper_commands_is_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """With no wrapper_commands to load, pm loads its damaged-hooks stub: every new name is there
-    and refuses (or is empty), and main() answers a pm request with a refusal."""
+    """With no wrapper_commands to load, pm loads its damaged-hooks stub: every new name pm reads
+    is there and refuses (or is empty), and main() answers a pm request with a refusal."""
     lone = tmp_path / "lone"
     lone.mkdir()
     (lone / "hook_support.py").write_text(
@@ -753,9 +753,8 @@ def test_pm_refuses_through_its_stub_when_wrapper_commands_is_missing(
     assert stub.runs_stdin_as_commands(["cat"]) is True
     assert stub.runs_stdin_as_commands([]) is True
     assert stub.option_words(stub.READER_SYNTAX, ["sudo"], 1) is None
-    for name in ("READER_SYNTAX", "STDIN_PATHS", "INPUT_SOURCES", "COMMAND_STRING_OPTIONS"):
+    for name in ("READER_SYNTAX", "STDIN_PATHS", "INPUT_SOURCES"):
         assert not getattr(stub, name)
-    assert not stub.MAKE_GLUED_FILE.search("-f-")
     assert all(hasattr(stub, name) for name in NEW_NAMES)
     payload = {"tool_name": "Bash", "tool_input": {"command": "git status"}, "cwd": str(tmp_path)}
     code = damaged.main([], io.StringIO(json.dumps(payload)), {damaged.ROLE_VAR: damaged.PM_ROLE})

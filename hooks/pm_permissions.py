@@ -147,7 +147,7 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
 from types import ModuleType
-from typing import NoReturn, Protocol, TextIO
+from typing import NoReturn, TextIO
 
 # `-I` leaves this folder off sys.path, so put it there for hook_support, the one module found so.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -169,7 +169,7 @@ except Exception as exc:
         dict.fromkeys(
             (
                 *("SHELLS", "SHELL_KEYWORDS", "WRAPPERS", "EXEC_WRAPPERS", "WALKED"),
-                *("STDIN_PATHS", "INPUT_SOURCES", "COMMAND_STRING_OPTIONS"),
+                *("STDIN_PATHS", "INPUT_SOURCES"),
             ),
             frozenset[str](),
         ),
@@ -179,7 +179,6 @@ except Exception as exc:
         option_words=lambda *_: None,
         runs_stdin_as_commands=lambda *_: True,
         READER_SYNTAX={},
-        MAKE_GLUED_FILE=re.compile(r"(?!)"),
     )
     SUPPORT_ERROR = type(exc).__name__
 
@@ -1786,38 +1785,17 @@ def _simple_commands(tokens: Sequence[Token]) -> list[SimpleCommand]:
     return _CommandList().read(tokens)
 
 
-class WrapperSyntax(Protocol):
-    """What this guard reads of a wrapper_commands.WrapperSyntax: options with no value, options
-    that take one (the next word, the rest of a short option's word, or `--name=value`), how many
-    words follow them (timeout's duration), whether `NAME=value` words may come next (env, sudo),
-    and whether a `-<number>` option is one (nice)."""
-
-    @property
-    def flags(self) -> frozenset[str]: ...
-
-    @property
-    def valued(self) -> frozenset[str]: ...
-
-    @property
-    def operands(self) -> int: ...
-
-    @property
-    def assignments(self) -> bool: ...
-
-    @property
-    def numeric(self) -> bool: ...
-
-
 # The wrappers whose options the guard follows to the command they run (wrapper_commands.WALKED:
 # their tables list every option). An option not listed (`env -S`, `sudo -s`, `sudo -h`) is not
 # followed, and the wrapper's words are checked for a push, merge, send-pack or gh word instead
 # (HOLDS_GUARDED). The other wrappers (EXEC_WRAPPERS) are not walked: their words are checked whole.
-WRAPPER_SYNTAX: Mapping[str, WrapperSyntax] = {
+# The guard only hands a table to wrapper_commands.option_words, so it types it as `object`.
+WRAPPER_SYNTAX: Mapping[str, object] = {
     name: wrapper_commands.WRAPPER_SYNTAX[name] for name in wrapper_commands.WALKED
 }
 # GNU parallel's options, to find the command it adds what it reads to. An option not listed means
 # the guard cannot tell where that command is.
-PARALLEL_SYNTAX: WrapperSyntax = wrapper_commands.WRAPPER_SYNTAX["parallel"]
+PARALLEL_SYNTAX: object = wrapper_commands.WRAPPER_SYNTAX["parallel"]
 # su and script run a command only when given one with -c or --command; pm reads `--session-command`
 # as no command, which the shared reads-its-input test does not (Ruling s2-6).
 COMMAND_STRING_ONLY = frozenset({"su", "script"})
@@ -1988,10 +1966,10 @@ def _has_command_string(command: Sequence[str]) -> bool:
     )
 
 
-def _exec_syntax(name: str) -> WrapperSyntax | None:
+def _exec_syntax(name: str) -> object | None:
     """The options of an exec wrapper the guard does not walk: the reader table (screen) first,
     then the wrapper table."""
-    syntax: WrapperSyntax | None = wrapper_commands.READER_SYNTAX.get(
+    syntax: object | None = wrapper_commands.READER_SYNTAX.get(
         name, wrapper_commands.WRAPPER_SYNTAX.get(name)
     )
     return syntax
