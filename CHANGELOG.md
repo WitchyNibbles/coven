@@ -124,7 +124,7 @@
     `doas -n ls`): the production guard and the OpenCode server guard; pm-permissions read it
     that way already. `doas` given only an assignment (`doas A=1`): pm-permissions and the
     production guard.
-  - A wrapper given an option its table does not list (`sudo -h h ls`, `doas -C x ls`,
+  - A wrapper given an option its table does not list (`sudo -h h ls`, `doas -Z x ls`,
     `parallel -Z ls`) reads as having no command, as pm-permissions read it: the OpenCode server
     guard now does too (the production guard does for `doas`, above). The OpenCode server guard
     also refuses `parallel` given only input sources (`parallel ::: ls`).
