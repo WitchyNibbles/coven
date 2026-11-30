@@ -943,6 +943,10 @@ def _split_string(words: Sequence[str], index: int) -> list[str] | None:
         value, rest = words[index + 1], list(words[index + 2 :])
     else:
         value, rest = glued, list(words[index + 1 :])
+        if flags and rest:
+            # Not read: env runs the string as the command and the words after it as its arguments,
+            # but before the cluster was split they were the command, and were refused as such.
+            raise RefusedError("an env option cluster with a string glued on cannot be followed")
     try:
         parts = shlex.split(value)
     except ValueError:

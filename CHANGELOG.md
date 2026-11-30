@@ -172,7 +172,8 @@
   `bash -c` or `bash -c5`, the production guard's cut at a quoted `;` (`sh -c 'ls; ls'`) and its
   read of `sh -c ''`, an empty quoted word where a command is due (`nice ''`), and `xargs` or
   `parallel` in the string running a wrapper, `ssh` or a shell (`su -c 'xargs ssh host'`). The
-  OpenCode server guard also refuses 17 `nice` words before a plain `ls`. They are listed in
+  OpenCode server guard also refuses 17 `nice` words before a plain `ls`, and an `env` cluster
+  with a string glued on and words after it (`env -iSX sh`, `env -iSX ls`). They are listed in
   `docs/known-gaps.md`.
 - No command that was refused before is allowed now. A differential of 267,796 commands (the
   corpus and generated lines for each hole) against the guards before this change shows none

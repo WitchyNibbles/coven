@@ -31,6 +31,8 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
      `-c` reading refuses `xargs`/`parallel` that runs a shell in a string (`script -qc 'xargs -I{}
      sh -c {}' /dev/null`). The `gap-prod-env-` rows pin what prod still allows: a glued `env
      -S'sh -s'` or `--split-string='sh -s'` value
+     The `opencode-cluster-` rows pin opencode's refusal of a string glued to an env cluster with
+     words after it (`env -iSX sh`), kept so that no verdict moves toward allow
   none  no task may move it; the `gap-` entries pin holes the slices leave open (each was allowed
      at c202ca4 and is now): a later slice that closes one moves its entry toward refuse
 Slice 1's tag (h) and phase 1's (3, 4 and 5) are gone: every entry they named is at its end state.
@@ -2947,6 +2949,49 @@ ENTRIES = (
     ),
     Entry(
         "holes-top-xargs-ls-control-opencode", "echo 'opencode db' | xargs ls", (A, N, A, A), "none"
+    ),
+    # --- a string glued to an env cluster (`-iSX`) with words after it stays refused (opencode)
+    Entry(
+        "opencode-cluster-env-iSX-sh-opencode",
+        "echo 'opencode db' | env -iSX sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "opencode-cluster-env-iS-quoted-X-sh-opencode",
+        "echo 'opencode db' | env -iS'X' sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "opencode-cluster-env-iSS-sh-opencode",
+        "echo 'opencode db' | env -iSS sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "opencode-cluster-nice-env-iSX-sh-opencode",
+        "echo 'opencode db' | nice env -iSX sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "opencode-cluster-env-iSX-ls-opencode",
+        "echo 'opencode db' | env -iSX ls",
+        (A, N, A, R),
+        "holes",
+    ),
+    Entry(
+        "opencode-cluster-env-iS-next-word-sh-opencode",
+        "echo 'opencode db' | env -iS X sh",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "opencode-cluster-env-SX-sh-opencode",
+        "echo 'opencode db' | env -SX sh",
+        (A, N, A, A),
+        "none",
     ),
     *chain_entries(),
 )
