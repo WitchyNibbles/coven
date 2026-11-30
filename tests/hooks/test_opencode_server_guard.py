@@ -826,7 +826,10 @@ def test_a_command_under_16_wrappers_keeps_its_verdict(world: World, wrapper: st
     for command in (" ".join(chained(wrapper, 16, "ls")), " ".join(chained(wrapper, 16, "cat"))):
         assert world.call("Bash", "command", command) is None, command
         assert world.call("Bash", "command", f"echo x | {command}") is None, command
-    assert world.call("Bash", "command", f"echo x | {' '.join(chained(wrapper, 16, 'sh'))}")
+    refused = world.call("Bash", "command", f"echo x | {' '.join(chained(wrapper, 16, 'sh'))}")
+    assert refused is not None
+    assert "a pipe into a shell cannot be checked" in refused  # the reason at depth 1
+    assert "more than 16 wrappers" not in refused
 
 
 DATA_AND_ANCESTORS_REFUSED = [
