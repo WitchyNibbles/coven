@@ -175,10 +175,10 @@
   OpenCode server guard also refuses 17 `nice` words before a plain `ls`, and an `env` cluster
   with a string glued on and words after it (`env -iSX sh`, `env -iSX ls`). They are listed in
   `docs/known-gaps.md`.
-- No command that was refused before is allowed now. A differential of 267,796 commands (the
+- No command that was refused before is allowed now. A differential of 441,312 commands (the
   corpus and generated lines for each hole) against the guards before this change shows none
   moving from refused to allowed in any guard and no change in pm-permissions' approval path. It
-  refuses 5,518 more in pm-permissions, 20,680 more in the production guard and 8,630 more in the
+  refuses 9,268 more in pm-permissions, 27,658 more in the production guard and 23,571 more in the
   OpenCode server guard; deny-secrets does not move.
 
 ## 0.2.0 (2026-11-25)
