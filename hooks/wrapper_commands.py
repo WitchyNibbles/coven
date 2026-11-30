@@ -358,6 +358,9 @@ STDIN_PATHS = frozenset({"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
 MAKE_GLUED_FILE = re.compile(r"-[A-Za-z]*f(?P<path>.+)", re.DOTALL)
 # parallel's argument separators: the words after one are its inputs, and maybe its commands.
 INPUT_SOURCES = frozenset({":::", "::::", ":::+", "::::+"})
+# The programs that read lines and put them after the command they are given, so a wrapper or a
+# shell that command is runs a line as the command (`xargs env`, `xargs -I{} sh -c {}`).
+INPUT_RUNNERS = frozenset({"xargs", "parallel"})
 # The options that give su, runuser and script a command string; `-c` also comes glued to other
 # short options (`-qc`) or to its value (`-cls`), which `_glued_command_string` reads.
 COMMAND_STRING_OPTIONS = frozenset({"-c", "--command", "--session-command"})
@@ -444,28 +447,34 @@ def _string_reads_stdin(text: str, depth: int) -> bool:
 
 def _command_reads_stdin(words: Sequence[str], depth: int) -> bool:
     """Whether a simple command of a command string runs stdin as shell commands, itself or
-    through the wrappers before the command it runs (`exec sh`, `env A=1 sudo -s`, `time sh`)."""
+    through the wrappers before the command it runs (`exec sh`, `env A=1 sudo -s`, `time sh`).
+    Under xargs or parallel (`xargs env`, `xargs sh -c {}`) a shell, or a wrapper left with no
+    command, runs the lines they read as one: the rule the guards apply to a top-level xargs."""
     index = 0
+    under_input = False  # xargs or parallel came before: the lines they read follow the command
+    owes_command = False  # the wrapper before runs under them: with no command left it runs a line
     while index < len(words):
         start = _command_index(words, index, assignments=True)
         if start is None:
-            return any(_STDIN_REDIRECT.match(word) for word in words[index:])
+            return owes_command or any(_STDIN_REDIRECT.match(word) for word in words[index:])
         name = os.path.basename(words[start])
         if not name:  # an empty word (`nice ''`) is no program it can follow, as an expansion is not
             return True
         if name in SHELL_KEYWORDS:
             index = start + 1
             continue
-        if _reads_stdin(_Tail(words, start), depth):
+        if _reads_stdin(_Tail(words, start), depth) or (under_input and name in SHELLS):
             return True
         syntax = READER_SYNTAX.get(name, WRAPPER_SYNTAX.get(name))
         if syntax is None:
-            return False
+            return under_input and name in WRAPPERS  # a wrapper it has no options for
         following = option_words(syntax, words, start + 1)
         if following is None:  # an option it cannot follow: it may run any command
             return True
+        owes_command = under_input
+        under_input = under_input or name in INPUT_RUNNERS
         index = following
-    return False
+    return owes_command
 
 
 def _skip_redirects(words: Sequence[str], index: int) -> int:

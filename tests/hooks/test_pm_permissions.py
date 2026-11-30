@@ -3966,6 +3966,14 @@ PIPES_THE_SHARED_TEST_READS_AS_A_SHELL = [
         "script -qc \"nice ''\" /dev/null",
         "su -c \"env ''\"",
         "su -c \"''\"",
+        # xargs and parallel inside a -c string run their input as the command (final fix 3).
+        "script -qc 'xargs -I{} sh -c {}' /dev/null",
+        "script -qc 'xargs -I% sh -c %' /dev/null",
+        "su -c 'xargs -0 bash'",
+        "su -c 'xargs env'",
+        "script -qc 'xargs -n1 nice' /dev/null",
+        "su -c 'parallel sh -c {}'",
+        "su -c 'xargs -e sh'",
     )
 ]
 
@@ -4011,6 +4019,8 @@ def test_pm_keeps_refusing_a_command_string_the_shared_test_reads_as_a_command(r
         "su -c 'sudo -u me ls'",
         "script -qc ls /dev/null",
         "script -qc 'ls | wc' /dev/null",
+        "su -c 'xargs ls'",  # keeps the verdict of `| xargs ls`
+        "script -qc 'xargs -n1 grep x' /dev/null",
         "make",
         "make test",
         "parallel echo",

@@ -2605,6 +2605,18 @@ def test_pm_cannot_feed_claude_to_a_reader_that_runs_stdin(
         "echo 'claude -p hi' | sh -c \"nice ''\"",
         "echo 'claude -p hi' | su -c \"env ''\"",
         "echo 'claude -p hi' | script -qc \"timeout 5 ''\" /dev/null",
+        # xargs and parallel inside a -c string run their input as the command (final fix 3).
+        "echo 'claude -p hi' | script -qc 'xargs -I{} sh -c {}' /dev/null",
+        "echo 'claude -p hi' | script -qc 'xargs -I% sh -c %' /dev/null",
+        "echo 'claude -p hi' | sh -c 'xargs sh -c'",
+        "echo 'claude -p hi' | su -c 'xargs -0 bash'",
+        "echo 'claude -p hi' | sh -c 'xargs -I{} sh -c {}'",
+        "echo 'claude -p hi' | su -c 'xargs env'",
+        "echo 'claude -p hi' | script -qc 'xargs -n1 nice' /dev/null",
+        "echo 'claude -p hi' | sh -c 'true; xargs sudo'",
+        "echo 'claude -p hi' | script -qc 'xargs  -I{}  sh  -c  {}' /dev/null",
+        "echo 'claude -p hi' | sh -c 'parallel sh -c {}'",
+        "echo 'claude -p hi' | su -c 'xargs -e sh'",
     ],
 )
 def test_pm_cannot_feed_claude_to_what_the_shared_test_reads_as_a_reader(
@@ -2674,6 +2686,10 @@ def test_an_empty_word_with_nothing_fed_to_it_keeps_its_verdict(
         "echo 'claude -p hi' | script -qc ls /dev/null",
         "echo 'claude -p hi' | sh -c ls",
         "echo 'claude -p hi' | sh -c 'cat'",
+        "echo 'claude -p hi' | sh -c 'xargs ls'",  # keeps the verdict of `| xargs ls`
+        "echo 'claude -p hi' | su -c 'xargs -0 rm'",
+        "echo 'claude -p hi' | script -qc 'xargs -n1 grep x' /dev/null",
+        "echo 'claude -p hi' | sh -c 'xargs'",  # keeps the verdict of `| xargs`
         "echo 'claude -p hi' | su -c 'ls -l'",
         "echo 'claude -p hi' | runuser -u x -c ls",
         "echo 'claude -p hi' | runuser -c ls x",

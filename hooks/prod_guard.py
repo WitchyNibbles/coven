@@ -324,7 +324,7 @@ SOURCES = frozenset({"source", "."})
 _RUNS_STDIN_AS_COMMANDS: Callable[[Sequence[str]], bool] = _WRAPPER_COMMANDS.runs_stdin_as_commands
 FIRST_ONLY_READERS = frozenset({"su", "runuser", "script", "make"})  # each holds the rest's words
 STDIN_READERS = frozenset({*_WRAPPER_COMMANDS.READER_SYNTAX, *FIRST_ONLY_READERS, "eval"})
-INPUT_RUNNERS = frozenset({"xargs", "parallel"})
+INPUT_RUNNERS: frozenset[str] = _WRAPPER_COMMANDS.INPUT_RUNNERS
 PARALLEL = "parallel"
 ENV, SPLIT_LETTER, SPLIT_STRING = "env", "S", "split-string"  # `env -S 'cmd args'`
 # parallel's argument separators: the words after one are its inputs, and maybe its commands.

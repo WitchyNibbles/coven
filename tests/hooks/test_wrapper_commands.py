@@ -578,6 +578,30 @@ READS_STDIN = [
     ["sh", "-c", "''"],
     ["su", "-c", "env A=1 ''"],
     ["script", "-qc", "timeout 5 ''", "/dev/null"],
+    # xargs and parallel run the lines they read as the command a wrapper or a shell lacks (final
+    # fix 3): the same rule as the top-level `| xargs -I{} sh -c {}`, inside a -c string.
+    ["script", "-qc", "xargs -I{} sh -c {}", "/dev/null"],
+    ["script", "-qc", "xargs -I% sh -c %", "/dev/null"],  # no `{}`: the string is just a word
+    ["script", "-qc", "xargs -I@ bash -c @", "/dev/null"],
+    ["sh", "-c", "xargs sh -c"],
+    ["su", "-c", "xargs -0 bash"],
+    ["sh", "-c", "xargs sh"],
+    ["sh", "-c", "xargs env"],
+    ["sh", "-c", "xargs -n1 -P4 nice -n 5"],
+    ["sh", "-c", "xargs sudo -n"],
+    ["sh", "-c", "xargs sudo -u me env A=1"],
+    ["sh", "-c", "xargs sh -c 'echo hi'"],
+    ["sh", "-c", "env A=1 xargs sh"],
+    ["sh", "-c", "true; xargs sh"],
+    ["sh", "-c", "sudo xargs -I{} sh -c {}"],
+    ["su", "-c", "xargs -0 -I{} bash -c {}"],
+    ["script", "-qc", "ls | xargs sh", "/dev/null"],
+    ["sh", "-c", "xargs -e sh"],  # an option the table cannot follow: it fails closed
+    ["sh", "-c", "xargs --bogus ls"],
+    ["sh", "-c", "xargs eval"],
+    ["sh", "-c", "parallel sh -c {}"],
+    ["su", "-c", "parallel -j2 env"],
+    ["script", "-qc", "parallel sudo", "/dev/null"],
     # eval always.
     ["eval"],
     ["eval", "ls"],
@@ -691,6 +715,20 @@ READS_NO_STDIN = [
     ["sh", "-c", "if true; then ls; fi"],
     ["sh", "-c", "git commit -m 'su -c su'"],
     ["su", "-c", "ls -l"],
+    ["sh", "-c", "xargs ls"],  # the lines are the arguments of a command that is no wrapper
+    ["sh", "-c", "xargs"],  # no command: xargs runs echo
+    ["sh", "-c", "xargs -0 -n1"],
+    ["sh", "-c", "xargs -0 rm"],
+    ["su", "-c", "xargs -n1 -P2 echo"],
+    ["sh", "-c", "xargs sudo -u me ls"],
+    ["sh", "-c", "xargs env A=1 ls"],
+    ["sh", "-c", "xargs nice -n 5 grep x"],
+    ["script", "-qc", "xargs -n1 grep x", "/dev/null"],
+    ["sh", "-c", "env A=1 xargs ls"],
+    ["sh", "-c", "ls | xargs ls"],
+    ["sh", "-c", "parallel echo"],
+    ["sh", "-c", "parallel -j2 ls"],
+    ["sh", "-c", "git commit -m 'xargs sh'"],
     ["sh", "-c", "ls ''"],  # an empty argument is no command
     ["sh", "-c", "grep -v '' f"],
     ["su", "-c", "env A=1 nice -n 5 ls"],
@@ -892,8 +930,10 @@ def test_a_shell_nested_in_command_strings_reads_stdin_at_any_depth(depth: int) 
         ["su", "-c", "sudo -n " * 20_000 + "ls"],
         ["sh", "-c", "env A=1 " * 20_000 + "ls"],
         ["sh", "-c", "; ".join(["ls"] * 20_000)],
+        ["sh", "-c", "xargs " * 20_000 + "ls"],
+        ["sh", "-c", "xargs sudo -n " * 10_000 + "ls"],
     ],
-    ids=["nice", "sudo", "env", "semicolons"],
+    ids=["nice", "sudo", "env", "semicolons", "xargs", "xargs-sudo"],
 )
 def test_a_long_command_string_is_read_in_linear_time(words: list[str]) -> None:
     started = time.monotonic()
