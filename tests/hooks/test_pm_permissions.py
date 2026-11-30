@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -1583,6 +1584,17 @@ def test_a_missing_hook_log_module_does_not_change_the_decision(repo, run_hook, 
     assert json.loads(allowed.stdout)["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
     assert json.loads(refused.stdout)["hookSpecificOutput"]["decision"]["behavior"] == "deny"
     assert allowed.returncode == refused.returncode == 0
+
+
+def test_the_damaged_hooks_stub_defines_every_name_pm_reads_from_the_shared_table(monkeypatch):
+    """With hook_support unloadable pm still loads on a stub of the shared table, and answers
+    every request with a refusal: a name the guard reads but the stub lacks would crash it."""
+    monkeypatch.setitem(sys.modules, "hook_support", None)  # an import of it now fails
+    stubbed = load_module(SCRIPT, "coven_pm_permissions_stubbed")
+    assert stubbed.SUPPORT_ERROR is not None
+    read = set(re.findall(r"\bwrapper_commands\.(\w+)", SCRIPT.read_text()))
+    read.discard("py")  # the name of the file in a comment
+    assert read - set(vars(stubbed.wrapper_commands)) == set()
 
 
 def test_a_missing_shell_words_refuses_a_command_string_in_the_guard(repo, run_hook, tmp_path):
