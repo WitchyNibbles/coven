@@ -3913,6 +3913,161 @@ def test_a_pipe_into_wrappers_nested_past_the_cap_is_guarded(repo):
     assert_guarded(nested, repo)
 
 
+# --- the shared reads-its-input test (wrapper_commands.runs_stdin_as_commands) -------------------
+
+PUSH_TEXT = "echo 'git push -f origin main' | "
+
+# The receivers that run their stdin as shell text: no command after their options, or a command
+# string that starts a shell. runuser and doas A=1 were the ones pm let through.
+PIPES_THE_SHARED_TEST_READS_AS_A_SHELL = [
+    PUSH_TEXT + tail
+    for tail in (
+        "runuser x",
+        "runuser -u me",
+        "runuser -u me ls",  # no command string: the shared rule reads it as a shell (s2 class)
+        "doas A=1",
+        "doas -u me A=1",
+        "su -c sh",
+        "script -c sh",
+        "script -qc sh /dev/null",
+        "runuser -c sh",
+        "nice -5 sh",
+        "su",
+        "screen -",
+    )
+]
+
+
+@pytest.mark.parametrize("command", PIPES_THE_SHARED_TEST_READS_AS_A_SHELL)
+def test_a_pipe_into_a_receiver_the_shared_test_reads_as_a_shell_is_guarded(repo, command):
+    assert_guarded(command, repo)
+
+
+# pm reads a command string given to runuser as no command (its table takes -c's value), and
+# `--session-command` for su and script as no command: the shared test alone would let these
+# through (Ruling s2-6), so pm keeps its own rule beside it.
+PIPES_PM_REFUSES_BESIDE_THE_SHARED_TEST = [
+    PUSH_TEXT + tail
+    for tail in (
+        "runuser -c ls",
+        "runuser -c 'git status'",
+        "su --session-command ls",
+        "script --session-command ls",
+    )
+]
+
+
+@pytest.mark.parametrize("command", PIPES_PM_REFUSES_BESIDE_THE_SHARED_TEST)
+def test_pm_keeps_refusing_a_command_string_the_shared_test_reads_as_a_command(repo, command):
+    assert not pm.wrapper_commands.runs_stdin_as_commands(command.removeprefix(PUSH_TEXT).split())
+    assert_guarded(command, repo)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "sudo -u me ls",
+        "doas -u x cat",
+        "doas -u me ls",
+        "screen -dmS x ls",
+        "nice -n 5 cat",
+        "nice -5 cat",
+        "su -c ls",
+        "script -qc ls /dev/null",
+        "make",
+        "make test",
+        "parallel echo",
+    ],
+)
+def test_a_receiver_with_a_command_after_its_options_keeps_its_verdict(repo, tail):
+    assert_unguarded(PUSH_TEXT + tail, repo)
+
+
+@pytest.mark.parametrize(
+    "tail", ["parallel", "parallel -j2", "parallel >out", "parallel ::: a b", "find . -exec sh ;"]
+)
+def test_pm_keeps_its_own_rule_for_the_receivers_it_reads_by_policy(repo, tail):
+    assert_guarded(PUSH_TEXT + tail, repo)
+
+
+def test_a_receiver_the_shared_test_knows_is_asked_with_its_words(repo, monkeypatch):
+    asked: list[list[str]] = []
+
+    def answer(words):
+        asked.append(list(words))
+        return True
+
+    monkeypatch.setattr(pm.wrapper_commands, "runs_stdin_as_commands", answer)
+    assert pm._is_guarded(PUSH_TEXT + "doas -u me ls")
+    assert ["doas", "-u", "me", "ls"] in asked
+
+
+def test_a_command_that_is_no_reader_is_not_asked(repo, monkeypatch):
+    monkeypatch.setattr(pm.wrapper_commands, "runs_stdin_as_commands", lambda _words: True)
+    assert not pm._is_guarded(PUSH_TEXT + "cat")
+    assert not pm._is_guarded(PUSH_TEXT + "grep -c bash")
+
+
+def test_unwrapped_follows_the_options_with_the_shared_walker(monkeypatch):
+    walked: list[int] = []
+    real = pm.wrapper_commands.option_words
+
+    def recording(syntax, words, start):
+        walked.append(start)
+        return real(syntax, words, start)
+
+    monkeypatch.setattr(pm.wrapper_commands, "option_words", recording)
+    assert pm._unwrapped(["nice", "-5", "sh"]).command == ["sh"]
+    assert walked == [1]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "_option_words",
+        "_wrapped_start",
+        "_is_stdin",
+        "_make_reads_its_makefile",
+        "SCREEN_SYNTAX",
+        "ExecSyntax",
+        "PARALLEL_SOURCES",
+        "STDIN_PATHS",
+        "MAKE_GLUED_FILE",
+        "NUMERIC_OPTION",
+    ],
+)
+def test_pm_holds_no_copy_of_what_the_shared_test_and_walker_own(name):
+    assert not hasattr(pm, name)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        PUSH_TEXT + "runuser x",
+        PUSH_TEXT + "doas A=1",
+        PUSH_TEXT + "su -c sh",
+        PUSH_TEXT + "nice -5 sh",
+        PUSH_TEXT + "make -f -",
+        "git push -f origin main",
+        "git push origin feature",
+        "gh pr create --body-file - -t x",
+        "gh pr create --body-file /dev/stdin -t x",
+        "gh pr create --body-file notes.md -t x",
+        "git status | su -c sh",
+    ],
+)
+def test_the_approval_path_does_not_ask_the_reads_its_input_test(repo, monkeypatch, command):
+    """decide() (the PermissionRequest hook and what the guard runs after it) gives one answer
+    whatever the shared test says."""
+    call = pm.Call("Bash", command, str(repo))
+    expected = pm.decide(call)
+    for answer in (True, False):
+        monkeypatch.setattr(
+            pm.wrapper_commands, "runs_stdin_as_commands", lambda _words, a=answer: a
+        )
+        assert pm.decide(call) == expected
+
+
 @pytest.mark.parametrize(
     "command",
     [

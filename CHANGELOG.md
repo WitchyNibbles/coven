@@ -103,6 +103,50 @@
   home: the guards' fixtures had made `$HOME/profile` and `$HOME/coven-memory` and replaced
   coven's config file. `isolated_home` marks the scratch home, and the test helpers that write
   coven's config or a store refuse a HOME that is not that home.
+- Slice 2 of phase 2: pm-permissions, the production guard and the OpenCode server guard ask one
+  test, `wrapper_commands.runs_stdin_as_commands`, whether a program that is fed text runs it as
+  shell commands (a shell given no program, `eval`, `make -f -`, `su`, `runuser` and `script` with
+  no command string, `sudo`, `doas`, `screen` and `parallel` with no command). The three copies
+  of that test, the production guard's and pm-permissions' option walkers and tables, and the two
+  copies of the `screen` table are gone: pm-permissions' walker (an option the table does not list
+  ends the reading; `nice -5` reads as an option) is the shared one. The OpenCode server guard
+  keeps its own walk and its name rule (`| su -c ls`, `| make`, `| bash -c ls` stay refused
+  whatever their options) and asks the shared test first.
+- Slice 2 refuses some commands the guards allowed before, each only where a guarded body (a push, a
+  claude start, `opencode db`) is piped into, or given by a here-string or heredoc to, the program:
+  - `runuser` with no command string (`runuser x`, `runuser -u x ls`): none of the three guards
+    refused it.
+  - A `-c` string whose first word is a shell, given to `sh`, `su`, `script` or `runuser`: the
+    production guard (`sh -c sh`, `script -qc sh /dev/null`, `su --command=sh`,
+    `runuser -c bash x`), pm-permissions for `su`, `script` and `runuser` (`su -c 'sh -s'`,
+    `script -qc 'sh -s' /dev/null`, `runuser -c 'sh -s' x`) and the OpenCode server guard for
+    `runuser` (`runuser x -c sh`, `runuser -l x -c sh`). The OpenCode server guard refused the
+    others already, and the other guards refused some of these (`su -c sh`, `runuser -c sh`).
+  - `doas` with `-n`, `-L` or `-s` (its table lists no flag, so no command follows them:
+    `doas -n ls`): the production guard and the OpenCode server guard; pm-permissions read it
+    that way already. `doas` given only an assignment (`doas A=1`): pm-permissions and the
+    production guard.
+  - A wrapper given an option its table does not list (`sudo -h h ls`, `doas -Z x ls`,
+    `parallel -Z ls`) reads as having no command, as pm-permissions read it: the OpenCode server
+    guard now does too (the production guard does for `doas`, above). The OpenCode server guard
+    also refuses `parallel` given only input sources (`parallel ::: ls`).
+  - `su` or `script` with `-c`, `-qc` or `--command` as the last word and no string after it
+    (`su -c`): the production guard and pm-permissions. It fails in a real shell anyway.
+  - A quoted word shaped like a redirect after the program (`screen '<in' cat`, `doas '<in' ls`)
+    is read as a redirect, so the program counts as having no command and the line is refused:
+    pm-permissions for both, and the OpenCode server guard for `doas '<in' ls`. The production
+    guard and the OpenCode server guard (for `screen '<in' cat`) refused them already. A false
+    refusal of a quoted literal; slice 3 closes it.
+- The OpenCode server guard now says "a pipe into a shell cannot be checked" (or that the piped
+  command runs OpenCode) first where it said the serve folder was named, for a line another rule
+  also refused (`cat <serve>/password | sudo -Z ls`); the verdict is the same.
+- No command that was refused before is allowed now. A differential of 186,981 commands (the corpus
+  and generated lines: 16 readers with 0 to 2 options, an unlisted and a numeric option, 13 tails,
+  alone and behind `nice`, `env`, `sudo -u`, `xargs`, an assignment, `time` and `doas`, with the
+  push, claude start, `opencode db` and serve-password bodies piped, in a here-string and in a
+  heredoc) against the guards before this slice shows none moving from refused to allowed and no
+  change in pm-permissions' approval path. It refuses 1,043 more in pm-permissions, 1,986 more in
+  the production guard and 7,922 more in the OpenCode server guard.
 
 ## 0.2.0 (2026-11-25)
 

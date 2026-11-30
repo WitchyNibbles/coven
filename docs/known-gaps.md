@@ -304,12 +304,46 @@ store and the approvals in it.
 pm-permissions, the production guard and the OpenCode server guard share one lexer cache, one brace
 expander, one `SHELL_READERS` list and one wrapper table (`hooks/wrapper_commands.py`). That is
 phase 1. The rest of the unification is phase 2 (task opencode-m2/6b), in three slices. Slice 1
-closed four holes (the CHANGELOG lists them). Slices 2 and 3 are not built:
+closed four holes and slice 2 gave the three guards one test of whether a receiver runs its stdin
+as shell commands (`wrapper_commands.runs_stdin_as_commands`); the CHANGELOG lists what both
+closed. Slice 3 is not built:
 
-- Slice 2: each guard still has its own test of whether a command reads its input as commands
-  (the production guard's `_runs_stdin`, pm-permissions' `_reads_commands`, the OpenCode server
-  guard's piped-wrapper rule). They are not one function, so the guards can still disagree on a
-  piped command that none of the shared names covers.
+- Slice 2 left four things open for slice 3, all pinned in the cross-guard corpus:
+  - The OpenCode server guard asks the shared test on a receiver's words as written, and keeps its
+    own walk past wrappers and assignments. A `doas` whose options leave it no command, behind a
+    wrapper or an assignment, is still allowed there: `echo 'opencode db' | nice -5 doas -n ls`,
+    `| A=1 doas -n ls`, `| sudo -u x doas -n ls`. The production guard and pm-permissions refuse
+    them. (A shell behind a wrapper that its walk reads is refused: `| sudo -u x sh`. The next
+    group lists the shapes that walk misses.)
+  - The OpenCode server guard and the production guard allow a body piped into `runuser -c ls`.
+    pm-permissions refuses it (it reads any `-c` string given to `su`, `runuser` or `script` as a
+    command it cannot follow).
+  - A quoted word shaped like a redirect, after a receiver, is read as a redirect, so it is
+    refused when it is a plain argument: `echo 'git push -f origin main' | screen '<in' cat`
+    (pm-permissions), `echo 'opencode db' | doas '<in' ls` (the OpenCode server guard). A false
+    refusal, never an allow; one shell tree that tells a real redirect from a quoted word closes it.
+  - The OpenCode server guard refuses a body piped into `parallel` given only input sources
+    (`echo 'opencode db' | parallel ::: ls`), where the `:::` arguments, not the piped text, are
+    the commands parallel runs. A false refusal, never an allow.
+- Slice 2 leaves three more holes open. Each was there at 1e124b6 (the same on main), slice 2 did
+  not change it, and each is an allow: a guarded body gets through. Fixing them is behaviour work
+  that is not scheduled.
+  - The shared test reads only the first word of a `-c` string (`_starts_a_shell` in
+    `hooks/wrapper_commands.py`). A string whose first word is a shell is closed (`sh -c sh`,
+    `script -qc sh /dev/null`); a string that starts a shell later, or through another program,
+    is not. The production guard allows a claude start piped into `sh -c 'exec sh'`,
+    `sh -c 'true; sh'`, `sh -c '(sh)'`, `su -c su` and `script -qc 'sudo -s' /dev/null`.
+    pm-permissions allows a push piped into `su -c su`, `su -c 'sudo -s'`, `script -qc su
+    /dev/null` and `script -qc 'sudo -s' /dev/null`. The OpenCode server guard refuses all of
+    these.
+  - The OpenCode server guard's own walk reads a glued cluster of options that it does not list as
+    a flag. It allows `echo 'opencode db' | sudo -nu x sh`, `| sudo -Hnu x sh` and `| env -iu A
+    sh`; the unclustered `| sudo -n -u x sh` is refused. The production guard and pm-permissions
+    refuse the clustered forms.
+  - The OpenCode server guard stops unwrapping after `MAX_UNWRAP = 16` wrappers
+    (`hooks/opencode_server_guard.py`) and allows what is left. `echo 'opencode db' | ` and 17
+    `nice ` words in front of `sh` is allowed; 16 are refused. The same for `exec`, `command`,
+    `time` and `env A=1`. The production guard and pm-permissions refuse the 17-word chains.
 - Slice 3: each guard still builds its own shell tree and its own Moves analysis (what a command
   writes, where it runs). The guards can still disagree on a command that none of the shared
   pieces covers.
@@ -325,29 +359,33 @@ Holes that were there before slice 1 and are the same on main (c202ca4):
 
 - The OpenCode server guard allows `echo x | (sh)`, `echo x | (sudo -s)` and
   `echo x | if true; then sh; fi`.
-- pm-permissions, guard mode, allows a push piped into `runuser x` (the table gives `runuser` no
-  operands, so its first positional, a user, starts a shell) and into `busybox login`. (`busybox
-  su` and `busybox ssh` are refused since the final fix round of slice 1: a wrapper's command is
-  read as a receiver too, so `doas su` and the like are closed with them.)
+- pm-permissions, guard mode, allows a push piped into `busybox login`. (`busybox su` and `busybox
+  ssh` are refused since the final fix round of slice 1: a wrapper's command is read as a receiver
+  too, so `doas su` and the like are closed with them. `runuser x` is refused since slice 2.)
 - deny-secrets does not expand braces in Grep's `glob` or Glob's `pattern` (a test pins it, since
   the corpus holds Bash commands only), and does not join a name split by quotes (`cat .e"n"v`,
   `cat .{"en",x}v`, `cat ~/.s"s"h/id_rsa`) or by `${y}` splicing (`cat .e${y}nv`).
-- The production guard allows a claude start piped into `script -qc sh /dev/null` or `sh -c sh`, a
-  shell named by `$(echo sh)` in command position, and `eval "$(cat)" < x.txt; echo <claude
-  start>` (the `$(` splits the redirect off). It refuses one piped into `script -c sh`.
+- The production guard allows a claude start behind a shell named by `$(echo sh)` in command
+  position, and `eval "$(cat)" < x.txt; echo <claude start>` (the `$(` splits the redirect off).
+  (A claude start piped into `script -qc sh /dev/null` or `sh -c sh` is refused since slice 2: a
+  `-c` string whose first word is a shell is closed, any other `-c` string is the first hole
+  listed under slice 2 above.)
 - The production guard and the OpenCode server guard allow a body (a claude start, `opencode db`)
-  piped into `chroot /r`, `unshare`, `pkexec`, `firejail`, `sg grp`, `nsenter -t 1 -m` or
-  `runuser x`, programs that start a shell when they are given no command.
+  piped into `chroot /r`, `unshare`, `pkexec`, `firejail`, `sg grp` or `nsenter -t 1 -m`,
+  programs that start a shell when they are given no command. (`runuser x` is refused since
+  slice 2.)
 - pm-permissions, guard mode: a wrapper the guard does not walk but has an option table for (the
   `WRAPPER_SYNTAX` entries `doas`, `setsid`, `flock`, `ionice` and the like) is read through that
   table. An option the table does not know stops the reading and is refused. A table whose
   operand count is off, or that lists an option as valued when it is not, makes the guard judge
-  the wrong word as the receiver: `| runuser x` and `| busybox login` are allowed, also behind
-  `doas`. A wrapper with no table at all is refused whatever follows it.
+  the wrong word as the receiver: `| busybox login` is allowed, also behind `doas`. (`| runuser
+  x` is refused since slice 2.) A wrapper with no table at all is refused whatever follows it.
 - The OpenCode server guard has no deadline of its own. A long chain of `screen -X` words makes
   its reading slow, and the time grows with the square of the length: about 15 s at 1,000 words
-  and 65 s at 2,000, on the same code at c202ca4 and now. The plugin's 5 s timeout
-  (`opencode/src/guard.ts`) is the only bound; a call that reaches it is refused.
+  and 65 s at 2,000, on the same code at c202ca4 and now. A chain of `su -c su` words is as bad
+  (a body piped into 999 words of it took about 4 s, 1,998 words about 17 s and 3,000 words about
+  36 s, then refused; the same at 1e124b6 and now; the time depends on the machine). The plugin's
+  5 s timeout (`opencode/src/guard.ts`) is the only bound; a call that reaches it is refused.
 - The wrapper table's entries for `strace`, `ltrace`, `parallel`, `doas`, `busybox`, `unbuffer`,
   `bunx` and `pnpx` come from upstream pages or help text, because these programs' man pages were
   not on the machine that wrote them. The other entries cite a man page or upstream source.

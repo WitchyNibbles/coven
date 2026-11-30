@@ -8,9 +8,11 @@ tests write `<...>` markers in commands and paths; `World.fill` swaps in the rea
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -2110,3 +2112,164 @@ def test_a_body_given_to_a_wrapper_that_leaves_no_command_is_read_as_shell(
 @pytest.mark.parametrize("command", WRAPPER_BODY_ALLOWED)
 def test_a_wrapper_with_a_command_is_judged_on_that_command(world: World, command: str) -> None:
     assert world.call("Bash", "command", command) is None
+
+
+# Guards phase 2, slice 2: whether a piped command runs its input as shell text is the shared
+# `wrapper_commands.runs_stdin_as_commands`, asked on the command's words as written, before this
+# guard's own walk. The rule that refuses a piped command named in SHELL_READERS stays beside it.
+NAMED_AS_A_SHELL_READER = [
+    "echo x | su -c ls",
+    "echo x | su --session-command ls",
+    "echo x | bash -c ls",
+    "echo x | script -qc ls /dev/null",
+    "echo x | screen -dmS x ls",
+    "echo x | make",
+    "echo x | make -C x",
+    "echo x | nice -5 sh",
+]
+# No command after the receiver's options, by the shared test (an unlisted option ends the walk).
+READS_ITS_INPUT = [
+    "echo x | doas -n ls",
+    "echo x | doas -u root -n ls",
+    "echo x | doas -L ls",
+    "echo x | doas -s ls",
+    "echo x | sudo -h h ls",
+    "echo x | runuser x",
+    "echo x | runuser -u me ls",
+    "echo x | doas >out -n ls",
+]
+# Shapes this guard's own walk reads as no command and the shared test, asked on the words as
+# written, does not: `sudo -u x runuser -c ls` (the walk takes runuser's options too) and
+# `sudo A=1 -f- -A`. The own rule keeps refusing them.
+OWN_WALK_REFUSES = [
+    "echo x | sudo -u x runuser -c ls",
+    "echo x | sudo -u x runuser -c sh",
+    "echo x | sudo -u x runuser -u me -c ls",
+    "echo x | sudo A=1 -f- -A",
+    "echo x | sudo A=1 -f- -A -u me",
+    "echo x | A=1 sudo -u x runuser -c ls",
+]
+RUNS_AS_SHELL_ALLOWED = [
+    "echo x | sudo -u me ls",
+    "echo x | sudo -s ls",
+    "echo x | doas -u x cat",
+    "echo x | nice -5 cat",
+    "echo x | nice -n 5 cat",
+    "echo x | parallel -j2 echo",
+    "echo x | env",
+    "echo x | cat",
+]
+
+
+def test_the_piped_names_this_guard_refuses_are_still_refused_whatever_their_options(
+    world: World,
+) -> None:
+    for command in NAMED_AS_A_SHELL_READER:
+        assert world.call("Bash", "command", command), command
+
+
+def test_a_piped_receiver_the_shared_test_reads_as_running_its_input_is_refused(
+    world: World,
+) -> None:
+    for command in READS_ITS_INPUT:
+        refused = world.call("Bash", "command", command)
+        assert refused is not None, command
+        assert "a pipe into a shell cannot be checked" in refused, command
+
+
+def test_a_pipe_into_what_the_own_walk_reads_as_no_command_is_still_refused(world: World) -> None:
+    for command in OWN_WALK_REFUSES:
+        assert world.call("Bash", "command", command), command
+
+
+def test_the_own_rule_refuses_when_the_shared_test_would_not(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(guard, "_RUNS_STDIN_AS_COMMANDS", lambda _words: False)
+    for command in OWN_WALK_REFUSES:
+        assert world.call("Bash", "command", command), command
+    assert world.call("Bash", "command", "echo x | sudo -s")
+    assert world.call("Bash", "command", "echo x | nice -5 sh")
+
+
+def test_a_receiver_with_a_command_after_its_options_keeps_its_verdict(world: World) -> None:
+    for command in RUNS_AS_SHELL_ALLOWED:
+        assert world.call("Bash", "command", command) is None, command
+
+
+def test_the_shared_test_is_asked_on_the_piped_words_as_written(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[tuple[str, ...]] = []
+
+    def record(words: Sequence[str]) -> bool:
+        asked.append(tuple(words))
+        return False
+
+    monkeypatch.setattr(guard, "_RUNS_STDIN_AS_COMMANDS", record)
+    assert world.call("Bash", "command", "echo x | nice -5 cat") is None
+    assert ("nice", "-5", "cat") in asked
+    assert ("cat",) not in asked  # not the words after this guard's own walk
+
+
+def test_a_piped_command_the_shared_test_reads_as_running_its_input_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(guard, "_RUNS_STDIN_AS_COMMANDS", lambda _words: True)
+    assert world.call("Bash", "command", "echo x | cat")
+    assert world.call("Bash", "command", "cat <<< 'opencode db'")  # a body for a shell
+    assert world.call("Bash", "command", "cat < x") is None
+
+
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        ("runuser x <<< 'opencode db'", True),
+        ("doas -n ls <<< 'opencode db'", True),
+        ("doas -L ls <<'EOF'\nopencode db\nEOF", True),
+        ("runuser x <<< 'ls'", False),
+        ("doas -n ls <<< 'ls'", False),
+        ("sudo -u me ls <<< 'opencode db'", False),
+    ],
+)
+def test_a_body_given_to_a_receiver_the_shared_test_reads_as_a_shell_is_read_as_shell(
+    world: World, command: str, refused: bool
+) -> None:
+    assert bool(world.call("Bash", "command", command)) is refused
+
+
+@pytest.fixture
+def this_python() -> dict[str, str]:
+    """A PATH whose python3 is this interpreter, so the wrapper does not meet an old system one."""
+    return {"PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"}
+
+
+def test_a_wrapper_commands_without_the_shared_reads_its_input_test_blocks(
+    world: World, tmp_path: Path, this_python: dict[str, str]
+) -> None:
+    """The guard reads `runs_stdin_as_commands` when it loads: a `wrapper_commands` that lacks it
+    (an older copy beside a newer hook) fails the load, and the wrapper exits 2."""
+    broken = tmp_path / "hooks"
+    shutil.copytree(HOOKS, broken, ignore=shutil.ignore_patterns("__pycache__"))
+    with (broken / "wrapper_commands.py").open("a") as handle:
+        handle.write("\ndel runs_stdin_as_commands\n")
+    arguments = [
+        *("--profile", str(world.profile), "--serve", str(world.serve)),
+        *("--coven-root", str(world.coven)),
+    ]
+    proc = subprocess.run(
+        [
+            "/bin/sh",
+            str(broken / "fail-closed.sh"),
+            str(broken / "opencode_server_guard.py"),
+            *arguments,
+        ],
+        input=json.dumps(bash_payload(world, "ls")),
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, **this_python},
+        cwd=world.project,
+    )
+    assert proc.returncode == 2
+    assert "coven: opencode-server-guard failed (exit 1); blocking" in proc.stderr
