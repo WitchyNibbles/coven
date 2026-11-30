@@ -995,7 +995,7 @@ def _walk(words: Sequence[str], loose: frozenset[int] = frozenset()) -> _Walk:
         if found is None:
             break
         wrapper, options = found
-        if _base(current[index]) == "env":
+        if wrapper is OPTION_SYNTAX["env"]:
             for position in range(index + 1, len(current)):
                 split = _split_string(current, position)
                 if split is not None:
