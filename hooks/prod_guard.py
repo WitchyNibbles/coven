@@ -1379,8 +1379,31 @@ def _runs_its_input(names: Sequence[str], head: _Head) -> bool:
 def _runs_stdin(segment: str, fed: bool) -> bool:
     """Whether one simple command runs a program it reads from stdin or its input: a shell fed
     by a pipe or a stdin redirect, `source` of stdin, or xargs and parallel running their input.
-    Only the first shell or `source` in the head counts: it is the one given the words after."""
-    words = _unquoted(segment).split()
+    Only the first shell or `source` in the head counts: it is the one given the words after.
+    Read twice: by whitespace with the quotes dropped, and by the words the scanner makes of it
+    (`sh -c 'exec  sh'` has the one string `exec  sh`), for a command string the shared test
+    reads whole."""
+    return _words_run_stdin(_unquoted(segment).split(), fed) or any(
+        _words_run_stdin(words, fed) for words in _scanned_words(segment)
+    )
+
+
+def _scanned_words(segment: str) -> Iterator[list[str]]:
+    """The words of each simple command the scanner reads in `segment`, quotes dropped (a word
+    that may expand as written). A segment it cannot follow comes as its whitespace words as
+    written. That is what a `;`, `&` or `(` inside a string leaves: `sh -c 'true; sh'` is cut into
+    `sh -c 'true` and `sh'`, and the shared test then reads `'true` as a string that cannot be
+    followed, which counts as running stdin."""
+    commands = _shell_words().simple_commands(segment)
+    if commands is None:
+        yield segment.split()
+        return
+    for command in commands:
+        yield [word.raw if word.value is None else word.value for word in command.words]
+
+
+def _words_run_stdin(words: Sequence[str], fed: bool) -> bool:
+    """`_runs_stdin` for the words of one simple command."""
     head = _command_head(words)
     names = [_basename(words[index]) for index in head.indices]
     shell = next((i for i, name in zip(head.indices, names, strict=True) if name in SHELLS), None)

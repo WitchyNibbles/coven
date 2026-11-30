@@ -2221,6 +2221,41 @@ def test_a_piped_command_the_shared_test_reads_as_running_its_input_is_refused(
     assert world.call("Bash", "command", "cat < x") is None
 
 
+def _run_under_the_wrapper(world: World, hooks: Path, command: str, python: dict[str, str]) -> int:
+    arguments = [
+        *("--profile", str(world.profile), "--serve", str(world.serve)),
+        *("--coven-root", str(world.coven)),
+    ]
+    return subprocess.run(
+        [
+            "/bin/sh",
+            str(hooks / "fail-closed.sh"),
+            str(hooks / "opencode_server_guard.py"),
+            *arguments,
+        ],
+        input=json.dumps(bash_payload(world, command)),
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, **python},
+        cwd=world.project,
+    ).returncode
+
+
+def test_a_missing_shell_words_blocks_a_command_string(
+    world: World, tmp_path: Path, this_python: dict[str, str]
+) -> None:
+    """The guard scans every command with shell_words (and the shared test a `-c` string with it,
+    which opencode refuses by name when piped): a hooks folder without it blocks `ls`, which the
+    intact one allows (hole 1)."""
+    broken = tmp_path / "hooks"
+    shutil.copytree(HOOKS, broken, ignore=shutil.ignore_patterns("__pycache__"))
+    (broken / "shell_words.py").unlink()
+    command = "ls"
+    assert _run_under_the_wrapper(world, HOOKS, command, this_python) == 0
+    assert _run_under_the_wrapper(world, broken, command, this_python) == 2
+
+
 @pytest.mark.parametrize(
     ("command", "refused"),
     [

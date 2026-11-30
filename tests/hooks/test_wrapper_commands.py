@@ -9,6 +9,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from types import ModuleType
 from typing import NamedTuple
 
 import corpus_harness as harness
@@ -509,6 +510,39 @@ READS_STDIN = [
     ["bash", "-c", "bash -s"],
     ["bash", "-lc", "/bin/sh"],
     ["sh", "-o", "pipefail", "-c", "zsh"],
+    # A `-c` string is read whole: a command in it that runs a shell reads stdin, after a wrapper,
+    # a `;`, an `&&`, a `|` or a subshell, with its quotes dropped (hole 1).
+    ["sh", "-c", "exec sh"],
+    ["sh", "-c", "true; sh"],
+    ["sh", "-c", "(sh)"],
+    ["sh", "-c", "exec  sh"],
+    ["bash", "-c", "true;sh"],
+    ["bash", "-c", "true && sh"],
+    ["bash", "-c", "ls | sh"],
+    ["bash", "-c", "{ sh; }"],
+    ["bash", "-c", "if true; then sh; fi"],
+    ["bash", "-c", "env A=1 nice -n 5 sh"],
+    ["bash", "-c", "time sudo -s"],
+    ["bash", "-lc", "exec sh"],
+    ["sh", "-c", "sh -c 'exec sh'"],
+    ["su", "-c", "su"],
+    ["su", "-c", "sudo -s"],
+    ["su", "-c", "true; sh"],
+    ["su", "-c", "exec bash"],
+    ["su", "-cexec sh"],
+    ["su", "--command=su"],
+    ["su", "--session-command", "sudo -s"],
+    ["runuser", "-u", "x", "-c", "su"],
+    ["script", "-qc", "su", "/dev/null"],
+    ["script", "-qc", "sudo -s", "/dev/null"],
+    ["script", "-qc", "exec sh", "/dev/null"],
+    # A string it cannot read counts as running stdin (hole 1).
+    ["sh", "-c", "$x"],
+    ["su", "-c", "$(cat)"],
+    ["su", "-c", "ls $x"],
+    ["sh", "-c", "exec 'sh"],
+    ["su", "-c", "'ls"],
+    ["sh", "-c", "env -S 'x y' ls"],  # an option the table cannot follow
     # eval always.
     ["eval"],
     ["eval", "ls"],
@@ -597,6 +631,20 @@ READS_NO_STDIN = [
     ["su", "--command=ls", "root"],
     ["script", "-qc", "ls", "/dev/null"],
     ["script", "-c", "ls"],
+    # A `-c` string that runs no shell keeps its verdict (hole 1, Review Focus 1).
+    ["sh", "-c", "cat"],
+    ["sh", "-c", "ls; cat"],
+    ["sh", "-c", "echo sh"],
+    ["sh", "-c", "{ ls; }"],  # a brace is no expansion
+    ["sh", "-c", "(ls)"],
+    ["sh", "-c", "if true; then ls; fi"],
+    ["sh", "-c", "git commit -m 'su -c su'"],
+    ["su", "-c", "ls -l"],
+    ["su", "-c", "env A=1 nice -n 5 ls"],
+    ["su", "-c", "sudo -u me ls"],
+    ["su", "-c", ""],
+    ["runuser", "-u", "x", "-c", "ls"],
+    ["script", "-qc", "ls | wc", "/dev/null"],
     ["runuser", "-c", "ls", "x"],
     ["runuser", "--command=ls", "x"],
     # A command after the options keeps its verdict (Review Focus 1).
@@ -762,3 +810,58 @@ def test_pm_refuses_through_its_stub_when_wrapper_commands_is_missing(
     assert code == 0
     assert decision["behavior"] == "deny"
     assert "hook files are damaged" in decision["message"]
+
+
+def _nested(depth: int, innermost: str) -> list[str]:
+    """`sh -c` given `depth` strings, each holding the next as `exec sh -c '...'` (a string that
+    starts a shell is read as one at once), then `innermost`."""
+    text = innermost
+    for _ in range(depth - 1):
+        text = "exec sh -c " + "'" + text.replace("'", "'\\''") + "'"
+    return ["sh", "-c", text]
+
+
+@pytest.mark.parametrize(("depth", "reads"), [(1, False), (7, False), (8, False), (9, True)])
+def test_a_command_string_is_read_eight_strings_deep(depth: int, reads: bool) -> None:
+    """`ls` is no reader at any depth, so the verdict past the bound is the fail-closed one."""
+    assert table.runs_stdin_as_commands(_nested(depth, "ls")) is reads
+
+
+@pytest.mark.parametrize("depth", [1, 5, 8, 9, 10])
+def test_a_shell_nested_in_command_strings_reads_stdin_at_any_depth(depth: int) -> None:
+    assert table.runs_stdin_as_commands(_nested(depth, "exec sh")) is True
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        ["sh", "-c", "nice " * 20_000 + "ls"],
+        ["su", "-c", "sudo -n " * 20_000 + "ls"],
+        ["sh", "-c", "env A=1 " * 20_000 + "ls"],
+        ["sh", "-c", "; ".join(["ls"] * 20_000)],
+    ],
+    ids=["nice", "sudo", "env", "semicolons"],
+)
+def test_a_long_command_string_is_read_in_linear_time(words: list[str]) -> None:
+    started = time.monotonic()
+    assert table.runs_stdin_as_commands(words) is False
+    assert time.monotonic() - started < 2
+
+
+def test_a_damaged_shell_words_makes_a_command_string_run_stdin(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A `-c` string the scanner cannot read counts as running stdin, so a missing or broken
+    shell_words refuses: a string that starts a shell needs no scanner and is as it was."""
+
+    def missing(name: str) -> None:
+        raise ImportError(name)
+
+    damaged = ModuleType("hook_support")
+    vars(damaged)["sibling"] = missing
+    monkeypatch.setitem(sys.modules, "hook_support", damaged)
+    assert table.runs_stdin_as_commands(["su", "-c", "ls"]) is True
+    assert table.runs_stdin_as_commands(["sh", "-c", "cat"]) is True
+    assert table.runs_stdin_as_commands(["sh", "-c", "sh"]) is True
+    assert table.runs_stdin_as_commands(["sh", "script.sh"]) is False
+    assert "shell_words cannot be loaded" in caplog.text

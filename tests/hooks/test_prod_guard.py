@@ -1334,6 +1334,23 @@ def test_a_wrapper_commands_without_the_shared_reads_its_input_test_blocks(
     assert "coven: prod-guard failed (exit 1); blocking" in proc.stderr
 
 
+def test_a_missing_shell_words_blocks_a_command_string_under_the_wrapper(
+    run_hook: Run, store: Path, tmp_path: Path, this_python: dict[str, str]
+) -> None:
+    """The shared test scans a `-c` string with shell_words; a hooks folder without it blocks
+    `| su -c ls`, which the intact one allows (hole 1)."""
+    broken = tmp_path / "hooks"
+    shutil.copytree(HOOKS, broken, ignore=shutil.ignore_patterns("__pycache__"))
+    (broken / "shell_words.py").unlink()
+    command = bash("echo 'claude -p hi' | su -c ls")
+    allowed = run_hook(WRAPPER, command, this_python, args=(str(SCRIPT),))
+    blocked = run_hook(
+        broken / "fail-closed.sh", command, this_python, args=(str(broken / "prod_guard.py"),)
+    )
+    assert allowed.returncode == 0
+    assert blocked.returncode == 2
+
+
 def test_the_real_hook_runs_through_the_wrapper(
     run_hook: Run, store: Path, this_python: dict[str, str]
 ) -> None:
@@ -2567,6 +2584,23 @@ def test_pm_cannot_feed_claude_to_a_reader_that_runs_stdin(
         "echo 'claude -p hi' | runuser -u x ls",  # runuser has no command string
         "echo 'claude -p hi' | sh -c sh",
         "echo 'claude -p hi' | sudo -h h ls",
+        # A command string is read whole (hole 1), quotes and all: prod reads the raw segment.
+        "echo 'claude -p hi' | sh -c 'exec sh'",
+        "echo 'claude -p hi' | sh -c \"exec sh\"",
+        "echo 'claude -p hi' | sh -c 'exec  sh'",
+        "echo 'claude -p hi' | sh -c 'true; sh'",
+        "echo 'claude -p hi' | sh -c '(sh)'",
+        "echo 'claude -p hi' | bash -c 'true;sh'",
+        "echo 'claude -p hi' | su -c su",
+        "echo 'claude -p hi' | su -c 'sudo -s'",
+        "echo 'claude -p hi' | su -c \"sudo -s\"",
+        "echo 'claude -p hi' | su --command=su",
+        "echo 'claude -p hi' | script -qc su /dev/null",
+        "echo 'claude -p hi' | script -qc 'sudo -s' /dev/null",
+        "echo 'claude -p hi' | runuser -u x -c su",
+        "echo 'claude -p hi' | sh -c \"$x\"",
+        "echo 'claude -p hi' | su -c \"$(cat)\"",
+        "echo 'claude -p hi' | sh -c 'exec sh",  # an unbalanced quote
     ],
 )
 def test_pm_cannot_feed_claude_to_what_the_shared_test_reads_as_a_reader(
@@ -2589,6 +2623,9 @@ def test_pm_cannot_feed_claude_to_what_the_shared_test_reads_as_a_reader(
         "echo 'claude -p hi' | su -c ls",
         "echo 'claude -p hi' | script -qc ls /dev/null",
         "echo 'claude -p hi' | sh -c ls",
+        "echo 'claude -p hi' | sh -c 'cat'",
+        "echo 'claude -p hi' | su -c 'ls -l'",
+        "echo 'claude -p hi' | runuser -u x -c ls",
         "echo 'claude -p hi' | runuser -c ls x",
     ],
 )

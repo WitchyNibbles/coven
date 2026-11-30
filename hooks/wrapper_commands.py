@@ -8,10 +8,14 @@ the real program reads them. How each guard follows a wrapper (what an option it
 means) is its own.
 """
 
+import importlib
+import logging
 import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from types import ModuleType
+from typing import overload
 
 # Shells, and busybox's shell applets (`busybox sh -c ...` names `sh`).
 SHELLS = frozenset(
@@ -359,6 +363,9 @@ INPUT_SOURCES = frozenset({":::", "::::", ":::+", "::::+"})
 COMMAND_STRING_OPTIONS = frozenset({"-c", "--command", "--session-command"})
 _LETTERS = re.compile(r"[A-Za-z]*")
 _COMMAND_STRING_READERS = frozenset({"su", "runuser", "script"})
+# How many command strings deep (`sh -c "sh -c 'su -c su'"`) a string is read; a deeper one counts
+# as running stdin.
+MAX_STRING_DEPTH = 8
 
 _REDIRECT = re.compile(r"\d*(?:<|>|&>)")
 _REDIRECT_OPERATOR = re.compile(r"\d*(?:[<>]{1,3}[&|]?|&>{1,2})")
@@ -373,11 +380,92 @@ def _starts_a_shell(text: str) -> bool:
     return bool(first) and os.path.basename(first[0].rstrip("'\"")) in SHELLS
 
 
-def _shell_reads_stdin(words: Sequence[str]) -> bool:
+def _shell_words() -> ModuleType | None:
+    """The shell_words scanner next to this file, loaded on first use, or None when it cannot be
+    (a missing or damaged copy): a caller then reads what it cannot parse as running stdin."""
+    try:
+        scanner: ModuleType = importlib.import_module("hook_support").sibling("shell_words")
+    except Exception:
+        logging.exception("coven wrapper_commands: shell_words cannot be loaded")
+        return None
+    return scanner
+
+
+class _Tail(Sequence[str]):
+    """The words of a command from `start` on, read in place: a line of wrappers is then read in
+    linear time, where a copy of the words for each one would be quadratic."""
+
+    def __init__(self, words: Sequence[str], start: int) -> None:
+        self._words, self._start = words, start
+
+    def __len__(self) -> int:
+        return len(self._words) - self._start
+
+    @overload
+    def __getitem__(self, index: int) -> str: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[str]: ...
+
+    def __getitem__(self, index: int | slice) -> str | Sequence[str]:
+        if isinstance(index, slice):
+            return self._words[self._start :][index]  # a copy: only a shell or su asks
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        return self._words[self._start + index]
+
+
+def _string_reads_stdin(text: str, depth: int) -> bool:
+    """Whether a command string (the value of `sh -c`, `su -c`, `script -c`) runs a command that
+    reads its stdin as shell commands: its first word is a shell, or a command in it (`exec sh`,
+    `true; sh`, `(sh)`, `sudo -s`) is one, read at `depth` strings deep. A string it cannot read
+    counts as running stdin: one the scanner cannot follow (an unbalanced quote, a `$(...)`), a
+    word that expands (`sh -c "$x"`), or one nested past MAX_STRING_DEPTH."""
+    if _starts_a_shell(text):
+        return True
+    scanner = _shell_words()
+    commands = (
+        None if scanner is None or depth > MAX_STRING_DEPTH else scanner.simple_commands(text)
+    )
+    if commands is None:
+        return True
+    for command in commands:
+        # A brace (`{ sh; }`) is a word the scanner calls unknown, but it is no expansion.
+        values = [word.raw if word.raw in SHELL_KEYWORDS else word.value for word in command.words]
+        if None in values or (values and _command_reads_stdin(values, depth)):
+            return True
+    return False
+
+
+def _command_reads_stdin(words: Sequence[str], depth: int) -> bool:
+    """Whether a simple command of a command string runs stdin as shell commands, itself or
+    through the wrappers before the command it runs (`exec sh`, `env A=1 sudo -s`, `time sh`)."""
+    index = 0
+    while index < len(words):
+        start = _command_index(words, index, assignments=True)
+        if start is None:
+            return any(_STDIN_REDIRECT.match(word) for word in words[index:])
+        name = os.path.basename(words[start])
+        if name in SHELL_KEYWORDS:
+            index = start + 1
+            continue
+        if _reads_stdin(_Tail(words, start), depth):
+            return True
+        syntax = READER_SYNTAX.get(name, WRAPPER_SYNTAX.get(name))
+        if syntax is None:
+            return False
+        following = option_words(syntax, words, start + 1)
+        if following is None:  # an option it cannot follow: it may run any command
+            return True
+        index = following
+    return False
+
+
+def _shell_reads_stdin(words: Sequence[str], depth: int = 0) -> bool:
     """Whether a shell given the words after its name reads its program from stdin: a stdin
     redirect, `-` or `-s` before a `-c` or a script argument, or a script that is stdin
-    (`/dev/stdin`, `/dev/fd/0`). A `-c` string is not stdin, unless its first word is a shell
-    (`sh -c sh`). Words it cannot read count as stdin."""
+    (`/dev/stdin`, `/dev/fd/0`). A `-c` string is not stdin, unless it runs a shell
+    (`sh -c sh`, `sh -c 'exec sh'`: `_string_reads_stdin`). Words it cannot read count as stdin."""
     skip = False
     for index, word in enumerate(words):
         if skip:
@@ -391,7 +479,7 @@ def _shell_reads_stdin(words: Sequence[str]) -> bool:
         elif word[1:2] != "-" and "s" in word:
             return True
         elif word[1:2] != "-" and "c" in word:
-            return index + 1 < len(words) and _starts_a_shell(words[index + 1])
+            return index + 1 < len(words) and _string_reads_stdin(words[index + 1], depth + 1)
     return True
 
 
@@ -404,20 +492,20 @@ def _glued_command_string(word: str) -> str | None:
     return glued if found and _LETTERS.fullmatch(letters) else None
 
 
-def _command_string_reads_stdin(words: Sequence[str]) -> bool:
-    """Whether su, runuser or script given `words` run no command string, or one that starts a
+def _command_string_reads_stdin(words: Sequence[str], depth: int = 0) -> bool:
+    """Whether su, runuser or script given `words` run no command string, or one that runs a
     shell: `-c`, `-qc`, `--command` or `--session-command`, each with its value (glued on, after
     `=`, or the next word). An option with no value is no command."""
     for index, word in enumerate(words[1:], start=1):
         option, equals, value = word.partition("=")
         glued = _glued_command_string(word)
         if option in COMMAND_STRING_OPTIONS and equals:
-            return _starts_a_shell(value)
+            return _string_reads_stdin(value, depth + 1)
         if option not in COMMAND_STRING_OPTIONS and glued is None:
             continue
         if glued:
-            return _starts_a_shell(glued)
-        return index + 1 >= len(words) or _starts_a_shell(words[index + 1])
+            return _string_reads_stdin(glued, depth + 1)
+        return index + 1 >= len(words) or _string_reads_stdin(words[index + 1], depth + 1)
     return True
 
 
@@ -472,28 +560,36 @@ def _parallel_has_no_command(words: Sequence[str]) -> bool:
     return index is None or words[index] in INPUT_SOURCES
 
 
-def runs_stdin_as_commands(words: Sequence[str]) -> bool:
-    """Whether a program that is fed text runs it as shell commands, given the receiver's words
-    (`words[0]` is its name or path, after a guard's own walk past `nice`, `env` and the like).
-
-    True for a shell that reads its program from stdin, `eval`, `make` given a makefile from stdin,
-    `su`, `runuser` and `script` with no command string or one that starts a shell, `sudo`, `doas`
-    and `screen` with no command after their options, and `parallel` with no command. False for any
-    other name: each guard keeps its own rule for those. Never raises."""
+def _reads_stdin(words: Sequence[str], depth: int) -> bool:
+    """`runs_stdin_as_commands` for a receiver read `depth` command strings deep."""
     if not words:
         return False
     name = os.path.basename(words[0])
     if name in SHELLS:
-        return _shell_reads_stdin(words[1:])
+        return _shell_reads_stdin(words[1:], depth)
     if name == "eval":
         return True
     if name == "make":
         return _make_reads_stdin_file(words)
     if name in _COMMAND_STRING_READERS:
-        return _command_string_reads_stdin(words)
+        return _command_string_reads_stdin(words, depth)
     if name in READER_SYNTAX:
         return _runs_no_command(name, words)
     return name == "parallel" and _parallel_has_no_command(words)
+
+
+def runs_stdin_as_commands(words: Sequence[str]) -> bool:
+    """Whether a program that is fed text runs it as shell commands, given the receiver's words
+    (`words[0]` is its name or path, after a guard's own walk past `nice`, `env` and the like).
+
+    True for a shell that reads its program from stdin, `eval`, `make` given a makefile from stdin,
+    `su`, `runuser` and `script` with no command string or one that runs a shell, `sudo`, `doas`
+    and `screen` with no command after their options, and `parallel` with no command. A command
+    string is read whole, up to MAX_STRING_DEPTH strings deep: `sh -c 'exec sh'`, `su -c su` and
+    `script -qc 'true; sudo -s' /dev/null` run a shell, `su -c ls` does not, and a string it cannot
+    read (an expansion, an unbalanced quote) counts as running one. False for any other name: each
+    guard keeps its own rule for those. Never raises."""
+    return _reads_stdin(words, 0)
 
 
 # Commands that run a program named later in their arguments (`uv run ssh`, `uvx`, `pipx run`,
