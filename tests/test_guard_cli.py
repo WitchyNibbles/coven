@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from isolation import SCRATCH_HOME, require_scratch_home
 from support import REPO, commit_all, git
 
 from coven import cli, guard
@@ -56,6 +57,7 @@ def home() -> Path:
 
 
 def write_config(text: str) -> None:
+    require_scratch_home()
     file = home() / ".config" / "coven" / "config.json"
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(text)
@@ -67,6 +69,7 @@ def configure(store: Path, *, latch: bool = False) -> None:
 
 
 def make_store(path: Path, *, committed: bool = True, guard_json: object = GUARD) -> Path:
+    require_scratch_home()
     (path / "systems").mkdir(parents=True)
     (path / "approvals").mkdir()
     (path / "systems" / "guard.json").write_text(json.dumps(guard_json))
@@ -708,3 +711,12 @@ def test_loading_the_hook_restores_the_bytecode_flag_and_sys_path(
         assert sys.path == before
     finally:
         guard.load_guard.cache_clear()
+
+
+def test_the_config_helper_refuses_a_home_that_is_not_the_marked_scratch_home(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(SCRATCH_HOME)
+    with pytest.raises(RuntimeError, match="scratch home"):
+        write_config("{}")
+    assert not (Path(os.environ["HOME"]) / ".config").exists()
