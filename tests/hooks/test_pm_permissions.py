@@ -3962,6 +3962,10 @@ PIPES_THE_SHARED_TEST_READS_AS_A_SHELL = [
         'su -c "$x"',
         'su -c "$(cat)"',
         "su -c 'exec sh",
+        # An empty word where the command is due cannot be read as a program (final fix 1).
+        "script -qc \"nice ''\" /dev/null",
+        "su -c \"env ''\"",
+        "su -c \"''\"",
     )
 ]
 

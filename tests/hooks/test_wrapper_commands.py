@@ -573,6 +573,11 @@ READS_STDIN = [
     ["sh", "-c", "exec 'sh"],
     ["su", "-c", "'ls"],
     ["sh", "-c", "env -S 'x y' ls"],  # an option the table cannot follow
+    # An empty word where the command is due cannot be read as a program (final fix 1).
+    ["sh", "-c", "nice ''"],
+    ["sh", "-c", "''"],
+    ["su", "-c", "env A=1 ''"],
+    ["script", "-qc", "timeout 5 ''", "/dev/null"],
     # eval always.
     ["eval"],
     ["eval", "ls"],
@@ -686,6 +691,8 @@ READS_NO_STDIN = [
     ["sh", "-c", "if true; then ls; fi"],
     ["sh", "-c", "git commit -m 'su -c su'"],
     ["su", "-c", "ls -l"],
+    ["sh", "-c", "ls ''"],  # an empty argument is no command
+    ["sh", "-c", "grep -v '' f"],
     ["su", "-c", "env A=1 nice -n 5 ls"],
     ["su", "-c", "sudo -u me ls"],
     ["su", "-c", ""],

@@ -1198,7 +1198,7 @@ def _due_after(due: _Due, word: str) -> _Due | None:
         return replace(due, value=False)
     if due.positional:
         return replace(due, positional=False)
-    if ASSIGNMENT.match(_unquoted(word)) or word[0].isdigit():  # env takes `"A=1"` too
+    if ASSIGNMENT.match(_unquoted(word)) or word[:1].isdigit():  # env takes `"A=1"` too
         return due
     return None
 
@@ -1406,6 +1406,8 @@ def _words_run_stdin(words: Sequence[str], fed: bool) -> bool:
     """`_runs_stdin` for the words of one simple command."""
     head = _command_head(words)
     names = [_basename(words[index]) for index in head.indices]
+    if names and not names[-1] and _is_fed(words, fed):
+        return True  # an empty word (`nice ''`) is no program it can follow, as an expansion is not
     shell = next((i for i, name in zip(head.indices, names, strict=True) if name in SHELLS), None)
     if shell is not None and _feeds_shell(words, shell, fed):
         return True

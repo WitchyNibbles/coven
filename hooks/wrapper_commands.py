@@ -451,6 +451,8 @@ def _command_reads_stdin(words: Sequence[str], depth: int) -> bool:
         if start is None:
             return any(_STDIN_REDIRECT.match(word) for word in words[index:])
         name = os.path.basename(words[start])
+        if not name:  # an empty word (`nice ''`) is no program it can follow, as an expansion is not
+            return True
         if name in SHELL_KEYWORDS:
             index = start + 1
             continue

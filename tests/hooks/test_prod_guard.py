@@ -2601,6 +2601,10 @@ def test_pm_cannot_feed_claude_to_a_reader_that_runs_stdin(
         "echo 'claude -p hi' | sh -c \"$x\"",
         "echo 'claude -p hi' | su -c \"$(cat)\"",
         "echo 'claude -p hi' | sh -c 'exec sh",  # an unbalanced quote
+        # An empty word where the command is due cannot be read as a program (final fix 1).
+        "echo 'claude -p hi' | sh -c \"nice ''\"",
+        "echo 'claude -p hi' | su -c \"env ''\"",
+        "echo 'claude -p hi' | script -qc \"timeout 5 ''\" /dev/null",
     ],
 )
 def test_pm_cannot_feed_claude_to_what_the_shared_test_reads_as_a_reader(
@@ -2610,6 +2614,52 @@ def test_pm_cannot_feed_claude_to_what_the_shared_test_reads_as_a_reader(
     assert proc.returncode == 2
     assert "cannot start claude sessions" in proc.stderr
     assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'claude -p hi' | nice ''",
+        "echo 'claude -p hi' | nice -n 5 ''",
+        "echo 'claude -p hi' | env ''",
+        "echo 'claude -p hi' | env A=1 ''",
+        "echo 'claude -p hi' | timeout 5 ''",
+        "echo 'claude -p hi' | sudo -nu x env ''",
+        "echo 'claude -p hi' | ''",
+        "echo 'claude -p hi' | '' sh",
+        "echo 'claude -p hi' | exec \"\"",
+        "bash -x -ec -o posix '' <<< 'claude -p hi'",
+    ],
+)
+def test_an_empty_word_where_the_command_is_due_is_refused_for_its_reason(
+    run: Run, store: Path, command: str
+) -> None:
+    """The scanner gives an empty quoted word as the value "" (the whitespace reading drops it).
+    The head walk read its first character and raised, so the call was blocked as an internal
+    error; it is refused now as what it is, a pipe the guard cannot follow into a command."""
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "cannot start claude sessions" in proc.stderr
+    assert "internal error" not in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize("words", [[""], ["nice", ""], ["env", "A=1", ""], ["sudo", "-u", "", ""]])
+def test_the_head_walk_reads_an_empty_word(words: list[str]) -> None:
+    head = pg._command_head(words)
+    assert head.indices == list(range(len(words)))
+    assert head.open is False
+    assert pg._words_run_stdin(words, fed=True) is True
+    assert pg._words_run_stdin(words, fed=False) is False  # nothing is fed to it
+
+
+@pytest.mark.parametrize(
+    "command", ["echo 'claude -p hi'; nice ''", "echo 'claude -p hi' | grep ''", "nice '' ls"]
+)
+def test_an_empty_word_with_nothing_fed_to_it_keeps_its_verdict(
+    run: Run, store: Path, command: str
+) -> None:
+    assert run(bash(command), role="pm").returncode == 0
 
 
 @pytest.mark.parametrize(
