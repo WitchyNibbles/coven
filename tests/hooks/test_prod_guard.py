@@ -2557,6 +2557,8 @@ def test_pm_cannot_feed_claude_to_a_reader_that_runs_stdin(
     [
         "echo 'claude -p hi' | doas -n ls",  # `-n` is no option the shared table can follow
         "echo 'claude -p hi' | doas -u root -n ls",
+        "echo 'claude -p hi' | doas -L ls",  # s2-7: prod's old table listed -L and -s; pm never did
+        "echo 'claude -p hi' | doas -s ls",
         "echo 'claude -p hi' | nice -5 sh",  # the numeric option is read: the command is sh
         "echo 'claude -p hi' | script -c sh",
         "echo 'claude -p hi' | script -qc sh /dev/null",
@@ -2622,7 +2624,6 @@ def test_bare_parallel_stays_prod_policy(run: Run, store: Path) -> None:
         "echo 'claude -p hi' | sudo -u me ls",
         "echo 'claude -p hi' | sudo -u me -i cat",
         "echo 'claude -p hi' | doas -u x cat",
-        "echo 'claude -p hi' | doas -s ls",
         "echo 'claude -p hi' | su -c ls",
         "echo 'claude -p hi' | su -lc ls me",
         "echo 'claude -p hi' | script -q -c ls /dev/null",
@@ -2643,7 +2644,6 @@ def test_bare_parallel_stays_prod_policy(run: Run, store: Path) -> None:
         "sudo-user-command",
         "sudo-user-i-command",
         "doas-user-command",
-        "doas-s-command",
         "su-command-string",
         "su-bundled-command-string",
         "script-command-string",

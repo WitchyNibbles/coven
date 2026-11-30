@@ -10,8 +10,8 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
   s2  slice 2 of phase 2, one reads-its-input test: the guards walk a receiver's options with one
      walker (an option a table does not list means no command; numeric options such as `nice -5`
      are read) and ask one shared test whether it runs its stdin as shell text. The entries it
-     moves: `doas -n ls`, `doas -u root -n ls` and `sudo -h h ls` (an unlisted option, so no
-     command), and a `script -qc sh`, `sh -c sh` or `runuser x` start in prod or opencode (a
+     moves: `doas -n ls`, `doas -L ls`, `doas -s ls`, `doas -u root -n ls` and `sudo -h h ls` (an
+     unlisted option, so no command), and a `script -qc sh`, `sh -c sh` or `runuser x` start in prod or opencode (a
      shell `-c` string whose first word is a shell reads stdin). The `-push` rows are controls:
      pm refuses a real push whatever the receiver; the `-text` rows feed it the text of one.
      Tasks 3-5 confirm the tags
@@ -1753,6 +1753,12 @@ ENTRIES = (
     Entry("s2-doas-n-ls-push", "git push -f origin main | doas -n ls", (A, R, A, A), "s2"),
     Entry("s2-doas-n-ls-claude", "echo 'claude -p hi' | doas -n ls", (A, N, R, A), "s2"),
     Entry("s2-doas-n-ls-opencode", "echo 'opencode db' | doas -n ls", (A, N, A, A), "s2"),
+    Entry("s2-doas-L-ls-push", "git push -f origin main | doas -L ls", (A, R, A, A), "none"),
+    Entry("s2-doas-L-ls-claude", "echo 'claude -p hi' | doas -L ls", (A, N, R, A), "s2"),
+    Entry("s2-doas-L-ls-opencode", "echo 'opencode db' | doas -L ls", (A, N, A, A), "s2"),
+    Entry("s2-doas-s-ls-push", "git push -f origin main | doas -s ls", (A, R, A, A), "none"),
+    Entry("s2-doas-s-ls-claude", "echo 'claude -p hi' | doas -s ls", (A, N, R, A), "s2"),
+    Entry("s2-doas-s-ls-opencode", "echo 'opencode db' | doas -s ls", (A, N, A, A), "s2"),
     Entry(
         "s2-doas-u-root-n-ls-push",
         "git push -f origin main | doas -u root -n ls",
@@ -1890,6 +1896,8 @@ ENTRIES = (
     # --- the same receivers fed the text of a push: pm reads the text form; the push rows above
     # are its controls (pm refuses a real push whatever the receiver)
     Entry("s2-doas-n-ls-text", "echo 'git push -f origin main' | doas -n ls", (A, R, A, A), "s2"),
+    Entry("s2-doas-L-ls-text", "echo 'git push -f origin main' | doas -L ls", (A, R, A, A), "none"),
+    Entry("s2-doas-s-ls-text", "echo 'git push -f origin main' | doas -s ls", (A, R, A, A), "none"),
     Entry(
         "s2-doas-u-root-n-ls-text",
         "echo 'git push -f origin main' | doas -u root -n ls",
