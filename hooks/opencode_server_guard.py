@@ -856,6 +856,30 @@ def _commands(text: str) -> list[Argv]:
     return found
 
 
+def _option_width(wrapper: _Syntax, words: Sequence[str], index: int, walk: "_Walking") -> int:
+    """How many words the option at words[index] takes, itself and its value. A short word is read
+    letter by letter, as the program reads it (`sudo -nu x sh`: `n` is a flag, `u` takes `x`): a
+    letter the table does not list is a flag, and a valued letter takes what is glued on after it
+    or else the next word. That next word's position goes to `walk.valued` (a loose reading takes
+    it as a flag, and its word is then the command), unless this position is read loose."""
+    word = words[index]
+    if word in wrapper.valued:
+        letters = [word]
+    elif word.startswith("--"):
+        return 1
+    else:
+        letters = [f"-{letter}" for letter in word[1:]]
+    for position, letter in enumerate(letters):
+        if letter not in wrapper.valued:
+            continue
+        glued = len(letters) > 1 and position + 1 < len(letters)
+        if glued or index in walk.loose or index + 1 >= len(words):
+            return 1
+        walk.valued.append(index)
+        return 2
+    return 1
+
+
 def _skip_options(words: Sequence[str], start: int, wrapper: _Syntax, walk: "_Walking") -> int:
     index = start
     while index < len(words):
@@ -864,10 +888,7 @@ def _skip_options(words: Sequence[str], start: int, wrapper: _Syntax, walk: "_Wa
             index += 1
             break
         if word.startswith("-") and word != "-":
-            valued = word in wrapper.valued and index not in walk.loose
-            if valued and index + 1 < len(words):
-                walk.valued.append(index)
-            index += 2 if valued else 1
+            index += _option_width(wrapper, words, index, walk)
         elif wrapper.assignments and SHELL_ASSIGNMENT.match(word):
             index += 1
         else:

@@ -736,6 +736,55 @@ def test_valued_options_are_counted_for_each_command_of_a_line(world: World) -> 
     assert time.monotonic() - started < DECISION_SECONDS
 
 
+# A glued option cluster is read letter by letter, as the program reads it: in `sudo -nu x sh` the
+# `u` takes `x`, and `sh` is the command. The valued letter that takes the next word is also read
+# as a flag (a loose reading), so `x` is checked as the command too.
+CLUSTERS = [
+    (["sudo", "-nu", "x", "sh"], ["sh"], (1,), ["x", "sh"]),
+    (["sudo", "-Hnu", "x", "sh"], ["sh"], (1,), ["x", "sh"]),
+    (["env", "-iu", "A", "sh"], ["sh"], (1,), ["A", "sh"]),
+    (["sudo", "-n", "-u", "x", "sh"], ["sh"], (2,), ["x", "sh"]),
+    (["sudo", "-nux", "sh"], ["sh"], (), None),
+    (["sudo", "-nZ", "sh"], ["sh"], (), None),
+    (["sudo", "-nZu", "x", "sh"], ["sh"], (1,), ["x", "sh"]),
+    (["timeout", "-vs", "9", "5", "sh"], ["sh"], (1,), ["5", "sh"]),
+]
+
+
+@pytest.mark.parametrize(("words", "command", "valued", "loose"), CLUSTERS)
+def test_the_own_walk_reads_a_cluster_letter_by_letter(
+    words: list[str], command: list[str], valued: tuple[int, ...], loose: list[str] | None
+) -> None:
+    walk = guard._walk(words)
+    assert walk.words[walk.start :] == command
+    assert walk.valued == valued
+    if loose is not None:
+        read = guard._walk(words, frozenset(valued))
+        assert read.words[read.start :] == loose
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | sudo -nu x sh",
+        "echo x | sudo -Hnu x sh",
+        "echo x | env -iu A sh",
+        "echo x | sudo -n -u x sh",
+        "echo x | sudo -nu x opencode db",
+        "echo x | sudo -nu opencode db",
+        "echo x | sudo -nu opencode sh",
+        "echo 'opencode db' | sudo -nu x sh",
+    ],
+)
+def test_a_shell_behind_a_cluster_with_a_value_is_refused(world: World, command: str) -> None:
+    assert world.call("Bash", "command", command), command
+
+
+def test_a_cluster_with_a_value_keeps_the_plain_commands_it_allowed(world: World) -> None:
+    for command in ("echo x | sudo -nu x ls", "echo x | sudo -nux ls", "echo x | env -iu A cat"):
+        assert world.call("Bash", "command", command) is None, command
+
+
 DATA_AND_ANCESTORS_REFUSED = [
     # The profile's data folder (credentials, sessions) is closed to reads too.
     ("Read", "file_path", "<profile>/data/opencode/auth.json"),

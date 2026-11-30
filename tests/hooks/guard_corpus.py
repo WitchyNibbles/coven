@@ -22,6 +22,8 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
   holes  the guard-holes fix (hole 1): the shared reads-its-input test reads a whole `-c` string, so
      `su -c su`, `script -qc 'sudo -s' /dev/null` (pm and prod) and `sh -c 'exec sh'`, `sh -c "$x"`
      and the like (prod) refuse, as does a string the scanner cannot follow
+     (hole 2) opencode reads a glued option cluster letter by letter, so the shell after
+     `sudo -nu x`, `sudo -Hnu x` and `env -iu A` is the command it sees, and refuses as a piped shell
   none  no task may move it; the `gap-` entries pin holes the slices leave open (each was allowed
      at c202ca4 and is now): a later slice that closes one moves its entry toward refuse
 Slice 1's tag (h) and phase 1's (3, 4 and 5) are gone: every entry they named is at its end state.
@@ -2532,6 +2534,96 @@ ENTRIES = (
     Entry(
         "holes-bash-co-posix-ls-opencode",
         "echo 'opencode db' | bash -co posix ls",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sudo-nu-x-sh-text",
+        "echo 'git push -f origin main' | sudo -nu x sh",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sudo-nu-x-sh-claude",
+        "echo 'claude -p hi' | sudo -nu x sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sudo-nu-x-sh-opencode",
+        "echo 'opencode db' | sudo -nu x sh",
+        (A, N, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sudo-Hnu-x-sh-text",
+        "echo 'git push -f origin main' | sudo -Hnu x sh",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sudo-Hnu-x-sh-claude",
+        "echo 'claude -p hi' | sudo -Hnu x sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sudo-Hnu-x-sh-opencode",
+        "echo 'opencode db' | sudo -Hnu x sh",
+        (A, N, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-env-iu-A-sh-text",
+        "echo 'git push -f origin main' | env -iu A sh",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-env-iu-A-sh-claude",
+        "echo 'claude -p hi' | env -iu A sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-env-iu-A-sh-opencode",
+        "echo 'opencode db' | env -iu A sh",
+        (A, N, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sudo-n-u-x-sh-text",
+        "echo 'git push -f origin main' | sudo -n -u x sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sudo-n-u-x-sh-claude",
+        "echo 'claude -p hi' | sudo -n -u x sh",
+        (A, N, R, R),
+        "none",
+    ),
+    Entry(
+        "holes-sudo-n-u-x-sh-opencode",
+        "echo 'opencode db' | sudo -n -u x sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sudo-nu-opencode-db-text",
+        "echo 'git push -f origin main' | sudo -nu opencode db",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sudo-nu-opencode-db-claude",
+        "echo 'claude -p hi' | sudo -nu opencode db",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sudo-nu-opencode-db-opencode",
+        "echo 'opencode db' | sudo -nu opencode db",
         (A, N, A, R),
         "none",
     ),
