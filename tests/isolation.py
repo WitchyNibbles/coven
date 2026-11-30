@@ -39,12 +39,18 @@ class ScratchHomeError(RuntimeError):
 
 
 def require_scratch_home() -> Path:
-    """HOME, when it is the scratch home `isolated_home` marked; otherwise a refusal."""
+    """HOME, when HOME and XDG_CONFIG_HOME are the scratch ones `isolated_home` set; else a refusal."""
     home = os.environ.get("HOME")
-    if not home or os.environ.get(SCRATCH_HOME) != home:
+    config_home = os.environ.get("XDG_CONFIG_HOME")
+    if (
+        not home
+        or os.environ.get(SCRATCH_HOME) != home
+        or config_home != str(Path(home) / ".config")
+    ):
         raise ScratchHomeError(
-            f"HOME ({home!r}) is not the scratch home that isolated_home marks in {SCRATCH_HOME}: "
-            "the conftest in use does not bind the isolation fixtures from tests/isolation.py"
+            f"HOME ({home!r}) and XDG_CONFIG_HOME ({config_home!r}) are not the scratch home that "
+            f"isolated_home marks in {SCRATCH_HOME}: the conftest in use does not bind the "
+            "isolation fixtures from tests/isolation.py"
         )
     return Path(home)
 

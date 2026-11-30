@@ -196,3 +196,19 @@ def test_require_scratch_home_refuses_when_home_is_unset(monkeypatch: pytest.Mon
     monkeypatch.delenv("HOME")
     with pytest.raises(ScratchHomeError, match="scratch home"):
         require_scratch_home()
+
+
+def test_require_scratch_home_refuses_a_config_home_elsewhere(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "elsewhere" / ".config"))
+    with pytest.raises(ScratchHomeError, match="scratch home"):
+        require_scratch_home()
+
+
+def test_require_scratch_home_refuses_when_the_config_home_is_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    with pytest.raises(ScratchHomeError, match="scratch home"):
+        require_scratch_home()
