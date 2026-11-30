@@ -861,7 +861,10 @@ def _option_width(wrapper: _Syntax, words: Sequence[str], index: int, walk: "_Wa
     letter by letter, as the program reads it (`sudo -nu x sh`: `n` is a flag, `u` takes `x`): a
     letter the table does not list is a flag, and a valued letter takes what is glued on after it
     or else the next word. That next word's position goes to `walk.valued` (a loose reading takes
-    it as a flag, and its word is then the command), unless this position is read loose."""
+    it as a flag, and its word is then the command), unless this position is read loose.
+
+    This is not `wrapper_commands._option_width`: that one gives None for a letter the table does
+    not list (no command), and this guard reads such a letter as a flag (s2-2). Do not merge them."""
     word = words[index]
     if word in wrapper.valued:
         letters = [word]
