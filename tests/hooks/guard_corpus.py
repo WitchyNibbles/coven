@@ -12,7 +12,8 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
      are read) and ask one shared test whether it runs its stdin as shell text. The entries it
      moves: `doas -n ls`, `doas -L ls`, `doas -s ls`, `doas -u root -n ls` and `sudo -h h ls` (an
      unlisted option, so no command), and a `script -qc sh`, `sh -c sh` or `runuser x` start in prod or opencode (a
-     shell `-c` string whose first word is a shell reads stdin). The `-push` rows are controls:
+     shell `-c` string whose first word is a shell reads stdin), and `runuser x` in pm (the
+     shared test reads a runuser with no command string as a shell). The `-push` rows are controls:
      pm refuses a real push whatever the receiver; the `-text` rows feed it the text of one.
      Tasks 3-5 confirm the tags
   none  no task may move it; the `gap-` entries pin holes the slices leave open (each was allowed
@@ -1950,12 +1951,20 @@ ENTRIES = (
         "none",
     ),
     Entry("s2-su-c-sh-text", "echo 'git push -f origin main' | su -c sh", (A, R, A, R), "none"),
-    Entry("s2-runuser-x-text", "echo 'git push -f origin main' | runuser x", (A, N, A, A), "s2"),
+    Entry("s2-runuser-x-text", "echo 'git push -f origin main' | runuser x", (A, R, A, A), "s2"),
+    # pm reads a command string given to runuser as no command (its table takes -c's value), so a
+    # pipe into it is guarded; the shared test alone would let it through (Ruling s2-6).
+    Entry(
+        "s2-runuser-c-ls-text",
+        "echo 'git push -f origin main' | runuser -c ls",
+        (A, R, A, A),
+        "none",
+    ),
     # --- holes slice 1 leaves open (the same at c202ca4): pinned so a later slice must move them
     Entry("gap-oc-paren-sh", "echo 'opencode db' | (sh)", (A, N, A, A), "none"),
     Entry("gap-oc-paren-sudo-s", "echo 'opencode db' | (sudo -s)", (A, N, A, A), "none"),
     Entry("gap-oc-if-sh", "echo 'opencode db' | if true; then sh; fi", (A, N, A, A), "none"),
-    Entry("gap-pm-runuser", "echo 'git push -f origin main' | runuser x", (A, N, A, A), "s2"),
+    Entry("gap-pm-runuser", "echo 'git push -f origin main' | runuser x", (A, R, A, A), "s2"),
     Entry(
         "gap-pm-busybox-login",
         "echo 'git push -f origin main' | busybox login",

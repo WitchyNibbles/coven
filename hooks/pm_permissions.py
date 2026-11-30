@@ -174,7 +174,6 @@ except Exception as exc:
             frozenset[str](),
         ),
         WRAPPER_SYNTAX={"parallel": None},
-        NUMERIC_OPTION=re.compile(r"(?!)"),
         # The shared walker and reads-its-input test refuse by default: no option can be
         # followed, and every receiver is read as running its stdin.
         option_words=lambda *_: None,
@@ -785,7 +784,7 @@ def _body_file_problem(
     `..` that resolves inside `cwd` from every directory the command may run in, and that
     deny-secrets (`target_hit`, the check it makes of a Write or Edit target) would not block; or,
     when `temp_allowed` (a body file), an absolute path that `_temp_file_problem` accepts."""
-    if not value or _is_stdin(value):
+    if not value or value in wrapper_commands.STDIN_PATHS:
         return "needs the path of a file (not stdin)"
     if temp_allowed and value.startswith("/"):
         return _temp_file_problem(value, cwd)
@@ -1809,17 +1808,6 @@ class WrapperSyntax(Protocol):
     def numeric(self) -> bool: ...
 
 
-@dataclass(frozen=True)
-class ExecSyntax:
-    """A wrapper's options, written here for one the shared table does not hold."""
-
-    flags: frozenset[str] = frozenset()
-    valued: frozenset[str] = frozenset()
-    operands: int = 0
-    assignments: bool = False
-    numeric: bool = False
-
-
 # The wrappers whose options the guard follows to the command they run (wrapper_commands.WALKED:
 # their tables list every option). An option not listed (`env -S`, `sudo -s`, `sudo -h`) is not
 # followed, and the wrapper's words are checked for a push, merge, send-pack or gh word instead
@@ -1827,65 +1815,12 @@ class ExecSyntax:
 WRAPPER_SYNTAX: Mapping[str, WrapperSyntax] = {
     name: wrapper_commands.WRAPPER_SYNTAX[name] for name in wrapper_commands.WALKED
 }
-NUMERIC_OPTION: re.Pattern[str] = wrapper_commands.NUMERIC_OPTION
 # GNU parallel's options, to find the command it adds what it reads to. An option not listed means
 # the guard cannot tell where that command is.
 PARALLEL_SYNTAX: WrapperSyntax = wrapper_commands.WRAPPER_SYNTAX["parallel"]
-# screen's options (screen(1)), to find the command it runs (`screen -dmS name cmd`); a lone `-`
-# reads the commands from stdin, so it is no command.
-SCREEN_SYNTAX: WrapperSyntax = ExecSyntax(
-    flags=frozenset({"-", *(f"-{letter}" for letter in "aAdDfFilLmMOqQrRUvVxZ")}),
-    valued=frozenset(f"-{letter}" for letter in "cehpsStTX"),
-)
-# The wrappers that run a command only when given one as a string (`su -c`, `script -c`), and
-# otherwise start a shell that reads their stdin.
+# su and script run a command only when given one with -c or --command; pm reads `--session-command`
+# as no command, which the shared reads-its-input test does not (Ruling s2-6).
 COMMAND_STRING_ONLY = frozenset({"su", "script"})
-# The words after which parallel's arguments come, not its command.
-PARALLEL_SOURCES = frozenset({":::", "::::", ":::+", "::::+"})
-# The paths a command reads its stdin from, and make's short options with a file glued on.
-STDIN_PATHS = frozenset({"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
-MAKE_GLUED_FILE = re.compile(r"-[A-Za-z]*f(?P<path>.+)")
-
-
-def _option_words(syntax: WrapperSyntax, word: str, following: int) -> int | None:
-    """How many words the option `word` takes (itself and its value), or None when the wrapper
-    may read it some other way. `following` is how many words come after it."""
-    name, equals, _ = word.partition("=")
-    long_value = bool(equals) and name.startswith("--")
-    if word in syntax.flags or (long_value and name in syntax.flags | syntax.valued):
-        return 1
-    if word in syntax.valued:
-        return 2 if following else None
-    if syntax.numeric and NUMERIC_OPTION.fullmatch(word):
-        return 1
-    if word.startswith("--"):
-        return None
-    for position, letter in enumerate(word[1:], start=1):
-        if f"-{letter}" in syntax.valued:
-            return 1 if word[position + 1 :] else (2 if following else None)
-        if f"-{letter}" not in syntax.flags:
-            return None
-    return 1
-
-
-def _wrapped_start(syntax: WrapperSyntax, words: Sequence[str], index: int) -> int | None:
-    """Where the command a wrapper runs starts, given where the words after its name start; None
-    when its options cannot be followed."""
-    while index < len(words):
-        word = words[index]
-        if word == "--":
-            index += 1
-            break
-        if not word.startswith("-") or (word == "-" and word not in syntax.flags):
-            break
-        taken = _option_words(syntax, word, len(words) - index - 1)
-        if taken is None:
-            return None
-        index += taken
-    index += syntax.operands
-    while syntax.assignments and index < len(words) and ASSIGNMENT.match(words[index]):
-        index += 1
-    return index
 
 
 def _command_start(words: Sequence[str], start: int = 0) -> int:
@@ -1923,7 +1858,7 @@ def _unwrapped(words: Sequence[str]) -> Unwrapped:
         syntax = WRAPPER_SYNTAX.get(name)
         if syntax is None:
             break
-        inner = _wrapped_start(syntax, words, start + 1)
+        inner = wrapper_commands.option_words(syntax, words, start + 1)
         if inner is None:
             return Unwrapped(list(words[start:]), followed=False, stdin_words=stdin_words)
         if name == "xargs" and _command_start(words, inner) == len(words):
@@ -2029,7 +1964,7 @@ def _reads_commands(words: Sequence[str], receiver: str, depth: int = 0) -> bool
     if receiver == "parallel":
         return _parallel_runs_its_input(_unwrapped(words).command)
     if receiver == "make":
-        return _make_reads_its_makefile(_unwrapped(words).command)
+        return bool(wrapper_commands.runs_stdin_as_commands(_unwrapped(words).command))
     if receiver not in EXEC_WRAPPERS:
         return False
     if any(os.path.basename(word) in WORD_READERS for word in words):
@@ -2053,17 +1988,29 @@ def _has_command_string(command: Sequence[str]) -> bool:
     )
 
 
+def _exec_syntax(name: str) -> WrapperSyntax | None:
+    """The options of an exec wrapper the guard does not walk: the reader table (screen) first,
+    then the wrapper table."""
+    syntax: WrapperSyntax | None = wrapper_commands.READER_SYNTAX.get(
+        name, wrapper_commands.WRAPPER_SYNTAX.get(name)
+    )
+    return syntax
+
+
 def _exec_wrapper_has_no_command(command: Sequence[str], name: str) -> bool:
     """Whether an exec wrapper the guard does not walk runs no command of its own, so it starts a
-    shell that reads its stdin (`doas -s`, `script -q /dev/null`, `screen -`). The stricter side:
-    options the guard cannot follow count as no command. A wrapper with no table of its options
-    (`ssh -p 22 host`, `nsenter -t 1 -m`, `chroot --userspec a:b /r`) may start one whatever its
-    words say, so it reads its stdin."""
+    shell that reads its stdin (`doas -s`, `script -q /dev/null`, `screen -`). The shared test
+    answers first; pm's own rule only adds refusals to it: options the guard cannot follow count
+    as no command, `--session-command` is no command string (su, script), and a wrapper with no
+    table of its options (`ssh -p 22 host`, `nsenter -t 1 -m`, `chroot --userspec a:b /r`) may
+    start one whatever its words say, so it reads its stdin."""
+    if wrapper_commands.runs_stdin_as_commands(command):
+        return True
     if name in COMMAND_STRING_ONLY:
         return not _has_command_string(command)
-    syntax = SCREEN_SYNTAX if name == "screen" else wrapper_commands.WRAPPER_SYNTAX.get(name)
+    syntax = _exec_syntax(name)
     if syntax is not None:
-        start = _wrapped_start(syntax, command, 1)
+        start = wrapper_commands.option_words(syntax, command, 1)
         return start is None or start >= len(command)
     return True
 
@@ -2071,10 +2018,10 @@ def _exec_wrapper_has_no_command(command: Sequence[str], name: str) -> bool:
 def _exec_wrapper_command(command: Sequence[str], name: str) -> list[str]:
     """The words of the command an exec wrapper the guard does not walk runs, as far as its
     options can be followed; empty for a wrapper that takes a command string or has no table."""
-    syntax = SCREEN_SYNTAX if name == "screen" else wrapper_commands.WRAPPER_SYNTAX.get(name)
+    syntax = _exec_syntax(name)
     if name in COMMAND_STRING_ONLY or syntax is None:
         return []
-    start = _wrapped_start(syntax, command, 1)
+    start = wrapper_commands.option_words(syntax, command, 1)
     return [] if start is None else list(command[start:])
 
 
@@ -2082,32 +2029,12 @@ def _parallel_runs_its_input(command: Sequence[str]) -> bool:
     """parallel runs each line it reads as a command when it has none of its own (or options the
     guard cannot follow), and adds what it reads to its command's words: a git, gh, shell,
     eval, wrapper or expanding command then runs it, as under xargs."""
-    start = _wrapped_start(PARALLEL_SYNTAX, command, 1)
-    if start is None or start == len(command) or command[start] in PARALLEL_SOURCES:
+    start = wrapper_commands.option_words(PARALLEL_SYNTAX, command, 1)
+    if start is None or start == len(command) or command[start] in wrapper_commands.INPUT_SOURCES:
         return True
     name = os.path.basename(command[start])
     runs_words = name in WRAPPERS or name in EXEC_WRAPPERS or name in ("git", "gh")
     return runs_words or name in COMMAND_READERS or _expands(command[start])
-
-
-def _is_stdin(path: str) -> bool:
-    """Whether a path names the reader's stdin: `-`, /dev/stdin, /dev/fd/0 or /proc/self/fd/0."""
-    return path in STDIN_PATHS
-
-
-def _make_reads_its_makefile(command: Sequence[str]) -> bool:
-    """make reads its makefile from stdin, and runs its recipes, with -f, --file or --makefile
-    given a stdin path: as the next word (a stdin path counts wherever it is), after `=`
-    (`--file=-`), or glued on (`-f-`, `-sf/dev/stdin`)."""
-    for word in command[1:]:
-        if word.startswith("--"):
-            value = word.partition("=")[2]
-        else:
-            glued = MAKE_GLUED_FILE.fullmatch(word)
-            value = glued["path"] if glued else ""
-        if _is_stdin(word) or _is_stdin(value):
-            return True
-    return False
 
 
 def _expands_into_commands(heredoc: Heredoc) -> bool:

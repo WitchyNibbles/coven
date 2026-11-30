@@ -443,10 +443,21 @@ def test_the_walker_returns_where_the_command_starts(
         ["-n"],
     ],
 )
-def test_the_walker_reads_as_pm_does(name: str, rest: list[str]) -> None:
+def test_pm_follows_a_walked_wrapper_as_the_shared_walker_does(name: str, rest: list[str]) -> None:
+    """pm's `_unwrapped` reads the options with the shared walker and nothing else: the command it
+    finds is where the walker says the options end (xargs with no command runs echo)."""
     words = [name, *rest]
-    syntax = table.WRAPPER_SYNTAX[name]
-    assert table.option_words(syntax, words, 1) == pm._wrapped_start(syntax, words, 1)
+    end = table.option_words(table.WRAPPER_SYNTAX[name], words, 1)
+    unwrapped = pm._unwrapped(words)
+    if name not in table.WALKED:
+        assert unwrapped.command == words
+    elif end is None:
+        assert not unwrapped.followed
+        assert unwrapped.command == words
+    elif name == "xargs" and end == len(words):
+        assert unwrapped.command == ["echo"]
+    else:
+        assert unwrapped.command == words[end:]
 
 
 def test_the_readers_table_names_sudo_doas_and_screen() -> None:
@@ -468,14 +479,15 @@ def test_doas_is_its_wrapper_entry_with_no_flags() -> None:
 
 def test_screen_is_the_letters_pm_had() -> None:
     screen = table.READER_SYNTAX["screen"]
-    assert (screen.flags, screen.valued) == (pm.SCREEN_SYNTAX.flags, pm.SCREEN_SYNTAX.valued)
+    assert screen.flags == {"-", *(f"-{letter}" for letter in "aAdDfFilLmMOqQrRUvVxZ")}
+    assert screen.valued == {f"-{letter}" for letter in "cehpsStTX"}
 
 
 def test_the_small_tables_are_the_ones_the_guards_had() -> None:
-    """pm keeps its copies until it switches over; prod reads the shared ones."""
-    assert table.STDIN_PATHS == pm.STDIN_PATHS
-    assert table.MAKE_GLUED_FILE.pattern == pm.MAKE_GLUED_FILE.pattern
-    assert table.INPUT_SOURCES == pm.PARALLEL_SOURCES == prod.INPUT_SOURCES
+    """The guards read the shared tables: pm and prod hold no copy of them."""
+    assert table.STDIN_PATHS == {"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
+    assert table.MAKE_GLUED_FILE.pattern == r"-[A-Za-z]*f(?P<path>.+)"
+    assert table.INPUT_SOURCES == {":::", "::::", ":::+", "::::+"} == prod.INPUT_SOURCES
     assert table.COMMAND_STRING_OPTIONS == {"-c", "--command", "--session-command"}
 
 
