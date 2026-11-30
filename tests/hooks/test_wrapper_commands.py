@@ -5,6 +5,7 @@ wrongly is corrected here, and the word after a flag is still the command. How e
 the table is its own; the corpus (`test_guard_corpus.py`) pins the verdicts."""
 
 import io
+import itertools
 import json
 import sys
 import time
@@ -941,11 +942,9 @@ def test_a_long_command_string_is_read_in_linear_time(words: list[str]) -> None:
     assert time.monotonic() - started < 2
 
 
-def test_a_damaged_shell_words_makes_a_command_string_run_stdin(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A `-c` string the scanner cannot read counts as running stdin, so a missing or broken
-    shell_words refuses: a string that starts a shell needs no scanner and is as it was."""
+@pytest.fixture
+def damaged_shell_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    """shell_words cannot be loaded, and the log line that says so has not been written yet."""
 
     def missing(name: str) -> None:
         raise ImportError(name)
@@ -953,7 +952,15 @@ def test_a_damaged_shell_words_makes_a_command_string_run_stdin(
     damaged = ModuleType("hook_support")
     vars(damaged)["sibling"] = missing
     monkeypatch.setitem(sys.modules, "hook_support", damaged)
-    monkeypatch.setattr(table, "_LOGGED", set())
+    monkeypatch.setattr(table, "_SCANNER_FAILURES", itertools.count())  # none logged yet
+
+
+@pytest.mark.usefixtures("damaged_shell_words")
+def test_a_damaged_shell_words_makes_a_command_string_run_stdin(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A `-c` string the scanner cannot read counts as running stdin, so a missing or broken
+    shell_words refuses: a string that starts a shell needs no scanner and is as it was."""
     assert table.runs_stdin_as_commands(["su", "-c", "ls"]) is True
     assert table.runs_stdin_as_commands(["sh", "-c", "cat"]) is True
     assert table.runs_stdin_as_commands(["sh", "-c", "sh"]) is True
@@ -961,16 +968,8 @@ def test_a_damaged_shell_words_makes_a_command_string_run_stdin(
     assert "shell_words cannot be loaded" in caplog.text
 
 
-def test_a_damaged_shell_words_is_logged_once(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    def missing(name: str) -> None:
-        raise ImportError(name)
-
-    damaged = ModuleType("hook_support")
-    vars(damaged)["sibling"] = missing
-    monkeypatch.setitem(sys.modules, "hook_support", damaged)
-    monkeypatch.setattr(table, "_LOGGED", set())
+@pytest.mark.usefixtures("damaged_shell_words")
+def test_a_damaged_shell_words_is_logged_once(caplog: pytest.LogCaptureFixture) -> None:
     for _ in range(3):
         assert table.runs_stdin_as_commands(["su", "-c", "ls"]) is True
     assert caplog.text.count("shell_words cannot be loaded") == 1

@@ -9,6 +9,7 @@ means) is its own.
 """
 
 import importlib
+import itertools
 import logging
 import os
 import re
@@ -383,7 +384,9 @@ def _starts_a_shell(text: str) -> bool:
     return bool(first) and os.path.basename(first[0].rstrip("'\"")) in SHELLS
 
 
-_LOGGED: set[str] = set()
+# Counts the failures to load shell_words, so that only the first one is logged: every `-c` string
+# asks again.
+_SCANNER_FAILURES = itertools.count()
 
 
 def _shell_words() -> ModuleType | None:
@@ -392,8 +395,7 @@ def _shell_words() -> ModuleType | None:
     try:
         scanner: ModuleType = importlib.import_module("hook_support").sibling("shell_words")
     except Exception:
-        if not _LOGGED:  # once per process: every `-c` string asks again
-            _LOGGED.add("shell_words")
+        if next(_SCANNER_FAILURES) == 0:
             logging.exception("coven wrapper_commands: shell_words cannot be loaded")
         return None
     return scanner
