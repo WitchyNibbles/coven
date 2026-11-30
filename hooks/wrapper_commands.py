@@ -329,9 +329,10 @@ def option_words(syntax: WrapperSyntax, words: Sequence[str], start: int) -> int
     return index
 
 
-# The programs `runs_stdin_as_commands` reads the options of, to find the command each runs. Only
-# that test reads this table: pm_permissions and prod_guard walk their own wrappers with
-# WRAPPER_SYNTAX. sudo's shell options are flags here (`sudo -s` starts a shell, and a command
+# The programs `runs_stdin_as_commands` reads the options of, to find the command each runs. Three
+# places read this table: the shared test, pm_permissions' `_exec_syntax` (which looks a name up
+# here before WRAPPER_SYNTAX) and prod_guard's `STDIN_READERS` (its names). Both guards walk their
+# other wrappers with WRAPPER_SYNTAX. sudo's shell options are flags here (`sudo -s` starts a shell, and a command
 # after them is still its command); doas is its entry above, with no flags, so `doas -n ls` has no
 # command it can follow (the stricter reading of pm_permissions and prod_guard); screen's letters
 # are screen(1)'s, and a lone `-` reads the commands from stdin.

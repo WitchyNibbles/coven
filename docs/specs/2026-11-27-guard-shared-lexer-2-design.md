@@ -98,7 +98,8 @@ command-string test and prod's own option walker.
   `_has_command` call it; opencode's own walk (`_skip_options`, which reads an unlisted option as a
   flag) is slice 3's tree work and stays.
 - One table of the readers' options in `wrapper_commands`, beside `WRAPPER_SYNTAX`: sudo with its
-  shell options as flags, doas with `-L -n -s`, screen's letters. Each name has one entry; prod's
+  shell options as flags, doas as its wrapper entry with no flags (Ruling s2-4, with s2-7 for `-L`
+  and `-s`: `doas -n ls` has no command the test can follow), screen's letters. Each name has one entry; prod's
   `STDIN_READER_OPTIONS`, pm's `SCREEN_SYNTAX` and the duplicated `STDIN_PATHS`,
   `MAKE_GLUED_FILE` and parallel-source sets go.
 - `runs_stdin_as_commands(words)` in `wrapper_commands`: `words[0]` is the receiver after the

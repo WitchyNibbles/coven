@@ -114,12 +114,14 @@
   whatever their options) and asks the shared test first.
 - Slice 2 refuses some commands the guards allowed before, each only where a guarded body (a push, a
   claude start, `opencode db`) is piped into, or given by a here-string or heredoc to, the program:
-  - `runuser` with no command string (`runuser x`, `runuser -u x ls`) or one that starts a shell
-    (`runuser -c sh`): none of the three guards refused the first, and pm-permissions already
-    refused the second.
-  - A `-c` string whose first word is a shell, given to `sh`, `su`, `script` or `runuser`
-    (`sh -c sh`, `script -qc sh /dev/null`): the production guard, and pm-permissions for `su`
-    and `script`. The OpenCode server guard refused them already, except for `runuser`.
+  - `runuser` with no command string (`runuser x`, `runuser -u x ls`): none of the three guards
+    refused it.
+  - A `-c` string whose first word is a shell, given to `sh`, `su`, `script` or `runuser`: the
+    production guard (`sh -c sh`, `script -qc sh /dev/null`, `su --command=sh`,
+    `runuser -c bash x`), pm-permissions for `su`, `script` and `runuser` (`su -c 'sh -s'`,
+    `script -qc 'sh -s' /dev/null`, `runuser -c 'sh -s' x`) and the OpenCode server guard for
+    `runuser` (`runuser x -c sh`, `runuser -l x -c sh`). The OpenCode server guard refused the
+    others already, and the other guards refused some of these (`su -c sh`, `runuser -c sh`).
   - `doas` with `-n`, `-L` or `-s` (its table lists no flag, so no command follows them:
     `doas -n ls`): the production guard and the OpenCode server guard; pm-permissions read it
     that way already. `doas` given only an assignment (`doas A=1`): pm-permissions and the
@@ -132,7 +134,9 @@
     (`su -c`): the production guard and pm-permissions. It fails in a real shell anyway.
   - A quoted word shaped like a redirect after the program (`screen '<in' cat`, `doas '<in' ls`)
     is read as a redirect, so the program counts as having no command and the line is refused:
-    all three guards. A false refusal of a quoted literal; slice 3 closes it.
+    pm-permissions for both, and the OpenCode server guard for `doas '<in' ls`. The production
+    guard and the OpenCode server guard (for `screen '<in' cat`) refused them already. A false
+    refusal of a quoted literal; slice 3 closes it.
 - The OpenCode server guard now says "a pipe into a shell cannot be checked" (or that the piped
   command runs OpenCode) first where it said the serve folder was named, for a line another rule
   also refused (`cat <serve>/password | sudo -Z ls`); the verdict is the same.
