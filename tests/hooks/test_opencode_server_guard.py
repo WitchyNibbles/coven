@@ -785,6 +785,50 @@ def test_a_cluster_with_a_value_keeps_the_plain_commands_it_allowed(world: World
         assert world.call("Bash", "command", command) is None, command
 
 
+# The walk goes past 16 wrappers and no further. A 17th wrapper was taken as the command (so `sh`
+# behind 17 `nice` words was allowed); a command under more than 16 wrappers is refused instead.
+WRAPPER_CHAINS = ["nice", "exec", "command", "time", "env A=1", "sudo -n", "timeout 5"]
+
+
+def chained(wrapper: str, count: int, body: str) -> list[str]:
+    return [*wrapper.split() * count, *body.split()]
+
+
+@pytest.mark.parametrize("wrapper", WRAPPER_CHAINS)
+def test_the_walk_reads_16_wrappers_and_the_command_under_them(wrapper: str) -> None:
+    walk = guard._walk(chained(wrapper, 16, "ls -l"))
+    assert walk.words[walk.start :] == ["ls", "-l"]
+
+
+@pytest.mark.parametrize("wrapper", WRAPPER_CHAINS)
+@pytest.mark.parametrize("body", ["sh", "ls", "opencode db"])
+def test_the_walk_refuses_a_command_under_17_wrappers(wrapper: str, body: str) -> None:
+    with pytest.raises(guard.RefusedError, match="more than 16 wrappers cannot be checked"):
+        guard._walk(chained(wrapper, 17, body))
+
+
+def test_the_walk_refuses_the_wrapper_after_16_whatever_follows_it() -> None:
+    with pytest.raises(guard.RefusedError):
+        guard._walk(["nice"] * 16 + ["env", "A=1"])
+    assert guard._walk(["nice"] * 16).start == 16  # nothing under them: no wrapper left to refuse
+
+
+@pytest.mark.parametrize("wrapper", WRAPPER_CHAINS)
+def test_a_shell_under_17_wrappers_is_refused(world: World, wrapper: str) -> None:
+    line = " ".join(chained(wrapper, 17, "sh"))
+    for command in (line, f"echo x | {line}", f"echo 'opencode db' | {line}"):
+        refused = world.call("Bash", "command", command)
+        assert "more than 16 wrappers" in (refused or ""), command
+
+
+@pytest.mark.parametrize("wrapper", WRAPPER_CHAINS)
+def test_a_command_under_16_wrappers_keeps_its_verdict(world: World, wrapper: str) -> None:
+    for command in (" ".join(chained(wrapper, 16, "ls")), " ".join(chained(wrapper, 16, "cat"))):
+        assert world.call("Bash", "command", command) is None, command
+        assert world.call("Bash", "command", f"echo x | {command}") is None, command
+    assert world.call("Bash", "command", f"echo x | {' '.join(chained(wrapper, 16, 'sh'))}")
+
+
 DATA_AND_ANCESTORS_REFUSED = [
     # The profile's data folder (credentials, sessions) is closed to reads too.
     ("Read", "file_path", "<profile>/data/opencode/auth.json"),

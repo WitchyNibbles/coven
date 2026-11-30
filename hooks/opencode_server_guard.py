@@ -941,30 +941,41 @@ class _Walk:
     valued: tuple[int, ...]
 
 
+def _wrapper_at(words: Sequence[str], index: int) -> tuple[_Syntax, int] | None:
+    """The option syntax of the wrapper whose name stands at words[index] and where its options
+    start (a runner's `dlx` counts as part of its name), or None when the word is not a wrapper."""
+    name = _base(words[index])
+    wrapper = OPTION_SYNTAX.get(name)
+    if wrapper is not None:
+        return wrapper, index + 1
+    after = words[index + 1 : index + 2]
+    if after and after[0] in RUNNER_ARGUMENTS.get(name, frozenset()):
+        return RUNNER_OPTIONS, index + 2
+    return None
+
+
 def _walk(words: Sequence[str], loose: frozenset[int] = frozenset()) -> _Walk:
+    """Walk past at most MAX_UNWRAP wrappers; a command that is still under one after that is
+    refused, not read as the wrapper (`nice` 17 times before `sh`)."""
     current = list(words)
     walking = _Walking(loose)
     index = _after_prefixes(current, 0)
     for _ in range(MAX_UNWRAP):
         if index >= len(current):
             break
-        name = _base(current[index])
-        wrapper = OPTION_SYNTAX.get(name)
-        if (
-            wrapper is None
-            and current[index + 1 : index + 2]
-            and (current[index + 1] in RUNNER_ARGUMENTS.get(name, frozenset()))
-        ):
-            wrapper, index = RUNNER_OPTIONS, index + 1
-        if wrapper is None:
+        found = _wrapper_at(current, index)
+        if found is None:
             break
-        if name == "env":
+        wrapper, options = found
+        if _base(current[index]) == "env":
             for position in range(index + 1, len(current)):
                 split = _split_string(current, position)
                 if split is not None:
                     current = split
                     break
-        index = _after_prefixes(current, _skip_options(current, index + 1, wrapper, walking))
+        index = _after_prefixes(current, _skip_options(current, options, wrapper, walking))
+    if index < len(current) and _wrapper_at(current, index) is not None:
+        raise RefusedError(f"a command under more than {MAX_UNWRAP} wrappers cannot be checked")
     return _Walk(current, min(index, len(current)), tuple(walking.valued))
 
 

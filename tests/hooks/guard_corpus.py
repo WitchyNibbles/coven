@@ -24,6 +24,8 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
      and the like (prod) refuse, as does a string the scanner cannot follow
      (hole 2) opencode reads a glued option cluster letter by letter, so the shell after
      `sudo -nu x`, `sudo -Hnu x` and `env -iu A` is the command it sees, and refuses as a piped shell
+     (hole 3) opencode refuses a command under more than 16 wrappers: the 17th wrapper was taken
+     as the command, so `nice` 17 times before `sh` was allowed
   none  no task may move it; the `gap-` entries pin holes the slices leave open (each was allowed
      at c202ca4 and is now): a later slice that closes one moves its entry toward refuse
 Slice 1's tag (h) and phase 1's (3, 4 and 5) are gone: every entry they named is at its end state.
@@ -56,6 +58,40 @@ class Entry:
 
     def verdict(self, guard: str) -> str:
         return self.verdicts[GUARDS.index(guard)]
+
+
+CHAINED_WRAPPERS = ("nice", "exec", "command", "time", "env A=1")
+MOST_WRAPPERS = 16  # opencode's MAX_UNWRAP
+
+
+def chain(wrapper: str, count: int, body: str) -> str:
+    return " ".join([*[wrapper] * count, body])
+
+
+def chain_entries() -> tuple[Entry, ...]:
+    """17 wrappers before `sh` (opencode refuses, it took the 17th as the command), and the
+    controls at 16 (the verdicts main has)."""
+    found: list[Entry] = []
+    for wrapper in CHAINED_WRAPPERS:
+        name = wrapper.split()[0]
+        for tail, text in (("piped", "echo 'opencode db' | "), ("plain", "")):
+            found.append(
+                Entry(
+                    f"holes-{name}-17-sh-{tail}",
+                    text + chain(wrapper, MOST_WRAPPERS + 1, "sh"),
+                    (A, N, A, R),
+                    "holes",
+                )
+            )
+            found.append(
+                Entry(
+                    f"holes-{name}-16-ls-{tail}",
+                    text + chain(wrapper, MOST_WRAPPERS, "ls"),
+                    (A, N, A, A),
+                    "none",
+                )
+            )
+    return tuple(found)
 
 
 ENTRIES = (
@@ -2627,4 +2663,5 @@ ENTRIES = (
         (A, N, A, R),
         "none",
     ),
+    *chain_entries(),
 )
