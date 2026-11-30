@@ -15,7 +15,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import ModuleType
-from typing import overload
+from typing import Any, overload
 
 # Shells, and busybox's shell applets (`busybox sh -c ...` names `sh`).
 SHELLS = frozenset(
@@ -399,9 +399,10 @@ def _shell_words() -> ModuleType | None:
     return scanner
 
 
-class _Tail(Sequence[str]):
+class Tail(Sequence[str]):
     """The words of a command from `start` on, read in place: a line of wrappers is then read in
-    linear time, where a copy of the words for each one would be quadratic."""
+    linear time, where a copy of the words for each one would be quadratic. The guards give one to
+    the shared test, which copies only for a slice (a shell, su or make asks for the rest)."""
 
     def __init__(self, words: Sequence[str], start: int) -> None:
         self._words, self._start = words, start
@@ -423,6 +424,12 @@ class _Tail(Sequence[str]):
         return self._words[self._start + index]
 
 
+def scanned_values(command: Any) -> list[str | None]:
+    """The words of a simple command the scanner read, quotes dropped; None for a word that may
+    expand. A brace (`{ sh; }`) is a word the scanner calls unknown, but it is no expansion."""
+    return [word.raw if word.raw in SHELL_KEYWORDS else word.value for word in command.words]
+
+
 def _string_reads_stdin(text: str, depth: int) -> bool:
     """Whether a command string (the value of `sh -c`, `su -c`, `script -c`) runs a command that
     reads its stdin as shell commands: its first word is a shell, or a command in it (`exec sh`,
@@ -438,9 +445,9 @@ def _string_reads_stdin(text: str, depth: int) -> bool:
     if commands is None:
         return True
     for command in commands:
-        # A brace (`{ sh; }`) is a word the scanner calls unknown, but it is no expansion.
-        values = [word.raw if word.raw in SHELL_KEYWORDS else word.value for word in command.words]
-        if None in values or (values and _command_reads_stdin(values, depth)):
+        values = scanned_values(command)
+        words = [value for value in values if value is not None]
+        if len(words) < len(values) or (words and _command_reads_stdin(words, depth)):
             return True
     return False
 
@@ -458,12 +465,12 @@ def _command_reads_stdin(words: Sequence[str], depth: int) -> bool:
         if start is None:
             return owes_command or any(_STDIN_REDIRECT.match(word) for word in words[index:])
         name = os.path.basename(words[start])
-        if not name:  # an empty word (`nice ''`) is no program it can follow, as an expansion is not
+        if not name:  # an empty word (`nice ''`) is no program it can follow
             return True
         if name in SHELL_KEYWORDS:
             index = start + 1
             continue
-        if _reads_stdin(_Tail(words, start), depth) or (under_input and name in SHELLS):
+        if _reads_stdin(Tail(words, start), depth) or (under_input and name in SHELLS):
             return True
         syntax = READER_SYNTAX.get(name, WRAPPER_SYNTAX.get(name))
         if syntax is None:

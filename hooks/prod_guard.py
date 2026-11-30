@@ -147,7 +147,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
-from typing import Literal, NamedTuple, NoReturn, Protocol, TextIO, TypedDict, TypeGuard, overload
+from typing import Literal, NamedTuple, NoReturn, Protocol, TextIO, TypedDict, TypeGuard
 
 # `-I` leaves this folder off sys.path, so put it there for the modules found so.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -322,6 +322,7 @@ SOURCES = frozenset({"source", "."})
 # the words as the receiver is given them, read when this module loads so that a copy of
 # wrapper_commands without it fails closed.
 _RUNS_STDIN_AS_COMMANDS: Callable[[Sequence[str]], bool] = _WRAPPER_COMMANDS.runs_stdin_as_commands
+_Tail: Callable[[Sequence[str], int], Sequence[str]] = _WRAPPER_COMMANDS.Tail
 FIRST_ONLY_READERS = frozenset({"su", "runuser", "script", "make"})  # each holds the rest's words
 STDIN_READERS = frozenset({*_WRAPPER_COMMANDS.READER_SYNTAX, *FIRST_ONLY_READERS, "eval"})
 INPUT_RUNNERS: frozenset[str] = _WRAPPER_COMMANDS.INPUT_RUNNERS
@@ -1310,31 +1311,6 @@ def _is_fed(words: Sequence[str], fed: bool) -> bool:
     return fed or any(STDIN_REDIRECT.match(word) for word in words)
 
 
-class _Tail(Sequence[str]):
-    """The words of a simple command from `start` on, read in place: sudo, doas and screen are
-    read only up to their command, so a line of wrappers stays linear where a copy of the words
-    for each one would be quadratic."""
-
-    def __init__(self, words: Sequence[str], start: int) -> None:
-        self._words, self._start = words, start
-
-    def __len__(self) -> int:
-        return len(self._words) - self._start
-
-    @overload
-    def __getitem__(self, index: int) -> str: ...
-
-    @overload
-    def __getitem__(self, index: slice) -> Sequence[str]: ...
-
-    def __getitem__(self, index: int | slice) -> str | Sequence[str]:
-        if isinstance(index, slice):
-            return self._words[self._start :][index]  # a copy: only the first su or make asks
-        if not 0 <= index < len(self):
-            raise IndexError(index)
-        return self._words[self._start + index]
-
-
 def _feeds_shell(words: Sequence[str], shell: int, fed: bool) -> bool:
     """Whether the shell at `shell` in `words`, maybe fed by a pipe, runs what stdin holds."""
     tail = words[shell:]
@@ -1399,7 +1375,11 @@ def _scanned_words(segment: str) -> Iterator[list[str]]:
         yield segment.split()
         return
     for command in commands:
-        yield [word.raw if word.value is None else word.value for word in command.words]
+        values = _WRAPPER_COMMANDS.scanned_values(command)
+        yield [
+            word.raw if value is None else value
+            for word, value in zip(command.words, values, strict=True)
+        ]
 
 
 def _words_run_stdin(words: Sequence[str], fed: bool) -> bool:
