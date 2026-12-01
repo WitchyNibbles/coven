@@ -974,6 +974,26 @@ def test_a_cluster_read_as_one_flag_keeps_a_folder_that_holds_coven_closed(
     assert world.call("Bash", "command", command), command
 
 
+# A command found inside another (a find action, in a shell string too) is read both ways as well.
+NESTED_AS_WRITTEN = [
+    r"echo x | find . -exec env -iSX sh \;",
+    r"echo x | find . -exec env --split=X sh \;",
+    r"find . -exec env -iS 'A=1 sh' $x \;",
+    r"echo x | find . -exec nice -n 5 env -iSX sh \;",
+    r"echo x | find . -execdir env -iSX sh \;",
+    r"echo x | find . -ok env -iSX sh \;",
+    r"echo x | find . -okdir env --split=X sh \;",
+    r"echo x | find . -exec xargs env -iSX sh \;",
+    r"echo x | find . -exec find . -exec env -iSX sh \; \;",
+    r"sh -c 'echo x | find . -exec env -iSX sh \;'",
+]
+
+
+@pytest.mark.parametrize("command", NESTED_AS_WRITTEN)
+def test_a_nested_command_is_read_as_written_too(world: World, command: str) -> None:
+    assert world.call("Bash", "command", command), command
+
+
 @pytest.mark.parametrize(
     "command", ["env --split-string=ls x", "echo 'opencode db' | env --split-string=X sh"]
 )

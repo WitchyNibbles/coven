@@ -1163,6 +1163,18 @@ def _actions(argv: Argv) -> list[Argv]:
     return []
 
 
+def _both_readings(argv: Argv) -> list[Argv]:
+    """A command and its reading as written (`Argv.as_written_reading`), when that one differs."""
+    written = argv.as_written_reading
+    return [argv] if written is None else [argv, written]
+
+
+def _with_inner(argv: Argv, depth: int) -> list[Argv]:
+    """A command found in a line or inside another one, read both ways, and every command inside
+    any of its readings: each command the guard checks has its reading as written beside it."""
+    return [*_both_readings(argv), *_nested(argv, depth), *_other_nested(argv, depth)]
+
+
 def _nested(argv: Argv, depth: int) -> list[Argv]:
     """The commands inside one: shell strings, `eval`, runner strings and find actions."""
     if depth > MAX_NESTING:
@@ -1171,9 +1183,9 @@ def _nested(argv: Argv, depth: int) -> list[Argv]:
     for inner in _bodies(argv):
         found.extend(argvs(inner, depth + 1))
     for action in _actions(argv):
-        found.append(action)
-        found.extend(_nested(action, depth + 1))
-    found.extend(_anywhere_commands(argv.words, argv.piped))
+        found.extend(_with_inner(action, depth + 1))
+    for tail in _anywhere_commands(argv.words, argv.piped):
+        found.extend(_both_readings(tail))
     return found
 
 
@@ -1189,8 +1201,8 @@ def _other_readings(argv: Argv) -> tuple[Argv, ...]:
 def _other_nested(argv: Argv, depth: int) -> list[Argv]:
     """The commands inside the other readings of one (`_other_readings`) that its own reading
     does not hold: a valued option read as a flag, or the words read as 624625b read them, may
-    leave a shell as the command, and the heredoc, here-string or string it reads is then a body to check.
-    Each text or action is read once, so the work stays that of the command's words."""
+    leave a shell as the command, and the heredoc, here-string or string it reads is then a body
+    to check. Each text or action is read once, so the work stays that of the command's words."""
     readings = _other_readings(argv)
     if not readings:
         return []
@@ -1207,8 +1219,7 @@ def _other_nested(argv: Argv, depth: int) -> list[Argv]:
         for action in _actions(reading):
             if action.words not in known:
                 known.add(action.words)
-                found.append(action)
-                found.extend(_nested(action, depth + 1))
+                found.extend(_with_inner(action, depth + 1))
     return found
 
 
@@ -1304,12 +1315,7 @@ def argvs(text: str, depth: int = 0) -> list[Argv]:
     check_substitutions(text)
     found: list[Argv] = []
     for argv in _commands(text):
-        found.append(argv)
-        if argv.as_written_reading is not None:
-            # A command of the line too: the rules for the line's programs read it as well.
-            found.append(argv.as_written_reading)
-        found.extend(_nested(argv, depth))
-        found.extend(_other_nested(argv, depth))
+        found.extend(_with_inner(argv, depth))
     return found
 
 
