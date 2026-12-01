@@ -176,10 +176,10 @@
   with words after it, given in a cluster with `S` or a shortened long option (`env -iSX sh`,
   `env -iS X sh`, `env --split=X sh`, `env -iSX ls`). They are listed in
   `docs/known-gaps.md`.
-- No command that was refused before is allowed now. A differential of 441,312 commands (the
+- No command that was refused before is allowed now. A differential of 510,927 commands (the
   corpus and generated lines for each hole) against the guards before this change shows none
   moving from refused to allowed in any guard and no change in pm-permissions' approval path. It
-  refuses 9,268 more in pm-permissions, 27,658 more in the production guard and 23,571 more in the
+  refuses 11,489 more in pm-permissions, 28,777 more in the production guard and 48,459 more in the
   OpenCode server guard; deny-secrets does not move.
 
 ## 0.2.0 (2026-11-25)
