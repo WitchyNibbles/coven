@@ -178,11 +178,12 @@
   refusals of its old reading of a cluster or an `env` string: a pipe into `env -iSX sh` or
   `env --split=X sh` (env runs `X`), and `env -iS 'ls -l'` or `sudo -nu x ls` in a folder that
   holds coven's files. They are listed in `docs/known-gaps.md`.
-- No command that was refused before is allowed now. A differential of 730,953 commands (the
-  corpus, generated lines for each hole and a sweep of every `env` split-string form) against the
-  guards before this change shows none moving from refused to allowed in any guard and no change in
-  pm-permissions' approval path. It refuses 11,489 more in pm-permissions, 28,777 more in the
-  production guard and 53,266 more in the OpenCode server guard; deny-secrets does not move.
+- No command that was refused before is allowed now. A differential of 1,205,762 commands (the
+  corpus, generated lines for each hole, a sweep of every `env` split-string form and the review's
+  probes of the two readings) against the guards before this change shows none moving from refused
+  to allowed in any guard and no change in pm-permissions' approval path. It refuses 11,659 more in
+  pm-permissions, 28,777 more in the production guard and 71,328 more in the OpenCode server guard;
+  deny-secrets does not move.
 
 ## 0.2.0 (2026-11-25)
 

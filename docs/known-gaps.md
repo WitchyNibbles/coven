@@ -366,10 +366,12 @@ Holes that were there before slice 1 and are the same on main (c202ca4):
   x` is refused since slice 2.) A wrapper with no table at all is refused whatever follows it.
 - The OpenCode server guard has no deadline of its own. A long chain of `screen -X` words makes
   its reading slow, and the time grows with the square of the length: about 15 s at 1,000 words
-  and 65 s at 2,000, on the same code at c202ca4 and now. A chain of `su -c su` words is as bad
-  (a body piped into 999 words of it took about 4 s, 1,998 words about 17 s and 3,000 words about
-  36 s, then refused; the same at 1e124b6 and now; the time depends on the machine). The plugin's
-  5 s timeout (`opencode/src/guard.ts`) is the only bound; a call that reaches it is refused.
+  and 65 s at 2,000, on the same code at c202ca4 and now. A chain of `su -c su` words is as bad,
+  and reading each command twice (Ruling h-12) makes it slower: a body piped into 500 `su -c`
+  words before `su` takes about 5.3 s (4.9 s before), 999 words about 21.4 s, and the worst case
+  found, 999 `env -iS su -c ` before `su`, about 24.1 s (17.0 s at 624625b); the time depends on
+  the machine. All of them reach the plugin's 5 s timeout (`opencode/src/guard.ts`), the only
+  bound, and a call that reaches it is refused.
   A chain of 5,000 `sudo -nu x` words is refused in about 0.05 s: the walk stops at the 16th
   wrapper (`MAX_UNWRAP`), so the chain is no longer read to its end.
 - The shared `-c` test fails closed, so it refuses some harmless lines, only where a guarded body

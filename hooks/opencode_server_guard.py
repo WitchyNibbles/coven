@@ -636,7 +636,8 @@ class Argv:
         split an env string, so after any other option that holds one (`-iS`, `--split`) the next
         word is the command. The programs read clusters letter by letter and env splits every such
         string; this guard checks both readings, so what 624625b refused it refuses still (Ruling
-        h-12). None when the two readings are the same, and for a reading."""
+        h-12). None when the two readings are the same, and for a reading. Slice 3's single
+        tree of the line replaces the two readings."""
         if self.loose or self.as_written:
             return None
         reading = replace(self, as_written=True)
