@@ -1334,6 +1334,23 @@ def test_a_wrapper_commands_without_the_shared_reads_its_input_test_blocks(
     assert "coven: prod-guard failed (exit 1); blocking" in proc.stderr
 
 
+def test_a_missing_shell_words_blocks_a_command_string_under_the_wrapper(
+    run_hook: Run, store: Path, tmp_path: Path, this_python: dict[str, str]
+) -> None:
+    """The shared test scans a `-c` string with shell_words; a hooks folder without it blocks
+    `| su -c ls`, which the intact one allows (hole 1)."""
+    broken = tmp_path / "hooks"
+    shutil.copytree(HOOKS, broken, ignore=shutil.ignore_patterns("__pycache__"))
+    (broken / "shell_words.py").unlink()
+    command = bash("echo 'claude -p hi' | su -c ls")
+    allowed = run_hook(WRAPPER, command, this_python, args=(str(SCRIPT),))
+    blocked = run_hook(
+        broken / "fail-closed.sh", command, this_python, args=(str(broken / "prod_guard.py"),)
+    )
+    assert allowed.returncode == 0
+    assert blocked.returncode == 2
+
+
 def test_the_real_hook_runs_through_the_wrapper(
     run_hook: Run, store: Path, this_python: dict[str, str]
 ) -> None:
@@ -2567,6 +2584,39 @@ def test_pm_cannot_feed_claude_to_a_reader_that_runs_stdin(
         "echo 'claude -p hi' | runuser -u x ls",  # runuser has no command string
         "echo 'claude -p hi' | sh -c sh",
         "echo 'claude -p hi' | sudo -h h ls",
+        # A command string is read whole (hole 1), quotes and all: prod reads the raw segment.
+        "echo 'claude -p hi' | sh -c 'exec sh'",
+        "echo 'claude -p hi' | sh -c \"exec sh\"",
+        "echo 'claude -p hi' | sh -c 'exec  sh'",
+        "echo 'claude -p hi' | sh -c 'true; sh'",
+        "echo 'claude -p hi' | sh -c '(sh)'",
+        "echo 'claude -p hi' | bash -c 'true;sh'",
+        "echo 'claude -p hi' | su -c su",
+        "echo 'claude -p hi' | su -c 'sudo -s'",
+        "echo 'claude -p hi' | su -c \"sudo -s\"",
+        "echo 'claude -p hi' | su --command=su",
+        "echo 'claude -p hi' | script -qc su /dev/null",
+        "echo 'claude -p hi' | script -qc 'sudo -s' /dev/null",
+        "echo 'claude -p hi' | runuser -u x -c su",
+        "echo 'claude -p hi' | sh -c \"$x\"",
+        "echo 'claude -p hi' | su -c \"$(cat)\"",
+        "echo 'claude -p hi' | sh -c 'exec sh",  # an unbalanced quote
+        # An empty word where the command is due cannot be read as a program (final fix 1).
+        "echo 'claude -p hi' | sh -c \"nice ''\"",
+        "echo 'claude -p hi' | su -c \"env ''\"",
+        "echo 'claude -p hi' | script -qc \"timeout 5 ''\" /dev/null",
+        # xargs and parallel inside a -c string run their input as the command (final fix 3).
+        "echo 'claude -p hi' | script -qc 'xargs -I{} sh -c {}' /dev/null",
+        "echo 'claude -p hi' | script -qc 'xargs -I% sh -c %' /dev/null",
+        "echo 'claude -p hi' | sh -c 'xargs sh -c'",
+        "echo 'claude -p hi' | su -c 'xargs -0 bash'",
+        "echo 'claude -p hi' | sh -c 'xargs -I{} sh -c {}'",
+        "echo 'claude -p hi' | su -c 'xargs env'",
+        "echo 'claude -p hi' | script -qc 'xargs -n1 nice' /dev/null",
+        "echo 'claude -p hi' | sh -c 'true; xargs sudo'",
+        "echo 'claude -p hi' | script -qc 'xargs  -I{}  sh  -c  {}' /dev/null",
+        "echo 'claude -p hi' | sh -c 'parallel sh -c {}'",
+        "echo 'claude -p hi' | su -c 'xargs -e sh'",
     ],
 )
 def test_pm_cannot_feed_claude_to_what_the_shared_test_reads_as_a_reader(
@@ -2581,6 +2631,52 @@ def test_pm_cannot_feed_claude_to_what_the_shared_test_reads_as_a_reader(
 @pytest.mark.parametrize(
     "command",
     [
+        "echo 'claude -p hi' | nice ''",
+        "echo 'claude -p hi' | nice -n 5 ''",
+        "echo 'claude -p hi' | env ''",
+        "echo 'claude -p hi' | env A=1 ''",
+        "echo 'claude -p hi' | timeout 5 ''",
+        "echo 'claude -p hi' | sudo -nu x env ''",
+        "echo 'claude -p hi' | ''",
+        "echo 'claude -p hi' | '' sh",
+        "echo 'claude -p hi' | exec \"\"",
+        "bash -x -ec -o posix '' <<< 'claude -p hi'",
+    ],
+)
+def test_an_empty_word_where_the_command_is_due_is_refused_for_its_reason(
+    run: Run, store: Path, command: str
+) -> None:
+    """The scanner gives an empty quoted word as the value "" (the whitespace reading drops it).
+    The head walk read its first character and raised, so the call was blocked as an internal
+    error; it is refused now as what it is, a pipe the guard cannot follow into a command."""
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "cannot start claude sessions" in proc.stderr
+    assert "internal error" not in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize("words", [[""], ["nice", ""], ["env", "A=1", ""], ["sudo", "-u", "", ""]])
+def test_the_head_walk_reads_an_empty_word(words: list[str]) -> None:
+    head = pg._command_head(words)
+    assert head.indices == list(range(len(words)))
+    assert head.open is False
+    assert pg._words_run_stdin(words, fed=True) is True
+    assert pg._words_run_stdin(words, fed=False) is False  # nothing is fed to it
+
+
+@pytest.mark.parametrize(
+    "command", ["echo 'claude -p hi'; nice ''", "echo 'claude -p hi' | grep ''", "nice '' ls"]
+)
+def test_an_empty_word_with_nothing_fed_to_it_keeps_its_verdict(
+    run: Run, store: Path, command: str
+) -> None:
+    assert run(bash(command), role="pm").returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "echo 'claude -p hi' | nice -5 cat",
         "echo 'claude -p hi' | nice -n 5 cat",
         "echo 'claude -p hi' | sudo -u me ls",
@@ -2589,6 +2685,13 @@ def test_pm_cannot_feed_claude_to_what_the_shared_test_reads_as_a_reader(
         "echo 'claude -p hi' | su -c ls",
         "echo 'claude -p hi' | script -qc ls /dev/null",
         "echo 'claude -p hi' | sh -c ls",
+        "echo 'claude -p hi' | sh -c 'cat'",
+        "echo 'claude -p hi' | sh -c 'xargs ls'",  # keeps the verdict of `| xargs ls`
+        "echo 'claude -p hi' | su -c 'xargs -0 rm'",
+        "echo 'claude -p hi' | script -qc 'xargs -n1 grep x' /dev/null",
+        "echo 'claude -p hi' | sh -c 'xargs'",  # keeps the verdict of `| xargs`
+        "echo 'claude -p hi' | su -c 'ls -l'",
+        "echo 'claude -p hi' | runuser -u x -c ls",
         "echo 'claude -p hi' | runuser -c ls x",
     ],
 )

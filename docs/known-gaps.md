@@ -325,25 +325,6 @@ closed. Slice 3 is not built:
   - The OpenCode server guard refuses a body piped into `parallel` given only input sources
     (`echo 'opencode db' | parallel ::: ls`), where the `:::` arguments, not the piped text, are
     the commands parallel runs. A false refusal, never an allow.
-- Slice 2 leaves three more holes open. Each was there at 1e124b6 (the same on main), slice 2 did
-  not change it, and each is an allow: a guarded body gets through. Fixing them is behaviour work
-  that is not scheduled.
-  - The shared test reads only the first word of a `-c` string (`_starts_a_shell` in
-    `hooks/wrapper_commands.py`). A string whose first word is a shell is closed (`sh -c sh`,
-    `script -qc sh /dev/null`); a string that starts a shell later, or through another program,
-    is not. The production guard allows a claude start piped into `sh -c 'exec sh'`,
-    `sh -c 'true; sh'`, `sh -c '(sh)'`, `su -c su` and `script -qc 'sudo -s' /dev/null`.
-    pm-permissions allows a push piped into `su -c su`, `su -c 'sudo -s'`, `script -qc su
-    /dev/null` and `script -qc 'sudo -s' /dev/null`. The OpenCode server guard refuses all of
-    these.
-  - The OpenCode server guard's own walk reads a glued cluster of options that it does not list as
-    a flag. It allows `echo 'opencode db' | sudo -nu x sh`, `| sudo -Hnu x sh` and `| env -iu A
-    sh`; the unclustered `| sudo -n -u x sh` is refused. The production guard and pm-permissions
-    refuse the clustered forms.
-  - The OpenCode server guard stops unwrapping after `MAX_UNWRAP = 16` wrappers
-    (`hooks/opencode_server_guard.py`) and allows what is left. `echo 'opencode db' | ` and 17
-    `nice ` words in front of `sh` is allowed; 16 are refused. The same for `exec`, `command`,
-    `time` and `env A=1`. The production guard and pm-permissions refuse the 17-word chains.
 - Slice 3: each guard still builds its own shell tree and its own Moves analysis (what a command
   writes, where it runs). The guards can still disagree on a command that none of the shared
   pieces covers.
@@ -367,9 +348,12 @@ Holes that were there before slice 1 and are the same on main (c202ca4):
   `cat .{"en",x}v`, `cat ~/.s"s"h/id_rsa`) or by `${y}` splicing (`cat .e${y}nv`).
 - The production guard allows a claude start behind a shell named by `$(echo sh)` in command
   position, and `eval "$(cat)" < x.txt; echo <claude start>` (the `$(` splits the redirect off).
-  (A claude start piped into `script -qc sh /dev/null` or `sh -c sh` is refused since slice 2: a
-  `-c` string whose first word is a shell is closed, any other `-c` string is the first hole
-  listed under slice 2 above.)
+  (A claude start piped into `script -qc sh /dev/null`, `sh -c sh` or `sh -c 'exec sh'` is refused:
+  the shared test reads the whole `-c` string.)
+- The production guard allows a claude start piped into an `env` whose split string is glued to
+  its option inside one word: `env -S'sh -s'`, `env -iS'sh -s'` and `env --split-string='sh -s'`.
+  (The same with a space, `env -S 'sh -s'`, is refused. The OpenCode server guard refuses every
+  form.) Pinned by the `gap-prod-env-` rows of the corpus.
 - The production guard and the OpenCode server guard allow a body (a claude start, `opencode db`)
   piped into `chroot /r`, `unshare`, `pkexec`, `firejail`, `sg grp` or `nsenter -t 1 -m`,
   programs that start a shell when they are given no command. (`runuser x` is refused since
@@ -381,11 +365,41 @@ Holes that were there before slice 1 and are the same on main (c202ca4):
   the wrong word as the receiver: `| busybox login` is allowed, also behind `doas`. (`| runuser
   x` is refused since slice 2.) A wrapper with no table at all is refused whatever follows it.
 - The OpenCode server guard has no deadline of its own. A long chain of `screen -X` words makes
-  its reading slow, and the time grows with the square of the length: about 15 s at 1,000 words
-  and 65 s at 2,000, on the same code at c202ca4 and now. A chain of `su -c su` words is as bad
-  (a body piped into 999 words of it took about 4 s, 1,998 words about 17 s and 3,000 words about
-  36 s, then refused; the same at 1e124b6 and now; the time depends on the machine). The plugin's
-  5 s timeout (`opencode/src/guard.ts`) is the only bound; a call that reaches it is refused.
+  its reading slow, and the time grows about with the fourth power of the length: `screen -X`
+  repeated 50 times before `ls` takes about 1 s, 100 times about 14 s and 200 times about 210 s,
+  at 624625b and now alike. A chain of `su -c su` words is also slow,
+  and reading each command twice (Ruling h-12) makes it slower: a body piped into 500 `su -c`
+  words before `su` takes about 5.3 s (4.9 s before), 999 words about 21.4 s, and the worst case
+  found, 999 `env -iS su -c ` before `su`, about 24.1 s (17.0 s at 624625b); the time depends on
+  the machine. All of them reach the plugin's 5 s timeout (`opencode/src/guard.ts`), the only
+  bound, and a call that reaches it is refused.
+  A chain of 5,000 `sudo -nu x` words is refused in about 0.05 s: the walk stops at the 16th
+  wrapper (`MAX_UNWRAP`), so the chain is no longer read to its end.
+- The shared `-c` test fails closed, so it refuses some harmless lines, only where a guarded body
+  (a push, a claude start, `opencode db`) is piped into the shell. A false refusal, never an
+  allow:
+  - an expansion anywhere in the string (`su -c 'ls $x'`, `sh -c "$(cat)"`), a string nested more
+    than 8 deep, and a bare `bash -c` with no string;
+  - the production guard's cut at a quoted `;` (`sh -c 'ls; ls'` reads as a string it cannot
+    follow) and its read of an empty string (`sh -c ''`);
+  - a `-c` cluster with a character that is no letter (`bash -c5`);
+  - an empty quoted word where a command is due (`nice ''`, `sh -c "env ''"`);
+  - `xargs` or `parallel` in the string that runs a wrapper, `ssh` or a shell
+    (`su -c 'xargs ssh host'`, `sh -c 'xargs sh -c "echo hi"'`), or has an option the table does
+    not list (`xargs -e`).
+- The OpenCode server guard refuses a command under more than 16 wrappers, plain or piped: 17
+  `nice` words before `ls` with nothing fed to it are refused too, though harmless.
+- The OpenCode server guard reads every command twice: as the programs read it (a cluster letter
+  by letter, every `env` split string split) and as it did before (a cluster as one flag, and only
+  `-S`, `-SX` and `--split-string` split). It refuses when either reading does, so a refusal of the
+  old reading does not turn into an allow, and its false refusals stay:
+  - a shell after an `env` string given in a cluster that holds `S` or a shortened long option,
+    with something piped in (`echo x | env -iSX sh`, `echo x | env --split=X sh`): env runs
+    `X` and gives it `sh`, the old reading ran `sh`; and a variable there
+    (`env --split 'A=1 sh' $x`);
+  - a program the old reading took as one word or after a cluster, in a folder that holds coven's
+    files or the profile (`env -C dir -iS 'ls -l'`, `cd dir && env --split 'ls -l'`,
+    `cd dir && sudo -nu x ls`): `ls -l` and `x` are no program that only reads.
 - The wrapper table's entries for `strace`, `ltrace`, `parallel`, `doas`, `busybox`, `unbuffer`,
   `bunx` and `pnpx` come from upstream pages or help text, because these programs' man pages were
   not on the machine that wrote them. The other entries cite a man page or upstream source.

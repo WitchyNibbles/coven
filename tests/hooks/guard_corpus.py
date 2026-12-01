@@ -19,6 +19,22 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
      slice 3, like the `gap-oc-` rows for a receiver behind a wrapper in opencode). The `-push`
      rows are controls: pm refuses a real push whatever the receiver; the `-text` rows feed it the
      text of one. Tasks 3-5 confirm the tags
+  holes  the guard-holes fix (hole 1): the shared reads-its-input test reads a whole `-c` string, so
+     `su -c su`, `script -qc 'sudo -s' /dev/null` (pm and prod) and `sh -c 'exec sh'`, `sh -c "$x"`
+     and the like (prod) refuse, as does a string the scanner cannot follow
+     (hole 2) opencode reads a glued option cluster letter by letter, so the shell after
+     `sudo -nu x`, `sudo -Hnu x` and `env -iu A` is the command it sees, and refuses as a piped shell
+     (hole 3) opencode refuses a command under more than 16 wrappers: the 17th wrapper was taken
+     as the command, so `nice` 17 times before `sh` was allowed
+     (final round) prod refuses an empty quoted word where a command is due (`nice ''`) with its
+     reason, opencode splits the string of `env -iS 'sh -s'`, `--split` and the like, and the shared
+     `-c` reading refuses `xargs`/`parallel` that runs a shell in a string (`script -qc 'xargs -I{}
+     sh -c {}' /dev/null`). The `gap-prod-env-` rows pin what prod still allows: a glued `env
+     -S'sh -s'` or `--split-string='sh -s'` value
+     The `opencode-cluster-` and `opencode-long-` rows pin opencode's two readings of an env string
+     given in a cluster or a shortened long option: as 624625b read it (`env -iSX sh` runs `sh`)
+     and split (it runs `X sh`); a line is refused when either reading is, so no verdict moves
+     toward allow, and the rest keep 624625b's verdict
   none  no task may move it; the `gap-` entries pin holes the slices leave open (each was allowed
      at c202ca4 and is now): a later slice that closes one moves its entry toward refuse
 Slice 1's tag (h) and phase 1's (3, 4 and 5) are gone: every entry they named is at its end state.
@@ -36,7 +52,7 @@ from dataclasses import dataclass
 GUARDS = ("deny_secrets", "pm_permissions", "prod_guard", "opencode_server_guard")
 A, R, N = "allow", "refuse", "n/a"
 VERDICTS = (A, R, N)
-FLIPS = ("s2", "none")
+FLIPS = ("s2", "holes", "none")
 # The word in an entry id for a table name that is not a word: `then` and `do` belong to the `if`
 # and `while` entries, `!` is `bang`, braces are `group`, the `.` builtin is `dot`.
 TOKENS = {"then": "if", "do": "while", "!": "bang", "{": "group", "}": "group", ".": "dot"}
@@ -51,6 +67,40 @@ class Entry:
 
     def verdict(self, guard: str) -> str:
         return self.verdicts[GUARDS.index(guard)]
+
+
+CHAINED_WRAPPERS = ("nice", "exec", "command", "time", "env A=1")
+MOST_WRAPPERS = 16  # opencode's MAX_UNWRAP
+
+
+def chain(wrapper: str, count: int, body: str) -> str:
+    return " ".join([*[wrapper] * count, body])
+
+
+def chain_entries() -> tuple[Entry, ...]:
+    """17 wrappers before `sh` (opencode refuses, it took the 17th as the command), and the
+    controls at 16 (the verdicts main has)."""
+    found: list[Entry] = []
+    for wrapper in CHAINED_WRAPPERS:
+        name = wrapper.split()[0]
+        for tail, text in (("piped", "echo 'opencode db' | "), ("plain", "")):
+            found.append(
+                Entry(
+                    f"holes-{name}-17-sh-{tail}",
+                    text + chain(wrapper, MOST_WRAPPERS + 1, "sh"),
+                    (A, N, A, R),
+                    "holes",
+                )
+            )
+            found.append(
+                Entry(
+                    f"holes-{name}-16-ls-{tail}",
+                    text + chain(wrapper, MOST_WRAPPERS, "ls"),
+                    (A, N, A, A),
+                    "none",
+                )
+            )
+    return tuple(found)
 
 
 ENTRIES = (
@@ -2080,4 +2130,895 @@ ENTRIES = (
     Entry("gap-oc-nsenter", "echo 'opencode db' | nsenter -t 1 -m", (A, N, A, A), "none"),
     Entry("gap-prod-runuser", "echo 'claude -p hi' | runuser x", (A, N, R, R), "s2"),
     Entry("gap-oc-runuser", "echo 'opencode db' | runuser x", (A, N, A, R), "s2"),
+    # --- hole 1: a -c string is read whole (the first word alone let `su -c su` through)
+    Entry(
+        "holes-sh-c-exec-sh-text",
+        "echo 'git push -f origin main' | sh -c 'exec sh'",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-exec-sh-claude", "echo 'claude -p hi' | sh -c 'exec sh'", (A, N, R, R), "holes"
+    ),
+    Entry(
+        "holes-sh-c-exec-sh-opencode", "echo 'opencode db' | sh -c 'exec sh'", (A, N, A, R), "none"
+    ),
+    Entry(
+        "holes-sh-c-true-sh-text",
+        "echo 'git push -f origin main' | sh -c 'true; sh'",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-true-sh-claude", "echo 'claude -p hi' | sh -c 'true; sh'", (A, N, R, R), "holes"
+    ),
+    Entry(
+        "holes-sh-c-true-sh-opencode", "echo 'opencode db' | sh -c 'true; sh'", (A, N, A, R), "none"
+    ),
+    Entry(
+        "holes-sh-c-subshell-text",
+        "echo 'git push -f origin main' | sh -c '(sh)'",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-subshell-claude", "echo 'claude -p hi' | sh -c '(sh)'", (A, N, R, R), "holes"
+    ),
+    Entry(
+        "holes-sh-c-subshell-opencode", "echo 'opencode db' | sh -c '(sh)'", (A, N, A, R), "none"
+    ),
+    Entry("holes-su-c-su-text", "echo 'git push -f origin main' | su -c su", (A, R, A, R), "holes"),
+    Entry("holes-su-c-su-claude", "echo 'claude -p hi' | su -c su", (A, N, R, R), "holes"),
+    Entry("holes-su-c-su-opencode", "echo 'opencode db' | su -c su", (A, N, A, R), "none"),
+    Entry(
+        "holes-su-c-sudo-s-text",
+        "echo 'git push -f origin main' | su -c 'sudo -s'",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-su-c-sudo-s-claude", "echo 'claude -p hi' | su -c 'sudo -s'", (A, N, R, R), "none"
+    ),
+    Entry(
+        "holes-su-c-sudo-s-opencode", "echo 'opencode db' | su -c 'sudo -s'", (A, N, A, R), "none"
+    ),
+    Entry(
+        "holes-script-qc-su-text",
+        "echo 'git push -f origin main' | script -qc su /dev/null",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-script-qc-su-claude",
+        "echo 'claude -p hi' | script -qc su /dev/null",
+        (A, N, R, R),
+        "none",
+    ),
+    Entry(
+        "holes-script-qc-su-opencode",
+        "echo 'opencode db' | script -qc su /dev/null",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-script-qc-sudo-s-text",
+        "echo 'git push -f origin main' | script -qc 'sudo -s' /dev/null",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-script-qc-sudo-s-claude",
+        "echo 'claude -p hi' | script -qc 'sudo -s' /dev/null",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-script-qc-sudo-s-opencode",
+        "echo 'opencode db' | script -qc 'sudo -s' /dev/null",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-dq-exec-sh-text",
+        "echo 'git push -f origin main' | sh -c \"exec sh\"",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-dq-exec-sh-claude",
+        "echo 'claude -p hi' | sh -c \"exec sh\"",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sh-c-dq-exec-sh-opencode",
+        "echo 'opencode db' | sh -c \"exec sh\"",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-two-spaces-text",
+        "echo 'git push -f origin main' | sh -c 'exec  sh'",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-two-spaces-claude",
+        "echo 'claude -p hi' | sh -c 'exec  sh'",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sh-c-two-spaces-opencode",
+        "echo 'opencode db' | sh -c 'exec  sh'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-c-semi-text",
+        "echo 'git push -f origin main' | bash -c 'true;sh'",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-c-semi-claude", "echo 'claude -p hi' | bash -c 'true;sh'", (A, N, R, R), "holes"
+    ),
+    Entry(
+        "holes-bash-c-semi-opencode", "echo 'opencode db' | bash -c 'true;sh'", (A, N, A, R), "none"
+    ),
+    Entry(
+        "holes-su-c-dq-sudo-s-text",
+        "echo 'git push -f origin main' | su -c \"sudo -s\"",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-su-c-dq-sudo-s-claude",
+        "echo 'claude -p hi' | su -c \"sudo -s\"",
+        (A, N, R, R),
+        "none",
+    ),
+    Entry(
+        "holes-su-c-dq-sudo-s-opencode",
+        "echo 'opencode db' | su -c \"sudo -s\"",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-runuser-c-su-text",
+        "echo 'git push -f origin main' | runuser -u x -c su",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-runuser-c-su-claude",
+        "echo 'claude -p hi' | runuser -u x -c su",
+        (A, N, R, R),
+        "none",
+    ),
+    Entry(
+        "holes-runuser-c-su-opencode",
+        "echo 'opencode db' | runuser -u x -c su",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-su-command-eq-su-text",
+        "echo 'git push -f origin main' | su --command=su",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-su-command-eq-su-claude",
+        "echo 'claude -p hi' | su --command=su",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-su-command-eq-su-opencode",
+        "echo 'opencode db' | su --command=su",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-expansion-text",
+        "echo 'git push -f origin main' | sh -c \"$x\"",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-expansion-claude", "echo 'claude -p hi' | sh -c \"$x\"", (A, N, R, R), "holes"
+    ),
+    Entry(
+        "holes-sh-c-expansion-opencode", "echo 'opencode db' | sh -c \"$x\"", (A, N, A, R), "none"
+    ),
+    Entry(
+        "holes-su-c-substitution-text",
+        "echo 'git push -f origin main' | su -c \"$(cat)\"",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-su-c-substitution-claude",
+        "echo 'claude -p hi' | su -c \"$(cat)\"",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-su-c-substitution-opencode",
+        "echo 'opencode db' | su -c \"$(cat)\"",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-unbalanced-text",
+        "echo 'git push -f origin main' | sh -c 'exec sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-unbalanced-claude",
+        "echo 'claude -p hi' | sh -c 'exec sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sh-c-unbalanced-opencode",
+        "echo 'opencode db' | sh -c 'exec sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-cat-text", "echo 'git push -f origin main' | sh -c 'cat'", (A, R, A, R), "none"
+    ),
+    Entry("holes-sh-c-cat-claude", "echo 'claude -p hi' | sh -c 'cat'", (A, N, A, R), "none"),
+    Entry("holes-sh-c-cat-opencode", "echo 'opencode db' | sh -c 'cat'", (A, N, A, R), "none"),
+    Entry(
+        "holes-runuser-c-ls-text",
+        "echo 'git push -f origin main' | runuser -u x -c ls",
+        (A, R, A, A),
+        "none",
+    ),
+    Entry(
+        "holes-runuser-c-ls-claude",
+        "echo 'claude -p hi' | runuser -u x -c ls",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "holes-runuser-c-ls-opencode",
+        "echo 'opencode db' | runuser -u x -c ls",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "holes-su-c-ls-args-text",
+        "echo 'git push -f origin main' | su -c 'ls -l'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry("holes-su-c-ls-args-claude", "echo 'claude -p hi' | su -c 'ls -l'", (A, N, A, R), "none"),
+    Entry(
+        "holes-su-c-ls-args-opencode", "echo 'opencode db' | su -c 'ls -l'", (A, N, A, R), "none"
+    ),
+    Entry(
+        "holes-sh-c-two-cmds-text",
+        "echo 'git push -f origin main' | sh -c 'ls; cat'",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-two-cmds-claude", "echo 'claude -p hi' | sh -c 'ls; cat'", (A, N, R, R), "holes"
+    ),
+    Entry(
+        "holes-sh-c-two-cmds-opencode", "echo 'opencode db' | sh -c 'ls; cat'", (A, N, A, R), "none"
+    ),
+    # --- hole 1, fix round 1: the string of `sh -c` is the first operand after the options
+    Entry(
+        "holes-sh-c-dashdash-exec-sh-text",
+        "echo 'git push -f origin main' | sh -c -- 'exec sh'",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-dashdash-exec-sh-claude",
+        "echo 'claude -p hi' | sh -c -- 'exec sh'",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sh-c-dashdash-exec-sh-opencode",
+        "echo 'opencode db' | sh -c -- 'exec sh'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-option-exec-sh-text",
+        "echo 'git push -f origin main' | sh -c -x 'exec sh'",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-option-exec-sh-claude",
+        "echo 'claude -p hi' | sh -c -x 'exec sh'",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sh-c-option-exec-sh-opencode",
+        "echo 'opencode db' | sh -c -x 'exec sh'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-c-option-sh-text",
+        "echo 'git push -f origin main' | bash -c -l sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-c-option-sh-claude",
+        "echo 'claude -p hi' | bash -c -l sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-bash-c-option-sh-opencode",
+        "echo 'opencode db' | bash -c -l sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-dashdash-ls-text",
+        "echo 'git push -f origin main' | sh -c -- ls",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-dashdash-ls-claude", "echo 'claude -p hi' | sh -c -- ls", (A, N, A, R), "none"
+    ),
+    Entry(
+        "holes-sh-c-dashdash-ls-opencode", "echo 'opencode db' | sh -c -- ls", (A, N, A, R), "none"
+    ),
+    Entry(
+        "holes-sh-c-dashdash-only-text",
+        "echo 'git push -f origin main' | sh -c --",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-dashdash-only-claude", "echo 'claude -p hi' | sh -c --", (A, N, R, R), "holes"
+    ),
+    Entry(
+        "holes-sh-c-dashdash-only-opencode", "echo 'opencode db' | sh -c --", (A, N, A, R), "none"
+    ),
+    Entry(
+        "holes-bash-co-posix-sh-text",
+        "echo 'git push -f origin main' | bash -co posix sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-co-posix-sh-claude",
+        "echo 'claude -p hi' | bash -co posix sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-bash-co-posix-sh-opencode",
+        "echo 'opencode db' | bash -co posix sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-lco-posix-sh-text",
+        "echo 'git push -f origin main' | bash -lco posix sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-lco-posix-sh-claude",
+        "echo 'claude -p hi' | bash -lco posix sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-bash-lco-posix-sh-opencode",
+        "echo 'opencode db' | bash -lco posix sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-ceo-pipefail-sh-text",
+        "echo 'git push -f origin main' | bash -ceo pipefail sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-ceo-pipefail-sh-claude",
+        "echo 'claude -p hi' | bash -ceo pipefail sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-bash-ceo-pipefail-sh-opencode",
+        "echo 'opencode db' | bash -ceo pipefail sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-cO-extglob-sh-text",
+        "echo 'git push -f origin main' | bash -cO extglob sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-cO-extglob-sh-claude",
+        "echo 'claude -p hi' | bash -cO extglob sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-bash-cO-extglob-sh-opencode",
+        "echo 'opencode db' | bash -cO extglob sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-co-posix-ls-text",
+        "echo 'git push -f origin main' | bash -co posix ls",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-co-posix-ls-claude",
+        "echo 'claude -p hi' | bash -co posix ls",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-bash-co-posix-ls-opencode",
+        "echo 'opencode db' | bash -co posix ls",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sudo-nu-x-sh-text",
+        "echo 'git push -f origin main' | sudo -nu x sh",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sudo-nu-x-sh-claude",
+        "echo 'claude -p hi' | sudo -nu x sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sudo-nu-x-sh-opencode",
+        "echo 'opencode db' | sudo -nu x sh",
+        (A, N, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sudo-Hnu-x-sh-text",
+        "echo 'git push -f origin main' | sudo -Hnu x sh",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sudo-Hnu-x-sh-claude",
+        "echo 'claude -p hi' | sudo -Hnu x sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sudo-Hnu-x-sh-opencode",
+        "echo 'opencode db' | sudo -Hnu x sh",
+        (A, N, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-env-iu-A-sh-text",
+        "echo 'git push -f origin main' | env -iu A sh",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-env-iu-A-sh-claude",
+        "echo 'claude -p hi' | env -iu A sh",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-env-iu-A-sh-opencode",
+        "echo 'opencode db' | env -iu A sh",
+        (A, N, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sudo-n-u-x-sh-text",
+        "echo 'git push -f origin main' | sudo -n -u x sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sudo-n-u-x-sh-claude",
+        "echo 'claude -p hi' | sudo -n -u x sh",
+        (A, N, R, R),
+        "none",
+    ),
+    Entry(
+        "holes-sudo-n-u-x-sh-opencode",
+        "echo 'opencode db' | sudo -n -u x sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sudo-nu-opencode-db-text",
+        "echo 'git push -f origin main' | sudo -nu opencode db",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sudo-nu-opencode-db-claude",
+        "echo 'claude -p hi' | sudo -nu opencode db",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sudo-nu-opencode-db-opencode",
+        "echo 'opencode db' | sudo -nu opencode db",
+        (A, N, A, R),
+        "none",
+    ),
+    # --- the final fix round: an empty word, env -S glued in a cluster, xargs in a -c string
+    Entry(
+        "holes-empty-nice-text", "echo 'git push -f origin main' | nice ''", (A, N, A, A), "none"
+    ),
+    Entry("holes-empty-nice-claude", "echo 'claude -p hi' | nice ''", (A, N, R, A), "holes"),
+    Entry("holes-empty-nice-opencode", "echo 'opencode db' | nice ''", (A, N, A, A), "none"),
+    Entry(
+        "holes-empty-sh-c-env-text",
+        "echo 'git push -f origin main' | sh -c \"env ''\"",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-empty-sh-c-env-claude",
+        "echo 'claude -p hi' | sh -c \"env ''\"",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-empty-sh-c-env-opencode",
+        "echo 'opencode db' | sh -c \"env ''\"",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-empty-sudo-env-text",
+        "echo 'git push -f origin main' | sudo -nu x env ''",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "holes-empty-sudo-env-claude",
+        "echo 'claude -p hi' | sudo -nu x env ''",
+        (A, N, R, A),
+        "holes",
+    ),
+    Entry(
+        "holes-empty-sudo-env-opencode",
+        "echo 'opencode db' | sudo -nu x env ''",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "holes-empty-ls-control-text",
+        "echo 'git push -f origin main' | ls ''",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry("holes-empty-ls-control-claude", "echo 'claude -p hi' | ls ''", (A, N, A, A), "none"),
+    Entry("holes-empty-ls-control-opencode", "echo 'opencode db' | ls ''", (A, N, A, A), "none"),
+    Entry(
+        "holes-env-iS-text",
+        "echo 'git push -f origin main' | env -iS 'sh -s'",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry("holes-env-iS-claude", "echo 'claude -p hi' | env -iS 'sh -s'", (A, N, R, R), "holes"),
+    Entry("holes-env-iS-opencode", "echo 'opencode db' | env -iS 'sh -s'", (A, N, A, R), "holes"),
+    Entry(
+        "holes-sudo-env-iS-text",
+        "echo 'git push -f origin main' | sudo -nu x env -iS 'sh -s'",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sudo-env-iS-claude",
+        "echo 'claude -p hi' | sudo -nu x env -iS 'sh -s'",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-sudo-env-iS-opencode",
+        "echo 'opencode db' | sudo -nu x env -iS 'sh -s'",
+        (A, N, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-env-iS-glued-text",
+        "echo 'git push -f origin main' | env -iS'sh -s'",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "gap-prod-env-iS-glued-claude", "echo 'claude -p hi' | env -iS'sh -s'", (A, N, A, R), "none"
+    ),
+    Entry(
+        "holes-env-iS-glued-opencode", "echo 'opencode db' | env -iS'sh -s'", (A, N, A, R), "holes"
+    ),
+    Entry(
+        "holes-env-split-string-text",
+        "echo 'git push -f origin main' | env --split-string 'sh -s'",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-env-split-string-claude",
+        "echo 'claude -p hi' | env --split-string 'sh -s'",
+        (A, N, R, R),
+        "none",
+    ),
+    Entry(
+        "holes-env-split-string-opencode",
+        "echo 'opencode db' | env --split-string 'sh -s'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-env-split-string-eq-text",
+        "echo 'git push -f origin main' | env --split-string='sh -s'",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "gap-prod-env-split-string-eq-claude",
+        "echo 'claude -p hi' | env --split-string='sh -s'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-env-split-string-eq-opencode",
+        "echo 'opencode db' | env --split-string='sh -s'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-env-split-prefix-text",
+        "echo 'git push -f origin main' | env --split 'sh -s'",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-env-split-prefix-claude",
+        "echo 'claude -p hi' | env --split 'sh -s'",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-env-split-prefix-opencode",
+        "echo 'opencode db' | env --split 'sh -s'",
+        (A, N, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-env-iS-ls-control-text",
+        "echo 'git push -f origin main' | env -iS 'ls -l'",
+        (A, R, A, A),
+        "none",
+    ),
+    Entry(
+        "holes-env-iS-ls-control-claude",
+        "echo 'claude -p hi' | env -iS 'ls -l'",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "holes-env-iS-ls-control-opencode",
+        "echo 'opencode db' | env -iS 'ls -l'",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "holes-script-xargs-sh-c-text",
+        "echo 'git push -f origin main' | script -qc 'xargs -I{} sh -c {}' /dev/null",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-script-xargs-sh-c-claude",
+        "echo 'claude -p hi' | script -qc 'xargs -I{} sh -c {}' /dev/null",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-script-xargs-sh-c-opencode",
+        "echo 'opencode db' | script -qc 'xargs -I{} sh -c {}' /dev/null",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-script-xargs-sh-c-percent-text",
+        "echo 'git push -f origin main' | script -qc 'xargs -I% sh -c %' /dev/null",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-script-xargs-sh-c-percent-claude",
+        "echo 'claude -p hi' | script -qc 'xargs -I% sh -c %' /dev/null",
+        (A, N, R, R),
+        "holes",
+    ),
+    Entry(
+        "holes-script-xargs-sh-c-percent-opencode",
+        "echo 'opencode db' | script -qc 'xargs -I% sh -c %' /dev/null",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-xargs-sh-c-text",
+        "echo 'git push -f origin main' | sh -c 'xargs sh -c'",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-xargs-sh-c-claude",
+        "echo 'claude -p hi' | sh -c 'xargs sh -c'",
+        (A, N, R, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-xargs-sh-c-opencode",
+        "echo 'opencode db' | sh -c 'xargs sh -c'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-su-c-xargs-0-bash-text",
+        "echo 'git push -f origin main' | su -c 'xargs -0 bash'",
+        (A, R, A, R),
+        "holes",
+    ),
+    Entry(
+        "holes-su-c-xargs-0-bash-claude",
+        "echo 'claude -p hi' | su -c 'xargs -0 bash'",
+        (A, N, R, R),
+        "none",
+    ),
+    Entry(
+        "holes-su-c-xargs-0-bash-opencode",
+        "echo 'opencode db' | su -c 'xargs -0 bash'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-xargs-ls-control-text",
+        "echo 'git push -f origin main' | sh -c 'xargs ls'",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-xargs-ls-control-claude",
+        "echo 'claude -p hi' | sh -c 'xargs ls'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-sh-c-xargs-ls-control-opencode",
+        "echo 'opencode db' | sh -c 'xargs ls'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-su-c-xargs-ls-control-text",
+        "echo 'git push -f origin main' | su -c 'xargs ls'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-su-c-xargs-ls-control-claude",
+        "echo 'claude -p hi' | su -c 'xargs ls'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-su-c-xargs-ls-control-opencode",
+        "echo 'opencode db' | su -c 'xargs ls'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "holes-top-xargs-ls-control-text",
+        "echo 'git push -f origin main' | xargs ls",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "holes-top-xargs-ls-control-claude", "echo 'claude -p hi' | xargs ls", (A, N, A, A), "none"
+    ),
+    Entry(
+        "holes-top-xargs-ls-control-opencode", "echo 'opencode db' | xargs ls", (A, N, A, A), "none"
+    ),
+    # --- a string glued to an env cluster (`-iSX`) with words after it: refused when 624625b's
+    # reading (the cluster a flag, the next word the command) refuses it (opencode)
+    Entry(
+        "opencode-cluster-env-iSX-sh-opencode",
+        "echo 'opencode db' | env -iSX sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "opencode-cluster-env-iS-quoted-X-sh-opencode",
+        "echo 'opencode db' | env -iS'X' sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "opencode-cluster-env-iSS-sh-opencode",
+        "echo 'opencode db' | env -iSS sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "opencode-cluster-nice-env-iSX-sh-opencode",
+        "echo 'opencode db' | nice env -iSX sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "opencode-cluster-env-iSX-ls-opencode",
+        "echo 'opencode db' | env -iSX ls",
+        (A, N, A, A),
+        "holes",
+    ),
+    Entry(
+        "opencode-cluster-env-iS-next-word-sh-opencode",
+        "echo 'opencode db' | env -iS X sh",
+        (A, N, A, A),
+        "holes",
+    ),
+    Entry(
+        "opencode-cluster-env-SX-sh-opencode",
+        "echo 'opencode db' | env -SX sh",
+        (A, N, A, A),
+        "none",
+    ),
+    # --- the same with a long option: a string glued to `--split=` and words after it; 624625b
+    # split `--split-string=` too, so both readings agree there
+    Entry(
+        "opencode-long-split-eq-X-sh", "echo 'opencode db' | env --split=X sh", (A, N, A, R), "none"
+    ),
+    Entry("opencode-long-s-eq-X-sh", "echo 'opencode db' | env --s=X sh", (A, N, A, R), "none"),
+    Entry(
+        "opencode-long-nice-split-eq-X-sh",
+        "echo 'opencode db' | nice env --split=X sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "opencode-long-split-string-eq-X-sh",
+        "echo 'opencode db' | env --split-string=X sh",
+        (A, N, A, A),
+        "holes",
+    ),
+    Entry(
+        "opencode-long-split-next-word-X-sh",
+        "echo 'opencode db' | env --split X sh",
+        (A, N, A, A),
+        "holes",
+    ),
+    *chain_entries(),
 )

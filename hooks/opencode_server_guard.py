@@ -623,10 +623,25 @@ class Argv:
     substitutions: tuple[str, ...] = ()
     inputs: tuple[str, ...] = ()
     loose: frozenset[int] = frozenset()  # positions of valued options read as flags (see below)
+    as_written: bool = False  # the words read as 624625b read them (see `as_written_reading`)
 
     @cached_property
     def _unwrapping(self) -> "_Walk":
-        return _walk(self.words, self.loose)
+        return _walk(self.words, self.loose, as_written=self.as_written)
+
+    @cached_property
+    def as_written_reading(self) -> "Argv | None":
+        """This command read once more as 624625b read it: an option word is a flag unless the
+        table lists it whole (`sudo -nu x sh` ran `x`), and only `-S`, `-SX` and `--split-string`
+        split an env string, so after any other option that holds one (`-iS`, `--split`) the next
+        word is the command. The programs read clusters letter by letter and env splits every such
+        string; this guard checks both readings, so what 624625b refused it refuses still (Ruling
+        h-12). None when the two readings are the same, and for a reading. Slice 3's single
+        tree of the line replaces the two readings."""
+        if self.loose or self.as_written:
+            return None
+        reading = replace(self, as_written=True)
+        return None if reading._unwrapping == self._unwrapping else reading
 
     @cached_property
     def command(self) -> tuple[str, ...]:
@@ -705,6 +720,12 @@ class _Syntax(Protocol):
 # wrapper that is not there (a shell, `su`, `script`, `tmux`...) is not walked past; its command
 # strings are read, and any word that names opencode after it is refused anyway.
 OPTION_SYNTAX: Mapping[str, _Syntax] = wrapper_commands.WRAPPER_SYNTAX
+# env's short options that take a value, so an `S` after one in a cluster is that value (`-uS`),
+# and its `--split-string`, which may be given as any unique prefix (`--split`).
+ENV_VALUED = frozenset(
+    option for option in OPTION_SYNTAX["env"].valued if not option.startswith("--")
+)
+SPLIT_STRING = "split-string"
 RUNNER_OPTIONS: _Syntax = wrapper_commands.WrapperSyntax(
     valued=frozenset({"-p", "--package", "-c", "--call", "-C", "--prefix", "--workspace", "-w"})
 )
@@ -856,7 +877,46 @@ def _commands(text: str) -> list[Argv]:
     return found
 
 
+def _option_width(wrapper: _Syntax, words: Sequence[str], index: int, walk: "_Walking") -> int:
+    """How many words the option at words[index] takes, itself and its value. A short word is read
+    letter by letter, as the program reads it (`sudo -nu x sh`: `n` is a flag, `u` takes `x`): a
+    letter the table does not list is a flag, and a valued letter takes what is glued on after it
+    or else the next word. That next word's position goes to `walk.valued` (a loose reading takes
+    it as a flag, and its word is then the command), unless this position is read loose.
+
+    This is not `wrapper_commands._option_width`: that one gives None for a letter the table does
+    not list (no command), and this guard reads such a letter as a flag (s2-2). Do not merge them."""
+    word = words[index]
+    if word in wrapper.valued:
+        letters = [word]
+    elif word.startswith("--"):
+        return 1
+    else:
+        letters = [f"-{letter}" for letter in word[1:]]
+    for position, letter in enumerate(letters):
+        if letter not in wrapper.valued:
+            continue
+        glued = len(letters) > 1 and position + 1 < len(letters)
+        if glued or index in walk.loose or index + 1 >= len(words):
+            return 1
+        walk.valued.append(index)
+        return 2
+    return 1
+
+
+def _word_width(wrapper: _Syntax, words: Sequence[str], index: int, walk: "_Walking") -> int:
+    """624625b's reading of the option at words[index] (`Argv.as_written_reading`): a word the
+    table lists whole takes the next word, whose position goes to `walk.valued`; any other word is
+    a flag, a cluster too (`sudo -nu x sh` ran `x`)."""
+    if words[index] not in wrapper.valued or index in walk.loose:
+        return 1
+    if index + 1 < len(words):
+        walk.valued.append(index)
+    return 2
+
+
 def _skip_options(words: Sequence[str], start: int, wrapper: _Syntax, walk: "_Walking") -> int:
+    width = _word_width if walk.as_written else _option_width
     index = start
     while index < len(words):
         word = words[index]
@@ -864,10 +924,7 @@ def _skip_options(words: Sequence[str], start: int, wrapper: _Syntax, walk: "_Wa
             index += 1
             break
         if word.startswith("-") and word != "-":
-            valued = word in wrapper.valued and index not in walk.loose
-            if valued and index + 1 < len(words):
-                walk.valued.append(index)
-            index += 2 if valued else 1
+            index += width(wrapper, words, index, walk)
         elif wrapper.assignments and SHELL_ASSIGNMENT.match(word):
             index += 1
         else:
@@ -884,30 +941,70 @@ def _after_prefixes(words: Sequence[str], start: int) -> int:
     return index
 
 
+def _split_option(word: str) -> tuple[str, str | None] | None:
+    """The flags that come before env's `-S` in the option word `word`, and the string glued on
+    after it (None: the string is the next word). `-iS` gives ("-i", None), `-iS'sh -s'` gives
+    ("-i", "sh -s"), `--split-string=x` and its abbreviations (`--split=x`) give ("", "x"). None
+    for any other word, and for a cluster whose `S` is the value of a letter before it (`-uS`)."""
+    if word.startswith("--"):
+        name, equals, value = word[2:].partition("=")
+        if not name or not SPLIT_STRING.startswith(name):
+            return None
+        return ("", value if equals else None)
+    letters, found, glued = word[1:].partition("S")
+    if not found or word[:1] != "-" or any(f"-{letter}" in ENV_VALUED for letter in letters):
+        return None
+    return (f"-{letters}" if letters else "", glued or None)
+
+
+def _string_words(value: str) -> list[str]:
+    """The words env splits a string into, read as the shell would (or at blanks when it cannot)."""
+    try:
+        return shlex.split(value)
+    except ValueError:
+        return value.split()
+
+
 def _split_string(words: Sequence[str], index: int) -> list[str] | None:
-    """`env -S 'a b'` at words[index]: the words with the string split in place."""
-    word = words[index]
-    if word in ("-S", "--split-string") and index + 1 < len(words):
+    """`env -S 'a b'` at words[index]: the words with the string split in place, and the flags
+    glued before the `S` kept (`-iS 'a b'`)."""
+    split = _split_option(words[index])
+    if split is None:
+        return None
+    flags, glued = split
+    if glued is None:
+        if index + 1 >= len(words):
+            return None
         value, rest = words[index + 1], list(words[index + 2 :])
-    elif word.startswith("--split-string="):
+    else:
+        value, rest = glued, list(words[index + 1 :])
+    return [*words[:index], *([flags] if flags else []), *_string_words(value), *rest]
+
+
+def _split_as_written(words: Sequence[str], index: int) -> list[str] | None:
+    """624625b's reading of `env -S 'a b'` at words[index]: only `-S X`, `-SX`, `--split-string X`
+    and `--split-string=X` split; a cluster (`-iS`) and an abbreviation (`--split`) are options
+    as written. Kept as a second reading (`Argv.as_written_reading`), not as the guard's own."""
+    word = words[index]
+    if word in ("-S", "--" + SPLIT_STRING) and index + 1 < len(words):
+        value, rest = words[index + 1], list(words[index + 2 :])
+    elif word.startswith(f"--{SPLIT_STRING}="):
         value, rest = word.partition("=")[2], list(words[index + 1 :])
-    elif word.startswith("-S") and len(word) > 2:
-        value, rest = word[2:], list(words[index + 1 :])
+    elif word.startswith("-S") and len(word) > len("-S"):
+        value, rest = word[len("-S") :], list(words[index + 1 :])
     else:
         return None
-    try:
-        return [*words[:index], *shlex.split(value), *rest]
-    except ValueError:
-        return [*words[:index], *value.split(), *rest]
+    return [*words[:index], *_string_words(value), *rest]
 
 
 @dataclass
 class _Walking:
-    """What `_walk` has found so far: the positions of the options that took a value, and the
-    positions it was told to read as flags."""
+    """What `_walk` has found so far: the positions of the options that took a value, the
+    positions it was told to read as flags, and whether it reads the words as 624625b did."""
 
     loose: frozenset[int]
     valued: list[int] = field(default_factory=list)
+    as_written: bool = False
 
 
 @dataclass(frozen=True)
@@ -920,30 +1017,45 @@ class _Walk:
     valued: tuple[int, ...]
 
 
-def _walk(words: Sequence[str], loose: frozenset[int] = frozenset()) -> _Walk:
+def _wrapper_at(words: Sequence[str], index: int) -> tuple[_Syntax, int] | None:
+    """The option syntax of the wrapper whose name stands at words[index] and where its options
+    start (a runner's `dlx` counts as part of its name), or None when the word is not a wrapper."""
+    name = _base(words[index])
+    wrapper = OPTION_SYNTAX.get(name)
+    if wrapper is not None:
+        return wrapper, index + 1
+    after = words[index + 1 : index + 2]
+    if after and after[0] in RUNNER_ARGUMENTS.get(name, frozenset()):
+        return RUNNER_OPTIONS, index + 2
+    return None
+
+
+def _walk(
+    words: Sequence[str], loose: frozenset[int] = frozenset(), *, as_written: bool = False
+) -> _Walk:
+    """Walk past at most MAX_UNWRAP wrappers; a command that is still under one after that is
+    refused, not read as the wrapper (`nice` 17 times before `sh`). The options and an env string
+    are read as the programs read them, or `as_written`, as 624625b did."""
+    split_at = _split_as_written if as_written else _split_string
     current = list(words)
-    walking = _Walking(loose)
+    walking = _Walking(loose, as_written=as_written)
     index = _after_prefixes(current, 0)
     for _ in range(MAX_UNWRAP):
         if index >= len(current):
             break
-        name = _base(current[index])
-        wrapper = OPTION_SYNTAX.get(name)
-        if (
-            wrapper is None
-            and current[index + 1 : index + 2]
-            and (current[index + 1] in RUNNER_ARGUMENTS.get(name, frozenset()))
-        ):
-            wrapper, index = RUNNER_OPTIONS, index + 1
-        if wrapper is None:
+        found = _wrapper_at(current, index)
+        if found is None:
             break
-        if name == "env":
+        wrapper, options = found
+        if wrapper is OPTION_SYNTAX["env"]:
             for position in range(index + 1, len(current)):
-                split = _split_string(current, position)
+                split = split_at(current, position)
                 if split is not None:
                     current = split
                     break
-        index = _after_prefixes(current, _skip_options(current, index + 1, wrapper, walking))
+        index = _after_prefixes(current, _skip_options(current, options, wrapper, walking))
+    if index < len(current) and _wrapper_at(current, index) is not None:
+        raise RefusedError(f"a command under more than {MAX_UNWRAP} wrappers cannot be checked")
     return _Walk(current, min(index, len(current)), tuple(walking.valued))
 
 
@@ -1052,6 +1164,18 @@ def _actions(argv: Argv) -> list[Argv]:
     return []
 
 
+def _both_readings(argv: Argv) -> list[Argv]:
+    """A command and its reading as written (`Argv.as_written_reading`), when that one differs."""
+    written = argv.as_written_reading
+    return [argv] if written is None else [argv, written]
+
+
+def _with_inner(argv: Argv, depth: int) -> list[Argv]:
+    """A command found in a line or inside another one, read both ways, and every command inside
+    any of its readings: each command the guard checks has its reading as written beside it."""
+    return [*_both_readings(argv), *_nested(argv, depth), *_other_nested(argv, depth)]
+
+
 def _nested(argv: Argv, depth: int) -> list[Argv]:
     """The commands inside one: shell strings, `eval`, runner strings and find actions."""
     if depth > MAX_NESTING:
@@ -1060,18 +1184,27 @@ def _nested(argv: Argv, depth: int) -> list[Argv]:
     for inner in _bodies(argv):
         found.extend(argvs(inner, depth + 1))
     for action in _actions(argv):
-        found.append(action)
-        found.extend(_nested(action, depth + 1))
-    found.extend(_anywhere_commands(argv.words, argv.piped))
+        found.extend(_with_inner(action, depth + 1))
+    for tail in _anywhere_commands(argv.words, argv.piped):
+        found.extend(_both_readings(tail))
     return found
 
 
-def _loose_nested(argv: Argv, depth: int) -> list[Argv]:
-    """The commands inside the other readings of one (`Argv.loose_readings`) that its own reading
-    does not hold: a valued option read as a flag may leave a shell as the command, and the
-    heredoc, here-string or string it reads is then a body to check. Each text or action is read
-    once, so the work stays that of the command's words."""
-    readings = argv.loose_readings
+def _other_readings(argv: Argv) -> tuple[Argv, ...]:
+    """The readings of a command other than its own: its loose readings, then its reading as
+    written (`Argv.as_written_reading`) and that reading's loose readings."""
+    written = argv.as_written_reading
+    if written is None:
+        return argv.loose_readings
+    return (*argv.loose_readings, written, *written.loose_readings)
+
+
+def _other_nested(argv: Argv, depth: int) -> list[Argv]:
+    """The commands inside the other readings of one (`_other_readings`) that its own reading
+    does not hold: a valued option read as a flag, or the words read as 624625b read them, may
+    leave a shell as the command, and the heredoc, here-string or string it reads is then a body
+    to check. Each text or action is read once, so the work stays that of the command's words."""
+    readings = _other_readings(argv)
     if not readings:
         return []
     if depth > MAX_NESTING:
@@ -1087,8 +1220,7 @@ def _loose_nested(argv: Argv, depth: int) -> list[Argv]:
         for action in _actions(reading):
             if action.words not in known:
                 known.add(action.words)
-                found.append(action)
-                found.extend(_nested(action, depth + 1))
+                found.extend(_with_inner(action, depth + 1))
     return found
 
 
@@ -1184,9 +1316,7 @@ def argvs(text: str, depth: int = 0) -> list[Argv]:
     check_substitutions(text)
     found: list[Argv] = []
     for argv in _commands(text):
-        found.append(argv)
-        found.extend(_nested(argv, depth))
-        found.extend(_loose_nested(argv, depth))
+        found.extend(_with_inner(argv, depth))
     return found
 
 

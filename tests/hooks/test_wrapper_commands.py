@@ -5,10 +5,12 @@ wrongly is corrected here, and the word after a flag is still the command. How e
 the table is its own; the corpus (`test_guard_corpus.py`) pins the verdicts."""
 
 import io
+import itertools
 import json
 import sys
 import time
 from pathlib import Path
+from types import ModuleType
 from typing import NamedTuple
 
 import corpus_harness as harness
@@ -509,6 +511,98 @@ READS_STDIN = [
     ["bash", "-c", "bash -s"],
     ["bash", "-lc", "/bin/sh"],
     ["sh", "-o", "pipefail", "-c", "zsh"],
+    # A `-c` string is read whole: a command in it that runs a shell reads stdin, after a wrapper,
+    # a `;`, an `&&`, a `|` or a subshell, with its quotes dropped (hole 1).
+    ["sh", "-c", "exec sh"],
+    ["sh", "-c", "true; sh"],
+    ["sh", "-c", "(sh)"],
+    ["sh", "-c", "exec  sh"],
+    ["bash", "-c", "true;sh"],
+    ["bash", "-c", "true && sh"],
+    ["bash", "-c", "ls | sh"],
+    ["bash", "-c", "{ sh; }"],
+    ["bash", "-c", "if true; then sh; fi"],
+    ["bash", "-c", "env A=1 nice -n 5 sh"],
+    ["bash", "-c", "time sudo -s"],
+    ["bash", "-lc", "exec sh"],
+    # The string is the first operand after `-c`, past options and `--` (fix round 1).
+    ["sh", "-c", "--", "exec sh"],
+    ["sh", "-c", "-x", "exec sh"],
+    ["bash", "-c", "-l", "sh"],
+    ["bash", "-c", "-o", "pipefail", "exec sh"],
+    ["bash", "-c", "--norc", "--", "exec sh"],
+    ["sh", "-c", "-", "exec sh"],
+    ["sh", "-c", "--"],  # no string: it cannot be read
+    ["sh", "-c", "-x"],
+    ["bash", "-c"],
+    # A glued cluster takes its option values first, letter by letter (fix round 2).
+    ["bash", "-co", "posix", "sh"],
+    ["bash", "-lco", "posix", "sh"],
+    ["bash", "-ceo", "pipefail", "sh"],
+    ["bash", "-cO", "extglob", "sh"],
+    ["bash", "-oc", "posix", "sh"],
+    ["bash", "-coO", "posix", "extglob", "sh"],
+    ["bash", "+co", "posix", "sh"],
+    ["bash", "-co", "2>&1", "posix", "sh"],  # a redirect is not a value
+    ["bash", "-eo", "pipefail", "-c", "sh"],
+    ["bash", "-eo", "pipefail", "-o", "posix", "-c", "sh"],
+    ["bash", "--rcfile", "file", "-c", "sh"],
+    ["bash", "-c", "-eo", "pipefail", "sh"],  # glued and separate forms agree
+    ["bash", "-c", "-oe", "pipefail", "sh"],
+    ["bash", "-co"],  # the values run out
+    ["bash", "-co", "posix"],
+    ["bash", "-coO", "posix", "extglob"],
+    ["bash", "-c", "-o"],
+    ["bash", "-eo"],
+    ["bash", "-c5", "ls"],  # a letter it cannot read
+    ["sh", "-c", "sh -c 'exec sh'"],
+    ["su", "-c", "su"],
+    ["su", "-c", "sudo -s"],
+    ["su", "-c", "true; sh"],
+    ["su", "-c", "exec bash"],
+    ["su", "-cexec sh"],
+    ["su", "--command=su"],
+    ["su", "--session-command", "sudo -s"],
+    ["runuser", "-u", "x", "-c", "su"],
+    ["script", "-qc", "su", "/dev/null"],
+    ["script", "-qc", "sudo -s", "/dev/null"],
+    ["script", "-qc", "exec sh", "/dev/null"],
+    # A string it cannot read counts as running stdin (hole 1).
+    ["sh", "-c", "$x"],
+    ["su", "-c", "$(cat)"],
+    ["su", "-c", "ls $x"],
+    ["sh", "-c", "exec 'sh"],
+    ["su", "-c", "'ls"],
+    ["sh", "-c", "env -S 'x y' ls"],  # an option the table cannot follow
+    # An empty word where the command is due cannot be read as a program (final fix 1).
+    ["sh", "-c", "nice ''"],
+    ["sh", "-c", "''"],
+    ["su", "-c", "env A=1 ''"],
+    ["script", "-qc", "timeout 5 ''", "/dev/null"],
+    # xargs and parallel run the lines they read as the command a wrapper or a shell lacks (final
+    # fix 3): the same rule as the top-level `| xargs -I{} sh -c {}`, inside a -c string.
+    ["script", "-qc", "xargs -I{} sh -c {}", "/dev/null"],
+    ["script", "-qc", "xargs -I% sh -c %", "/dev/null"],  # no `{}`: the string is just a word
+    ["script", "-qc", "xargs -I@ bash -c @", "/dev/null"],
+    ["sh", "-c", "xargs sh -c"],
+    ["su", "-c", "xargs -0 bash"],
+    ["sh", "-c", "xargs sh"],
+    ["sh", "-c", "xargs env"],
+    ["sh", "-c", "xargs -n1 -P4 nice -n 5"],
+    ["sh", "-c", "xargs sudo -n"],
+    ["sh", "-c", "xargs sudo -u me env A=1"],
+    ["sh", "-c", "xargs sh -c 'echo hi'"],
+    ["sh", "-c", "env A=1 xargs sh"],
+    ["sh", "-c", "true; xargs sh"],
+    ["sh", "-c", "sudo xargs -I{} sh -c {}"],
+    ["su", "-c", "xargs -0 -I{} bash -c {}"],
+    ["script", "-qc", "ls | xargs sh", "/dev/null"],
+    ["sh", "-c", "xargs -e sh"],  # an option the table cannot follow: it fails closed
+    ["sh", "-c", "xargs --bogus ls"],
+    ["sh", "-c", "xargs eval"],
+    ["sh", "-c", "parallel sh -c {}"],
+    ["su", "-c", "parallel -j2 env"],
+    ["script", "-qc", "parallel sudo", "/dev/null"],
     # eval always.
     ["eval"],
     ["eval", "ls"],
@@ -584,7 +678,6 @@ READS_NO_STDIN = [
     ["bash", "-c", "git status", "-s"],
     ["sh", "script.sh"],
     ["bash", ">out", "script.sh"],
-    ["bash", "-c"],
     # make without -f -.
     ["make"],
     ["make", "-C", "x"],
@@ -597,6 +690,53 @@ READS_NO_STDIN = [
     ["su", "--command=ls", "root"],
     ["script", "-qc", "ls", "/dev/null"],
     ["script", "-c", "ls"],
+    # A `-c` string that runs no shell keeps its verdict (hole 1, Review Focus 1).
+    ["sh", "-c", "cat"],
+    ["sh", "-c", "ls; cat"],
+    ["sh", "-c", "echo sh"],
+    ["sh", "-c", "--", "ls"],
+    ["sh", "-c", "-x", "ls"],
+    ["bash", "-c", "-l", "cat"],
+    ["sh", "-c", "", "exec sh"],  # an empty string is the string
+    ["bash", "-c", "-o", "pipefail", "ls"],
+    ["bash", "-co", "posix", "ls"],
+    ["bash", "-lco", "posix", "ls"],
+    ["bash", "-ceo", "pipefail", "ls"],
+    ["bash", "-cO", "extglob", "ls"],
+    ["bash", "-oc", "posix", "ls"],
+    ["bash", "-coO", "posix", "extglob", "ls"],
+    ["bash", "-eo", "pipefail", "-c", "ls"],
+    ["bash", "--rcfile", "file", "-c", "ls"],
+    ["bash", "-c", "-eo", "pipefail", "ls"],
+    # su, runuser and script take the next word as the value, even `--`: no change.
+    ["su", "-c", "--", "su"],
+    ["script", "-qc", "--", "/dev/null"],
+    ["sh", "-c", "{ ls; }"],  # a brace is no expansion
+    ["sh", "-c", "(ls)"],
+    ["sh", "-c", "if true; then ls; fi"],
+    ["sh", "-c", "git commit -m 'su -c su'"],
+    ["su", "-c", "ls -l"],
+    ["sh", "-c", "xargs ls"],  # the lines are the arguments of a command that is no wrapper
+    ["sh", "-c", "xargs"],  # no command: xargs runs echo
+    ["sh", "-c", "xargs -0 -n1"],
+    ["sh", "-c", "xargs -0 rm"],
+    ["su", "-c", "xargs -n1 -P2 echo"],
+    ["sh", "-c", "xargs sudo -u me ls"],
+    ["sh", "-c", "xargs env A=1 ls"],
+    ["sh", "-c", "xargs nice -n 5 grep x"],
+    ["script", "-qc", "xargs -n1 grep x", "/dev/null"],
+    ["sh", "-c", "env A=1 xargs ls"],
+    ["sh", "-c", "ls | xargs ls"],
+    ["sh", "-c", "parallel echo"],
+    ["sh", "-c", "parallel -j2 ls"],
+    ["sh", "-c", "git commit -m 'xargs sh'"],
+    ["sh", "-c", "ls ''"],  # an empty argument is no command
+    ["sh", "-c", "grep -v '' f"],
+    ["su", "-c", "env A=1 nice -n 5 ls"],
+    ["su", "-c", "sudo -u me ls"],
+    ["su", "-c", ""],
+    ["runuser", "-u", "x", "-c", "ls"],
+    ["script", "-qc", "ls | wc", "/dev/null"],
     ["runuser", "-c", "ls", "x"],
     ["runuser", "--command=ls", "x"],
     # A command after the options keeps its verdict (Review Focus 1).
@@ -762,3 +902,74 @@ def test_pm_refuses_through_its_stub_when_wrapper_commands_is_missing(
     assert code == 0
     assert decision["behavior"] == "deny"
     assert "hook files are damaged" in decision["message"]
+
+
+def _nested(depth: int, innermost: str) -> list[str]:
+    """`sh -c` given `depth` strings, each holding the next as `exec sh -c '...'` (a string that
+    starts a shell is read as one at once), then `innermost`."""
+    text = innermost
+    for _ in range(depth - 1):
+        text = "exec sh -c " + "'" + text.replace("'", "'\\''") + "'"
+    return ["sh", "-c", text]
+
+
+@pytest.mark.parametrize(("depth", "reads"), [(1, False), (7, False), (8, False), (9, True)])
+def test_a_command_string_is_read_eight_strings_deep(depth: int, reads: bool) -> None:
+    """`ls` is no reader at any depth, so the verdict past the bound is the fail-closed one."""
+    assert table.runs_stdin_as_commands(_nested(depth, "ls")) is reads
+
+
+@pytest.mark.parametrize("depth", [1, 5, 8, 9, 10])
+def test_a_shell_nested_in_command_strings_reads_stdin_at_any_depth(depth: int) -> None:
+    assert table.runs_stdin_as_commands(_nested(depth, "exec sh")) is True
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        ["sh", "-c", "nice " * 20_000 + "ls"],
+        ["su", "-c", "sudo -n " * 20_000 + "ls"],
+        ["sh", "-c", "env A=1 " * 20_000 + "ls"],
+        ["sh", "-c", "; ".join(["ls"] * 20_000)],
+        ["sh", "-c", "xargs " * 20_000 + "ls"],
+        ["sh", "-c", "xargs sudo -n " * 10_000 + "ls"],
+    ],
+    ids=["nice", "sudo", "env", "semicolons", "xargs", "xargs-sudo"],
+)
+def test_a_long_command_string_is_read_in_linear_time(words: list[str]) -> None:
+    started = time.monotonic()
+    assert table.runs_stdin_as_commands(words) is False
+    assert time.monotonic() - started < 2
+
+
+@pytest.fixture
+def damaged_shell_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    """shell_words cannot be loaded, and the log line that says so has not been written yet."""
+
+    def missing(name: str) -> None:
+        raise ImportError(name)
+
+    damaged = ModuleType("hook_support")
+    vars(damaged)["sibling"] = missing
+    monkeypatch.setitem(sys.modules, "hook_support", damaged)
+    monkeypatch.setattr(table, "_SCANNER_FAILURES", itertools.count())  # none logged yet
+
+
+@pytest.mark.usefixtures("damaged_shell_words")
+def test_a_damaged_shell_words_makes_a_command_string_run_stdin(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A `-c` string the scanner cannot read counts as running stdin, so a missing or broken
+    shell_words refuses: a string that starts a shell needs no scanner and is as it was."""
+    assert table.runs_stdin_as_commands(["su", "-c", "ls"]) is True
+    assert table.runs_stdin_as_commands(["sh", "-c", "cat"]) is True
+    assert table.runs_stdin_as_commands(["sh", "-c", "sh"]) is True
+    assert table.runs_stdin_as_commands(["sh", "script.sh"]) is False
+    assert "shell_words cannot be loaded" in caplog.text
+
+
+@pytest.mark.usefixtures("damaged_shell_words")
+def test_a_damaged_shell_words_is_logged_once(caplog: pytest.LogCaptureFixture) -> None:
+    for _ in range(3):
+        assert table.runs_stdin_as_commands(["su", "-c", "ls"]) is True
+    assert caplog.text.count("shell_words cannot be loaded") == 1

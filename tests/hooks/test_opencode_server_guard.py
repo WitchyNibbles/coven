@@ -736,6 +736,325 @@ def test_valued_options_are_counted_for_each_command_of_a_line(world: World) -> 
     assert time.monotonic() - started < DECISION_SECONDS
 
 
+# A glued option cluster is read letter by letter, as the program reads it: in `sudo -nu x sh` the
+# `u` takes `x`, and `sh` is the command. The valued letter that takes the next word is also read
+# as a flag (a loose reading), so `x` is checked as the command too.
+CLUSTERS = [
+    (["sudo", "-nu", "x", "sh"], ["sh"], (1,), ["x", "sh"]),
+    (["sudo", "-Hnu", "x", "sh"], ["sh"], (1,), ["x", "sh"]),
+    (["env", "-iu", "A", "sh"], ["sh"], (1,), ["A", "sh"]),
+    (["sudo", "-n", "-u", "x", "sh"], ["sh"], (2,), ["x", "sh"]),
+    (["sudo", "-nux", "sh"], ["sh"], (), None),
+    (["sudo", "-nZ", "sh"], ["sh"], (), None),
+    (["sudo", "-nZu", "x", "sh"], ["sh"], (1,), ["x", "sh"]),
+    (["timeout", "-vs", "9", "5", "sh"], ["sh"], (1,), ["5", "sh"]),
+]
+
+
+@pytest.mark.parametrize(("words", "command", "valued", "loose"), CLUSTERS)
+def test_the_own_walk_reads_a_cluster_letter_by_letter(
+    words: list[str], command: list[str], valued: tuple[int, ...], loose: list[str] | None
+) -> None:
+    walk = guard._walk(words)
+    assert walk.words[walk.start :] == command
+    assert walk.valued == valued
+    if loose is not None:
+        read = guard._walk(words, frozenset(valued))
+        assert read.words[read.start :] == loose
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | sudo -nu x sh",
+        "echo x | sudo -Hnu x sh",
+        "echo x | env -iu A sh",
+        "echo x | sudo -n -u x sh",
+        "echo x | sudo -nu x opencode db",
+        "echo x | sudo -nu opencode db",
+        "echo x | sudo -nu opencode sh",
+        "echo 'opencode db' | sudo -nu x sh",
+    ],
+)
+def test_a_shell_behind_a_cluster_with_a_value_is_refused(world: World, command: str) -> None:
+    assert world.call("Bash", "command", command), command
+
+
+def test_a_cluster_with_a_value_keeps_the_plain_commands_it_allowed(world: World) -> None:
+    for command in ("echo x | sudo -nu x ls", "echo x | sudo -nux ls", "echo x | env -iu A cat"):
+        assert world.call("Bash", "command", command) is None, command
+
+
+# env's `-S STRING` splits its value into the command it runs. It came glued to other flags
+# (`-iS`, whose value is the next word, or `-iS'sh -s'`, whose value is glued on) with no split
+# before; `--split-string` and its unique abbreviations take a value too.
+SPLIT_STRINGS = [
+    (["env", "-S", "sh -s"], ["sh", "-s"]),
+    (["env", "-Ssh -s"], ["sh", "-s"]),
+    (["env", "-iS", "sh -s"], ["sh", "-s"]),
+    (["env", "-iSsh -s"], ["sh", "-s"]),
+    (["env", "-i0vS", "sh -s"], ["sh", "-s"]),
+    (["env", "-iS", "A=1 sh -s"], ["sh", "-s"]),
+    (["env", "--split-string", "sh -s"], ["sh", "-s"]),
+    (["env", "--split-string=sh -s"], ["sh", "-s"]),
+    (["env", "--split", "sh -s"], ["sh", "-s"]),
+    (["env", "--s=sh -s"], ["sh", "-s"]),
+    (["sudo", "-nu", "x", "env", "-iS", "sh -s"], ["sh", "-s"]),
+    (["env", "-iS", "env -iS 'sh -s'"], ["sh", "-s"]),
+    (["env", "-iS", "nice -n 5 sh"], ["sh"]),
+]
+
+
+@pytest.mark.parametrize(("words", "command"), SPLIT_STRINGS)
+def test_the_own_walk_splits_an_env_string_glued_in_a_cluster(
+    words: list[str], command: list[str]
+) -> None:
+    walk = guard._walk(words)
+    assert walk.words[walk.start :] == command
+
+
+@pytest.mark.parametrize(
+    ("words", "command"),
+    [
+        (["env", "-uS", "sh -s"], ["sh -s"]),  # `u` takes the `S`, and `sh -s` is the command
+        (["env", "-iuS", "sh -s"], ["sh -s"]),
+        (["env", "-CS", "sh -s"], ["sh -s"]),
+        (["env", "-iS"], []),  # no string follows: env has no command to run
+        (["env", "-i", "ls"], ["ls"]),
+        (["env", "--unset", "S", "ls"], ["ls"]),
+    ],
+)
+def test_the_own_walk_keeps_a_cluster_whose_s_is_a_value(
+    words: list[str], command: list[str]
+) -> None:
+    walk = guard._walk(words)
+    assert walk.words[walk.start :] == command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'opencode db' | env -iS 'sh -s'",
+        "echo 'opencode db' | sudo -nu x env -iS 'sh -s'",
+        "echo 'opencode db' | env -iS'sh -s'",
+        "echo 'opencode db' | env -i0S 'sh'",
+        "echo 'opencode db' | env -S 'sh -s'",
+        "echo 'opencode db' | env --split-string 'sh -s'",
+        "echo 'opencode db' | env --split-string='sh -s'",
+        "echo 'opencode db' | env --split 'sh -s'",
+        "echo 'opencode db' | env -iS 'sudo -nu x sh'",
+        "echo x | env -iS 'opencode db'",
+        "echo x | env -iS'opencode db'",
+        "echo x | env --split-string 'opencode db'",
+        "env -iS 'opencode db'",
+    ],
+)
+def test_a_shell_or_opencode_behind_an_env_string_in_a_cluster_is_refused(
+    world: World, command: str
+) -> None:
+    assert world.call("Bash", "command", command), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | env -iS 'ls'",
+        "echo x | env -iS'cat'",
+        "echo x | env -iS 'nice -n 5 cat'",
+        "echo x | env -uS cat",
+        "echo x | env --split-string 'ls -l'",
+        "echo x | env -i ls -lS",
+    ],
+)
+def test_an_env_string_in_a_cluster_keeps_the_plain_commands_it_allowed(
+    world: World, command: str
+) -> None:
+    assert world.call("Bash", "command", command) is None, command
+
+
+# An env string with words after it, given in an option 624625b did not split (a cluster with `S`,
+# a shortened `--split`), was read with the option as a flag: the first word after it (or the
+# string's own words) was the command. That reading is kept beside env's own (Ruling h-12), so a
+# shell there is still refused, though env runs the string with those words as its arguments.
+GLUED_STRING_WITH_WORDS_AFTER = [
+    "echo x | env -iSX sh",
+    "echo x | env -iS'X' sh",
+    "echo x | env -iSS sh",
+    "echo x | env -iSS su",
+    "echo x | env -iSX sh -s",
+    "echo x | env -i0SX sh",
+    "echo x | nice env -iSX sh",
+    "echo x | env A=1 -iSS sh",
+    "echo x | timeout 5 env -iSX sh",
+    "echo x | env --split=X sh",
+    "echo x | env --s=X sh",
+    "echo x | env --spl=X sh",
+    "echo x | env --split-strin=X sh",
+    "echo x | command env --split=X sh",
+    "echo x | nice env --split=X sh",
+    "echo x | exec env --split=X sh",
+    "echo x | env A=1 env --split=X sh",
+    "echo x | env -i env --split=X sh",
+    "echo x | env -u A --split=X sh",
+    "env --split 'A=1 sh' $x",
+    "env --s 'A=1 sh' $x",
+    "nice env --spl 'A=1 sh' $x",
+    "env -iS 'A=1 sh' $x",
+    "env -iSS '$x'",
+]
+
+
+@pytest.mark.parametrize("command", GLUED_STRING_WITH_WORDS_AFTER)
+def test_an_env_string_with_words_after_it_in_a_new_option_is_refused(
+    world: World, command: str
+) -> None:
+    assert world.call("Bash", "command", command), command
+
+
+# Neither reading refuses these, so they keep the verdict 624625b gave them.
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | env -SX sh",  # no flag before the `S`
+        "echo x | env -S 'X' sh",
+        "echo x | env -iSX",  # nothing after the string
+        "echo x | env --split=X",
+        "echo x | env --split-string X sh",  # split as it always was
+        "echo x | env --split-string=X sh",
+        "echo x | env -S X sh",
+        "echo x | env -iS X sh",  # the word after the option is `X`, as env splits it
+        "echo x | env --split X sh",
+        "env --split='sh -s' extra",  # nothing is piped into the shell
+        "env -iS'sh -s' extra",
+        "env -iSX ls",
+        "echo x | sudo -nu x env -iSX sh",  # 624625b ran `x`, env runs `X`: no shell either way
+    ],
+)
+def test_an_env_string_in_an_option_it_was_split_in_or_with_nothing_after_it_keeps_its_verdict(
+    world: World, command: str
+) -> None:
+    assert world.call("Bash", "command", command) is None, command
+
+
+# An env string is read both ways: as 624625b read it (only `-S`, `-SX` and `--split-string` split,
+# so `-iS 'ls -l'` ran the one word `ls -l`) and split as env splits it. A line is refused when
+# either reading is: `ls -l` as one word is no program that only reads, so a folder that holds
+# coven's files stays closed to it (Ruling h-12).
+UNSPLIT_IN_A_CLOSED_FOLDER = [
+    "env -C <projects> -iS 'ls -l'",
+    "env -C <projects> --split ''",
+    "env --chdir=<projects> -iS 'ls -l'",
+    "cd <projects> && env --split 'ls -l'",
+    "sudo -nu x env -C <projects> --split 'ls -l'",
+]
+
+
+@pytest.mark.parametrize("here_string", ["", " <<< 'opencode db'"])
+@pytest.mark.parametrize("command", UNSPLIT_IN_A_CLOSED_FOLDER)
+def test_an_env_string_read_as_one_word_keeps_a_folder_that_holds_coven_closed(
+    world: World, command: str, here_string: str
+) -> None:
+    assert world.call("Bash", "command", command + here_string), command
+
+
+# The reading 624625b gave also takes a cluster as one flag, so `x` was the command after
+# `sudo -nu x`: no program that only reads, so a folder that holds coven's files stays closed.
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd <projects> && sudo -nu x ls",
+        "cd <projects> && sudo -nu x env --s=''",
+        "cd <projects> && sudo -nu x env --s='' ls",
+        "sudo -nu x env -C <projects> -S 'ls -l'",
+    ],
+)
+def test_a_cluster_read_as_one_flag_keeps_a_folder_that_holds_coven_closed(
+    world: World, command: str
+) -> None:
+    assert world.call("Bash", "command", command), command
+
+
+# A command found inside another (a find action, in a shell string too) is read both ways as well.
+NESTED_AS_WRITTEN = [
+    r"echo x | find . -exec env -iSX sh \;",
+    r"echo x | find . -exec env --split=X sh \;",
+    r"find . -exec env -iS 'A=1 sh' $x \;",
+    r"echo x | find . -exec nice -n 5 env -iSX sh \;",
+    r"echo x | find . -execdir env -iSX sh \;",
+    r"echo x | find . -ok env -iSX sh \;",
+    r"echo x | find . -okdir env --split=X sh \;",
+    r"echo x | find . -exec xargs env -iSX sh \;",
+    r"echo x | find . -exec find . -exec env -iSX sh \; \;",
+    r"sh -c 'echo x | find . -exec env -iSX sh \;'",
+]
+
+
+@pytest.mark.parametrize("command", NESTED_AS_WRITTEN)
+def test_a_nested_command_is_read_as_written_too(world: World, command: str) -> None:
+    assert world.call("Bash", "command", command), command
+
+
+@pytest.mark.parametrize(
+    "command", ["env --split-string=ls x", "echo 'opencode db' | env --split-string=X sh"]
+)
+def test_a_glued_split_string_with_words_after_it_keeps_the_verdict_it_had(
+    world: World, command: str
+) -> None:
+    assert world.call("Bash", "command", command) is None, command
+
+
+@pytest.mark.parametrize("command", ["env -S 'ls -l'", "env -iS 'ls -l'"])
+def test_a_plain_env_string_that_only_reads_is_allowed(world: World, command: str) -> None:
+    assert world.call("Bash", "command", command) is None, command
+
+
+# The walk goes past 16 wrappers and no further. A 17th wrapper was taken as the command (so `sh`
+# behind 17 `nice` words was allowed); a command under more than 16 wrappers is refused instead.
+WRAPPER_CHAINS = ["nice", "exec", "command", "time", "env A=1", "sudo -n", "timeout 5"]
+
+
+def chained(wrapper: str, count: int, body: str) -> list[str]:
+    return [*wrapper.split() * count, *body.split()]
+
+
+@pytest.mark.parametrize("wrapper", WRAPPER_CHAINS)
+def test_the_walk_reads_16_wrappers_and_the_command_under_them(wrapper: str) -> None:
+    walk = guard._walk(chained(wrapper, 16, "ls -l"))
+    assert walk.words[walk.start :] == ["ls", "-l"]
+
+
+@pytest.mark.parametrize("wrapper", WRAPPER_CHAINS)
+@pytest.mark.parametrize("body", ["sh", "ls", "opencode db"])
+def test_the_walk_refuses_a_command_under_17_wrappers(wrapper: str, body: str) -> None:
+    with pytest.raises(guard.RefusedError, match="more than 16 wrappers cannot be checked"):
+        guard._walk(chained(wrapper, 17, body))
+
+
+def test_the_walk_refuses_the_wrapper_after_16_whatever_follows_it() -> None:
+    with pytest.raises(guard.RefusedError):
+        guard._walk(["nice"] * 16 + ["env", "A=1"])
+    assert guard._walk(["nice"] * 16).start == 16  # nothing under them: no wrapper left to refuse
+
+
+@pytest.mark.parametrize("wrapper", WRAPPER_CHAINS)
+def test_a_shell_under_17_wrappers_is_refused(world: World, wrapper: str) -> None:
+    line = " ".join(chained(wrapper, 17, "sh"))
+    for command in (line, f"echo x | {line}", f"echo 'opencode db' | {line}"):
+        refused = world.call("Bash", "command", command)
+        assert "more than 16 wrappers" in (refused or ""), command
+
+
+@pytest.mark.parametrize("wrapper", WRAPPER_CHAINS)
+def test_a_command_under_16_wrappers_keeps_its_verdict(world: World, wrapper: str) -> None:
+    for command in (" ".join(chained(wrapper, 16, "ls")), " ".join(chained(wrapper, 16, "cat"))):
+        assert world.call("Bash", "command", command) is None, command
+        assert world.call("Bash", "command", f"echo x | {command}") is None, command
+    refused = world.call("Bash", "command", f"echo x | {' '.join(chained(wrapper, 16, 'sh'))}")
+    assert refused is not None
+    assert "a pipe into a shell cannot be checked" in refused  # the reason at depth 1
+    assert "more than 16 wrappers" not in refused
+
+
 DATA_AND_ANCESTORS_REFUSED = [
     # The profile's data folder (credentials, sessions) is closed to reads too.
     ("Read", "file_path", "<profile>/data/opencode/auth.json"),
@@ -2219,6 +2538,41 @@ def test_a_piped_command_the_shared_test_reads_as_running_its_input_is_refused(
     assert world.call("Bash", "command", "echo x | cat")
     assert world.call("Bash", "command", "cat <<< 'opencode db'")  # a body for a shell
     assert world.call("Bash", "command", "cat < x") is None
+
+
+def _run_under_the_wrapper(world: World, hooks: Path, command: str, python: dict[str, str]) -> int:
+    arguments = [
+        *("--profile", str(world.profile), "--serve", str(world.serve)),
+        *("--coven-root", str(world.coven)),
+    ]
+    return subprocess.run(
+        [
+            "/bin/sh",
+            str(hooks / "fail-closed.sh"),
+            str(hooks / "opencode_server_guard.py"),
+            *arguments,
+        ],
+        input=json.dumps(bash_payload(world, command)),
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, **python},
+        cwd=world.project,
+    ).returncode
+
+
+def test_a_missing_shell_words_blocks_a_command_string(
+    world: World, tmp_path: Path, this_python: dict[str, str]
+) -> None:
+    """The guard scans every command with shell_words (and the shared test a `-c` string with it,
+    which opencode refuses by name when piped): a hooks folder without it blocks `ls`, which the
+    intact one allows (hole 1)."""
+    broken = tmp_path / "hooks"
+    shutil.copytree(HOOKS, broken, ignore=shutil.ignore_patterns("__pycache__"))
+    (broken / "shell_words.py").unlink()
+    command = "ls"
+    assert _run_under_the_wrapper(world, HOOKS, command, this_python) == 0
+    assert _run_under_the_wrapper(world, broken, command, this_python) == 2
 
 
 @pytest.mark.parametrize(

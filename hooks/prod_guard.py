@@ -147,7 +147,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
-from typing import Literal, NamedTuple, NoReturn, Protocol, TextIO, TypedDict, TypeGuard, overload
+from typing import Literal, NamedTuple, NoReturn, Protocol, TextIO, TypedDict, TypeGuard
 
 # `-I` leaves this folder off sys.path, so put it there for the modules found so.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -322,9 +322,10 @@ SOURCES = frozenset({"source", "."})
 # the words as the receiver is given them, read when this module loads so that a copy of
 # wrapper_commands without it fails closed.
 _RUNS_STDIN_AS_COMMANDS: Callable[[Sequence[str]], bool] = _WRAPPER_COMMANDS.runs_stdin_as_commands
+_Tail: Callable[[Sequence[str], int], Sequence[str]] = _WRAPPER_COMMANDS.Tail
 FIRST_ONLY_READERS = frozenset({"su", "runuser", "script", "make"})  # each holds the rest's words
 STDIN_READERS = frozenset({*_WRAPPER_COMMANDS.READER_SYNTAX, *FIRST_ONLY_READERS, "eval"})
-INPUT_RUNNERS = frozenset({"xargs", "parallel"})
+INPUT_RUNNERS: frozenset[str] = _WRAPPER_COMMANDS.INPUT_RUNNERS
 PARALLEL = "parallel"
 ENV, SPLIT_LETTER, SPLIT_STRING = "env", "S", "split-string"  # `env -S 'cmd args'`
 # parallel's argument separators: the words after one are its inputs, and maybe its commands.
@@ -1198,7 +1199,7 @@ def _due_after(due: _Due, word: str) -> _Due | None:
         return replace(due, value=False)
     if due.positional:
         return replace(due, positional=False)
-    if ASSIGNMENT.match(_unquoted(word)) or word[0].isdigit():  # env takes `"A=1"` too
+    if ASSIGNMENT.match(_unquoted(word)) or word[:1].isdigit():  # env takes `"A=1"` too
         return due
     return None
 
@@ -1310,31 +1311,6 @@ def _is_fed(words: Sequence[str], fed: bool) -> bool:
     return fed or any(STDIN_REDIRECT.match(word) for word in words)
 
 
-class _Tail(Sequence[str]):
-    """The words of a simple command from `start` on, read in place: sudo, doas and screen are
-    read only up to their command, so a line of wrappers stays linear where a copy of the words
-    for each one would be quadratic."""
-
-    def __init__(self, words: Sequence[str], start: int) -> None:
-        self._words, self._start = words, start
-
-    def __len__(self) -> int:
-        return len(self._words) - self._start
-
-    @overload
-    def __getitem__(self, index: int) -> str: ...
-
-    @overload
-    def __getitem__(self, index: slice) -> Sequence[str]: ...
-
-    def __getitem__(self, index: int | slice) -> str | Sequence[str]:
-        if isinstance(index, slice):
-            return self._words[self._start :][index]  # a copy: only the first su or make asks
-        if not 0 <= index < len(self):
-            raise IndexError(index)
-        return self._words[self._start + index]
-
-
 def _feeds_shell(words: Sequence[str], shell: int, fed: bool) -> bool:
     """Whether the shell at `shell` in `words`, maybe fed by a pipe, runs what stdin holds."""
     tail = words[shell:]
@@ -1379,10 +1355,39 @@ def _runs_its_input(names: Sequence[str], head: _Head) -> bool:
 def _runs_stdin(segment: str, fed: bool) -> bool:
     """Whether one simple command runs a program it reads from stdin or its input: a shell fed
     by a pipe or a stdin redirect, `source` of stdin, or xargs and parallel running their input.
-    Only the first shell or `source` in the head counts: it is the one given the words after."""
-    words = _unquoted(segment).split()
+    Only the first shell or `source` in the head counts: it is the one given the words after.
+    Read twice: by whitespace with the quotes dropped, and by the words the scanner makes of it
+    (`sh -c 'exec  sh'` has the one string `exec  sh`), for a command string the shared test
+    reads whole."""
+    return _words_run_stdin(_unquoted(segment).split(), fed) or any(
+        _words_run_stdin(words, fed) for words in _scanned_words(segment)
+    )
+
+
+def _scanned_words(segment: str) -> Iterator[list[str]]:
+    """The words of each simple command the scanner reads in `segment`, quotes dropped (a word
+    that may expand as written). A segment it cannot follow comes as its whitespace words as
+    written. That is what a `;`, `&` or `(` inside a string leaves: `sh -c 'true; sh'` is cut into
+    `sh -c 'true` and `sh'`, and the shared test then reads `'true` as a string that cannot be
+    followed, which counts as running stdin."""
+    commands = _shell_words().simple_commands(segment)
+    if commands is None:
+        yield segment.split()
+        return
+    for command in commands:
+        values = _WRAPPER_COMMANDS.scanned_values(command)
+        yield [
+            word.raw if value is None else value
+            for word, value in zip(command.words, values, strict=True)
+        ]
+
+
+def _words_run_stdin(words: Sequence[str], fed: bool) -> bool:
+    """`_runs_stdin` for the words of one simple command."""
     head = _command_head(words)
     names = [_basename(words[index]) for index in head.indices]
+    if names and not names[-1] and _is_fed(words, fed):
+        return True  # an empty word (`nice ''`) is no program it can follow, as an expansion is not
     shell = next((i for i, name in zip(head.indices, names, strict=True) if name in SHELLS), None)
     if shell is not None and _feeds_shell(words, shell, fed):
         return True

@@ -2,6 +2,8 @@ import contextlib
 import io
 import json
 import os
+import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -1582,6 +1584,31 @@ def test_a_missing_hook_log_module_does_not_change_the_decision(repo, run_hook, 
     assert json.loads(allowed.stdout)["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
     assert json.loads(refused.stdout)["hookSpecificOutput"]["decision"]["behavior"] == "deny"
     assert allowed.returncode == refused.returncode == 0
+
+
+def test_the_damaged_hooks_stub_defines_every_name_pm_reads_from_the_shared_table(monkeypatch):
+    """With hook_support unloadable pm still loads on a stub of the shared table, and answers
+    every request with a refusal: a name the guard reads but the stub lacks would crash it."""
+    monkeypatch.setitem(sys.modules, "hook_support", None)  # an import of it now fails
+    stubbed = load_module(SCRIPT, "coven_pm_permissions_stubbed")
+    assert stubbed.SUPPORT_ERROR is not None
+    read = set(re.findall(r"\bwrapper_commands\.(\w+)", SCRIPT.read_text()))
+    read.discard("py")  # the name of the file in a comment
+    assert read - set(vars(stubbed.wrapper_commands)) == set()
+
+
+def test_a_missing_shell_words_refuses_a_command_string_in_the_guard(repo, run_hook, tmp_path):
+    """The shared test scans a `-c` string with shell_words: with no shell_words to load, the
+    string cannot be read, so a pipe into `su -c ls` counts as a pipe into a shell (hole 1)."""
+    lone = tmp_path / "lone"
+    lone.mkdir()
+    for name in (SCRIPT.name, "hook_support.py", "wrapper_commands.py"):
+        (lone / name).write_text((SCRIPT.parent / name).read_text())
+    payload = request(PUSH_TEXT + "su -c ls", repo)
+    intact = run_hook(SCRIPT, payload, {ROLE: "pm"}, args=GUARD_ARGV, cwd=repo)
+    damaged = run_hook(lone / SCRIPT.name, payload, {ROLE: "pm"}, args=GUARD_ARGV, cwd=repo)
+    assert (intact.returncode, intact.stderr) == (0, "")
+    assert damaged.returncode == 2
 
 
 @pytest.mark.parametrize("command", ["git push origin feature 2>&1 | tail -n 20", "git status"])
@@ -3934,6 +3961,31 @@ PIPES_THE_SHARED_TEST_READS_AS_A_SHELL = [
         "nice -5 sh",
         "su",
         "screen -",
+        # A command string is read whole (hole 1): the string runs a shell, or cannot be read.
+        "su -c su",
+        "su -c 'sudo -s'",
+        'su -c "sudo -s"',
+        "su -c 'true; sh'",
+        "su --command=su",
+        "script -qc su /dev/null",
+        "script -qc 'sudo -s' /dev/null",
+        "runuser -u me -c su",
+        "su -c '$x'",
+        'su -c "$x"',
+        'su -c "$(cat)"',
+        "su -c 'exec sh",
+        # An empty word where the command is due cannot be read as a program (final fix 1).
+        "script -qc \"nice ''\" /dev/null",
+        "su -c \"env ''\"",
+        "su -c \"''\"",
+        # xargs and parallel inside a -c string run their input as the command (final fix 3).
+        "script -qc 'xargs -I{} sh -c {}' /dev/null",
+        "script -qc 'xargs -I% sh -c %' /dev/null",
+        "su -c 'xargs -0 bash'",
+        "su -c 'xargs env'",
+        "script -qc 'xargs -n1 nice' /dev/null",
+        "su -c 'parallel sh -c {}'",
+        "su -c 'xargs -e sh'",
     )
 ]
 
@@ -3959,7 +4011,9 @@ PIPES_PM_REFUSES_BESIDE_THE_SHARED_TEST = [
 
 @pytest.mark.parametrize("command", PIPES_PM_REFUSES_BESIDE_THE_SHARED_TEST)
 def test_pm_keeps_refusing_a_command_string_the_shared_test_reads_as_a_command(repo, command):
-    assert not pm.wrapper_commands.runs_stdin_as_commands(command.removeprefix(PUSH_TEXT).split())
+    assert not pm.wrapper_commands.runs_stdin_as_commands(
+        shlex.split(command.removeprefix(PUSH_TEXT))
+    )
     assert_guarded(command, repo)
 
 
@@ -3973,7 +4027,12 @@ def test_pm_keeps_refusing_a_command_string_the_shared_test_reads_as_a_command(r
         "nice -n 5 cat",
         "nice -5 cat",
         "su -c ls",
+        "su -c 'ls -l'",
+        "su -c 'sudo -u me ls'",
         "script -qc ls /dev/null",
+        "script -qc 'ls | wc' /dev/null",
+        "su -c 'xargs ls'",  # keeps the verdict of `| xargs ls`
+        "script -qc 'xargs -n1 grep x' /dev/null",
         "make",
         "make test",
         "parallel echo",
@@ -4046,6 +4105,8 @@ def test_pm_holds_no_copy_of_what_the_shared_test_and_walker_own(name):
         PUSH_TEXT + "runuser x",
         PUSH_TEXT + "doas A=1",
         PUSH_TEXT + "su -c sh",
+        PUSH_TEXT + "su -c su",
+        PUSH_TEXT + "script -qc 'sudo -s' /dev/null",
         PUSH_TEXT + "nice -5 sh",
         PUSH_TEXT + "make -f -",
         "git push -f origin main",
