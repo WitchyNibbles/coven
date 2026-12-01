@@ -31,9 +31,10 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
      `-c` reading refuses `xargs`/`parallel` that runs a shell in a string (`script -qc 'xargs -I{}
      sh -c {}' /dev/null`). The `gap-prod-env-` rows pin what prod still allows: a glued `env
      -S'sh -s'` or `--split-string='sh -s'` value
-     The `opencode-cluster-` and `opencode-long-` rows pin opencode's refusal of an env string with
-     words after it, given in a cluster or a shortened long option (`env -iSX sh`, `env --split=X sh`), kept so that
-     no verdict moves toward allow
+     The `opencode-cluster-` and `opencode-long-` rows pin opencode's two readings of an env string
+     given in a cluster or a shortened long option: as 624625b read it (`env -iSX sh` runs `sh`)
+     and split (it runs `X sh`); a line is refused when either reading is, so no verdict moves
+     toward allow, and the rest keep 624625b's verdict
   none  no task may move it; the `gap-` entries pin holes the slices leave open (each was allowed
      at c202ca4 and is now): a later slice that closes one moves its entry toward refuse
 Slice 1's tag (h) and phase 1's (3, 4 and 5) are gone: every entry they named is at its end state.
@@ -2951,7 +2952,8 @@ ENTRIES = (
     Entry(
         "holes-top-xargs-ls-control-opencode", "echo 'opencode db' | xargs ls", (A, N, A, A), "none"
     ),
-    # --- a string glued to an env cluster (`-iSX`) with words after it stays refused (opencode)
+    # --- a string glued to an env cluster (`-iSX`) with words after it: refused when 624625b's
+    # reading (the cluster a flag, the next word the command) refuses it (opencode)
     Entry(
         "opencode-cluster-env-iSX-sh-opencode",
         "echo 'opencode db' | env -iSX sh",
@@ -2979,13 +2981,13 @@ ENTRIES = (
     Entry(
         "opencode-cluster-env-iSX-ls-opencode",
         "echo 'opencode db' | env -iSX ls",
-        (A, N, A, R),
+        (A, N, A, A),
         "holes",
     ),
     Entry(
         "opencode-cluster-env-iS-next-word-sh-opencode",
         "echo 'opencode db' | env -iS X sh",
-        (A, N, A, R),
+        (A, N, A, A),
         "holes",
     ),
     Entry(
@@ -2994,7 +2996,8 @@ ENTRIES = (
         (A, N, A, A),
         "none",
     ),
-    # --- the same with a long option: a string glued to `--split=` and words after it
+    # --- the same with a long option: a string glued to `--split=` and words after it; 624625b
+    # split `--split-string=` too, so both readings agree there
     Entry(
         "opencode-long-split-eq-X-sh", "echo 'opencode db' | env --split=X sh", (A, N, A, R), "none"
     ),
@@ -3008,13 +3011,13 @@ ENTRIES = (
     Entry(
         "opencode-long-split-string-eq-X-sh",
         "echo 'opencode db' | env --split-string=X sh",
-        (A, N, A, R),
+        (A, N, A, A),
         "holes",
     ),
     Entry(
         "opencode-long-split-next-word-X-sh",
         "echo 'opencode db' | env --split X sh",
-        (A, N, A, R),
+        (A, N, A, A),
         "holes",
     ),
     *chain_entries(),

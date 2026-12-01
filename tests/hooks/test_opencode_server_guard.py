@@ -872,10 +872,10 @@ def test_an_env_string_in_a_cluster_keeps_the_plain_commands_it_allowed(
     assert world.call("Bash", "command", command) is None, command
 
 
-# An env string with words after it, given in an option that was not split before (a cluster with
-# `S`, a shortened `--split`, `--split-string=X`), read the first word after the option as the
-# command or the string's own words as it. They are still refused, though env runs the string with
-# those words as its arguments: a false refusal kept so that no verdict moves toward allow.
+# An env string with words after it, given in an option 624625b did not split (a cluster with `S`,
+# a shortened `--split`), was read with the option as a flag: the first word after it (or the
+# string's own words) was the command. That reading is kept beside env's own (Ruling h-12), so a
+# shell there is still refused, though env runs the string with those words as its arguments.
 GLUED_STRING_WITH_WORDS_AFTER = [
     "echo x | env -iSX sh",
     "echo x | env -iS'X' sh",
@@ -884,30 +884,23 @@ GLUED_STRING_WITH_WORDS_AFTER = [
     "echo x | env -iSX sh -s",
     "echo x | env -i0SX sh",
     "echo x | nice env -iSX sh",
-    "echo x | sudo -nu x env -iSX sh",
     "echo x | env A=1 -iSS sh",
     "echo x | timeout 5 env -iSX sh",
     "echo x | env --split=X sh",
     "echo x | env --s=X sh",
     "echo x | env --spl=X sh",
     "echo x | env --split-strin=X sh",
-    "echo x | env --split-string=X sh",
     "echo x | command env --split=X sh",
     "echo x | nice env --split=X sh",
     "echo x | exec env --split=X sh",
     "echo x | env A=1 env --split=X sh",
     "echo x | env -i env --split=X sh",
     "echo x | env -u A --split=X sh",
-    "env --split='sh -s' extra",
     "env --split 'A=1 sh' $x",
     "env --s 'A=1 sh' $x",
     "nice env --spl 'A=1 sh' $x",
     "env -iS 'A=1 sh' $x",
-    "echo x | env -iS X sh",
-    "echo x | env --split X sh",
     "env -iSS '$x'",
-    "env -iS'sh -s' extra",
-    "env -iSX ls",  # a harmless line the rule refuses too: it does not read what follows
 ]
 
 
@@ -918,6 +911,7 @@ def test_an_env_string_with_words_after_it_in_a_new_option_is_refused(
     assert world.call("Bash", "command", command), command
 
 
+# Neither reading refuses these, so they keep the verdict 624625b gave them.
 @pytest.mark.parametrize(
     "command",
     [
@@ -926,12 +920,71 @@ def test_an_env_string_with_words_after_it_in_a_new_option_is_refused(
         "echo x | env -iSX",  # nothing after the string
         "echo x | env --split=X",
         "echo x | env --split-string X sh",  # split as it always was
+        "echo x | env --split-string=X sh",
         "echo x | env -S X sh",
+        "echo x | env -iS X sh",  # the word after the option is `X`, as env splits it
+        "echo x | env --split X sh",
+        "env --split='sh -s' extra",  # nothing is piped into the shell
+        "env -iS'sh -s' extra",
+        "env -iSX ls",
+        "echo x | sudo -nu x env -iSX sh",  # 624625b ran `x`, env runs `X`: no shell either way
     ],
 )
 def test_an_env_string_in_an_option_it_was_split_in_or_with_nothing_after_it_keeps_its_verdict(
     world: World, command: str
 ) -> None:
+    assert world.call("Bash", "command", command) is None, command
+
+
+# An env string is read both ways: as 624625b read it (only `-S`, `-SX` and `--split-string` split,
+# so `-iS 'ls -l'` ran the one word `ls -l`) and split as env splits it. A line is refused when
+# either reading is: `ls -l` as one word is no program that only reads, so a folder that holds
+# coven's files stays closed to it (Ruling h-12).
+UNSPLIT_IN_A_CLOSED_FOLDER = [
+    "env -C <projects> -iS 'ls -l'",
+    "env -C <projects> --split ''",
+    "env --chdir=<projects> -iS 'ls -l'",
+    "cd <projects> && env --split 'ls -l'",
+    "sudo -nu x env -C <projects> --split 'ls -l'",
+]
+
+
+@pytest.mark.parametrize("here_string", ["", " <<< 'opencode db'"])
+@pytest.mark.parametrize("command", UNSPLIT_IN_A_CLOSED_FOLDER)
+def test_an_env_string_read_as_one_word_keeps_a_folder_that_holds_coven_closed(
+    world: World, command: str, here_string: str
+) -> None:
+    assert world.call("Bash", "command", command + here_string), command
+
+
+# The reading 624625b gave also takes a cluster as one flag, so `x` was the command after
+# `sudo -nu x`: no program that only reads, so a folder that holds coven's files stays closed.
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd <projects> && sudo -nu x ls",
+        "cd <projects> && sudo -nu x env --s=''",
+        "cd <projects> && sudo -nu x env --s='' ls",
+        "sudo -nu x env -C <projects> -S 'ls -l'",
+    ],
+)
+def test_a_cluster_read_as_one_flag_keeps_a_folder_that_holds_coven_closed(
+    world: World, command: str
+) -> None:
+    assert world.call("Bash", "command", command), command
+
+
+@pytest.mark.parametrize(
+    "command", ["env --split-string=ls x", "echo 'opencode db' | env --split-string=X sh"]
+)
+def test_a_glued_split_string_with_words_after_it_keeps_the_verdict_it_had(
+    world: World, command: str
+) -> None:
+    assert world.call("Bash", "command", command) is None, command
+
+
+@pytest.mark.parametrize("command", ["env -S 'ls -l'", "env -iS 'ls -l'"])
+def test_a_plain_env_string_that_only_reads_is_allowed(world: World, command: str) -> None:
     assert world.call("Bash", "command", command) is None, command
 
 

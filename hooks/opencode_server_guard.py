@@ -623,10 +623,24 @@ class Argv:
     substitutions: tuple[str, ...] = ()
     inputs: tuple[str, ...] = ()
     loose: frozenset[int] = frozenset()  # positions of valued options read as flags (see below)
+    as_written: bool = False  # the words read as 624625b read them (see `as_written_reading`)
 
     @cached_property
     def _unwrapping(self) -> "_Walk":
-        return _walk(self.words, self.loose)
+        return _walk(self.words, self.loose, as_written=self.as_written)
+
+    @cached_property
+    def as_written_reading(self) -> "Argv | None":
+        """This command read once more as 624625b read it: an option word is a flag unless the
+        table lists it whole (`sudo -nu x sh` ran `x`), and only `-S`, `-SX` and `--split-string`
+        split an env string, so after any other option that holds one (`-iS`, `--split`) the next
+        word is the command. The programs read clusters letter by letter and env splits every such
+        string; this guard checks both readings, so what 624625b refused it refuses still (Ruling
+        h-12). None when the two readings are the same, and for a reading."""
+        if self.loose or self.as_written:
+            return None
+        reading = replace(self, as_written=True)
+        return None if reading._unwrapping == self._unwrapping else reading
 
     @cached_property
     def command(self) -> tuple[str, ...]:
@@ -889,7 +903,19 @@ def _option_width(wrapper: _Syntax, words: Sequence[str], index: int, walk: "_Wa
     return 1
 
 
+def _word_width(wrapper: _Syntax, words: Sequence[str], index: int, walk: "_Walking") -> int:
+    """624625b's reading of the option at words[index] (`Argv.as_written_reading`): a word the
+    table lists whole takes the next word, whose position goes to `walk.valued`; any other word is
+    a flag, a cluster too (`sudo -nu x sh` ran `x`)."""
+    if words[index] not in wrapper.valued or index in walk.loose:
+        return 1
+    if index + 1 < len(words):
+        walk.valued.append(index)
+    return 2
+
+
 def _skip_options(words: Sequence[str], start: int, wrapper: _Syntax, walk: "_Walking") -> int:
+    width = _word_width if walk.as_written else _option_width
     index = start
     while index < len(words):
         word = words[index]
@@ -897,7 +923,7 @@ def _skip_options(words: Sequence[str], start: int, wrapper: _Syntax, walk: "_Wa
             index += 1
             break
         if word.startswith("-") and word != "-":
-            index += _option_width(wrapper, words, index, walk)
+            index += width(wrapper, words, index, walk)
         elif wrapper.assignments and SHELL_ASSIGNMENT.match(word):
             index += 1
         else:
@@ -930,13 +956,12 @@ def _split_option(word: str) -> tuple[str, str | None] | None:
     return (f"-{letters}" if letters else "", glued or None)
 
 
-def _was_not_split(word: str, flags: str, glued: str | None) -> bool:
-    """Whether the option `word` split no string before: a cluster with flags (`-iS`), an
-    abbreviated `--split`, or `--split-string=` glued on. A bare `-S`, `-SX` and `--split-string`
-    were split, and keep their verdicts."""
-    if word.startswith("--"):
-        return glued is not None or word != "--" + SPLIT_STRING
-    return bool(flags)
+def _string_words(value: str) -> list[str]:
+    """The words env splits a string into, read as the shell would (or at blanks when it cannot)."""
+    try:
+        return shlex.split(value)
+    except ValueError:
+        return value.split()
 
 
 def _split_string(words: Sequence[str], index: int) -> list[str] | None:
@@ -952,25 +977,33 @@ def _split_string(words: Sequence[str], index: int) -> list[str] | None:
         value, rest = words[index + 1], list(words[index + 2 :])
     else:
         value, rest = glued, list(words[index + 1 :])
-    if rest and _was_not_split(words[index], flags, glued):
-        # Not read: env runs the string as the command and the words after it as its arguments,
-        # but before this option was split they were read as the command, or after it, and were
-        # refused as such (`env --split 'A=1 sh' $x` had `$x` as its command).
-        raise RefusedError("an env string with words after it, in this option, cannot be followed")
-    try:
-        parts = shlex.split(value)
-    except ValueError:
-        parts = value.split()
-    return [*words[:index], *([flags] if flags else []), *parts, *rest]
+    return [*words[:index], *([flags] if flags else []), *_string_words(value), *rest]
+
+
+def _split_as_written(words: Sequence[str], index: int) -> list[str] | None:
+    """624625b's reading of `env -S 'a b'` at words[index]: only `-S X`, `-SX`, `--split-string X`
+    and `--split-string=X` split; a cluster (`-iS`) and an abbreviation (`--split`) are options
+    as written. Kept as a second reading (`Argv.as_written_reading`), not as the guard's own."""
+    word = words[index]
+    if word in ("-S", "--" + SPLIT_STRING) and index + 1 < len(words):
+        value, rest = words[index + 1], list(words[index + 2 :])
+    elif word.startswith(f"--{SPLIT_STRING}="):
+        value, rest = word.partition("=")[2], list(words[index + 1 :])
+    elif word.startswith("-S") and len(word) > len("-S"):
+        value, rest = word[len("-S") :], list(words[index + 1 :])
+    else:
+        return None
+    return [*words[:index], *_string_words(value), *rest]
 
 
 @dataclass
 class _Walking:
-    """What `_walk` has found so far: the positions of the options that took a value, and the
-    positions it was told to read as flags."""
+    """What `_walk` has found so far: the positions of the options that took a value, the
+    positions it was told to read as flags, and whether it reads the words as 624625b did."""
 
     loose: frozenset[int]
     valued: list[int] = field(default_factory=list)
+    as_written: bool = False
 
 
 @dataclass(frozen=True)
@@ -996,11 +1029,15 @@ def _wrapper_at(words: Sequence[str], index: int) -> tuple[_Syntax, int] | None:
     return None
 
 
-def _walk(words: Sequence[str], loose: frozenset[int] = frozenset()) -> _Walk:
+def _walk(
+    words: Sequence[str], loose: frozenset[int] = frozenset(), *, as_written: bool = False
+) -> _Walk:
     """Walk past at most MAX_UNWRAP wrappers; a command that is still under one after that is
-    refused, not read as the wrapper (`nice` 17 times before `sh`)."""
+    refused, not read as the wrapper (`nice` 17 times before `sh`). The options and an env string
+    are read as the programs read them, or `as_written`, as 624625b did."""
+    split_at = _split_as_written if as_written else _split_string
     current = list(words)
-    walking = _Walking(loose)
+    walking = _Walking(loose, as_written=as_written)
     index = _after_prefixes(current, 0)
     for _ in range(MAX_UNWRAP):
         if index >= len(current):
@@ -1011,7 +1048,7 @@ def _walk(words: Sequence[str], loose: frozenset[int] = frozenset()) -> _Walk:
         wrapper, options = found
         if wrapper is OPTION_SYNTAX["env"]:
             for position in range(index + 1, len(current)):
-                split = _split_string(current, position)
+                split = split_at(current, position)
                 if split is not None:
                     current = split
                     break
@@ -1140,12 +1177,21 @@ def _nested(argv: Argv, depth: int) -> list[Argv]:
     return found
 
 
-def _loose_nested(argv: Argv, depth: int) -> list[Argv]:
-    """The commands inside the other readings of one (`Argv.loose_readings`) that its own reading
-    does not hold: a valued option read as a flag may leave a shell as the command, and the
-    heredoc, here-string or string it reads is then a body to check. Each text or action is read
-    once, so the work stays that of the command's words."""
-    readings = argv.loose_readings
+def _other_readings(argv: Argv) -> tuple[Argv, ...]:
+    """The readings of a command other than its own: its loose readings, then its reading as
+    written (`Argv.as_written_reading`) and that reading's loose readings."""
+    written = argv.as_written_reading
+    if written is None:
+        return argv.loose_readings
+    return (*argv.loose_readings, written, *written.loose_readings)
+
+
+def _other_nested(argv: Argv, depth: int) -> list[Argv]:
+    """The commands inside the other readings of one (`_other_readings`) that its own reading
+    does not hold: a valued option read as a flag, or the words read as 624625b read them, may
+    leave a shell as the command, and the heredoc, here-string or string it reads is then a body to check.
+    Each text or action is read once, so the work stays that of the command's words."""
+    readings = _other_readings(argv)
     if not readings:
         return []
     if depth > MAX_NESTING:
@@ -1259,8 +1305,11 @@ def argvs(text: str, depth: int = 0) -> list[Argv]:
     found: list[Argv] = []
     for argv in _commands(text):
         found.append(argv)
+        if argv.as_written_reading is not None:
+            # A command of the line too: the rules for the line's programs read it as well.
+            found.append(argv.as_written_reading)
         found.extend(_nested(argv, depth))
-        found.extend(_loose_nested(argv, depth))
+        found.extend(_other_nested(argv, depth))
     return found
 
 
