@@ -386,13 +386,17 @@ Holes that were there before slice 1 and are the same on main (c202ca4):
     not list (`xargs -e`).
 - The OpenCode server guard refuses a command under more than 16 wrappers, plain or piped: 17
   `nice` words before `ls` with nothing fed to it are refused too, though harmless.
-- The OpenCode server guard refuses an `env` string with words after it when it is given in an
-  option it did not split before: a cluster that holds `S` (`env -iSX sh`, `env -iS'X' sh`,
-  `env -iS X sh`), a shortened long option (`env --split=X sh`, `env --s X sh`) or
-  `--split-string=X`, and so the harmless `env -iSX ls` and `env -iS 'ls -l' dir`. It does not read
-  them: env runs the string and gives it the words as arguments, but the guard read those words as
-  the command (and refused `env --split 'A=1 sh' $x` for its `$x`), and a refusal does not turn into
-  an allow. A bare `-S X sh`, `-SX sh` and `--split-string X sh` are read and allowed as they were.
+- The OpenCode server guard reads every command twice: as the programs read it (a cluster letter
+  by letter, every `env` split string split) and as it did before (a cluster as one flag, and only
+  `-S`, `-SX` and `--split-string` split). It refuses when either reading does, so a refusal of the
+  old reading does not turn into an allow, and its false refusals stay:
+  - a shell after an `env` string given in a cluster that holds `S` or a shortened long option,
+    with something piped in (`echo x | env -iSX sh`, `echo x | env --split=X sh`): env runs
+    `X` and gives it `sh`, the old reading ran `sh`; and a variable there
+    (`env --split 'A=1 sh' $x`);
+  - a program the old reading took as one word or after a cluster, in a folder that holds coven's
+    files or the profile (`env -C dir -iS 'ls -l'`, `cd dir && env --split 'ls -l'`,
+    `cd dir && sudo -nu x ls`): `ls -l` and `x` are no program that only reads.
 - The wrapper table's entries for `strace`, `ltrace`, `parallel`, `doas`, `busybox`, `unbuffer`,
   `bunx` and `pnpx` come from upstream pages or help text, because these programs' man pages were
   not on the machine that wrote them. The other entries cite a man page or upstream source.
