@@ -365,8 +365,9 @@ Holes that were there before slice 1 and are the same on main (c202ca4):
   the wrong word as the receiver: `| busybox login` is allowed, also behind `doas`. (`| runuser
   x` is refused since slice 2.) A wrapper with no table at all is refused whatever follows it.
 - The OpenCode server guard has no deadline of its own. A long chain of `screen -X` words makes
-  its reading slow, and the time grows with the square of the length: about 15 s at 1,000 words
-  and 65 s at 2,000, on the same code at c202ca4 and now. A chain of `su -c su` words is as bad,
+  its reading slow, and the time grows about with the fourth power of the length: `screen -X`
+  repeated 50 times before `ls` takes about 1 s, 100 times about 14 s and 200 times about 210 s,
+  at 624625b and now alike. A chain of `su -c su` words is also slow,
   and reading each command twice (Ruling h-12) makes it slower: a body piped into 500 `su -c`
   words before `su` takes about 5.3 s (4.9 s before), 999 words about 21.4 s, and the worst case
   found, 999 `env -iS su -c ` before `su`, about 24.1 s (17.0 s at 624625b); the time depends on
