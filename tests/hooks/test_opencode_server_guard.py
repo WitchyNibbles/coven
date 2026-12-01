@@ -872,9 +872,10 @@ def test_an_env_string_in_a_cluster_keeps_the_plain_commands_it_allowed(
     assert world.call("Bash", "command", command) is None, command
 
 
-# A string glued to the cluster (`-iSX`) with more words after it was refused before the cluster was
-# split (the word after the string read as the command). It is still refused, though env runs `X`
-# with that word as its argument: a false refusal kept so that no verdict moves toward allow.
+# A string glued to the cluster (`-iSX`) or to a long option (`--split=X`) with more words after it
+# was refused before the option was split (the word after the string read as the command). It is
+# still refused, though env runs `X` with that word as its argument: a false refusal kept so that
+# no verdict moves toward allow.
 GLUED_STRING_WITH_WORDS_AFTER = [
     "echo x | env -iSX sh",
     "echo x | env -iS'X' sh",
@@ -886,6 +887,18 @@ GLUED_STRING_WITH_WORDS_AFTER = [
     "echo x | sudo -nu x env -iSX sh",
     "echo x | env A=1 -iSS sh",
     "echo x | timeout 5 env -iSX sh",
+    "echo x | env --split=X sh",
+    "echo x | env --s=X sh",
+    "echo x | env --spl=X sh",
+    "echo x | env --split-strin=X sh",
+    "echo x | env --split-string=X sh",
+    "echo x | command env --split=X sh",
+    "echo x | nice env --split=X sh",
+    "echo x | exec env --split=X sh",
+    "echo x | env A=1 env --split=X sh",
+    "echo x | env -i env --split=X sh",
+    "echo x | env -u A --split=X sh",
+    "env --split='sh -s' extra",
     "env -iSS '$x'",
     "env -iS'sh -s' extra",
     "env -iSX ls",  # a harmless line the rule refuses too: it does not read what follows
@@ -893,9 +906,7 @@ GLUED_STRING_WITH_WORDS_AFTER = [
 
 
 @pytest.mark.parametrize("command", GLUED_STRING_WITH_WORDS_AFTER)
-def test_a_glued_env_string_in_a_cluster_with_words_after_it_is_refused(
-    world: World, command: str
-) -> None:
+def test_a_glued_env_string_with_words_after_it_is_refused(world: World, command: str) -> None:
     assert world.call("Bash", "command", command), command
 
 
@@ -906,6 +917,8 @@ def test_a_glued_env_string_in_a_cluster_with_words_after_it_is_refused(
         "echo x | env -SX sh",  # no flag before the `S`
         "echo x | env -S 'X' sh",
         "echo x | env -iSX",  # nothing after the string
+        "echo x | env --split=X",
+        "echo x | env --split X sh",  # the string is the next word
     ],
 )
 def test_a_string_not_glued_in_a_cluster_or_with_nothing_to_run_keeps_its_verdict(

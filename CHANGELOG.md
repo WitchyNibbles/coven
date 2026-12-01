@@ -160,7 +160,7 @@
     (17 `nice` words before `sh` or `ls`); it used to allow what was left after the 16th.
   - The OpenCode server guard splits the string of an `env -S` glued in a cluster (`env -iS 'sh -s'`,
     `env -iS'sh -s'`) as it splits a bare `-S`, and reads `--split-string` by any unique prefix
-    (`--split`); a body piped into them used to get through.
+    (`--split 'sh -s'`, `--split='sh -s'`); a body piped into them used to get through.
   - The shared `-c` reading applies the rule the guards use for a top-level `xargs` or `parallel`:
     a shell, or a wrapper left with no command, runs the lines it reads. The production guard and
     pm-permissions refuse a body piped into `script -qc 'xargs -I% sh -c %' /dev/null` and
@@ -172,8 +172,9 @@
   `bash -c` or `bash -c5`, the production guard's cut at a quoted `;` (`sh -c 'ls; ls'`) and its
   read of `sh -c ''`, an empty quoted word where a command is due (`nice ''`), and `xargs` or
   `parallel` in the string running a wrapper, `ssh` or a shell (`su -c 'xargs ssh host'`). The
-  OpenCode server guard also refuses 17 `nice` words before a plain `ls`, and an `env` cluster
-  with a string glued on and words after it (`env -iSX sh`, `env -iSX ls`). They are listed in
+  OpenCode server guard also refuses 17 `nice` words before a plain `ls`, and an `env` string
+  glued to its option, in a cluster or after a long option, with words after it (`env -iSX sh`,
+  `env --split=X sh`, `env -iSX ls`). They are listed in
   `docs/known-gaps.md`.
 - No command that was refused before is allowed now. A differential of 441,312 commands (the
   corpus and generated lines for each hole) against the guards before this change shows none

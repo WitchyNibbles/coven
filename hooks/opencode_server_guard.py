@@ -943,10 +943,11 @@ def _split_string(words: Sequence[str], index: int) -> list[str] | None:
         value, rest = words[index + 1], list(words[index + 2 :])
     else:
         value, rest = glued, list(words[index + 1 :])
-        if flags and rest:
+        if rest and (flags or words[index].startswith("--")):
             # Not read: env runs the string as the command and the words after it as its arguments,
-            # but before the cluster was split they were the command, and were refused as such.
-            raise RefusedError("an env option cluster with a string glued on cannot be followed")
+            # but before a cluster (`-iSX`) or an abbreviated `--split=X` was split they were the
+            # command, and were refused as such. A bare `-SX` was split, and keeps its verdict.
+            raise RefusedError("an env string glued to its option cannot be followed")
     try:
         parts = shlex.split(value)
     except ValueError:

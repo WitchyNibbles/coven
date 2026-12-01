@@ -386,12 +386,13 @@ Holes that were there before slice 1 and are the same on main (c202ca4):
     not list (`xargs -e`).
 - The OpenCode server guard refuses a command under more than 16 wrappers, plain or piped: 17
   `nice` words before `ls` with nothing fed to it are refused too, though harmless.
-- The OpenCode server guard refuses an `env` option cluster that holds `S` with the string glued
-  on and words after it (`env -iSX sh`, `env -iS'X' sh`, `env -iSS su`, and so the harmless
-  `env -iSX ls`). It does not read them: env runs `X` and gives it the words as arguments, but the
-  guard refused them before it split such a cluster, and a refusal does not turn into an allow.
-  With the string as the next word (`env -iS X sh`) or no flag before the `S` (`env -SX sh`) the
-  line is read and allowed as it was.
+- The OpenCode server guard refuses an `env` string glued to its option, with words after it:
+  in a cluster that holds `S` (`env -iSX sh`, `env -iS'X' sh`, `env -iSS su`) and after a long
+  option, whole or shortened (`env --split=X sh`, `env --s=X sh`, `env --split-string=X sh`), and
+  so the harmless `env -iSX ls`. It does not read them: env runs `X` and gives it the words as
+  arguments, but the guard refused them before it split such an option, and a refusal does not turn
+  into an allow. With the string as the next word (`env -iS X sh`, `env --split X sh`) or no flag
+  before the `S` (`env -SX sh`) the line is read and allowed as it was.
 - The wrapper table's entries for `strace`, `ltrace`, `parallel`, `doas`, `busybox`, `unbuffer`,
   `bunx` and `pnpx` come from upstream pages or help text, because these programs' man pages were
   not on the machine that wrote them. The other entries cite a man page or upstream source.

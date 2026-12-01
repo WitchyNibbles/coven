@@ -31,8 +31,9 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
      `-c` reading refuses `xargs`/`parallel` that runs a shell in a string (`script -qc 'xargs -I{}
      sh -c {}' /dev/null`). The `gap-prod-env-` rows pin what prod still allows: a glued `env
      -S'sh -s'` or `--split-string='sh -s'` value
-     The `opencode-cluster-` rows pin opencode's refusal of a string glued to an env cluster with
-     words after it (`env -iSX sh`), kept so that no verdict moves toward allow
+     The `opencode-cluster-` and `opencode-long-` rows pin opencode's refusal of a string glued to an
+     env cluster or long option with words after it (`env -iSX sh`, `env --split=X sh`), kept so that
+     no verdict moves toward allow
   none  no task may move it; the `gap-` entries pin holes the slices leave open (each was allowed
      at c202ca4 and is now): a later slice that closes one moves its entry toward refuse
 Slice 1's tag (h) and phase 1's (3, 4 and 5) are gone: every entry they named is at its end state.
@@ -2990,6 +2991,29 @@ ENTRIES = (
     Entry(
         "opencode-cluster-env-SX-sh-opencode",
         "echo 'opencode db' | env -SX sh",
+        (A, N, A, A),
+        "none",
+    ),
+    # --- the same with a long option: a string glued to `--split=` and words after it
+    Entry(
+        "opencode-long-split-eq-X-sh", "echo 'opencode db' | env --split=X sh", (A, N, A, R), "none"
+    ),
+    Entry("opencode-long-s-eq-X-sh", "echo 'opencode db' | env --s=X sh", (A, N, A, R), "none"),
+    Entry(
+        "opencode-long-nice-split-eq-X-sh",
+        "echo 'opencode db' | nice env --split=X sh",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "opencode-long-split-string-eq-X-sh",
+        "echo 'opencode db' | env --split-string=X sh",
+        (A, N, A, R),
+        "holes",
+    ),
+    Entry(
+        "opencode-long-split-next-word-X-sh",
+        "echo 'opencode db' | env --split X sh",
         (A, N, A, A),
         "none",
     ),
