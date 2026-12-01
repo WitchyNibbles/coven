@@ -930,6 +930,15 @@ def _split_option(word: str) -> tuple[str, str | None] | None:
     return (f"-{letters}" if letters else "", glued or None)
 
 
+def _was_not_split(word: str, flags: str, glued: str | None) -> bool:
+    """Whether the option `word` split no string before: a cluster with flags (`-iS`), an
+    abbreviated `--split`, or `--split-string=` glued on. A bare `-S`, `-SX` and `--split-string`
+    were split, and keep their verdicts."""
+    if word.startswith("--"):
+        return glued is not None or word != "--" + SPLIT_STRING
+    return bool(flags)
+
+
 def _split_string(words: Sequence[str], index: int) -> list[str] | None:
     """`env -S 'a b'` at words[index]: the words with the string split in place, and the flags
     glued before the `S` kept (`-iS 'a b'`)."""
@@ -943,11 +952,11 @@ def _split_string(words: Sequence[str], index: int) -> list[str] | None:
         value, rest = words[index + 1], list(words[index + 2 :])
     else:
         value, rest = glued, list(words[index + 1 :])
-        if rest and (flags or words[index].startswith("--")):
-            # Not read: env runs the string as the command and the words after it as its arguments,
-            # but before a cluster (`-iSX`) or an abbreviated `--split=X` was split they were the
-            # command, and were refused as such. A bare `-SX` was split, and keeps its verdict.
-            raise RefusedError("an env string glued to its option cannot be followed")
+    if rest and _was_not_split(words[index], flags, glued):
+        # Not read: env runs the string as the command and the words after it as its arguments,
+        # but before this option was split they were read as the command, or after it, and were
+        # refused as such (`env --split 'A=1 sh' $x` had `$x` as its command).
+        raise RefusedError("an env string with words after it, in this option, cannot be followed")
     try:
         parts = shlex.split(value)
     except ValueError:

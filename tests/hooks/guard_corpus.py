@@ -31,8 +31,8 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
      `-c` reading refuses `xargs`/`parallel` that runs a shell in a string (`script -qc 'xargs -I{}
      sh -c {}' /dev/null`). The `gap-prod-env-` rows pin what prod still allows: a glued `env
      -S'sh -s'` or `--split-string='sh -s'` value
-     The `opencode-cluster-` and `opencode-long-` rows pin opencode's refusal of a string glued to an
-     env cluster or long option with words after it (`env -iSX sh`, `env --split=X sh`), kept so that
+     The `opencode-cluster-` and `opencode-long-` rows pin opencode's refusal of an env string with
+     words after it, given in a cluster or a shortened long option (`env -iSX sh`, `env --split=X sh`), kept so that
      no verdict moves toward allow
   none  no task may move it; the `gap-` entries pin holes the slices leave open (each was allowed
      at c202ca4 and is now): a later slice that closes one moves its entry toward refuse
@@ -2985,8 +2985,8 @@ ENTRIES = (
     Entry(
         "opencode-cluster-env-iS-next-word-sh-opencode",
         "echo 'opencode db' | env -iS X sh",
-        (A, N, A, A),
-        "none",
+        (A, N, A, R),
+        "holes",
     ),
     Entry(
         "opencode-cluster-env-SX-sh-opencode",
@@ -3014,8 +3014,8 @@ ENTRIES = (
     Entry(
         "opencode-long-split-next-word-X-sh",
         "echo 'opencode db' | env --split X sh",
-        (A, N, A, A),
-        "none",
+        (A, N, A, R),
+        "holes",
     ),
     *chain_entries(),
 )

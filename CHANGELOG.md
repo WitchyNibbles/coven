@@ -173,8 +173,8 @@
   read of `sh -c ''`, an empty quoted word where a command is due (`nice ''`), and `xargs` or
   `parallel` in the string running a wrapper, `ssh` or a shell (`su -c 'xargs ssh host'`). The
   OpenCode server guard also refuses 17 `nice` words before a plain `ls`, and an `env` string
-  glued to its option, in a cluster or after a long option, with words after it (`env -iSX sh`,
-  `env --split=X sh`, `env -iSX ls`). They are listed in
+  with words after it, given in a cluster with `S` or a shortened long option (`env -iSX sh`,
+  `env -iS X sh`, `env --split=X sh`, `env -iSX ls`). They are listed in
   `docs/known-gaps.md`.
 - No command that was refused before is allowed now. A differential of 441,312 commands (the
   corpus and generated lines for each hole) against the guards before this change shows none
