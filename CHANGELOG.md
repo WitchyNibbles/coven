@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A PM's `git fetch` now prompts (`Bash(git fetch:*)` joins the ask list of its launch profile), so
+  pm-permissions checks every plain fetch. A fetch behind a git option or a wrapper
+  (`git -C . fetch`) still runs unchecked; see docs/known-gaps.md.
 - The GM/PM hierarchy on OpenCode: `coven opencode serve start|stop|status` runs one
   password-protected `opencode serve` on loopback for the profile, and `coven opencode gm` opens
   the OpenCode TUI on it as the general manager. The GM launches, lists, messages, resumes and
