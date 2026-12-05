@@ -334,6 +334,57 @@ def option_words(syntax: WrapperSyntax, words: Sequence[str], start: int) -> int
     return index
 
 
+# The words a shell puts before a command, without `coproc` (which `command_start` reads with its
+# NAME).
+SHELL_PREFIXES = SHELL_KEYWORDS - {"coproc"}
+
+
+def command_start(words: Sequence[str], start: int = 0) -> int:
+    """Where the command name is, from `start`: assignments, shell prefixes (`{`, `!`, `if`...),
+    `function NAME` and `coproc` (with its NAME, before a `{`) come before it."""
+    while start < len(words):
+        word = words[start]
+        if _ASSIGNMENT.match(word) or word in SHELL_PREFIXES:
+            start += 1
+        elif word == "function":
+            start += 2
+        elif word == "coproc":
+            start += 2 if words[start + 2 : start + 3] == ["{"] else 1
+        else:
+            break
+    return start
+
+
+@dataclass(frozen=True)
+class Unwrapped:
+    """The command under a command's wrappers: its words, whether every wrapper's options could be
+    followed (else `command` is the wrapper that stopped the reading, with its words), and whether
+    xargs adds words it reads from stdin."""
+
+    command: list[str]
+    followed: bool = True
+    stdin_words: bool = False
+
+
+def unwrapped(words: Sequence[str]) -> Unwrapped:
+    """The command under the WALKED wrappers of `words`, with their options, assignments and shell
+    prefixes walked past by `option_words`. One pass: linear in the number of words."""
+    start = command_start(words)
+    stdin_words = False
+    while start < len(words):
+        name = os.path.basename(words[start])
+        if name not in WALKED:
+            break
+        inner = option_words(WRAPPER_SYNTAX[name], words, start + 1)
+        if inner is None:
+            return Unwrapped(list(words[start:]), followed=False, stdin_words=stdin_words)
+        if name == "xargs" and command_start(words, inner) == len(words):
+            return Unwrapped(["echo"], stdin_words=True)  # xargs with no command runs echo
+        stdin_words = stdin_words or name == "xargs"
+        start = command_start(words, inner)
+    return Unwrapped(list(words[start:]), stdin_words=stdin_words)
+
+
 # The programs `runs_stdin_as_commands` reads the options of, to find the command each runs. Three
 # places read this table: the shared test, pm_permissions' `_exec_syntax` (which looks a name up
 # here before WRAPPER_SYNTAX) and prod_guard's `STDIN_READERS` (its names). Both guards walk their
