@@ -843,14 +843,21 @@ def _origin_slug(directory: str) -> str | None:
     return slug if slug is not None and slug == _github_slug(in_use or "") else None
 
 
+def _names_origin(value: str, directories: Sequence[str]) -> bool:
+    """Whether `value` is `OWNER/NAME` naming the origin remote of every directory the command may
+    run in (case aside). Escalate when a GIT_* variable in the environment can change what git
+    reads."""
+    if not REPO_VALUE.fullmatch(value):
+        return False
+    _refuse_git_environment()
+    named = value.casefold()
+    return all(_origin_slug(directory) == named for directory in directories)
+
+
 def _check_repo(value: str, directories: Sequence[str]) -> None:
     """`--repo`/`-R` is approved only as `OWNER/NAME` naming the origin remote of every directory
     the command may run in (case aside); anything else acts on another repository."""
-    if not REPO_VALUE.fullmatch(value):
-        raise Escalate(REPO_REASON)
-    _refuse_git_environment()
-    named = value.casefold()
-    if any(_origin_slug(directory) != named for directory in directories):
+    if not _names_origin(value, directories):
         raise Escalate(REPO_REASON)
 
 
@@ -1107,14 +1114,18 @@ def _push_remote(directory: str) -> str:
     return PUSH_REMOTE_DEFAULT
 
 
-def _check_remote(directory: str, remote: str | None) -> str:
-    """The name of the remote the push goes to, once it is known to be a configured one."""
-    name = _push_remote(directory) if remote is None else remote
+def _configured_remote(directory: str, name: str) -> str:
+    """`name`, once it is known to be a configured remote of the repository at `directory`."""
     if not REMOTE_NAME.fullmatch(name) or not _git(
         directory, "config", "--get", f"remote.{name}.url"
     ):
         raise Unsupported(f"{name} is not a configured remote")
     return name
+
+
+def _check_remote(directory: str, remote: str | None) -> str:
+    """The name of the remote the push goes to, once it is known to be a configured one."""
+    return _configured_remote(directory, _push_remote(directory) if remote is None else remote)
 
 
 def _remote_default(directory: str, remote: str) -> str | None:
