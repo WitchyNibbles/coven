@@ -2602,6 +2602,41 @@ def test_pm_cannot_feed_claude_to_a_compound_that_runs_stdin(
 @pytest.mark.parametrize(
     "command",
     [
+        "echo 'claude -p hi' |\nsh",
+        "echo 'claude -p hi' | # c\nsh",
+        "echo 'claude -p hi' |\n# c\n# d\nsh",
+        "echo 'claude -p hi' | # c\n{ true; sh; }",
+        "echo 'claude -p hi' |\n\n(cat; sh)",
+        "echo 'claude -p hi' | # c\nif true; then sh; fi",
+    ],
+)
+def test_pm_cannot_feed_claude_past_a_newline_or_comment_after_the_pipe(
+    run: Run, store: Path, command: str
+) -> None:
+    """The shell reads on after `|` for the next command, past newlines and comments."""
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'claude -p hi' | cat # c\nsh",
+        "echo 'claude -p hi' | cat\nsh",
+        "echo 'claude -p hi'; # c\nsh",
+    ],
+)
+def test_pm_may_run_a_shell_on_the_line_after_a_finished_pipe(
+    run: Run, store: Path, command: str
+) -> None:
+    assert run(bash(command), role="pm").returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "if true; then sh; fi; echo claude",
         "(cat; sh); echo claude",
         "echo claude | cat; if true; then sh; fi",

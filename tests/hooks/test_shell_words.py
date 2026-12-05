@@ -856,6 +856,38 @@ def test_a_pipe_into_a_compound_ends_at_its_close(command):
 @pytest.mark.parametrize(
     "command",
     [
+        "echo x |\nsh",
+        "echo x |\n\n  sh",
+        "echo x | # c\nsh",
+        "echo x |& # c\n# d\nsh",
+        "echo x |\n{ true; sh; }",
+        "echo x | # c\n(sh)",
+        "echo x |\nif true; then sh; fi",
+    ],
+)
+def test_a_newline_or_comment_after_a_pipe_keeps_the_feed(command):
+    """The shell reads on after `|` for the next command, past blank lines and comments."""
+    assert "sh" in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | cat\nsh",
+        "echo x | > f\nsh",
+        "echo x; # c\nsh",
+        "echo x &&\nsh",
+        "echo x | cat # c\nsh",
+        "echo x |\ncat\nsh",
+    ],
+)
+def test_a_newline_that_does_not_follow_a_bare_pipe_ends_the_feed(command):
+    assert "sh" not in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "echo x | (cat; (sh))",
         "echo x | (cat; { sh; })",
         "echo x | { if true; then sh; fi; }",

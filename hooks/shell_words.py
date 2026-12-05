@@ -727,6 +727,19 @@ COMPOUND_PREFIXES = frozenset({*COMPOUND_CLOSES, "then", "do", "else", "elif", "
 PAREN_CLOSE = ")"
 
 
+def compound_start(words: Sequence[str], *, braces: bool = True) -> tuple[bool, bool]:
+    """Whether `words`, the first command after a pipe, open a compound with a word (`if`,
+    `while`, `case` ...; with `braces`, `{` too), maybe after `!`, `time` and `time`'s `-p`; and
+    whether they hold nothing else than those, so that a `(` or `{` right after them opens one
+    (`| ! (sh)`). A reader that cuts the line at `{` itself passes `braces=False`."""
+    for word in words:
+        if word in COMPOUND_CLOSES and (braces or word != "{"):
+            return True, False
+        if word not in COMPOUND_PREFIXES and word != "-p":
+            return False, False
+    return False, bool(words)
+
+
 class _PipeFeed:
     """The compounds a pipe feeds that are open at this point of a token list. `echo x | (sh)`
     gives `sh` the pipe's input as much as `echo x | sh` does, so every command inside the
@@ -781,7 +794,9 @@ def _commands(tokens: Sequence[_Token], *, exports: bool = False) -> tuple[list[
     piped = False
     previous: _Token | None = None
     feed = _PipeFeed()
+    open_pipe = False  # a pipe, then only newlines (and comments, which are no token) so far
     for token in tokens:
+        open_pipe = open_pipe and not isinstance(token, (Word, _Redirect))
         if isinstance(token, Word):
             _check_word(token)
             commands[-1].words.append(token)
@@ -803,6 +818,8 @@ def _commands(tokens: Sequence[_Token], *, exports: bool = False) -> tuple[list[
         else:
             _check_separator(token, previous)
             pipe = token.text in PIPES
+            open_pipe = pipe or (open_pipe and token.text == "\n")
+            pipe = open_pipe  # a newline after a pipe goes on with the same pipe
             piped = piped or pipe
             commands[-1].in_pipeline = commands[-1].in_pipeline or pipe
             feed.separator(commands[-1], token.text)

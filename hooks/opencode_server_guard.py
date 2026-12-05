@@ -837,21 +837,37 @@ def _here_strings(words: Sequence[str]) -> tuple[str, ...]:
 
 def _crude(text: str) -> list[Argv]:
     """The commands of a text the scanner could not follow: split at the separators, `(`, `)`,
-    `$(`, `<(` and backticks, then into words as the shell would (or at blanks when it cannot)."""
+    `$(`, `<(` and backticks, then into words as the shell would (or at blanks when it cannot).
+
+    A pipe joins the next command to the one before, past newlines and comments, and a compound
+    opened right after it (`| (sh)`, `| { sh; }`, `| if x; then sh; fi`, maybe after `!` or
+    `time`) feeds every command from there to the end of the text: the close is not looked for,
+    which is the stricter side (rule 1, as `shell_words` and prod's `_fed_segments` read it). A
+    paren is a `;` here, so a `;` right after a pipe that has no command yet is a compound, and
+    `|&` is a pipe the separators split in two."""
+    scanner = hook_support.sibling("shell_words")
     flat = CRUDE_BREAKS.sub(_crude_break, text)
     found: list[Argv] = []
-    piped = False
+    after_pipe = False  # a pipe, and no command, only newlines and comments, since
+    fed = False  # a compound a pipe feeds is open
+    previous, before = "", ""  # the separator before the last part, and the text before it
     for part in SEPARATORS.split(flat):
         if SEPARATORS.fullmatch(part):
-            piped = part == "|"
+            fed = fed or (part == ";" and after_pipe)
+            piped_on = part == "&" and previous == "|" and not before  # `|&` is split in two
+            after_pipe = part == "|" or piped_on or (part == "\n" and after_pipe)
+            previous = part
             continue
+        before = part
         try:
             words = shlex.split(part)
         except ValueError:
             words = part.split()
         if words:
-            found.append(Argv(tuple(words), piped, inputs=_here_strings(words)))
-        piped = False
+            found.append(Argv(tuple(words), after_pipe or fed, inputs=_here_strings(words)))
+        opens, bare = scanner.compound_start(words)
+        fed = fed or (after_pipe and opens)
+        after_pipe = after_pipe and (bare or not words or part.lstrip().startswith("#"))
     return found
 
 

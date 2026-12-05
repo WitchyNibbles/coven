@@ -1300,20 +1300,6 @@ def _runs_claude(segment: str) -> bool:
     return any(_basename(words[index]) == "claude" for index in _command_candidates(words))
 
 
-def _compound_start(part: str) -> tuple[bool, bool]:
-    """Whether `part`, the first command after a pipe, opens a compound with a word (`if`,
-    `while`, `case` ...), maybe after `!`, `time` and `time`'s `-p`; and whether it holds nothing
-    else than those, so that a `(` or `{` right after it opens one (`| ! (sh)`)."""
-    table = _shell_words()
-    words = _unquoted(part).split()
-    for word in words:
-        if word in table.COMPOUND_CLOSES and word != "{":
-            return True, False
-        if word not in table.COMPOUND_PREFIXES and word != "-p":
-            return False, False
-    return False, bool(words)
-
-
 def _backtick_segment(before: str, fed: bool, run: str, inside: bool) -> tuple[str, bool]:
     """The simple command a backtick cuts off, with the backtick kept at its end, so that what the
     cut hides is read as `$(` leaves it (`eval `cat``, `| `echo sh``): the text before the
@@ -1330,7 +1316,8 @@ def _fed_segments(text: str) -> Iterator[tuple[str, bool]]:
     `|&`, also into a subshell, `| (sh)`), not `||`, or an output process substitution
     (`> >(sh)`). A pipe into a compound (`| (a; sh)`, `| if x; then sh; fi`) feeds every command
     after its first to the end of the text: the close is not looked for, so a command after the
-    compound counts as fed too (the stricter side). An empty `{}` (xargs' and find's placeholder)
+    compound counts as fed too (the stricter side). A newline or a comment after a pipe leaves
+    the pipe open (`| # c`, newline, `sh`). An empty `{}` (xargs' and find's placeholder)
     stays a word: it groups nothing."""
     parts = COMMAND_PARTS.split(text.replace(PLACEHOLDER, PLACEHOLDER_WORD))
     run, before = "", ""
@@ -1344,7 +1331,11 @@ def _fed_segments(text: str) -> Iterator[tuple[str, bool]]:
             run += part  # the delimiters between two simple commands
         elif part.strip():
             piped = run[:1] == "|" and run[:2] != "||"
-            opens, next_bare = _compound_start(part) if piped else (False, False)
+            opens, next_bare = (
+                _shell_words().compound_start(_unquoted(part).split(), braces=False)
+                if piped
+                else (False, False)
+            )
             if piped:
                 opens = opens or "(" in run or "{" in run
             else:
@@ -1353,6 +1344,8 @@ def _fed_segments(text: str) -> Iterator[tuple[str, bool]]:
             fed = piped or inside or (run.endswith("(") and before.rstrip().endswith(">"))
             yield part, fed
             run, before, bare = "", part, next_bare
+            if piped and part.lstrip().startswith("#"):
+                run = "|"  # a comment after a pipe: the shell reads on, the next line is fed
 
 
 def _is_fed(words: Sequence[str], fed: bool) -> bool:

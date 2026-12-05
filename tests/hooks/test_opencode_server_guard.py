@@ -2681,3 +2681,104 @@ def test_a_line_of_twenty_thousand_wrapper_words_is_decided_fast(world: World) -
     assert time.monotonic() - started < DECISION_SECONDS
     assert refused is not None
     assert "more than 16 wrappers" in refused
+
+
+# The final review of slice 3a: a line with a `${` is read by the crude splitter, not the scanner,
+# and a compound opened right after a pipe feeds every command inside it there too (rule 1), as it
+# does on a line the scanner reads. A newline or a comment after the pipe leaves it open.
+CRUDE_PIPE_INTO_A_COMPOUND = [
+    "echo 'opencode db' | (sh); echo ${x}",
+    "echo 'opencode db' | if true; then sh; fi; echo ${x}",
+    "echo 'opencode db' | while read l; do sh; done; : ${x}",
+    "echo 'opencode db' | ( (true); sh )",
+    "echo 'opencode db' | ( (true); sh ); echo ${x}",
+    "echo 'opencode db' | { true; sh; }; echo ${x}",
+    "echo 'opencode db' | ! (sh); echo ${x}",
+    "echo 'opencode db' | time -p { sh; }; echo ${x}",
+    "echo ${x}; echo 'opencode db' | (cat; sh)",
+    "echo 'opencode db' |\nsh; echo ${x}",
+    "echo 'opencode db' | # c\n(sh); echo ${x}",
+    "echo 'opencode db' |& (sh); echo ${x}",
+    "echo 'opencode db' |&\nsh; echo ${x}",
+    "echo 'opencode db' |& { true; sh; }; echo ${x}",
+]
+CRUDE_PIPE_NOT_INTO_A_COMPOUND = [
+    "echo 'opencode db' | cat; echo ${x}",
+    "echo 'opencode db' | cat; (sh); echo ${x}",
+    "echo 'opencode db' | cat $(date); sh; echo ${x}",
+    "echo ${x}; (sh)",
+    "echo ${x} | cat",
+    "echo 'opencode db' | cat\nsh; echo ${x}",
+    "echo 'opencode db' | cat & (sh); echo ${x}",
+    "echo 'opencode db' | cat |& cat; (sh); echo ${x}",
+]
+
+
+@pytest.mark.parametrize("command", CRUDE_PIPE_INTO_A_COMPOUND)
+def test_a_pipe_into_a_compound_feeds_it_on_a_line_the_scanner_gave_up_on(
+    world: World, command: str
+) -> None:
+    refused = world.call("Bash", "command", command)
+    assert refused is not None, command
+    assert "a pipe into a shell cannot be checked" in refused
+
+
+@pytest.mark.parametrize("command", CRUDE_PIPE_NOT_INTO_A_COMPOUND)
+def test_a_compound_no_pipe_opens_stays_allowed_on_a_line_the_scanner_gave_up_on(
+    world: World, command: str
+) -> None:
+    assert world.call("Bash", "command", command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'opencode db' |\nsh",
+        "echo 'opencode db' | # c\nsh",
+        "echo 'opencode db' |\n\n# c\nsh",
+        "echo 'opencode db' |\n{ true; sh; }",
+    ],
+)
+def test_a_newline_or_comment_after_a_pipe_leaves_it_open_for_a_shell(
+    world: World, command: str
+) -> None:
+    refused = world.call("Bash", "command", command)
+    assert refused is not None, command
+    assert "a pipe into a shell cannot be checked" in refused
+
+
+@pytest.mark.parametrize(
+    "command", ["echo 'opencode db' | cat\nsh", "echo 'opencode db' | cat # c\nsh"]
+)
+def test_a_shell_after_a_finished_pipeline_stays_allowed(world: World, command: str) -> None:
+    assert world.call("Bash", "command", command) is None
+
+
+def test_the_crude_splitter_reads_a_compound_start_through_the_shared_helper(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The compound words are `shell_words`'s (`compound_start`), not a copy beside it."""
+    command = "echo 'opencode db' | if true; then sh; fi; echo ${x}"
+    assert world.call("Bash", "command", command) is not None
+    monkeypatch.setattr(
+        guard.hook_support.sibling("shell_words"), "compound_start", lambda *a, **k: (False, False)
+    )
+    assert world.call("Bash", "command", command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'opencode db' | " + "a; " * 20_000 + "sh; echo ${x}",
+        "echo 'opencode db' | " + "(" * 20_000 + "sh" + ")" * 20_000 + "; echo ${x}",
+        "echo 'opencode db' | " + "{ " * 20_000 + "sh; echo ${x}",
+        "echo 'opencode db' |\n" * 20_000 + "sh; echo ${x}",
+    ],
+    ids=["commands", "parens", "braces", "newlines"],
+)
+def test_a_long_piped_line_the_scanner_gave_up_on_is_decided_fast(
+    world: World, command: str
+) -> None:
+    started = time.monotonic()
+    world.call("Bash", "command", command)
+    assert time.monotonic() - started < DECISION_SECONDS
