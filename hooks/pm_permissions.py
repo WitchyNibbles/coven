@@ -76,9 +76,12 @@ that `cd` fails, nothing after it runs, so `cd <dir> && git push` is checked in 
 the rest of a list that holds a `||` or a `|` (`git status || cd X && git push` may skip the
 `cd`). A command with a parenthesis is never narrowed: a subshell's `cd` ends at its `)`, and
 a `;` inside it must not reset the chain, so every segment may run wherever any earlier one did.
-A newline is refused with the other control
-characters, so it never joins two commands. A `gh` segment keeps the wider reading: its `--repo` and
-file options are checked in every directory any earlier segment may have reached. The remote (the
+The refusal of a push (SPLIT) names `git -C <worktree> push ...` and `cd <worktree> && git push ...`
+as the ways to push in another directory, and says that a push after `cd <worktree>;`, `||` or a
+pipe, or in a command with parentheses, is also checked in the current directory. A newline is
+refused with the other control characters, so it never joins two commands. A `gh` segment keeps the wider
+reading: its `--repo` and file options are checked in every directory any earlier segment may have
+reached. The remote (the
 one named, else the one git picks: branch.<b>.pushRemote, remote.pushDefault, branch.<b>.remote,
 origin) must be a configured name; no configured push refspec, mirror,
 receivepack, pushurl, vcs, URL rewrite (insteadOf), push option, followTags or submodule recursion
@@ -203,7 +206,9 @@ SPLIT = (
     f"{PREFIX} {DENIED} Why: {{reason}}. Only plain pushes of feature branches and read-only git"
     " are approved automatically: run the push as its own command, for example git push -u origin"
     " <branch>, with no other commands, quotes, $ or redirects (only 2>&1 and a final | tail or"
-    " | head are accepted)."
+    " | head are accepted). A push in another directory is approved as git -C <worktree> push -u"
+    " origin <branch> or cd <worktree> && git push -u origin <branch> (a push after `cd <worktree>;`,"
+    " `||` or a pipe, or in a command with parentheses, is also checked in the current directory)."
 )
 GH_HINT = (
     f"{PREFIX} {DENIED} Why: {{reason}}. gh pr create, gh pr view and gh pr checks are approved"
