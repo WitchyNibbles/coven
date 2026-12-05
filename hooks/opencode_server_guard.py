@@ -723,12 +723,6 @@ class _Syntax(Protocol):
 # wrapper that is not there (a shell, `su`, `script`, `tmux`...) is not walked past; its command
 # strings are read, and any word that names opencode after it is refused anyway.
 OPTION_SYNTAX: Mapping[str, _Syntax] = wrapper_commands.WRAPPER_SYNTAX
-# env's short options that take a value, so an `S` after one in a cluster is that value (`-uS`),
-# and its `--split-string`, which may be given as any unique prefix (`--split`).
-ENV_VALUED = frozenset(
-    option for option in OPTION_SYNTAX["env"].valued if not option.startswith("--")
-)
-SPLIT_STRING = "split-string"
 RUNNER_OPTIONS: _Syntax = wrapper_commands.WrapperSyntax(
     valued=frozenset({"-p", "--package", "-c", "--call", "-C", "--prefix", "--workspace", "-w"})
 )
@@ -944,44 +938,14 @@ def _after_prefixes(words: Sequence[str], start: int) -> int:
     return index
 
 
-def _split_option(word: str) -> tuple[str, str | None] | None:
-    """The flags that come before env's `-S` in the option word `word`, and the string glued on
-    after it (None: the string is the next word). `-iS` gives ("-i", None), `-iS'sh -s'` gives
-    ("-i", "sh -s"), `--split-string=x` and its abbreviations (`--split=x`) give ("", "x"). None
-    for any other word, and for a cluster whose `S` is the value of a letter before it (`-uS`)."""
-    if word.startswith("--"):
-        name, equals, value = word[2:].partition("=")
-        if not name or not SPLIT_STRING.startswith(name):
-            return None
-        return ("", value if equals else None)
-    letters, found, glued = word[1:].partition("S")
-    if not found or word[:1] != "-" or any(f"-{letter}" in ENV_VALUED for letter in letters):
-        return None
-    return (f"-{letters}" if letters else "", glued or None)
-
-
-def _string_words(value: str) -> list[str]:
-    """The words env splits a string into, read as the shell would (or at blanks when it cannot)."""
-    try:
-        return shlex.split(value)
-    except ValueError:
-        return value.split()
-
-
 def _split_string(words: Sequence[str], index: int) -> list[str] | None:
     """`env -S 'a b'` at words[index]: the words with the string split in place, and the flags
     glued before the `S` kept (`-iS 'a b'`)."""
-    split = _split_option(words[index])
+    split = wrapper_commands.split_env_string(words, index)
     if split is None:
         return None
-    flags, glued = split
-    if glued is None:
-        if index + 1 >= len(words):
-            return None
-        value, rest = words[index + 1], list(words[index + 2 :])
-    else:
-        value, rest = glued, list(words[index + 1 :])
-    return [*words[:index], *([flags] if flags else []), *_string_words(value), *rest]
+    replacement, taken = split
+    return [*words[:index], *replacement, *words[index + taken :]]
 
 
 def _split_as_written(words: Sequence[str], index: int) -> list[str] | None:
@@ -989,15 +953,15 @@ def _split_as_written(words: Sequence[str], index: int) -> list[str] | None:
     and `--split-string=X` split; a cluster (`-iS`) and an abbreviation (`--split`) are options
     as written. Kept as a second reading (`Argv.as_written_reading`), not as the guard's own."""
     word = words[index]
-    if word in ("-S", "--" + SPLIT_STRING) and index + 1 < len(words):
+    if word in ("-S", "--" + wrapper_commands.SPLIT_STRING) and index + 1 < len(words):
         value, rest = words[index + 1], list(words[index + 2 :])
-    elif word.startswith(f"--{SPLIT_STRING}="):
+    elif word.startswith(f"--{wrapper_commands.SPLIT_STRING}="):
         value, rest = word.partition("=")[2], list(words[index + 1 :])
     elif word.startswith("-S") and len(word) > len("-S"):
         value, rest = word[len("-S") :], list(words[index + 1 :])
     else:
         return None
-    return [*words[:index], *_string_words(value), *rest]
+    return [*words[:index], *wrapper_commands.string_words(value), *rest]
 
 
 @dataclass

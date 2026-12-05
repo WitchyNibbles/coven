@@ -1070,3 +1070,28 @@ def test_a_damaged_shell_words_is_logged_once(caplog: pytest.LogCaptureFixture) 
     for _ in range(3):
         assert table.runs_stdin_as_commands(["sh", "-c", "ls"]) is True
     assert caplog.text.count("shell_words cannot be loaded") == 1
+
+
+@pytest.mark.parametrize(
+    ("words", "replacement", "taken"),
+    [
+        (["-S", "sh -s"], ["sh", "-s"], 2),
+        (["-iS", "sh -s"], ["-i", "sh", "-s"], 2),
+        (["-iSsh -s"], ["-i", "sh", "-s"], 1),
+        (['-S"sh -s" x'], ["sh -s", "x"], 1),  # env reads the quotes in its own string
+        (["--split-string=sh -s"], ["sh", "-s"], 1),
+        (["--split=sh -s"], ["sh", "-s"], 1),
+        (["--split-string", "sh -s", "x"], ["sh", "-s"], 2),
+    ],
+)
+def test_an_env_split_string_is_replaced_by_its_words(
+    words: list[str], replacement: list[str], taken: int
+) -> None:
+    assert table.split_env_string(words, 0) == (replacement, taken)
+
+
+@pytest.mark.parametrize(
+    "words", [["-uS"], ["-i"], ["ls"], ["--other=x"], ["-S"], ["--split-string"], ["-iS"]]
+)
+def test_a_word_that_splits_no_env_string_is_not_replaced(words: list[str]) -> None:
+    assert table.split_env_string(words, 0) is None

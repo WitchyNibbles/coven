@@ -13,6 +13,7 @@ import itertools
 import logging
 import os
 import re
+import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import ModuleType
@@ -332,6 +333,54 @@ def option_words(syntax: WrapperSyntax, words: Sequence[str], start: int) -> int
     while syntax.assignments and index < len(words) and _ASSIGNMENT.match(words[index]):
         index += 1
     return index
+
+
+# env's short options that take a value, so an `S` after one in a cluster is that value (`-uS`),
+# and its `--split-string`, which may be given as any unique prefix (`--split`).
+ENV_VALUED = frozenset(
+    option for option in WRAPPER_SYNTAX["env"].valued if not option.startswith("--")
+)
+SPLIT_STRING = "split-string"
+
+
+def split_option(word: str) -> tuple[str, str | None] | None:
+    """The flags that come before env's `-S` in the option word `word`, and the string glued on
+    after it (None: the string is the next word). `-iS` gives ("-i", None), `-iS'sh -s'` gives
+    ("-i", "sh -s"), `--split-string=x` and its abbreviations (`--split=x`) give ("", "x"). None
+    for any other word, and for a cluster whose `S` is the value of a letter before it (`-uS`)."""
+    if word.startswith("--"):
+        name, equals, value = word[2:].partition("=")
+        if not name or not SPLIT_STRING.startswith(name):
+            return None
+        return ("", value if equals else None)
+    letters, found, glued = word[1:].partition("S")
+    if not found or word[:1] != "-" or any(f"-{letter}" in ENV_VALUED for letter in letters):
+        return None
+    return (f"-{letters}" if letters else "", glued or None)
+
+
+def string_words(value: str) -> list[str]:
+    """The words env splits a string into, read as the shell would (or at blanks when it cannot)."""
+    try:
+        return shlex.split(value)
+    except ValueError:
+        return value.split()
+
+
+def split_env_string(words: Sequence[str], index: int) -> tuple[list[str], int] | None:
+    """`env -S 'a b'` at words[index]: the words that replace it, with the string split and the
+    flags glued before the `S` kept (`-iS 'a b'` gives `-i`, `a`, `b`), and how many words of
+    `words` they replace (the option and, unless the string is glued on, the string). None when
+    the word is no split option, or its string is missing."""
+    split = split_option(words[index])
+    if split is None:
+        return None
+    flags, glued = split
+    if glued is None:
+        if index + 1 >= len(words):
+            return None
+        return ([*([flags] if flags else []), *string_words(words[index + 1])], 2)
+    return ([*([flags] if flags else []), *string_words(glued)], 1)
 
 
 # The words a shell puts before a command, without `coproc` (which `command_start` reads with its
