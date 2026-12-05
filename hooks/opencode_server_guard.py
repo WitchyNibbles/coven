@@ -296,9 +296,11 @@ LOOPBACK_PORT = re.compile(
 
 
 def _ansi_c(text: str) -> str:
-    """`$'\\x70'` as the shell reads it (`shell_words.ansi_c_text`)."""
+    """`$'\\x70'` as the shell reads it (`shell_words.ansi_c_text`), except that a `\\cA` stays as
+    written: the guard reads no control character, and a word it refused for the backslash is
+    refused still."""
     decode = hook_support.sibling("shell_words").ansi_c_text
-    return ANSI_C.sub(lambda match: str(decode(match.group(1))), text)
+    return ANSI_C.sub(lambda match: str(decode(match.group(1), control=False)), text)
 
 
 @dataclass(frozen=True)

@@ -1787,3 +1787,9 @@ def test_ansi_c_text_reads_the_escapes_of_dollar_single_quotes_as_bash_does(inne
 def test_ansi_c_text_keeps_an_escape_it_does_not_know_without_a_warning():
     """Python's `unicode_escape` warns on `\\q`, and a warning is an error under pytest."""
     assert module.ansi_c_text("\\q\\w\\z") == "\\q\\w\\z"
+
+
+def test_ansi_c_text_can_keep_a_control_escape_as_written():
+    assert module.ansi_c_text(r"a\cAb", control=False) == r"a\cAb"
+    assert module.ansi_c_text(r"a\cAb") == "a\x01b"
+    assert module.ansi_c_text(r"\x2e\cA", control=False) == r".\cA"

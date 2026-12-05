@@ -752,10 +752,11 @@ ANSI_RADIX = {"x": 16, "u": 16, "U": 16}
 UNICODE_LIMIT = 0x10FFFF
 
 
-def ansi_c_text(inner: str) -> str:
+def ansi_c_text(inner: str, *, control: bool = True) -> str:
     """The text of `$'inner'` after its escapes are read (`\\x2e` is `.`); an escape it does not
     know stays as written, as bash keeps it. Each guard that decodes a `$'...'` string asks this
-    one, so they agree on what a string says."""
+    one, so they agree on what a string says. With `control` False a `\\cX` stays as written too,
+    for a guard that reads no control character."""
 
     def one(match: re.Match[str]) -> str:
         escape = match.group(1)
@@ -763,7 +764,7 @@ def ansi_c_text(inner: str) -> str:
             code = int(escape[1:], ANSI_RADIX[escape[0]])
         elif escape[0] in "01234567":
             code = int(escape, 8) & 0xFF
-        elif escape[0] == "c" and len(escape) > 1:
+        elif escape[0] == "c" and len(escape) > 1 and control:
             code = ord(escape[1]) & 0x1F
         else:
             return ANSI_LETTERS.get(escape, match.group(0))

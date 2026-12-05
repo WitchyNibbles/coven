@@ -2845,3 +2845,10 @@ def test_a_name_hidden_in_an_ansi_c_string_is_still_read(world: World, command: 
 
 def test_no_second_decoder_of_ansi_c_strings_beside_the_shared_one() -> None:
     assert not hasattr(guard, "codecs")
+
+
+def test_a_control_escape_is_kept_as_written_not_read_as_a_control_character(world: World) -> None:
+    """Bash reads `$'\\cA'` as the byte 1; the guard keeps it as the text `\\cA`, as it did before
+    the shared reader, so a word the guard refused for its backslash is refused still."""
+    assert guard._ansi_c(r"cat $'\056\x2e\cab'") == r"cat ..\cab"
+    assert world.call("Bash", "command", r"cat $'\056\x2e\cab'; echo ${x}") is not None
