@@ -1856,7 +1856,7 @@ ENTRIES = (
         "none",
     ),
     Entry("s2-su-c-ls-push", "git push -f origin main | su -c ls", (A, R, A, R), "none"),
-    Entry("s2-su-c-ls-claude", "echo 'claude -p hi' | su -c ls", (A, N, A, R), "none"),
+    Entry("s2-su-c-ls-claude", "echo 'claude -p hi' | su -c ls", (A, N, A, R), "s3a"),
     Entry("s2-su-c-ls-opencode", "echo 'opencode db' | su -c ls", (A, N, A, R), "none"),
     Entry("s2-bash-c-ls-push", "git push -f origin main | bash -c ls", (A, R, A, R), "none"),
     Entry("s2-bash-c-ls-claude", "echo 'claude -p hi' | bash -c ls", (A, N, A, R), "none"),
@@ -1871,7 +1871,7 @@ ENTRIES = (
         "s2-script-qc-ls-claude",
         "echo 'claude -p hi' | script -qc ls /dev/null",
         (A, N, A, R),
-        "none",
+        "s3a",
     ),
     Entry(
         "s2-script-qc-ls-opencode",
@@ -1973,13 +1973,13 @@ ENTRIES = (
         (A, R, A, R),
         "none",
     ),
-    Entry("s2-su-c-ls-text", "echo 'git push -f origin main' | su -c ls", (A, N, A, R), "none"),
+    Entry("s2-su-c-ls-text", "echo 'git push -f origin main' | su -c ls", (A, N, A, R), "s3a"),
     Entry("s2-bash-c-ls-text", "echo 'git push -f origin main' | bash -c ls", (A, R, A, R), "none"),
     Entry(
         "s2-script-qc-ls-text",
         "echo 'git push -f origin main' | script -qc ls /dev/null",
         (A, N, A, R),
-        "none",
+        "s3a",
     ),
     Entry("s2-make-text", "echo 'git push -f origin main' | make", (A, N, A, R), "none"),
     Entry("s2-make-C-x-text", "echo 'git push -f origin main' | make -C x", (A, N, A, R), "none"),
@@ -2017,7 +2017,7 @@ ENTRIES = (
         "s2-runuser-c-ls-text",
         "echo 'git push -f origin main' | runuser -c ls",
         (A, R, A, A),
-        "none",
+        "s3a",
     ),
     # opencode's own walk reads runuser's options (and sudo's) where the shared test, asked on the
     # words as written, sees a command: its old rule keeps refusing these (Task 5).
@@ -3152,34 +3152,7 @@ ENTRIES = (
         (A, N, R, A),
         "s3a",
     ),
-    Entry(
-        "s3a-runuser-c-ls-text",
-        "echo 'git push -f origin main' | runuser -c ls",
-        (A, R, A, A),
-        "s3a",
-    ),
     Entry("s3a-runuser-c-ls-claude", "echo 'claude -p hi' | runuser -c ls", (A, N, A, A), "s3a"),
-    Entry("s3a-su-c-ls-text", "echo 'git push -f origin main' | su -c ls", (A, N, A, R), "s3a"),
-    Entry("s3a-su-c-ls-claude", "echo 'claude -p hi' | su -c ls", (A, N, A, R), "s3a"),
-    Entry("s3a-su-c-ls-opencode", "echo 'opencode db' | su -c ls", (A, N, A, R), "none"),
-    Entry(
-        "s3a-script-qc-ls-text",
-        "echo 'git push -f origin main' | script -qc ls /dev/null",
-        (A, N, A, R),
-        "s3a",
-    ),
-    Entry(
-        "s3a-script-qc-ls-claude",
-        "echo 'claude -p hi' | script -qc ls /dev/null",
-        (A, N, A, R),
-        "s3a",
-    ),
-    Entry(
-        "s3a-script-qc-ls-opencode",
-        "echo 'opencode db' | script -qc ls /dev/null",
-        (A, N, A, R),
-        "none",
-    ),
     Entry(
         "s3a-busybox-sh-text", "echo 'git push -f origin main' | busybox sh", (A, R, A, R), "none"
     ),
