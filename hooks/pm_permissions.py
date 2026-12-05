@@ -79,8 +79,15 @@ only fetch refspecs that write under `refs/remotes/<remote>/`; and `fetch.prune`
 and `core.gitProxy` must be off or unset (each would prune, fetch more or run a program the command
 does not show), except that a worktree whose top level holds a `.gitmodules` file needs
 `fetch.recurseSubmodules` or `submodule.recurse` set to false (git's default is to fetch submodules
-on demand, from URLs nothing here reads). A variable assignment before it (`GIT_DIR=x git fetch`) and a GIT_* variable in the
-hook's environment refuse it, as they do a push. The hook only reads config: it never runs the fetch.
+on demand, from URLs nothing here reads). A remote group (`remotes.<name>`) named like the remote
+refuses it, because git resolves the group first and fetches every member. A variable assignment
+before it (`GIT_DIR=x git fetch`) and a GIT_* variable in the hook's environment refuse it, as they
+do a push. The hook only reads config: it never runs the fetch.
+
+Both the push and the fetch also need every `remote.<name>.url` and `pushurl` of the remote to be
+an `https://`, `ssh://` or `git://` URL with a plain host, or scp-like `user@host:path` (REMOTE_URL).
+Any other form is refused: `ext::` and `fd::` (any `<transport>::`) run a program, and `file://` or
+a path reads the disk. A remote group named like the remote refuses a push as well.
 
 One `gh api` call is approved, to rewrite a pull request's body: gh api -X PATCH
 repos/<owner>/<repo>/pulls/<number> -F body=@<file> (`--method` for `-X`, `--field` for `-F`, the
@@ -423,6 +430,14 @@ BACKTICK_ESCAPES = frozenset("$`\\")
 MAX_NESTING = 8
 
 REMOTE_NAME = re.compile(r"[A-Za-z0-9._-]+")
+# The URL forms a remote may have: https://, ssh:// and git:// with a plain host, and scp-like
+# user@host:path. Nothing else: a `<transport>::` URL (ext::, fd::) runs a program, and file://
+# and a path read the disk.
+REMOTE_HOST = r"[A-Za-z0-9][A-Za-z0-9.-]*"
+REMOTE_URL = re.compile(
+    rf"(?:(?:https|ssh|git)://(?:[^@/\s]+@)?{REMOTE_HOST}(?::[0-9]+)?(?:/\S*)?"
+    rf"|[A-Za-z0-9_][A-Za-z0-9._-]*@{REMOTE_HOST}:\S+)"
+)
 # `--repo OWNER/NAME`, and the three forms of a GitHub remote URL a repository can be read from.
 REPO_VALUE = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
 GITHUB_REMOTE = re.compile(
@@ -1258,6 +1273,14 @@ def _configured_remote(directory: str, name: str) -> str:
         directory, "config", "--get", f"remote.{name}.url"
     ):
         raise Unsupported(f"{name} is not a configured remote")
+    for key in ("url", "pushurl"):
+        for url in (
+            _git(directory, "config", "--get-all", f"remote.{name}.{key}") or ""
+        ).splitlines():
+            if not REMOTE_URL.fullmatch(url):
+                raise Unsupported(
+                    f"remote.{name}.{key} is not an https://, ssh://, git:// or user@host:path URL"
+                )
     if _git(directory, "config", "--get", f"remotes.{name}") is not None:
         raise Unsupported(
             f"remotes.{name} makes {name} a remote group, which reaches remotes that are not checked"

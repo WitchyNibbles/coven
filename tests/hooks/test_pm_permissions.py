@@ -19,6 +19,7 @@ ROLE = "COVEN_SESSION_ROLE"
 PREFIX = "coven pm-permissions:"
 DENIED = "a PM may not run this. Send it to the GM as a QUESTION or a PROD-STEP and carry on."
 BRANCHES = ("main", "pre", "staging", "feature")
+ORIGIN_URL = "https://example.test/acme/app.git"
 # Patient limits for the in-process tests: the shipped ones (3 s per git call, 10 s in all) would
 # deny a push on a loaded machine. A test of a limit sets its own.
 PATIENT_SECONDS = 30.0
@@ -76,7 +77,15 @@ def make_repo(base):
     for branch in BRANCHES:
         git(work, "push", "-q", "-u", "origin", branch)
     git(work, "checkout", "-q", "feature")
+    # The hook only reads the URL (it refuses a path or a program), and nothing is sent: the refs
+    # the pushes above recorded stay, and the URL is one it accepts.
+    git(work, "remote", "set-url", "origin", ORIGIN_URL)
     return work
+
+
+def add_remote(repo, name):
+    """A remote `name` with a URL the hook accepts (nothing is sent to it)."""
+    git(repo, "remote", "add", name, f"https://example.test/acme/{name}.git")
 
 
 @pytest.fixture
@@ -379,7 +388,7 @@ def test_configuration_that_switches_a_widening_feature_off_is_accepted(repo, ke
 
 
 def test_a_bare_push_goes_to_the_branch_push_remote(repo, tmp_path):
-    git(repo, "remote", "add", "backup", str(tmp_path / "origin.git"))
+    add_remote(repo, "backup")
     git(repo, "config", "branch.feature.pushRemote", "backup")
     assert verdict("git push", repo) == {"behavior": "allow"}
     git(repo, "config", "branch.feature.pushRemote", str(tmp_path / "elsewhere.git"))
@@ -387,7 +396,7 @@ def test_a_bare_push_goes_to_the_branch_push_remote(repo, tmp_path):
 
 
 def test_a_bare_push_goes_to_the_push_default_remote(repo, tmp_path):
-    git(repo, "remote", "add", "backup", str(tmp_path / "origin.git"))
+    add_remote(repo, "backup")
     git(repo, "config", "remote.pushDefault", "backup")
     assert verdict("git push", repo) == {"behavior": "allow"}
     git(repo, "config", "remote.pushDefault", str(tmp_path / "elsewhere.git"))
@@ -1082,6 +1091,9 @@ def snapshot(repo):
 def test_every_approved_read_only_command_really_moves_no_ref_and_writes_no_file(repo, command):
     # The allow-lists are a claim about git: run each approved command for real.
     before = snapshot(repo)
+    # A push in the command goes to a bare repository on disk: the hook refuses a path, this test
+    # runs the command for real.
+    git(repo, "remote", "set-url", "origin", str(repo.parent / "origin.git"))
     done = subprocess.run(
         ["/bin/sh", "-c", fill(command, repo)],
         cwd=repo,
@@ -1834,7 +1846,10 @@ def test_gh_file_options_inside_the_worktree_are_allowed(repo, command):
 def branch_on_origin(repo, name):
     """Check out a new branch `name` that tracks origin/<name>."""
     git(repo, "checkout", "-q", "-b", name)
-    git(repo, "push", "-q", "-u", "origin", name)
+    # What a push -u records, without a push: the hook never reaches the remote.
+    git(repo, "update-ref", f"refs/remotes/origin/{name}", "HEAD")
+    git(repo, "config", f"branch.{name}.remote", "origin")
+    git(repo, "config", f"branch.{name}.merge", f"refs/heads/{name}")
 
 
 @pytest.mark.parametrize("branch", ["develop", "trunk", "production", "Trunk"])
@@ -1883,9 +1898,7 @@ def test_an_unusual_branch_is_not_protected_when_it_is_not_the_default(repo):
 
 def test_the_default_branch_of_another_remote_does_not_protect_a_branch(repo, tmp_path):
     release_line_is_the_default(repo)
-    other = tmp_path / "other.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(other)], check=True, env=clean_env())
-    git(repo, "remote", "add", "fork", str(other))
+    add_remote(repo, "fork")
     assert verdict("git push fork release-line", repo)["behavior"] == "allow"
 
 
@@ -2668,7 +2681,7 @@ def https_login_url(login: str, host: str, path: str) -> str:
 
 
 def set_origin(repo, url):
-    git(repo, "remote", "set-url", "origin", url)
+    git(repo, "config", "remote.origin.url", url)
 
 
 @pytest.mark.parametrize(
@@ -4476,12 +4489,12 @@ def test_a_plain_fetch_is_approved(repo, command):
 
 
 def test_a_fetch_of_another_configured_remote_is_approved(repo, tmp_path):
-    git(repo, "remote", "add", "upstream", str(tmp_path / "upstream.git"))
+    add_remote(repo, "upstream")
     assert_allowed("git fetch upstream main", repo)
 
 
 def test_a_fetch_with_no_remote_goes_to_the_remote_of_the_branch(repo, tmp_path):
-    git(repo, "remote", "add", "backup", str(tmp_path / "backup.git"))
+    add_remote(repo, "backup")
     git(repo, "config", "branch.feature.remote", "backup")
     git(repo, "config", "remote.backup.uploadpack", "x")
     assert "remote.backup.uploadpack" in assert_refused("git fetch", repo)
@@ -4610,13 +4623,13 @@ def test_a_malformed_boolean_setting_refuses_a_fetch(repo):
 
 
 def test_an_insteadof_that_applies_to_the_remote_is_refused(repo, tmp_path):
-    git(repo, "config", f"url.{tmp_path}/elsewhere/.insteadOf", f"{tmp_path}/")
+    git(repo, "config", "url.https://elsewhere.test/.insteadOf", "https://example.test/")
     assert "insteadOf" in assert_refused("git fetch origin", repo)
     assert "insteadOf" in assert_refused("git fetch", repo)
 
 
 def test_a_pushinsteadof_that_applies_to_the_remote_is_refused(repo, tmp_path):
-    git(repo, "config", f"url.{tmp_path}/elsewhere/.pushInsteadOf", f"{tmp_path}/")
+    git(repo, "config", "url.https://elsewhere.test/.pushInsteadOf", "https://example.test/")
     assert "pushInsteadOf" in assert_refused("git fetch origin", repo)
 
 
@@ -5359,3 +5372,77 @@ def test_a_gitmodules_file_in_another_directory_the_fetch_may_run_in_refuses_it(
     assert ".gitmodules" in assert_refused(f"cd {second} && git fetch origin", repo)
     assert_refused(f"cd {second}; git fetch origin", repo)
     assert_allowed("git fetch origin", repo)
+
+
+REMOTE_URLS_ALLOWED = [
+    "https://github.com/Owner/Name.git",
+    "https://user:token@example.test/x/y.git",
+    "https://example.test:8443/x/y.git",
+    "ssh://git@example.test/x/y.git",
+    "ssh://git@example.test:2222/x/y.git",
+    "git://example.test/x/y.git",
+    "git@example.test:x/y.git",
+    "deploy_1@host-2.example.test:~/y.git",
+]
+
+REMOTE_URLS_REFUSED = [
+    "ext::sh -c 'touch /tmp/pwned'",
+    "ext::sh",
+    "fd::3",
+    "foo::bar",
+    "file:///tmp/x.git",
+    "/tmp/x.git",
+    "../x.git",
+    "./x.git",
+    "x.git",
+    "~/x.git",
+    "example.test:x/y.git",
+    "http://example.test/x/y.git",
+    "ftp://example.test/x/y.git",
+    "git+ssh://git@example.test/x/y.git",
+    "HTTPS://example.test/x/y.git",
+    "ssh://-oProxyCommand=touch/x",
+    "ssh://git@-example.test/x",
+    "-oProxyCommand@host:y",
+    "https://",
+    "https:///x.git",
+    "https://example.test/x y.git",
+    "git@example.test:x y.git",
+]
+
+
+@pytest.mark.parametrize("url", REMOTE_URLS_ALLOWED)
+@pytest.mark.parametrize("command", ["git fetch origin", "git push -u origin feature"])
+def test_a_remote_url_of_an_allowed_form_is_approved(repo, url, command):
+    set_origin(repo, url)
+    assert_allowed(command, repo)
+
+
+@pytest.mark.parametrize("url", REMOTE_URLS_REFUSED)
+@pytest.mark.parametrize(
+    "command", ["git fetch origin", "git fetch", "git push -u origin feature", "git push"]
+)
+def test_a_remote_url_of_another_form_is_refused(repo, url, command):
+    # ext:: and fd:: run a program, file:// and a path read the disk: only https, ssh, git and
+    # scp-like URLs name a host.
+    set_origin(repo, url)
+    assert "origin" in assert_refused(command, repo)
+
+
+@pytest.mark.parametrize("command", ["git fetch origin", "git push -u origin feature"])
+def test_one_url_of_another_form_among_several_refuses_the_command(repo, command):
+    git(repo, "config", "--add", "remote.origin.url", "ext::sh -c id")
+    assert_refused(command, repo)
+
+
+@pytest.mark.parametrize("command", ["git fetch backup", "git push backup feature"])
+def test_a_remote_that_is_a_local_path_is_refused(repo, tmp_path, command):
+    git(repo, "remote", "add", "backup", str(tmp_path / "backup.git"))
+    assert "backup" in assert_refused(command, repo)
+
+
+def test_the_module_text_describes_the_remote_group_submodule_and_url_rules():
+    text = " ".join(pm.__doc__.split())
+    assert "A remote group (`remotes.<name>`) named like the remote refuses it" in text
+    assert "`.gitmodules` file needs `fetch.recurseSubmodules` or `submodule.recurse`" in text
+    assert "`ext::` and `fd::` (any `<transport>::`) run a program" in text
