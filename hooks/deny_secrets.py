@@ -90,7 +90,9 @@ Limits. This is defence in depth, not a boundary; these get through:
   whose expansion has a name character after it (`.e$y.txt`, `.e${y}x`, where `y` is `nv`), or a
   single literal character beside it (`.$y`, `$x.env`): any word could be one, so only a cut of two
   or more characters at a name's start or end, and the literal parts around an expansion, are read.
-  The cut is refused for words that mean no secret too (`${x}nvm`, `${dir}env`, `.s$n`, `.en$LANG`).
+  The cut is refused for words that mean no secret too (`${x}nvm`, `${dir}env`, `.s$n`, `.en$LANG`);
+- a glob that matches a secret name (`.en?`, `.e?v`, `.en[v]`, `.e*`): only the braces of Grep's
+  `glob` and Glob's `pattern` are expanded, so a shell glob in a Bash command is not read.
 
 The hook's matcher in hooks.json is `Read|Grep|Glob|Bash|Write|Edit|NotebookEdit|MultiEdit`;
 `MultiEdit` is there for older Claude Code versions that still offer that tool.

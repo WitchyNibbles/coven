@@ -319,6 +319,11 @@ stay.
   - The OpenCode server guard refuses a body piped into `parallel` given only input sources
     (`echo 'opencode db' | parallel ::: ls`), where the `:::` arguments, not the piped text, are
     the commands parallel runs. A false refusal, never an allow.
+- Slice 3b: a compound command or a shell fed by a redirect or a process substitution, not by a
+  pipe, is not read as fed: `if true; then sh; fi <<< 'claude -p hi'`,
+  `{ true; sh; } < <(echo 'claude -p hi')`, `echo 'claude -p hi' > >({ true; sh; })` and
+  `echo 'opencode db' > >(sh)` are allowed. Slice 3a reads only a pipe as a feed (rule 1); the
+  other feeds need the one shell tree.
 - Slice 3b: each guard still builds its own shell tree and its own Moves analysis (what a command
   writes, where it runs). The guards can still disagree on a command that none of the shared
   pieces covers.
@@ -336,15 +341,19 @@ stay.
   /r` words before a claude start take about 19 s, close to the 20 s deadline, and 5000
   `ionice -c 1` words take about 20 s; the same chains were that slow at ac27e24, before rule 4
   was wired into the guard. A call that passes the deadline is refused, the safe side, and no one
-  types such a chain.
+  types such a chain. The same holds for the other long lines: the production guard on `echo
+  'opencode db' | env -S ...` repeated 8,000 times takes 21 to 22 s (over its 20 s deadline, so
+  it is refused), pm-permissions on `| $x` repeated 8,000 times takes 16 to 17 s, and the OpenCode
+  server guard on 8,000 nested `$(` takes about 9.3 s. All three took as long at 4f7961e.
 - Not planned: each guard keeps its own capability tables per program (what a program may read,
   write or run), its own hook entry, and, on pm-permissions' approval path, a plain `shlex` split.
   The approval path is a whitelist and stays as it is.
 
-What slice 3a closed is no longer listed here (a pipe into a compound command, `doas` and the
-shell starters behind a wrapper, `runuser -c`, `busybox login`, `chroot /r` and its family, the
+What slice 3a closed is no longer listed here (a pipe into a compound command, also across a
+newline or a comment after the pipe, `doas` and the shell starters behind a wrapper, with or
+without a shell given (`pkexec sh`), `runuser -c`, `busybox login`, `chroot /r` and its family, the
 production guard's `$(echo sh)` receiver, `eval` and glued `env -S`, and deny-secrets on quoted and
-spliced names and on Grep and Glob braces). What is still open, and what 3a made refuse too much:
+spliced names, short names, defaults and Grep and Glob braces). What is still open, and what 3a made refuse too much:
 
 - Slice 3a refuses some harmless lines, only where a guarded body (a push, a claude start,
   `opencode db`) is on the line. A false refusal, never an allow (Ruling s3-2):
@@ -368,6 +377,14 @@ spliced names and on Grep and Glob braces). What is still open, and what 3a made
   - an expansion beside one literal character (`.$y`), and a literal that does not start the name
     (`x${y}nv`).
   The module's docstring lists the same.
+- deny-secrets does not expand a glob that matches a secret name, so `cat .en?`, `cat .e?v`,
+  `cat .en[v]` and `cat .e*` pass; only the braces of Grep's `glob` and Glob's `pattern` are
+  expanded. The shell would match the secret name for each of them.
+- deny-secrets reads a default (`${x:-.env}`, `${x-.env}`, `${x:=.env}`, `${x=.env}`) as the text
+  the shell gives when `x` has no value, so a non-secret default (`${x:-foo}`) stays allowed; the
+  value `x` may hold is any text, so a name it spells is read only by the rules above. A short
+  name (`ENV~1`) is read when its `~` and at least two letters of the name are written out
+  (`E${x}V~1`, `EN$x~1`); one with fewer letters (`E$x~1`) is not.
 - pm-permissions, guard mode: a wrapper the guard does not walk but has an option table for (the
   `WRAPPER_SYNTAX` entries `doas`, `setsid`, `flock`, `ionice` and the like) is read through that
   table. An option the table does not know stops the reading and is refused. A wrapper with no table
