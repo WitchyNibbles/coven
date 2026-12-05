@@ -114,6 +114,10 @@ used by both guards):
 
 A test pins that every tool id OpenCode 2.3.2 registers (from Task 0's list) is in the table.
 
+MCP names are split on the configured server names, not on the first `_`: with a server `my_srv`,
+`my_srv_tool` maps to `mcp__my_srv__tool`. An MCP-shaped name that matches no configured server is
+an unknown tool, and refused.
+
 ### Which sessions (M3-1)
 
 `guard.ts` runs `prod_guard.py` (no `--no-approvals`) for every session. A PM-tree session gets
@@ -159,9 +163,9 @@ Claude Code (off when the user's guard is off; refusing when it is on and broken
   kind gets, the zone env.
 - Python: zones with `COVEN_OPENCODE_PROFILE`, explain with OpenCode ids, the map parity test.
 - Offline e2e on the fake model in a served scratch profile: a PM's production command refused; the
-  same command allowed after an approval for it; a different command still refused; the GM
-  session refused without an approval; an unknown tool refused; an MCP call refused or allowed per
-  M3-3.
+  same command allowed after an approval for it; a different command still refused; the same
+  command refused again once the approval is revoked; the GM session refused without an approval;
+  an unknown tool refused; an MCP call refused or allowed per M3-3.
 
 ## Estimate
 
