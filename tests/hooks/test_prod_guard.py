@@ -2877,6 +2877,56 @@ def test_pm_cannot_feed_text_to_a_command_string_of_su_runuser_or_script(
     assert_pm_refused_gm_not(run, f"echo '{text}' | {tail}", refusal)
 
 
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "chroot /r",
+        "unshare",
+        "unshare --fork",
+        "pkexec",
+        "firejail",
+        "sg grp",
+        "nsenter -t 1 -m",
+        "busybox login",
+        "busybox sh",
+    ],
+)
+@pytest.mark.parametrize(
+    ("text", "refusal"),
+    [
+        ("claude -p hi", "cannot start claude sessions"),
+        ("ssh prod ls", "a shell runs what its input holds"),
+        ("coven setup", "cannot run coven"),
+    ],
+)
+def test_pm_cannot_feed_text_to_a_program_that_starts_a_shell(
+    run: Run, store: Path, tail: str, text: str, refusal: str
+) -> None:
+    """These start a shell when their options leave no command (rule 4 of slice 3a), and the
+    shared test says so: prod asks it of their names too."""
+    assert_pm_refused_gm_not(run, f"echo '{text}' | {tail}", refusal)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "chroot /r ls",
+        "unshare -r cat",
+        "pkexec ls",
+        "firejail ls",
+        "sg grp ls",
+        "nsenter -t 1 -m ls",
+        "busybox cat",
+        "busybox sh -c ls",
+    ],
+)
+def test_pm_may_feed_claude_to_a_shell_starter_with_a_command(
+    run: Run, store: Path, tail: str
+) -> None:
+    proc = run(bash(f"echo 'claude -p hi' | {tail}"), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
 # --- non-literal hosts ---
 
 EDGE_GUARD = {
@@ -6234,6 +6284,24 @@ def test_a_long_word_or_many_braces_is_decided_fast_and_allowed(
     started = time.monotonic()
     proc = run(payload, role="pm")
     assert proc.returncode == 0, proc.stderr
+    assert time.monotonic() - started < FAST_DECISION_SECONDS
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "busybox " * 10_000 + "cat",
+        "unshare -r " * 2_000 + "cat",
+        "chroot /r " * 2_000 + "cat",
+        "nsenter -t 1 " * 1_000 + "cat",
+    ],
+    ids=["busybox", "unshare", "chroot", "nsenter"],
+)
+def test_a_line_of_shell_starters_is_decided_fast(run: Run, store: Path, tail: str) -> None:
+    started = time.monotonic()
+    proc = run(bash("echo 'claude -p hi' | " + tail), role="pm")
+    assert proc.returncode in (0, 2), proc.stderr
+    assert "internal error" not in proc.stderr
     assert time.monotonic() - started < FAST_DECISION_SECONDS
 
 

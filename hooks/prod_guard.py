@@ -317,14 +317,19 @@ SOURCES = frozenset({"source", "."})
 
 
 # The programs that run what stdin holds as shell text when their options leave no command to run
-# (sudo, doas and screen), or no command string (su, runuser and script), or that read their
-# program from stdin (make `-f -`, eval): wrapper_commands.runs_stdin_as_commands decides each from
-# the words as the receiver is given them, read when this module loads so that a copy of
-# wrapper_commands without it fails closed.
+# (sudo, doas and screen), or that always start a shell (su, runuser and script), or start one
+# when given no command (SHELL_STARTERS: chroot, unshare and the like; busybox, by its applet), or
+# that read their program from stdin (make `-f -`, eval): wrapper_commands.runs_stdin_as_commands
+# decides each from the words as the receiver is given them, read when this module loads so that a
+# copy of wrapper_commands without it fails closed.
 _RUNS_STDIN_AS_COMMANDS: Callable[[Sequence[str]], bool] = _WRAPPER_COMMANDS.runs_stdin_as_commands
 _Tail: Callable[[Sequence[str], int], Sequence[str]] = _WRAPPER_COMMANDS.Tail
-FIRST_ONLY_READERS = frozenset({"su", "runuser", "script", "make"})  # each holds the rest's words
-STDIN_READERS = frozenset({*_WRAPPER_COMMANDS.READER_SYNTAX, *FIRST_ONLY_READERS, "eval"})
+# Each of these holds the rest's words (busybox's applet may be another busybox).
+FIRST_ONLY_READERS = frozenset({"su", "runuser", "script", "make", "busybox"})
+SHELL_STARTERS: frozenset[str] = _WRAPPER_COMMANDS.SHELL_STARTERS
+STDIN_READERS = frozenset(
+    {*_WRAPPER_COMMANDS.READER_SYNTAX, *FIRST_ONLY_READERS, *SHELL_STARTERS, "eval"}
+)
 INPUT_RUNNERS: frozenset[str] = _WRAPPER_COMMANDS.INPUT_RUNNERS
 PARALLEL = "parallel"
 ENV, SPLIT_LETTER, SPLIT_STRING = "env", "S", "split-string"  # `env -S 'cmd args'`
