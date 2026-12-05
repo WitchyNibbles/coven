@@ -2582,6 +2582,11 @@ def test_pm_cannot_feed_claude_to_a_reader_that_runs_stdin(
         "echo 'claude -p hi' | { cat; sh; }",
         "echo 'claude -p hi' | (cat; if true; then sh; fi)",
         "echo 'claude -p hi' | { cat; sudo -s; }",
+        "echo 'claude -p hi' | ! (sh)",
+        "echo 'claude -p hi' | time { sh; }",
+        "echo 'claude -p hi' | time -p (sh)",
+        "echo 'claude -p hi' | time while true; do sh; done",
+        "echo 'claude -p hi' | ! if true; then sh; fi",
     ],
 )
 def test_pm_cannot_feed_claude_to_a_compound_that_runs_stdin(
@@ -2601,6 +2606,9 @@ def test_pm_cannot_feed_claude_to_a_compound_that_runs_stdin(
         "(cat; sh); echo claude",
         "echo claude | cat; if true; then sh; fi",
         "echo 'claude -p hi' | cat; { sh; }",
+        "echo 'claude -p hi' | time ls; sh",
+        "echo 'claude -p hi' | ! ls; sh",
+        "echo 'claude -p hi' | time; (sh)",
     ],
 )
 def test_pm_may_run_a_compound_no_pipe_feeds(run: Run, store: Path, command: str) -> None:

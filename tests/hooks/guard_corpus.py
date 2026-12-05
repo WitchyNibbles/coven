@@ -3118,6 +3118,8 @@ ENTRIES = (
     ),
     Entry("s3a-paren-cat-sh-claude", "echo 'claude -p hi' | (cat; sh)", (A, N, R, R), "s3a"),
     Entry("s3a-group-cat-sh-claude", "echo 'claude -p hi' | { cat; sh; }", (A, N, R, R), "s3a"),
+    Entry("s3a-bang-paren-sh-claude", "echo 'claude -p hi' | ! (sh)", (A, N, R, R), "s3a"),
+    Entry("s3a-time-group-sh-claude", "echo 'claude -p hi' | time { sh; }", (A, N, R, R), "s3a"),
     Entry("s3a-paren-ls-text", "echo 'git push -f origin main' | (ls)", (A, N, A, A), "none"),
     Entry("s3a-paren-ls-claude", "echo 'claude -p hi' | (ls)", (A, N, A, A), "none"),
     Entry("s3a-paren-ls-opencode", "echo 'opencode db' | (ls)", (A, N, A, A), "none"),

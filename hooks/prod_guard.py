@@ -1291,14 +1291,18 @@ def _runs_claude(segment: str) -> bool:
     return any(_basename(words[index]) == "claude" for index in _command_candidates(words))
 
 
-OPENING_WORDS = frozenset({"if", "while", "until", "for", "select", "case"})
-
-
-def _opens_compound(run: str, part: str) -> bool:
-    """Whether a pipe (`run`, the delimiters before `part`) feeds a compound: `| (a; b)`,
-    `| { a; b; }` or a first word that opens `if`, `while`, `case` and the like."""
+def _compound_start(part: str) -> tuple[bool, bool]:
+    """Whether `part`, the first command after a pipe, opens a compound with a word (`if`,
+    `while`, `case` ...), maybe after `!`, `time` and `time`'s `-p`; and whether it holds nothing
+    else than those, so that a `(` or `{` right after it opens one (`| ! (sh)`)."""
+    table = _shell_words()
     words = _unquoted(part).split()
-    return "(" in run or "{" in run or bool(words and words[0] in OPENING_WORDS)
+    for word in words:
+        if word in table.COMPOUND_CLOSES and word != "{":
+            return True, False
+        if word not in table.COMPOUND_PREFIXES and word != "-p":
+            return False, False
+    return False, bool(words)
 
 
 def _fed_segments(text: str) -> Iterator[tuple[str, bool]]:
@@ -1311,15 +1315,21 @@ def _fed_segments(text: str) -> Iterator[tuple[str, bool]]:
     parts = COMMAND_PARTS.split(text.replace(PLACEHOLDER, PLACEHOLDER_WORD))
     run, before = "", ""
     inside = False  # a pipe fed a compound
+    bare = False  # the segment before had only `!` or `time`: a `(` or `{` next opens a compound
     for index, part in enumerate(parts):
         if index % 2:
             run += part  # the delimiters between two simple commands
         elif part.strip():
             piped = run[:1] == "|" and run[:2] != "||"
-            inside = inside or (piped and _opens_compound(run, part))
+            opens, next_bare = _compound_start(part) if piped else (False, False)
+            if piped:
+                opens = opens or "(" in run or "{" in run
+            else:
+                opens = bare and set(run) <= {"(", "{"}
+            inside = inside or opens
             fed = piped or inside or (run.endswith("(") and before.rstrip().endswith(">"))
             yield part, fed
-            run, before = "", part
+            run, before, bare = "", part, next_bare
 
 
 def _is_fed(words: Sequence[str], fed: bool) -> bool:
