@@ -339,8 +339,124 @@ def test_agents_say_nothing_of_the_private_setup() -> None:
         assert not re.search(r"/home/|/Users/|~/projects", text)
 
 
+# Claude Code loads bin/; claude.ai's directory is not a target; the user accepted this warning on 2026-12-05.
+ACCEPTED_VALIDATE_WARNING = (
+    "❯ bin: claude.ai refuses a plugin with files in its bin/ folder, though Claude Code loads it."
+    " To publish there, move the files to another folder and run them by path."
+)
+WARNING_COUNT_HEADER = re.compile(r"⚠ Found (\d+) warnings?:")
+DIRECTORY_SECTION_START = "Plugin directory checks for"
+STRICT_FAILURE_LINE = "✘ Validation failed (--strict treats warnings as errors)"
+
+
+def main_result_warnings(output: str) -> tuple[int, list[str]]:
+    """The count in the "⚠ Found N warning(s):" header and the lines of its block.
+
+    Only the part before the plugin directory section is read: that section and the Advice after
+    it do not change the verdict, and their ❯ lines are not warnings. The block ends at the first
+    line that is neither blank nor indented.
+    """
+    main = output.split(DIRECTORY_SECTION_START)[0].splitlines()
+    for start, line in enumerate(main):
+        header = WARNING_COUNT_HEADER.fullmatch(line.strip())
+        if header is None:
+            continue
+        block = []
+        for following in main[start + 1 :]:
+            if following.strip() and not following[0].isspace():
+                break
+            if following.strip():
+                block.append(following.strip())
+        return int(header.group(1)), block
+    return 0, []
+
+
+def only_the_accepted_warning(output: str) -> bool:
+    """True when the strict failure is due to the one accepted warning and nothing else."""
+    count, block = main_result_warnings(output)
+    failures = [line.strip() for line in output.splitlines() if line.strip().startswith("✘")]
+    return count == 1 and block == [ACCEPTED_VALIDATE_WARNING] and failures == [STRICT_FAILURE_LINE]
+
+
+BIN_WARNING_LINE = (
+    "❯ bin: claude.ai refuses a plugin with files in its bin/ folder, though Claude Code loads it."
+    " To publish there, move the files to another folder and run them by path."
+)
+OTHER_WARNING_LINE = "❯ skills: coven:setup: description is longer than the directory allows"
+STRICT_FAILURE_TEXT = "Validation failed (--strict treats warnings as errors)"
+
+
+def canned_validate_output(warnings: list[str], failures: list[str]) -> str:
+    """The CLI's `plugin validate --strict` output, in its real layout, with the given lines."""
+    count = len(warnings)
+    header = f"⚠ Found {count} warning{'' if count == 1 else 's'}:\n\n" if warnings else ""
+    block = "".join(f"  {line}\n\n" for line in warnings)
+    failed = "".join(f"✘ {line}\n" for line in failures)
+    return (
+        "Validating marketplace manifest: /repo/marketplace.json\n\n"
+        "Validating plugin: /repo/bin\n\n"
+        f"{header}{block}"
+        "Validating hooks: /repo/plugins/aquelarre/hooks/hooks.json\n\n"
+        "  ❯ ./register.tsx env writes: nothing\n"
+        "  ❯ ./register.tsx env reads: CLAUDE_CONFIG_DIR, HOME\n\n"
+        "Provides:\n\n"
+        "  ❯ skills: coven:ceo-review\n"
+        "  ❯ bin: coven\n\n"
+        "Hosts not read for: hooks (3), skills (12), bin (1)\n"
+        'Hosts not declared: list what these parts reach under "network.hosts" in plugin.json\n\n'
+        "Plugin directory checks for /repo. The plugin directory is the catalog that plugins are"
+        " submitted to; this is a subset of what it runs.\n\n"
+        "About these checks:\n\n"
+        "  ❯ This folder also holds a marketplace manifest. The plugin directory treats such a"
+        " folder as a plugin.\n\n"
+        "✔ These checks found nothing to report\n\n"
+        "The directory also runs a safety scan and a policy review that this command does not.\n\n"
+        "ℹ Advice (does not change the verdict):\n\n"
+        "  ❯ /repo/plugins/aquelarre/README.md: This README has no line that installs it.\n"
+        "      /plugin install aquelarre --marketplace <owner>/<repo>\n\n"
+        f"{failed}"
+    )
+
+
+def test_validate_accepts_only_the_bin_warning() -> None:
+    output = canned_validate_output([BIN_WARNING_LINE], [STRICT_FAILURE_TEXT])
+    assert only_the_accepted_warning(output)
+
+
+def test_validate_refuses_a_second_warning_beside_the_bin_one() -> None:
+    output = canned_validate_output([BIN_WARNING_LINE, OTHER_WARNING_LINE], [STRICT_FAILURE_TEXT])
+    assert not only_the_accepted_warning(output)
+
+
+def test_validate_refuses_a_different_warning() -> None:
+    output = canned_validate_output([OTHER_WARNING_LINE], [STRICT_FAILURE_TEXT])
+    assert not only_the_accepted_warning(output)
+
+
+def test_validate_refuses_a_reworded_bin_warning() -> None:
+    reworded = BIN_WARNING_LINE.replace("refuses", "dislikes")
+    assert not only_the_accepted_warning(canned_validate_output([reworded], [STRICT_FAILURE_TEXT]))
+
+
+def test_validate_refuses_an_error_beside_the_bin_warning() -> None:
+    output = canned_validate_output([BIN_WARNING_LINE], ["Found 1 error:", STRICT_FAILURE_TEXT])
+    assert not only_the_accepted_warning(output)
+
+
+def test_validate_refuses_a_failure_that_is_not_the_strict_one() -> None:
+    output = canned_validate_output([BIN_WARNING_LINE], ["Validation failed"])
+    assert not only_the_accepted_warning(output)
+
+
+def test_validate_does_not_read_the_other_sections_as_warnings() -> None:
+    output = canned_validate_output([BIN_WARNING_LINE], [STRICT_FAILURE_TEXT])
+    assert "Advice" in output
+    assert "Plugin directory checks" in output
+    assert only_the_accepted_warning(output)
+
+
 def test_claude_plugin_validate() -> None:
-    """Run the CLI's own validator on the repo, strictly: warnings fail too.
+    """Run the CLI's own validator on the repo, strictly: warnings fail too, bar one accepted.
 
     A skip, not a failure, when `claude` is not installed: the CLI is not a dependency of this
     repo and CI does not install it. `check.py` counts passed tests only, so a skip does not
@@ -356,7 +472,8 @@ def test_claude_plugin_validate() -> None:
         check=False,
         timeout=120,
     )
-    assert done.returncode == 0, done.stdout + done.stderr
+    output = done.stdout + done.stderr
+    assert done.returncode == 0 or only_the_accepted_warning(output), output
 
 
 @pytest.mark.claude
