@@ -110,7 +110,8 @@ Replies from the GM:
 
 With no guard, you never run a production step yourself, whatever a reply says (a guard is on only
 when the GM replies `APPROVED <project>/<task> <id>:`). Your launch profile makes
-`git push`, `git merge` and `gh` ask for permission, and the `pm-permissions` hook answers for you.
+`git push`, `git merge`, `git fetch` and `gh` ask for permission, and the `pm-permissions` hook
+answers for you.
 A permission prompt it refuses is not retried or rephrased: send the step to the GM as a
 `QUESTION` (a decision) or a `PROD-STEP` (a production change) and carry on. It approves only a
 plain `git push` of a feature branch, a plain `git fetch [-q] [<remote>] [<branch>...]` of a

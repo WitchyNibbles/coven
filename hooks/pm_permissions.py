@@ -3,8 +3,8 @@
 (With `--pre-tool-use` the same script is the PreToolUse guard; see the end of this text.)
 
 Reads the hook payload on stdin. A project manager (PM) is a background `claude --bg` session
-started with COVEN_SESSION_ROLE=pm. Its launch profile makes `git push`, `git merge` and `gh`
-prompt even in bypassPermissions mode, and a PM would wait on the prompt until the user attaches.
+started with COVEN_SESSION_ROLE=pm. Its launch profile makes `git push`, `git merge`, `git fetch`
+and `gh` prompt even in bypassPermissions mode, and a PM would wait on the prompt until the user attaches.
 This hook answers instead:
 
 - A session whose COVEN_SESSION_ROLE is not exactly `pm` (unset, empty, `gm`...) gets nothing:

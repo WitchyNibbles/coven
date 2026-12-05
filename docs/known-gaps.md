@@ -57,8 +57,8 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
   says, and the hook cannot see what a script or an alias does. It guards against a PM's mistakes,
   not against a determined one. A PM runs with your user's rights, so only hand it projects and
   credentials you are happy for an automated session to use.
-- The `ask` and `deny` rules on `git push`, `git merge` and `gh` match a command by its start, so
-  `git -C . push --force` or `command git push` matches none of them. A PreToolUse guard in
+- The `ask` and `deny` rules on `git push`, `git merge`, `git fetch` and `gh` match a command by
+  its start, so `git -C . push --force` or `command git push` matches none of them. A PreToolUse guard in
   the same hook script catches those forms: it reads the command as bash splits it (a quoted `;`
   is a word, not a separator) and runs the same check on a `gh` command or a git `push`, `merge` or
   `send-pack`, also inside `$(...)`, backticks and `<(...)`, behind wrappers such as `env`, `nice`,
@@ -73,6 +73,10 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
   parallel with a git, shell or wrapper command (`git ls-files | parallel git log -1`) or into
   `make -f -` is guarded too, as parallel adds what it reads to that command's words; use
   a `for` loop over `$(git ls-files)` instead. What still gets through:
+  - a `git fetch` behind a git option or a wrapper (`git -C . fetch --all`, `command git fetch`,
+    `env git fetch -p`, `bash -c 'git fetch --all'`): the `Bash(git fetch:*)` ask rule matches
+    only a command that starts with `git fetch`, and the guard watches `push`, `merge` and
+    `send-pack`, not `fetch`, so these run with no prompt and no check;
   - git aliases (`git config alias.p push`, or `-c alias.p=push`, then `git p`), and any shell
     function or script that pushes;
   - a script file written now and run later, even in the same command: `tee f <<'EOF'`, a push in

@@ -2973,6 +2973,14 @@ def test_every_copy_of_the_role_text_names_the_approved_fetch_and_pr_body_patch(
     assert "same body-file rules as `--body-file`" in text
 
 
+@pytest.mark.parametrize(
+    "path", ROLE_TEXT_COPIES, ids=["claude", "opencode-override", "opencode-content"]
+)
+def test_every_copy_of_the_role_text_lists_git_fetch_among_the_commands_that_ask(path):
+    text = " ".join(path.read_text().split())
+    assert "`git push`, `git merge`, `git fetch` and `gh`" in text
+
+
 # --- a redirect is not the start of another command -----------------------------------------------
 
 # Each hides a push or a merge behind a redirect: the word after the redirect used to be read as
@@ -4851,8 +4859,8 @@ def test_a_fetch_asks_git_with_its_timeout_and_a_hang_refuses(repo, monkeypatch)
 
 
 def test_the_guard_leaves_a_fetch_alone(repo):
-    # A fetch is neither a push, a merge nor gh: the guard is silent. No ask rule covers `git fetch`;
-    # the permission request decides it.
+    # A fetch is neither a push, a merge nor gh: the guard is silent. The `Bash(git fetch:*)` ask rule
+    # makes a plain fetch prompt, and the permission request decides it.
     for command in ("git fetch origin main", "git fetch --prune origin main:main"):
         assert guard(request(command, repo)) == (0, "", "")
 
