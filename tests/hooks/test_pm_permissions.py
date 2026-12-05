@@ -1597,9 +1597,11 @@ def test_the_damaged_hooks_stub_defines_every_name_pm_reads_from_the_shared_tabl
     assert read - set(vars(stubbed.wrapper_commands)) == set()
 
 
-def test_a_missing_shell_words_refuses_a_command_string_in_the_guard(repo, run_hook, tmp_path):
-    """The shared test scans a `-c` string with shell_words: with no shell_words to load, the
-    string cannot be read, so a pipe into `su -c ls` counts as a pipe into a shell (hole 1)."""
+def test_a_missing_shell_words_still_refuses_a_command_string_in_the_guard(
+    repo, run_hook, tmp_path
+):
+    """`su -c ls` is read as a shell whatever its string (rule 3), so a copy of the hook with no
+    shell_words to load refuses it as the intact one does: the string is never scanned."""
     lone = tmp_path / "lone"
     lone.mkdir()
     for name in (SCRIPT.name, "hook_support.py", "wrapper_commands.py"):
@@ -1607,8 +1609,7 @@ def test_a_missing_shell_words_refuses_a_command_string_in_the_guard(repo, run_h
     payload = request(PUSH_TEXT + "su -c ls", repo)
     intact = run_hook(SCRIPT, payload, {ROLE: "pm"}, args=GUARD_ARGV, cwd=repo)
     damaged = run_hook(lone / SCRIPT.name, payload, {ROLE: "pm"}, args=GUARD_ARGV, cwd=repo)
-    assert (intact.returncode, intact.stderr) == (0, "")
-    assert damaged.returncode == 2
+    assert intact.returncode == damaged.returncode == 2
 
 
 @pytest.mark.parametrize("command", ["git push origin feature 2>&1 | tail -n 20", "git status"])
@@ -3889,7 +3890,6 @@ def test_a_pipe_into_an_exec_wrapper_with_no_command_is_guarded(repo, command):
 # any other command does not.
 PIPES_INTO_A_WRAPPER_WITH_A_COMMAND = [
     "echo 'git push -f origin main' | doas -u me ls",
-    "echo 'git push -f origin main' | script -q -c ls /dev/null",
     "echo 'git push -f origin main' | screen -dmS x ls",
     "echo 'git push -f origin main' | nice -n 5 cat",
     "echo 'git push -f origin main' | timeout 9 cat",
@@ -3995,25 +3995,31 @@ def test_a_pipe_into_a_receiver_the_shared_test_reads_as_a_shell_is_guarded(repo
     assert_guarded(command, repo)
 
 
-# pm reads a command string given to runuser as no command (its table takes -c's value), and
-# `--session-command` for su and script as no command: the shared test alone would let these
-# through (Ruling s2-6), so pm keeps its own rule beside it.
-PIPES_PM_REFUSES_BESIDE_THE_SHARED_TEST = [
+# A command string given to su, runuser or script runs what the string says, which no guard follows
+# past its first word: the shared test reads each as a shell (rule 3, Ruling s2-6 made shared), and
+# pm refuses a pipe into one.
+PIPES_INTO_A_COMMAND_STRING = [
     PUSH_TEXT + tail
     for tail in (
         "runuser -c ls",
         "runuser -c 'git status'",
         "su --session-command ls",
         "script --session-command ls",
+        "su -c ls",
+        "su -c 'ls -l'",
+        "su -c 'sudo -u me ls'",
+        "script -qc ls /dev/null",
+        "script -q -c ls /dev/null",
+        "script -qc 'ls | wc' /dev/null",
+        "su -c 'xargs ls'",
+        "script -qc 'xargs -n1 grep x' /dev/null",
     )
 ]
 
 
-@pytest.mark.parametrize("command", PIPES_PM_REFUSES_BESIDE_THE_SHARED_TEST)
-def test_pm_keeps_refusing_a_command_string_the_shared_test_reads_as_a_command(repo, command):
-    assert not pm.wrapper_commands.runs_stdin_as_commands(
-        shlex.split(command.removeprefix(PUSH_TEXT))
-    )
+@pytest.mark.parametrize("command", PIPES_INTO_A_COMMAND_STRING)
+def test_pm_refuses_a_pipe_into_a_command_string_the_shared_test_reads_as_a_shell(repo, command):
+    assert pm.wrapper_commands.runs_stdin_as_commands(shlex.split(command.removeprefix(PUSH_TEXT)))
     assert_guarded(command, repo)
 
 
@@ -4026,13 +4032,6 @@ def test_pm_keeps_refusing_a_command_string_the_shared_test_reads_as_a_command(r
         "screen -dmS x ls",
         "nice -n 5 cat",
         "nice -5 cat",
-        "su -c ls",
-        "su -c 'ls -l'",
-        "su -c 'sudo -u me ls'",
-        "script -qc ls /dev/null",
-        "script -qc 'ls | wc' /dev/null",
-        "su -c 'xargs ls'",  # keeps the verdict of `| xargs ls`
-        "script -qc 'xargs -n1 grep x' /dev/null",
         "make",
         "make test",
         "parallel echo",

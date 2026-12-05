@@ -352,6 +352,56 @@ READER_SYNTAX: Mapping[str, WrapperSyntax] = {
         valued=frozenset(f"-{letter}" for letter in "cehpsStTX"),
     ),
 }
+# Programs that start a shell when they are given no command (`chroot NEWROOT`, `unshare`, `pkexec`,
+# `firejail`, `sg GROUP`, `nsenter`), and so read their input as commands. `operands` is how many
+# words their options leave before the command (chroot's new root, sg's group). Not entries of
+# WRAPPER_SYNTAX or READER_SYNTAX: pm and prod follow a name found there to the command it runs,
+# and these are asked only whether a command is left. An option a table does not list ends the
+# walk with no command (the stricter side).
+SHELL_STARTERS = frozenset({"chroot", "unshare", "pkexec", "firejail", "sg", "nsenter"})
+SHELL_STARTER_SYNTAX: Mapping[str, WrapperSyntax] = {
+    # chroot(1), coreutils: `chroot [OPTION] NEWROOT [COMMAND [ARG]...]`; --groups=G_LIST and
+    # --userspec=USER:GROUP take a value, --skip-chdir none. With no command it runs $SHELL -i.
+    "chroot": _syntax(flags="--skip-chdir", valued="--groups --userspec", operands=1),
+    # unshare(1), util-linux: its entry above (the options that take a value) and the namespace
+    # and mapping options that take none, or one only with `=` (`--mount[=file]`).
+    "unshare": replace(
+        WRAPPER_SYNTAX["unshare"],
+        flags=frozenset(
+            (
+                *("-m", "-u", "-i", "-n", "-p", "-U", "-C", "-T", "-f", "-r", "-c"),
+                *("--mount", "--uts", "--ipc", "--net", "--pid", "--user", "--cgroup", "--time"),
+                *("--fork", "--map-root-user", "--map-current-user", "--map-auto", "--keep-caps"),
+                *("--kill-child", "--mount-proc"),
+            )
+        ),
+    ),
+    # pkexec(1), polkit: `pkexec [--version] [--disable-internal-agent] [--help] [--keep-cwd]
+    # [--user username] PROGRAM [ARGUMENTS...]`; with no PROGRAM it runs the user's shell. Not
+    # installed here: its upstream page, not read again.
+    "pkexec": _syntax(flags="--disable-internal-agent --keep-cwd", valued="--user"),
+    # firejail(1): every option is one word, a value follows `=`; with no program it starts a shell.
+    # Only the sandbox switches that take no value are listed: any other option is read as one
+    # it cannot follow. Not installed here: its upstream page, not read again.
+    "firejail": _syntax(
+        flags=(
+            "--quiet --noprofile --private --private-dev --private-tmp --nonewprivs --noroot"
+            " --nosound --no3d --novideo --nodbus"
+        )
+    ),
+    # sg(1), shadow: `sg [-] [group [-c] command]`: `-` and the group come before the command.
+    "sg": _syntax(flags="-", operands=1),
+    # nsenter(1), util-linux: -t PID, -G gid and -S uid take a value; the namespace options and
+    # --root, --wd and --wdns take one only with `=`.
+    "nsenter": _syntax(
+        flags=(
+            "-a -m -u -i -n -p -C -U -T -r -w -W -e -F -Z --all --mount --uts --ipc --net --pid"
+            " --cgroup --user --time --root --wd --wdns --env --no-fork --follow-context"
+            " --preserve-credentials"
+        ),
+        valued="-t -G -S --target --setgid --setuid",
+    ),
+}
 # The paths a command reads its stdin from, and make's short options with a file glued on.
 STDIN_PATHS = frozenset({"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
 # `-f-`, `-sf/dev/stdin`. DOTALL: without it a newline in the word ends `.+` early, and the
@@ -362,11 +412,10 @@ INPUT_SOURCES = frozenset({":::", "::::", ":::+", "::::+"})
 # The programs that read lines and put them after the command they are given, so a wrapper or a
 # shell that command is runs a line as the command (`xargs env`, `xargs -I{} sh -c {}`).
 INPUT_RUNNERS = frozenset({"xargs", "parallel"})
-# The options that give su, runuser and script a command string; `-c` also comes glued to other
-# short options (`-qc`) or to its value (`-cls`), which `_glued_command_string` reads.
-COMMAND_STRING_OPTIONS = frozenset({"-c", "--command", "--session-command"})
-_LETTERS = re.compile(r"[A-Za-z]*")
-_COMMAND_STRING_READERS = frozenset({"su", "runuser", "script"})
+# su, runuser and script start a shell, or run their command string through one: a string runs what
+# it says, which no guard follows past its first word, so each reads its input as commands whatever
+# its options (pm's Ruling s2-6, now the shared rule).
+_SHELL_FRONTENDS = frozenset({"su", "runuser", "script"})
 # How many command strings deep (`sh -c "sh -c 'su -c su'"`) a string is read; a deeper one counts
 # as running stdin.
 MAX_STRING_DEPTH = 8
@@ -562,32 +611,6 @@ def _shell_reads_stdin(words: Sequence[str], depth: int = 0) -> bool:
     return True
 
 
-def _glued_command_string(word: str) -> str | None:
-    """What follows the `c` of a short option word whose letters before it are all options
-    (`-qc` gives "", `-cls` gives "ls"); None for any other word. One scan, no backtracking."""
-    if word[:1] != "-":
-        return None
-    letters, found, glued = word[1:].partition("c")
-    return glued if found and _LETTERS.fullmatch(letters) else None
-
-
-def _command_string_reads_stdin(words: Sequence[str], depth: int = 0) -> bool:
-    """Whether su, runuser or script given `words` run no command string, or one that runs a
-    shell: `-c`, `-qc`, `--command` or `--session-command`, each with its value (glued on, after
-    `=`, or the next word). An option with no value is no command."""
-    for index, word in enumerate(words[1:], start=1):
-        option, equals, value = word.partition("=")
-        glued = _glued_command_string(word)
-        if option in COMMAND_STRING_OPTIONS and equals:
-            return _string_reads_stdin(value, depth + 1)
-        if option not in COMMAND_STRING_OPTIONS and glued is None:
-            continue
-        if glued:
-            return _string_reads_stdin(glued, depth + 1)
-        return index + 1 >= len(words) or _string_reads_stdin(words[index + 1], depth + 1)
-    return True
-
-
 def _make_reads_stdin_file(words: Sequence[str]) -> bool:
     """Whether make's words name stdin as its makefile: a stdin path as a word, after `=`
     (`--file=-`), or glued on (`-f-`, `-sf/dev/stdin`)."""
@@ -639,6 +662,30 @@ def _parallel_has_no_command(words: Sequence[str]) -> bool:
     return index is None or words[index] in INPUT_SOURCES
 
 
+def _shell_starter_has_no_command(words: Sequence[str], name: str) -> bool:
+    """Whether the words of a shell starter (`chroot /r`, `unshare`, `sg grp`) leave no command
+    after its options and operands, so that it starts a shell on its input."""
+    index = option_words(SHELL_STARTER_SYNTAX[name], words, 1)
+    return index is None or _command_index(words, index, assignments=False) is None
+
+
+def _busybox_reads_stdin(words: Sequence[str], depth: int) -> bool:
+    """Whether `busybox APPLET ...` reads its input as commands: the applet is the receiver, the
+    first word after busybox that is no option (`busybox sh`, `busybox chroot /r`), `login` is a
+    shell, and no applet is no program. One walk for a line of busyboxes, so each word is read
+    once."""
+    start: int | None = 0
+    while start is not None and os.path.basename(words[start]) == "busybox":
+        start = next(
+            (at for at in range(start + 1, len(words)) if not words[at].startswith("-")), None
+        )
+    if start is None:
+        return False
+    if os.path.basename(words[start]) == "login":
+        return True
+    return _reads_stdin(Tail(words, start), depth)
+
+
 def _reads_stdin(words: Sequence[str], depth: int) -> bool:
     """`runs_stdin_as_commands` for a receiver read `depth` command strings deep."""
     if not words:
@@ -650,8 +697,12 @@ def _reads_stdin(words: Sequence[str], depth: int) -> bool:
         return True
     if name == "make":
         return _make_reads_stdin_file(words)
-    if name in _COMMAND_STRING_READERS:
-        return _command_string_reads_stdin(words, depth)
+    if name in _SHELL_FRONTENDS:
+        return True
+    if name in SHELL_STARTERS:
+        return _shell_starter_has_no_command(words, name)
+    if name == "busybox":
+        return _busybox_reads_stdin(words, depth)
     if name in READER_SYNTAX:
         return _runs_no_command(name, words)
     return name == "parallel" and _parallel_has_no_command(words)
@@ -662,12 +713,14 @@ def runs_stdin_as_commands(words: Sequence[str]) -> bool:
     (`words[0]` is its name or path, after a guard's own walk past `nice`, `env` and the like).
 
     True for a shell that reads its program from stdin, `eval`, `make` given a makefile from stdin,
-    `su`, `runuser` and `script` with no command string or one that runs a shell, `sudo`, `doas`
-    and `screen` with no command after their options, and `parallel` with no command. A command
-    string is read whole, up to MAX_STRING_DEPTH strings deep: `sh -c 'exec sh'`, `su -c su` and
-    `script -qc 'true; sudo -s' /dev/null` run a shell, `su -c ls` does not, and a string it cannot
-    read (an expansion, an unbalanced quote) counts as running one. False for any other name: each
-    guard keeps its own rule for those. Never raises."""
+    `su`, `runuser` and `script` whatever their options (a command string runs what it says, and
+    no guard follows it past its first word), `sudo`, `doas` and `screen` with no command after
+    their options, `parallel` with no command, a SHELL_STARTERS name (`chroot /r`, `unshare`) with
+    no command after its options and operands, and `busybox` with `login` or a receiver that is
+    one as its applet. A shell's `-c` string is read whole, up to MAX_STRING_DEPTH strings deep:
+    `sh -c 'exec sh'` runs a shell, `sh -c ls` does not, and a string it cannot read (an
+    expansion, an unbalanced quote) counts as running one. False for any other name: each guard
+    keeps its own rule for those. Never raises."""
     return _reads_stdin(words, 0)
 
 

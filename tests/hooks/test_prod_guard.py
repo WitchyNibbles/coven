@@ -2728,17 +2728,10 @@ def test_an_empty_word_with_nothing_fed_to_it_keeps_its_verdict(
         "echo 'claude -p hi' | sudo -u me ls",
         "echo 'claude -p hi' | doas -u x cat",
         "echo 'claude -p hi' | screen -dmS x ls",
-        "echo 'claude -p hi' | su -c ls",
-        "echo 'claude -p hi' | script -qc ls /dev/null",
         "echo 'claude -p hi' | sh -c ls",
         "echo 'claude -p hi' | sh -c 'cat'",
         "echo 'claude -p hi' | sh -c 'xargs ls'",  # keeps the verdict of `| xargs ls`
-        "echo 'claude -p hi' | su -c 'xargs -0 rm'",
-        "echo 'claude -p hi' | script -qc 'xargs -n1 grep x' /dev/null",
         "echo 'claude -p hi' | sh -c 'xargs'",  # keeps the verdict of `| xargs`
-        "echo 'claude -p hi' | su -c 'ls -l'",
-        "echo 'claude -p hi' | runuser -u x -c ls",
-        "echo 'claude -p hi' | runuser -c ls x",
     ],
 )
 def test_pm_may_feed_claude_to_a_receiver_with_a_command(
@@ -2773,9 +2766,6 @@ def test_bare_parallel_stays_prod_policy(run: Run, store: Path) -> None:
         "echo 'claude -p hi' | sudo -u me ls",
         "echo 'claude -p hi' | sudo -u me -i cat",
         "echo 'claude -p hi' | doas -u x cat",
-        "echo 'claude -p hi' | su -c ls",
-        "echo 'claude -p hi' | su -lc ls me",
-        "echo 'claude -p hi' | script -q -c ls /dev/null",
         "echo 'claude -p hi' | screen -dmS x ls",
         "echo 'claude -p hi' | make -s",
         "echo 'claude -p hi' | make",
@@ -2793,9 +2783,6 @@ def test_bare_parallel_stays_prod_policy(run: Run, store: Path) -> None:
         "sudo-user-command",
         "sudo-user-i-command",
         "doas-user-command",
-        "su-command-string",
-        "su-bundled-command-string",
-        "script-command-string",
         "screen-detached-command",
         "make-without-file",
         "make-bare",
@@ -2852,14 +2839,42 @@ def test_pm_cannot_feed_coven_setup_to_a_reader_that_runs_stdin(
     assert_pm_refused_gm_not(run, command, "cannot run coven")
 
 
-@pytest.mark.parametrize(
-    "command", ["echo 'ssh prod ls' | sudo -s ls", "echo 'coven setup' | su -c ls"]
-)
+@pytest.mark.parametrize("command", ["echo 'ssh prod ls' | sudo -s ls"])
 def test_pm_may_feed_ssh_or_coven_setup_text_to_a_wrapper_with_a_command(
     run: Run, store: Path, command: str
 ) -> None:
     proc = run(bash(command), role="pm")
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "su -c ls",
+        "su -lc ls me",
+        "su -c 'ls -l'",
+        "su -c 'xargs -0 rm'",
+        "script -qc ls /dev/null",
+        "script -q -c ls /dev/null",
+        "script -qc 'xargs -n1 grep x' /dev/null",
+        "runuser -u x -c ls",
+        "runuser -c ls x",
+    ],
+)
+@pytest.mark.parametrize(
+    ("text", "refusal"),
+    [
+        ("claude -p hi", "cannot start claude sessions"),
+        ("ssh prod ls", "a shell runs what its input holds"),
+        ("coven setup", "cannot run coven"),
+    ],
+)
+def test_pm_cannot_feed_text_to_a_command_string_of_su_runuser_or_script(
+    run: Run, store: Path, tail: str, text: str, refusal: str
+) -> None:
+    """The string runs what it says, which the guard does not follow past its first word: the
+    shared test reads each of them as a shell (rule 3 of slice 3a)."""
+    assert_pm_refused_gm_not(run, f"echo '{text}' | {tail}", refusal)
 
 
 # --- non-literal hosts ---
