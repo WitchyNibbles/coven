@@ -77,7 +77,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from functools import cached_property
 from pathlib import Path
-from typing import NoReturn, Protocol, Self
+from typing import Any, NoReturn, Protocol, Self
 
 # `-I` leaves this folder off sys.path, so put it there for hook_support, the one module found so.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -688,6 +688,9 @@ SHELL_READERS: frozenset[str] = wrapper_commands.SHELL_READERS
 # Whether a program fed text runs it as shell commands, read when the guard loads: a
 # `wrapper_commands` without it fails the load, and the wrapper blocks the call.
 _RUNS_STDIN_AS_COMMANDS: Callable[[Sequence[str]], bool] = wrapper_commands.runs_stdin_as_commands
+# The words under a command's wrappers, their options and assignments (the walk pm_permissions
+# shares), read the same way.
+_UNWRAPPED: Callable[[Sequence[str]], Any] = wrapper_commands.unwrapped
 SHELL_PREFIXES = frozenset({"{", "}", "!", "if", "then", "else", "elif", "do", "while", "until"})
 SHELL_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 # `opencode`, `opencode-ai@1`, `opencode.exe`, and `opencode serve` as one word (`pkill -f`).
@@ -1132,11 +1135,14 @@ def _find_actions(words: Sequence[str], piped: bool) -> list[Argv]:
 
 def _runs_stdin_as_shell(argv: Argv) -> bool:
     """Whether the command runs the text it is fed as shell: the shared test, asked on its words as
-    written (before this guard's own walk), or the walk leaves no command and a wrapper it walked
-    past (`sudo -s`, `doas -s`, `parallel`) is one that reads its input as shell. The second rule
-    is broader where this walk reads an option the shared test does not (`sudo -u x runuser -c ls`),
-    so it stays. With a command left that neither reads, that command is what the line runs."""
-    if _RUNS_STDIN_AS_COMMANDS(argv.words):
+    written (before this guard's own walk) or on the words after the shared walk (`nice -5 doas -n
+    ls`, `A=1 doas -n ls`), or the walk leaves no command and a wrapper it walked past (`sudo -s`,
+    `doas -s`, `parallel`) is one that reads its input as shell. The last rule is broader where
+    this walk reads an option the shared test does not (`sudo -u x runuser -c ls`), so it stays.
+    With a command left that none reads, that command is what the line runs."""
+    if _RUNS_STDIN_AS_COMMANDS(argv.words) or _RUNS_STDIN_AS_COMMANDS(
+        _UNWRAPPED(argv.words).command
+    ):
         return True
     return not argv.command and any(_base(word) in SHELL_READERS for word in argv.prefix)
 

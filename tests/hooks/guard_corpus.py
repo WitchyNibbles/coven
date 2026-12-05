@@ -2076,12 +2076,12 @@ ENTRIES = (
         (A, R, A, R),
         "s2",
     ),
-    # Left open for slice 3: opencode's own walk, not the shared test, reads a receiver behind a
-    # wrapper or an assignment, so these stay allowed in opencode (prod and pm refuse the claude
-    # and text forms). A later slice moves them toward refuse.
-    Entry("gap-oc-nice-doas-n", "echo 'opencode db' | nice -5 doas -n ls", (A, N, A, A), "s3a"),
-    Entry("gap-oc-assign-doas-n", "echo 'opencode db' | A=1 doas -n ls", (A, N, A, A), "s3a"),
-    Entry("gap-oc-sudo-u-doas-n", "echo 'opencode db' | sudo -u x doas -n ls", (A, N, A, A), "s3a"),
+    # Slice 3a, rule 2: opencode asks the shared test on a receiver's words after the shared walk
+    # too, so a receiver behind a wrapper or an assignment is refused (prod and pm refuse the
+    # claude and text forms).
+    Entry("gap-oc-nice-doas-n", "echo 'opencode db' | nice -5 doas -n ls", (A, N, A, R), "s3a"),
+    Entry("gap-oc-assign-doas-n", "echo 'opencode db' | A=1 doas -n ls", (A, N, A, R), "s3a"),
+    Entry("gap-oc-sudo-u-doas-n", "echo 'opencode db' | sudo -u x doas -n ls", (A, N, A, R), "s3a"),
     Entry("gap-oc-runuser-c-ls", "echo 'opencode db' | runuser -c ls", (A, N, A, R), "s3a"),
     # Ruling s2-13: the shared test reads `parallel` given only input sources as having no command,
     # so opencode refuses a body piped into `parallel ::: ls` (the `:::` arguments are what it runs,
@@ -3151,29 +3151,29 @@ ENTRIES = (
     Entry(
         "s3a-nice-doas-n-text",
         "echo 'git push -f origin main' | nice -5 doas -n ls",
-        (A, R, A, A),
+        (A, R, A, R),
         "s3a",
     ),
     Entry(
-        "s3a-nice-doas-n-claude", "echo 'claude -p hi' | nice -5 doas -n ls", (A, N, R, A), "s3a"
+        "s3a-nice-doas-n-claude", "echo 'claude -p hi' | nice -5 doas -n ls", (A, N, R, R), "s3a"
     ),
     Entry(
         "s3a-assign-doas-n-text",
         "echo 'git push -f origin main' | A=1 doas -n ls",
-        (A, R, A, A),
+        (A, R, A, R),
         "s3a",
     ),
-    Entry("s3a-assign-doas-n-claude", "echo 'claude -p hi' | A=1 doas -n ls", (A, N, R, A), "s3a"),
+    Entry("s3a-assign-doas-n-claude", "echo 'claude -p hi' | A=1 doas -n ls", (A, N, R, R), "s3a"),
     Entry(
         "s3a-sudo-u-doas-n-text",
         "echo 'git push -f origin main' | sudo -u x doas -n ls",
-        (A, R, A, A),
+        (A, R, A, R),
         "s3a",
     ),
     Entry(
         "s3a-sudo-u-doas-n-claude",
         "echo 'claude -p hi' | sudo -u x doas -n ls",
-        (A, N, R, A),
+        (A, N, R, R),
         "s3a",
     ),
     Entry("s3a-runuser-c-ls-claude", "echo 'claude -p hi' | runuser -c ls", (A, N, R, R), "s3a"),

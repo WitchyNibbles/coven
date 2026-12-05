@@ -2528,7 +2528,6 @@ def test_the_shared_test_is_asked_on_the_piped_words_as_written(
     monkeypatch.setattr(guard, "_RUNS_STDIN_AS_COMMANDS", record)
     assert world.call("Bash", "command", "echo x | nice -5 cat") is None
     assert ("nice", "-5", "cat") in asked
-    assert ("cat",) not in asked  # not the words after this guard's own walk
 
 
 def test_a_piped_command_the_shared_test_reads_as_running_its_input_is_refused(
@@ -2627,3 +2626,58 @@ def test_a_wrapper_commands_without_the_shared_reads_its_input_test_blocks(
     )
     assert proc.returncode == 2
     assert "coven: opencode-server-guard failed (exit 1); blocking" in proc.stderr
+
+
+# Guards phase 2, slice 3a, rule 2: the shared test is asked on the words after the shared walk
+# (`wrapper_commands.unwrapped`: wrappers, their options, assignments) as well as on the words as
+# written, and either saying yes refuses. Only the second question is new, so a verdict only
+# moves toward refusing.
+READER_BEHIND_A_WRAPPER = [
+    "echo 'opencode db' | nice -5 doas -n ls",
+    "echo 'opencode db' | A=1 doas -n ls",
+    "echo 'opencode db' | sudo -u x doas -n ls",
+]
+WRAPPED_COMMAND_ALLOWED = [
+    "echo 'opencode db' | nice -5 cat",
+    "echo 'opencode db' | sudo -u x cat",
+]
+
+
+@pytest.mark.parametrize("command", READER_BEHIND_A_WRAPPER)
+def test_a_receiver_that_reads_its_input_behind_a_wrapper_is_refused(
+    world: World, command: str
+) -> None:
+    refused = world.call("Bash", "command", command)
+    assert refused is not None, command
+    assert "a pipe into a shell cannot be checked" in refused
+
+
+@pytest.mark.parametrize("command", WRAPPED_COMMAND_ALLOWED)
+def test_a_wrapped_command_that_reads_no_input_as_shell_keeps_its_verdict(
+    world: World, command: str
+) -> None:
+    assert world.call("Bash", "command", command) is None
+
+
+def test_the_shared_test_is_asked_on_the_words_after_the_shared_walk_too(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[tuple[str, ...]] = []
+
+    def record(words: Sequence[str]) -> bool:
+        asked.append(tuple(words))
+        return False
+
+    monkeypatch.setattr(guard, "_RUNS_STDIN_AS_COMMANDS", record)
+    assert world.call("Bash", "command", "echo x | nice -5 cat") is None
+    assert ("nice", "-5", "cat") in asked
+    assert ("cat",) in asked
+
+
+def test_a_line_of_twenty_thousand_wrapper_words_is_decided_fast(world: World) -> None:
+    line = "echo 'opencode db' | " + "nice -5 " * 20_000 + "cat"
+    started = time.monotonic()
+    refused = world.call("Bash", "command", line)
+    assert time.monotonic() - started < DECISION_SECONDS
+    assert refused is not None
+    assert "more than 16 wrappers" in refused
