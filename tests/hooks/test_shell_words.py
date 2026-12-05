@@ -813,6 +813,70 @@ def test_simple_commands_mark_each_command_a_pipe_joins_to_the_one_before():
     ]
 
 
+def _piped_names(command: str) -> list[str]:
+    """The words of each command that a pipe feeds, directly or from inside a compound (`then sh`
+    is one command: the keyword comes first)."""
+    commands = module.simple_commands(command)
+    return [word.value for c in commands if c.after_pipe for word in c.words]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | (sh)",
+        "echo x | { sh; }",
+        "echo x | if true; then sh; fi",
+        "echo x | while read l; do sh; done",
+        "echo x | until false; do sh; done",
+        "echo x | for i in 1; do sh; done",
+        "echo x | case $x in a) sh;; esac",
+    ],
+)
+def test_a_pipe_into_a_compound_feeds_its_commands(command):
+    assert "sh" in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | (cat); sh",
+        "echo x | { cat; }; sh",
+        "echo x | if true; then cat; fi; sh",
+        "echo x | while read l; do cat; done; sh",
+        "echo x | case $x in a) cat;; esac; sh",
+        "echo x | (cat) && sh",
+        "echo x | (cat)\nsh",
+    ],
+)
+def test_a_pipe_into_a_compound_ends_at_its_close(command):
+    assert "sh" not in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | (cat; (sh))",
+        "echo x | (cat; { sh; })",
+        "echo x | { if true; then sh; fi; }",
+        "echo x | (if true; then (cat); sh; fi)",
+        "echo x | while read l; do if true; then sh; fi; done",
+        "echo x | { cat; } | sh",
+    ],
+)
+def test_a_compound_inside_a_fed_compound_inherits_the_feed(command):
+    assert "sh" in _piped_names(command)
+
+
+def test_a_command_after_a_nested_close_inside_a_fed_compound_stays_fed_to_the_outer_close():
+    command = "echo x | (if true; then cat; fi; sh); sh2"
+    assert "sh" in _piped_names(command)
+    assert "sh2" not in _piped_names(command)
+
+
+def test_a_compound_no_pipe_feeds_marks_nothing():
+    assert _piped_names("(sh); { sh; }; if true; then sh; fi; echo x | cat") == ["cat"]
+
+
 def test_heredoc_bodies_names_a_reader_by_its_path_in_the_home_folder():
     command = "~/.pyenv/versions/x/bin/python - <<'A'\nx\nA"
     assert module.heredoc_bodies(command).readers == ["~/.pyenv/versions/x/bin/python"]
