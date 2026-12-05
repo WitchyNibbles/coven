@@ -3450,5 +3450,41 @@ ENTRIES = (
     Entry("s3a-final-f4c-deny-default-glued-control", "cat ${x:-foo}bar", (A, N, A, A), "none"),
     Entry("s3a-final-f5-oc-ansi-unknown-escape", "echo a$'\\q'c", (A, N, A, A), "s3a"),
     Entry("s3a-final-f5-oc-ansi-unknown-escape-cat", "cat a$'\\q'c", (A, N, A, A), "s3a"),
+    Entry(
+        "s3a-r2-oc-ansi-n-name-pipe",
+        "cat $'/proc/1/\\N{LATIN SMALL LETTER E}nviron' | cat",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-oc-ansi-backslash-newline-split",
+        "cat /proc/1/$'\\\ne'nviron",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-oc-ansi-backslash-newline-whole",
+        "cat /proc/1/$'\\\nenviron'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-oc-ansi-n-name",
+        "cat $'/proc/1/\\N{LATIN SMALL LETTER E}nviron'",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-oc-ansi-n-name-split",
+        "cat /proc/1/$'\\N{LATIN SMALL LETTER E}'nviron",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-oc-ansi-backslash-newline-pipe",
+        "cat /proc/1/en$'\\\nviron' | cat",
+        (A, N, A, R),
+        "none",
+    ),
     *chain_entries(),
 )

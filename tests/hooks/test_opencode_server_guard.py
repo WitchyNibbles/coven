@@ -2843,8 +2843,49 @@ def test_a_name_hidden_in_an_ansi_c_string_is_still_read(world: World, command: 
     assert world.call("Bash", "command", command) is not None, command
 
 
-def test_no_second_decoder_of_ansi_c_strings_beside_the_shared_one() -> None:
-    assert not hasattr(guard, "codecs")
+def test_the_bash_reading_of_an_ansi_c_string_is_the_shared_one() -> None:
+    shared = guard.hook_support.sibling("shell_words").ansi_c_text
+    assert guard._ansi_c(r"echo $'\x70\160'") == "echo " + shared(r"\x70\160")
+
+
+# The re-review of the fix round: the guard once read `$'...'` with Python's `unicode_escape`, which
+# knows `\N{NAME}` and a backslash before a newline; bash knows neither, so a word spelled that way
+# is not the name it looks like in bash, yet it was refused. A refusal is never taken back, so the
+# guard reads both: bash's text and the old one, and refuses if either one is a name it knows.
+LEGACY_ANSI_C_READINGS = [
+    "cat $'/proc/1/\\N{LATIN SMALL LETTER E}nviron' | cat",
+    "cat /proc/1/$'\\\ne'nviron",
+    "cat /proc/1/$'\\\nenviron'",
+    "cat $'/proc/1/\\N{LATIN SMALL LETTER E}nviron'",
+    "cat /proc/1/$'\\N{LATIN SMALL LETTER E}'nviron",
+    "cat /proc/1/$'\\N{LATIN SMALL LETTER E}N{LATIN SMALL LETTER N}viron'",
+    "cat /proc/1/en$'\\\nviron' | cat",
+]
+
+
+@pytest.mark.parametrize("command", LEGACY_ANSI_C_READINGS)
+def test_a_name_only_the_old_decoder_reads_is_refused_still(world: World, command: str) -> None:
+    assert world.call("Bash", "command", command) is not None, command
+
+
+def test_the_old_reading_of_an_ansi_c_string_is_kept_beside_bashs() -> None:
+    text = "cat /proc/1/$'\\N{LATIN SMALL LETTER E}nviron'"
+    assert guard._legacy_ansi_c(text) == "cat /proc/1/environ"
+    assert guard._ansi_c(text) != guard._legacy_ansi_c(text)
+    assert guard._legacy_ansi_c("cat /proc/1/$'\\q'") == "cat /proc/1/\\q"  # no exception
+
+
+def test_the_old_reading_raises_no_warning_and_never_an_exception(
+    recwarn: pytest.WarningsRecorder,
+) -> None:
+    for text in ("$'\\q'", "$'\\N{NO SUCH NAME}'", "$'\\x'", "$'\\u12'", "$'\\U110000ff'"):
+        assert isinstance(guard._legacy_ansi_c(text), str)
+    assert not recwarn.list
+
+
+def test_a_name_the_old_reading_spells_is_read_in_every_place_the_guard_decodes() -> None:
+    quoting = guard.Quoting.of("cat /proc/1/$'\\N{LATIN SMALL LETTER E}nviron'")
+    assert any("/proc/1/environ" in source for source in quoting.sources)
 
 
 def test_a_control_escape_is_kept_as_written_not_read_as_a_control_character(world: World) -> None:

@@ -61,6 +61,7 @@ model that follows its role, not a sandbox: a script that builds a path at run t
 """
 
 import argparse
+import codecs
 import glob
 import importlib
 import itertools
@@ -69,6 +70,7 @@ import os
 import re
 import shlex
 import sys
+import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -303,6 +305,31 @@ def _ansi_c(text: str) -> str:
     return ANSI_C.sub(lambda match: str(decode(match.group(1), control=False)), text)
 
 
+def _legacy_ansi_c(text: str) -> str:
+    """`$'...'` as Python's `unicode_escape` reads it, which the guard used before the shared
+    reader: it knows `\\N{NAME}` and a backslash before a newline, which bash does not. A word
+    spelled that way was refused then, and a refusal is not taken back, so the guard reads this text
+    too. Its warning for an escape it does not know is dropped; an escape it cannot read stays as
+    written, the way bash's reading keeps it."""
+
+    def decode(match: re.Match[str]) -> str:
+        try:
+            raw = match.group(1).encode("latin-1", "backslashreplace")
+            return codecs.decode(raw, "unicode_escape")
+        except ValueError:  # a UnicodeError too; bash's text stands for what it cannot read
+            return str(hook_support.sibling("shell_words").ansi_c_text(match.group(1)))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return ANSI_C.sub(decode, text)
+
+
+def _ansi_c_readings(text: str) -> tuple[str, ...]:
+    """`text` as written, as bash reads its `$'...'` strings, and as the old reader did: a name
+    spelled by any of the three is a name."""
+    return tuple(dict.fromkeys((text, _ansi_c(text), _legacy_ansi_c(text))))
+
+
 @dataclass(frozen=True)
 class Quoting:
     """A shell text read as plain text, built once per call: the text, its sources (as written
@@ -316,7 +343,7 @@ class Quoting:
 
     @classmethod
     def of(cls, text: str) -> Self:
-        sources = tuple(dict.fromkeys((text, _ansi_c(text))))
+        sources = _ansi_c_readings(text)
         found: list[str] = []
         for source in sources:
             found.append(re.sub(r"['\"`\\]", " ", source))
@@ -1268,7 +1295,7 @@ def check_substitutions(text: str) -> None:
     path built by one cannot be judged. `echo $(date)` and `x=$(date); echo $x` are fine, and so
     is anything in a quoted heredoc body."""
     text = _without_quoted_bodies(text)
-    for source in dict.fromkeys((text, _ansi_c(text))):
+    for source in _ansi_c_readings(text):
         plain = re.sub(r"['\"\\]", "", source)
         spans = _substitution_spans(plain)
         if not spans:
