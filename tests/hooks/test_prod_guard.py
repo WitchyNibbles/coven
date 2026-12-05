@@ -7405,7 +7405,7 @@ def test_decide_is_the_message_of_explain_for_the_restricted_rules(
 # Every coven subcommand, classified by reading what it does. A writer changes the memory store or
 # coven's config; the hook must refuse it to a restricted session. A new subcommand fails
 # `test_every_coven_subcommand_is_classified` until it is put in one of the two sets.
-WRITERS = frozenset({"approve", "setup", "memory adopt", "memory init", "memory sync"})
+STORE_WRITERS = frozenset({"approve", "setup", "memory adopt", "memory init", "memory sync"})
 NON_WRITERS = frozenset(
     {
         "doctor",  # read-only
@@ -7441,16 +7441,16 @@ def subcommand_paths(parser: argparse.ArgumentParser, prefix: str = "") -> set[s
 
 def test_every_coven_subcommand_is_classified_as_a_writer_or_not() -> None:
     commands = subcommand_paths(cli.build_parser())
-    assert WRITERS.isdisjoint(NON_WRITERS)
-    assert commands == WRITERS | NON_WRITERS, "classify the new or removed coven subcommand"
+    assert STORE_WRITERS.isdisjoint(NON_WRITERS)
+    assert commands == STORE_WRITERS | NON_WRITERS, "classify the new or removed coven subcommand"
 
 
 def test_the_hook_refuses_exactly_the_subcommands_that_write_the_store_or_the_config() -> None:
     """A subcommand added to coven's CLI that writes either must be added to the hook's list."""
-    assert pg.STORE_WRITING_SUBCOMMANDS == WRITERS
+    assert pg.STORE_WRITING_SUBCOMMANDS == STORE_WRITERS
 
 
-@pytest.mark.parametrize("command", sorted(WRITERS))
+@pytest.mark.parametrize("command", sorted(STORE_WRITERS))
 def test_a_pm_is_refused_every_writing_subcommand(store: Path, command: str) -> None:
     assert decide(bash(f"coven {command}"), store, "pm") is not None
 

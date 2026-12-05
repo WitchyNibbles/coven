@@ -1597,19 +1597,45 @@ def test_the_damaged_hooks_stub_defines_every_name_pm_reads_from_the_shared_tabl
     assert read - set(vars(stubbed.wrapper_commands)) == set()
 
 
-def test_a_missing_shell_words_still_refuses_a_command_string_in_the_guard(
-    repo, run_hook, tmp_path
-):
-    """`su -c ls` is read as a shell whatever its string (rule 3), so a copy of the hook with no
-    shell_words to load refuses it as the intact one does: the string is never scanned."""
+def test_a_missing_shell_words_makes_the_shared_walker_read_a_command_string_as_a_reader(tmp_path):
+    """pm refuses a shell receiver whatever its string, so no pm verdict rests on shell_words: the
+    one place the scanner is read is `wrapper_commands.runs_stdin_as_commands`, which pm asks
+    about the wrappers it does not walk. With shell_words missing from a copy of the hooks that
+    answer flips from "no" (`sh -c ls` runs `ls`) to "yes" (a string it cannot scan may run
+    stdin), the fail-closed side, which pm then refuses. Both copies are asked in a process of
+    their own, as the hook is run."""
+    ask = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, str(Path(__file__).resolve().parent))\n"
+        "import hook_support\n"
+        "walker = hook_support.sibling('wrapper_commands')\n"
+        "print(walker.runs_stdin_as_commands(['sh', '-c', 'ls']))\n"
+        "print(walker.runs_stdin_as_commands(['sh', '-c', 'sh']))\n"
+    )
+
+    def answers(folder):
+        (folder / "ask.py").write_text(ask)
+        done = subprocess.run(
+            [sys.executable, "-I", str(folder / "ask.py")],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stdout.split()
+
     lone = tmp_path / "lone"
     lone.mkdir()
     for name in (SCRIPT.name, "hook_support.py", "wrapper_commands.py"):
         (lone / name).write_text((SCRIPT.parent / name).read_text())
-    payload = request(PUSH_TEXT + "su -c ls", repo)
-    intact = run_hook(SCRIPT, payload, {ROLE: "pm"}, args=GUARD_ARGV, cwd=repo)
-    damaged = run_hook(lone / SCRIPT.name, payload, {ROLE: "pm"}, args=GUARD_ARGV, cwd=repo)
-    assert intact.returncode == damaged.returncode == 2
+    intact = tmp_path / "intact"
+    intact.mkdir()
+    for name in (SCRIPT.name, "hook_support.py", "wrapper_commands.py", "shell_words.py"):
+        (intact / name).write_text((SCRIPT.parent / name).read_text())
+    assert answers(intact) == ["False", "True"]
+    assert answers(lone) == ["True", "True"]
 
 
 @pytest.mark.parametrize("command", ["git push origin feature 2>&1 | tail -n 20", "git status"])
