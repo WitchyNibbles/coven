@@ -37,6 +37,14 @@
   with a parenthesis, the old directory is still checked.
 - pm-permissions: the refusal of a push now names `git -C <worktree> push ...` and
   `cd <worktree> && git push ...` as the ways to push in another repository's worktree (#46).
+- pm-permissions approves a PM's plain `git fetch [-q|--quiet] [<remote>] [<branch>...]` and the
+  edit of a pull request body, `gh api -X PATCH repos/<owner>/<repo>/pulls/<n> -F body=@<file>`. A
+  fetch is refused for a remote that is a URL or a path or not configured, any other option, a
+  branch that is a refspec, tag or `refs/` name, and config that sets `uploadpack`, `receivepack`,
+  `tagopt`, `prune` or a URL rewrite on the remote or fetches outside `refs/remotes/<remote>/`. The
+  PATCH is approved only for this repository's own `origin`, a pull request number, the `body`
+  field, and a file that passes the `gh pr create --body-file` checks; a base retarget, any other
+  field, flag or method stays with the GM.
 - The manager, and the routing on Claude Code and OpenCode, keep replies to the user in the language
   they write in, also after a compaction or a resume; briefs and messages to agents stay English.
   The handoff and the PM brief name the user's language.
