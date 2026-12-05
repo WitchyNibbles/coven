@@ -44,7 +44,12 @@
   `tagopt`, `prune` or a URL rewrite on the remote or fetches outside `refs/remotes/<remote>/`. The
   PATCH is approved only for this repository's own `origin`, a pull request number, the `body`
   field, and a file that passes the `gh pr create --body-file` checks; a base retarget, any other
-  field, flag or method stays with the GM.
+  field, flag or method stays with the GM. A fetch is also refused in a worktree with a
+  `.gitmodules` file unless `fetch.recurseSubmodules` or `submodule.recurse` is false. For the fetch
+  and the push, a remote group named like the remote and any remote URL that is not `https://`,
+  `ssh://`, `git://` or scp-like (`ext::`, `fd::`, `file://`, a path) are refused. A body file with a
+  `.git` component in its resolved path (also for `gh pr create --body-file`) and a hook
+  environment with `GH_CONFIG_DIR` are refused.
 - The manager, and the routing on Claude Code and OpenCode, keep replies to the user in the language
   they write in, also after a compaction or a resume; briefs and messages to agents stay English.
   The handoff and the PM brief name the user's language.

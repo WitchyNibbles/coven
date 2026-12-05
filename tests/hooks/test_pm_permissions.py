@@ -4851,7 +4851,8 @@ def test_a_fetch_asks_git_with_its_timeout_and_a_hang_refuses(repo, monkeypatch)
 
 
 def test_the_guard_leaves_a_fetch_alone(repo):
-    # A fetch is neither a push, a merge nor gh: the guard is silent, the ask rule decides.
+    # A fetch is neither a push, a merge nor gh: the guard is silent. No ask rule covers `git fetch`;
+    # the permission request decides it.
     for command in ("git fetch origin main", "git fetch --prune origin main:main"):
         assert guard(request(command, repo)) == (0, "", "")
 
@@ -5227,7 +5228,7 @@ def test_a_patch_body_file_is_read_by_the_function_a_pr_body_file_uses(
     assert seen == [(str(body), True)]
 
 
-@pytest.mark.parametrize("environment", ["GIT_DIR", "GIT_CONFIG_COUNT", "GH_HOST"])
+@pytest.mark.parametrize("environment", ["GIT_DIR", "GIT_CONFIG_COUNT", "GH_HOST", "GH_CONFIG_DIR"])
 def test_a_variable_in_the_hook_environment_that_moves_git_or_gh_refuses_a_patch(
     github_repo, monkeypatch, environment
 ):
@@ -5498,3 +5499,9 @@ def test_a_body_file_named_like_git_but_not_a_git_directory_is_fine(github_repo)
 def test_the_module_text_names_the_git_directory_refusal_of_a_body_file():
     text = " ".join(pm.__doc__.split())
     assert "`.git` component in its resolved path" in text
+
+
+def test_the_module_text_says_xdg_config_home_is_not_covered():
+    text = " ".join(pm.__doc__.split())
+    assert "GH_CONFIG_DIR" in text
+    assert "XDG_CONFIG_HOME is not checked" in text

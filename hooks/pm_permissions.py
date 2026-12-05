@@ -100,7 +100,8 @@ checks of `gh pr create --body-file` (`_body_file_problem`: a relative path insi
 an absolute path to a file the user owns under `/tmp` or `$TMPDIR`, with one link, not writable by
 others, not a symlink), and neither passes with a `.git` component in its resolved path (a
 repository's config would be sent to GitHub). No other option (`--hostname`, `-H`, `--input`, `--paginate`...), method,
-endpoint or spelling is approved, and neither is a hook environment that holds GH_HOST or GIT_*.
+endpoint or spelling is approved, and neither is a hook environment that holds GH_HOST, GH_CONFIG_DIR (gh would read another config) or
+GIT_*. XDG_CONFIG_HOME is not checked: too much reads it, so it is not covered.
 
 Every directory a push could run in is checked with git. A segment joined to the start of its list
 (the command's start, or the last `;`) by `&&` alone runs only where the `cd` before it led: when
@@ -331,7 +332,7 @@ API_ENDPOINT = re.compile(r"repos/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/pulls/[0-9]+")
 API_METHOD_OPTIONS = frozenset({"-X", "--method"})
 # Only -F and --field read `@<file>` (the raw-field options send the text as it is).
 API_FIELD_OPTIONS = frozenset({"-F", "--field"})
-API_HOST_VARIABLE = "GH_HOST"
+API_ENVIRONMENT = ("GH_HOST", "GH_CONFIG_DIR")
 REPO_REASON = "gh pr with --repo or -R would act on another repository"
 TITLE_REASON = "a quote is approved only around the whole value of --title (or -t) of gh pr create"
 INTERACTIVE_REASON = (
@@ -1060,8 +1061,11 @@ def _check_gh_api(arguments: Sequence[str], cwd: str, directories: Sequence[str]
         )
     if len(call.fields) != 1:
         _refuse_api("needs exactly one field, body=@<file>")
-    if API_HOST_VARIABLE in os.environ:
-        raise Escalate(f"{API_HOST_VARIABLE} is set in the environment, which moves gh to a host")
+    for name in API_ENVIRONMENT:
+        if name in os.environ:
+            raise Escalate(
+                f"{name} is set in the environment, which moves gh to another host or config"
+            )
     if not _names_origin(endpoint[1], directories):
         _refuse_api(f"{call.endpoints[0]} is not a pull request of this repository's own origin")
     _check_api_field(call.fields[0], cwd, directories)
