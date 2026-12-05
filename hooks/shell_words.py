@@ -753,7 +753,8 @@ class _PipeFeed:
     def word(self, command: Command, word: Word) -> None:
         """Take the word `word` just added to `command`: it opens or closes a compound when
         it starts the command (after other openers: `then if`, `{ while`). Then the command is
-        fed if any compound is open."""
+        fed if any compound is open. An opener counts as written or quoted (the stricter
+        side); a close only as written: `"done"` and `\\done` are command names."""
         if self.starting:
             self._take(command, word)
         command.after_pipe = command.after_pipe or bool(self)
@@ -765,10 +766,8 @@ class _PipeFeed:
             if name in COMPOUND_CLOSES and command.after_pipe:
                 self.closes.append(COMPOUND_CLOSES[name])
                 return
-        for name in names:
-            if name in COMPOUND_CLOSES.values():
-                self._close(name)
-                return
+        if word.raw in COMPOUND_CLOSES.values():
+            self._close(word.raw)
 
     def _close(self, close: str) -> None:
         if self.closes and self.closes[-1] == close:

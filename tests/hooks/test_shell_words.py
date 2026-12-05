@@ -871,6 +871,21 @@ def test_a_compound_inside_a_fed_compound_inherits_the_feed(command):
 @pytest.mark.parametrize(
     "command",
     [
+        'echo x | while true; do "done"; sh; done',
+        'echo x | { cat; "}"; sh; }',
+        "echo x | while true; do \\done; sh; done",
+        "echo x | (cat; '}'; sh)",
+        "echo x | if true; then \\fi; sh; fi",
+        'echo x | case $x in a) "esac"; sh;; esac',
+    ],
+)
+def test_a_quoted_or_escaped_close_word_closes_nothing(command):
+    assert "sh" in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "echo x | " + "a " * 20_000,
         "echo x | " + "{ " * 20_000 + "sh",
         "echo x | " + "if " * 20_000 + "sh",

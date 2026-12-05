@@ -3098,6 +3098,24 @@ ENTRIES = (
     Entry(
         "s3a-case-sh-opencode", "echo 'opencode db' | case x in x) sh;; esac", (A, N, A, R), "s3a"
     ),
+    Entry(
+        "s3a-while-quoted-done-opencode",
+        "echo 'opencode db' | while true; do \"done\"; sh; done",
+        (A, N, A, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-group-quoted-brace-opencode",
+        "echo 'opencode db' | { :; \"}\"; sh; }",
+        (A, N, A, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-while-escaped-done-opencode",
+        "echo 'opencode db' | while true; do \\done; sh; done",
+        (A, N, A, R),
+        "s3a",
+    ),
     Entry("s3a-paren-ls-text", "echo 'git push -f origin main' | (ls)", (A, N, A, A), "none"),
     Entry("s3a-paren-ls-claude", "echo 'claude -p hi' | (ls)", (A, N, A, A), "none"),
     Entry("s3a-paren-ls-opencode", "echo 'opencode db' | (ls)", (A, N, A, A), "none"),
