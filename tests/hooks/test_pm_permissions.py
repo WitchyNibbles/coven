@@ -684,6 +684,10 @@ def test_the_split_message_names_both_ways_to_push_in_another_directory(repo, ot
     message = denied(f"cd {other_repo_worktree}; git push -u origin wt-other", repo)
     assert "git -C <worktree> push -u origin <branch>" in message
     assert "cd <worktree> && git push -u origin <branch>" in message
+    assert (
+        "(a push after `cd <worktree>;`, `||` or a pipe, or in a command with parentheses, is also"
+        " checked in the current directory)"
+    ) in message
 
 
 @pytest.mark.parametrize(
