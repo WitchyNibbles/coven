@@ -3,6 +3,7 @@ deny-secrets; `code_text`, `heredoc_bodies`, `without_patterns` and `simple_comm
 production guard. The scanner only reads command strings: no test runs one."""
 
 import subprocess
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
@@ -865,6 +866,22 @@ def test_a_pipe_into_a_compound_ends_at_its_close(command):
 )
 def test_a_compound_inside_a_fed_compound_inherits_the_feed(command):
     assert "sh" in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | " + "a " * 20_000,
+        "echo x | " + "{ " * 20_000 + "sh",
+        "echo x | " + "if " * 20_000 + "sh",
+        "echo x | (" + "a; " * 20_000 + "sh)",
+    ],
+    ids=["words", "braces", "ifs", "commands"],
+)
+def test_a_long_piped_command_is_read_in_linear_time(command):
+    started = time.monotonic()
+    assert module.simple_commands(command) is not None
+    assert time.monotonic() - started < 2
 
 
 def test_a_command_after_a_nested_close_inside_a_fed_compound_stays_fed_to_the_outer_close():

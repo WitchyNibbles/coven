@@ -736,6 +736,7 @@ class _PipeFeed:
 
     def __init__(self) -> None:
         self.closes: list[str] = []
+        self.starting = True  # no word of the command, or only openers so far
 
     def __bool__(self) -> bool:
         return bool(self.closes)
@@ -743,6 +744,7 @@ class _PipeFeed:
     def separator(self, command: Command, text: str) -> None:
         """Take the separator `text` that ends `command`: a `(` opens a compound when the
         command it follows is fed, a `)` closes one."""
+        self.starting = True
         if text == "(" and command.after_pipe:
             self.closes.append(PAREN_CLOSE)
         elif text == PAREN_CLOSE:
@@ -752,19 +754,21 @@ class _PipeFeed:
         """Take the word `word` just added to `command`: it opens or closes a compound when
         it starts the command (after other openers: `then if`, `{ while`). Then the command is
         fed if any compound is open."""
-        starts = all(
-            earlier.raw in COMPOUND_PREFIXES or earlier.value in COMPOUND_PREFIXES
-            for earlier in command.words[:-1]
-        )
+        if self.starting:
+            self._take(command, word)
+        command.after_pipe = command.after_pipe or bool(self)
+
+    def _take(self, command: Command, word: Word) -> None:
         names = [name for name in (word.raw, word.value) if name is not None]
-        for name in names if starts else ():
+        self.starting = any(name in COMPOUND_PREFIXES for name in names)
+        for name in names:
             if name in COMPOUND_CLOSES and command.after_pipe:
                 self.closes.append(COMPOUND_CLOSES[name])
-                break
+                return
+        for name in names:
             if name in COMPOUND_CLOSES.values():
                 self._close(name)
-                break
-        command.after_pipe = command.after_pipe or bool(self)
+                return
 
     def _close(self, close: str) -> None:
         if self.closes and self.closes[-1] == close:
