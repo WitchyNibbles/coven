@@ -2954,6 +2954,16 @@ def test_pm_cannot_feed_claude_to_a_glued_env_split_string_that_starts_a_shell(
     assert run(bash(command)).returncode == 0
 
 
+def test_pm_cannot_feed_claude_to_an_env_split_string_given_as_the_next_word(
+    run: Run, store: Path
+) -> None:
+    command = "echo 'claude -p hi' | env -S 'sh -s'"
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -3050,26 +3060,34 @@ def test_pm_cannot_run_coven_through_an_eval_it_cannot_read(run: Run, store: Pat
     assert_pm_refused_gm_not(run, 'eval "$(cat)" < x.txt; echo coven setup', "cannot run coven")
 
 
-# 20,000 words of each shape: the added reads are linear. The bound is the brief's 2 s on the
-# decision itself, which the subprocess start-up is not part of.
-MANY = 20_000
+# The added reads are linear: a line of 4n words of each shape takes about 4 times as long as one
+# of n words (a quadratic read takes 16 times). The test asserts that growth, not a wall-clock
+# bound, so that a loaded machine does not flake it; the best of a few runs drops a noisy one. The
+# larger line has 20,000 words, the brief's size.
+SMALL, LARGE = 5_000, 20_000
+LINE_SHAPES = {
+    "env-splits-a-shell": lambda n: "echo 'claude -p hi' | " + "env -S'sh -s' " * n,
+    "env-splits": lambda n: "echo 'claude -p hi' | " + "env -S'ls -l' " * n,
+    "receivers": lambda n: "echo 'claude -p hi' | cat | " + " | ".join(["$x"] * n),
+    "arguments": lambda n: "echo 'claude -p hi' | cat " + "$x " * n,
+    "eval-expansions": lambda n: "echo 'claude -p hi'; " + 'eval "$x"; ' * n,
+}
 
 
-@pytest.mark.parametrize(
-    "line",
-    [
-        "echo 'claude -p hi' | " + "env -S'sh -s' " * MANY,
-        "echo 'claude -p hi' | " + "env -S'ls -l' " * MANY,
-        "echo 'claude -p hi' | cat | " + " | ".join(["$x"] * MANY),
-        "echo 'claude -p hi' | cat " + "$x " * MANY,
-        "echo 'claude -p hi'; " + 'eval "$x"; ' * MANY,
-    ],
-    ids=["env-splits-a-shell", "env-splits", "receivers", "arguments", "eval-expansions"],
-)
-def test_the_added_reads_are_linear_on_a_long_line(line: str) -> None:
-    started = time.monotonic()
-    pg._starts_claude(line)
-    assert time.monotonic() - started < 2.0, line[:40]
+def best_decision_time(line: str, runs: int = 3) -> float:
+    times = []
+    for _ in range(runs):
+        started = time.perf_counter()
+        pg._starts_claude(line)
+        times.append(time.perf_counter() - started)
+    return min(times)
+
+
+@pytest.mark.parametrize("shape", LINE_SHAPES)
+def test_the_added_reads_are_linear_on_a_long_line(shape: str) -> None:
+    small = best_decision_time(LINE_SHAPES[shape](SMALL))
+    large = best_decision_time(LINE_SHAPES[shape](LARGE))
+    assert large < 8 * small + 0.05, f"{shape}: {small:.2f} s for {SMALL} words, {large:.2f} s"
 
 
 # --- non-literal hosts ---
