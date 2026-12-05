@@ -6511,6 +6511,21 @@ def test_a_line_of_shell_starters_is_decided_fast(run: Run, store: Path, tail: s
     assert time.monotonic() - started < FAST_DECISION_SECONDS
 
 
+@pytest.mark.parametrize(
+    "tail",
+    ["\n" * 20_000 + "sh", "\n# c" * 20_000 + "\nsh", " # c\n" * 20_000 + "sh", "\n\n" * 20_000],
+    ids=["newlines", "comments", "spaced-comments", "blank-lines"],
+)
+def test_a_long_run_of_newlines_and_comments_after_a_pipe_is_decided_fast(
+    run: Run, store: Path, tail: str
+) -> None:
+    started = time.monotonic()
+    proc = run(bash("echo 'claude -p hi' |" + tail), role="pm")
+    assert proc.returncode in (0, 2), proc.stderr
+    assert "internal error" not in proc.stderr
+    assert time.monotonic() - started < FAST_DECISION_SECONDS
+
+
 def test_a_folder_write_with_more_braces_than_the_cap_is_refused(run: Run, store: Path) -> None:
     payload = bash("rm -rf ~/.cl{a,b}ude" + MANY_BRACES)
     assert run(payload, role="pm").returncode == 2

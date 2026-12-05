@@ -931,6 +931,22 @@ def test_a_long_piped_command_is_read_in_linear_time(command):
     assert time.monotonic() - started < 2
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x |" + "\n" * 20_000 + "sh",
+        "echo x |" + "\n# c" * 20_000 + "\nsh",
+        "echo x |" + " # c\n" * 20_000 + "sh",
+        "echo x |" + "\n" * 20_000 + "{ sh; }",
+    ],
+    ids=["newlines", "comments", "spaced-comments", "newlines-then-brace"],
+)
+def test_a_long_run_of_newlines_and_comments_after_a_pipe_is_read_in_linear_time(command):
+    started = time.monotonic()
+    assert "sh" in _piped_names(command)
+    assert time.monotonic() - started < 2
+
+
 def test_a_command_after_a_nested_close_inside_a_fed_compound_stays_fed_to_the_outer_close():
     command = "echo x | (if true; then cat; fi; sh); sh2"
     assert "sh" in _piped_names(command)
