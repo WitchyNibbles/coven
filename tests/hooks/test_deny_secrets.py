@@ -1178,6 +1178,154 @@ def test_a_harmless_name_cut_the_same_way_is_a_known_false_refusal(bash: Run, co
     assert bash(command).returncode == 2, command
 
 
+# The final review of slice 3a, F4a: a drvfs short name (`ENV~1`) spelled across an expansion, with
+# the tilde and at least two letters of the stem written out.
+SPELLED_SHORT_NAMES = [
+    "cat E${x}V~1",
+    "cat EN$x~1",
+    "cat S${x}H~1",
+    "cat ${x}NV~1",
+    "cat ${x}SH~1",
+    "cat e${x}v~1",
+    "cat E${x}V~1.LOC",
+    "cat E${x}VIRO~2",
+    'cat "E${x}V"~1',
+    "cat ~/S${x}H~1/id_rsa",
+    "cat /mnt/c/p/E${x}V~1",
+    "cat $(cat E${y}V~1)",
+]
+
+
+@pytest.mark.parametrize("command", SPELLED_SHORT_NAMES)
+def test_a_short_name_spelled_across_an_expansion_is_refused(bash: Run, command: str) -> None:
+    assert bash(command).returncode == 2, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat $x~1",
+        "cat ${x}~1",
+        "cat E$x~1",
+        "cat ${x}V~1",
+        "cat E${x}",
+        "cat ENV$x",
+        "cat HEAD~1",
+        "cat x$y~1",
+        "cat X${x}V~1",
+        "cat E${x}V~",
+        "cat E${x}V~x",
+        "cat $base~2",
+        "git diff $base~1 -- readme",
+        "cat E${x}VIROXXX~1",
+        "cat E${x}V~1x/y~z",
+    ],
+)
+def test_a_name_that_is_no_short_name_spelled_across_an_expansion_keeps_its_verdict(
+    bash: Run, command: str
+) -> None:
+    assert bash(command).returncode == 0, command
+
+
+# F4b: a `)` inside a `$(...)` that is not its close: a case arm's, or one in a comment.
+HIDDEN_BY_A_CLOSE_IN_THE_GROUP = [
+    "cat .e$(case a in a)true;; esac)nv",
+    "cat .e$(case a in (a) true;; esac)nv",
+    "cat .e$(case a in b|a) true;; c) false;; esac)nv",
+    "cat .e$(: #)x\n)nv",
+    "cat .e$(echo a # )\n)nv",
+    "cat .e$(case a in a) : #);;\n esac)nv",
+    "cat .e$(case $(echo a) in a)true;; esac)nv",
+    "cat .e$(case a in a) case b in b) true;; esac;; esac)nv",
+    "cat .e$(case a in @(a|b))true;; esac)nv",
+    "cat .$(case a in a)true;; esac)env",
+    "cat ~/.s$(case a in a)true;; esac)sh/id_rsa",
+]
+
+
+@pytest.mark.parametrize("command", HIDDEN_BY_A_CLOSE_IN_THE_GROUP)
+def test_a_group_is_closed_at_its_own_paren_not_at_a_case_arm_or_a_comment(
+    bash: Run, command: str
+) -> None:
+    assert bash(command).returncode == 2, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo $(case a in a) echo x;; esac) ok",
+        "echo $(: #)\n) ok",
+        "cat $(case a in a) echo x;; esac).txt",
+        "cat x.e$(case a in a)true;; esac)nv",
+        "cat .e$(case a in a)true;; esac)x",
+        "echo $(echo a#b) ok",
+    ],
+)
+def test_a_group_with_a_case_or_a_comment_that_hides_no_secret_keeps_its_verdict(
+    bash: Run, command: str
+) -> None:
+    assert bash(command).returncode == 0, command
+
+
+def test_a_group_with_a_case_is_read_the_old_way_too() -> None:
+    """The reader is not sure of its own read of a case or a comment, so the old reading (close at
+    the first `)`) stays among the readings: a refusal of today is never lost."""
+    text = "cat .e$(case a in a)true;; esac)nv"
+    assert deny_secrets.other_readings(text)
+    assert "cat .e\0true;; esac)nv" in deny_secrets.other_readings(text)
+
+
+# F4c: the default of `${x:-WORD}`, `${x-WORD}`, `${x:=WORD}` and `${x=WORD}` may be the word.
+DEFAULTS_THAT_ARE_NAMES = [
+    "cat ${x:-.env}",
+    "cat ${x-.env}",
+    'cat "${x:-.env}"',
+    "cat ${x:=.env}",
+    "cat ${x=.env}",
+    "cat ${x:+.env}",
+    "cat ${x+.env}",
+    "cat ${1:-.env}",
+    "cat ${x[0]:-.env}",
+    "cat ${x:-.env}.local",
+    "cat ${x:-.e'n'v}",
+    "cat ${x:-.e${y}nv}",
+    "cat ${x:-${y:-.env}}",
+    "cat ~/${x:-.ssh}/id_rsa",
+    "cat ${x:-.e}${y:-nv}",
+    "cat ${x:-.e}nv",
+    "cat .e${x:-n}v",
+    'echo "$(cat ${x:-.env})"',
+]
+
+
+@pytest.mark.parametrize("command", DEFAULTS_THAT_ARE_NAMES)
+def test_the_default_of_a_parameter_expansion_is_read_as_part_of_the_word(
+    bash: Run, command: str
+) -> None:
+    assert bash(command).returncode == 2, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat ${x:-foo}",
+        "cat ${x-foo}",
+        'cat "${x:-foo}"',
+        "cat ${x:=foo}",
+        "cat ${x:-foo}.txt",
+        "cat ${x:-}",
+        "cat ${x:-$y}",
+        "cat ${x:-readme}.md",
+        "cat ${x#.e}",
+        "cat ${x:-a b}",
+        "cat '${x:-.e}'",
+    ],
+)
+def test_a_default_that_names_no_secret_keeps_its_verdict(bash: Run, command: str) -> None:
+    proc = bash(command)
+    assert proc.returncode == 0, proc.stderr
+
+
 def test_a_name_in_the_text_is_still_read_beside_an_expansion(bash: Run) -> None:
     assert bash('cat "$x" .env').returncode == 2
     assert bash("cat $x/.ssh/id_rsa").returncode == 2
@@ -1326,6 +1474,13 @@ LINE_SHAPES = {
     "dots": lambda n: "cat " + "x.${y} " * n,
     "dot-splices": lambda n: "cat " + ".e${y}x " * n,
     "cut-runs": lambda n: "cat " + "x.e$y ${z}.t $w.$v " * n,
+    "short-names": lambda n: "cat " + "E${x}V~1x " * n,
+    "short-name-word": lambda n: "cat " + "e${x}" * n + "~1",
+    "case-groups": lambda n: "cat " + "$(case a in a) :;; esac) " * n,
+    "comments": lambda n: "cat " + "$(: # c\n) " * n,
+    "one-case-group": lambda n: "cat $(" + "case a in a) :;; esac; " * n + ")",
+    "defaults": lambda n: "cat " + "${x:-a} " * n,
+    "nested-defaults": lambda n: "cat " + "${x:-" * n + "a" + "}" * n,
 }
 
 

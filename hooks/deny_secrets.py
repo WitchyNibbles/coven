@@ -138,7 +138,13 @@ TARGET_KEYS = ("file_path", "notebook_path")
 SSH_DIR_ANY_CASE = re.compile(SSH_DIR.pattern, re.IGNORECASE)
 # drvfs (WSL's /mnt/c) opens `.env` as `ENV~1`, `.env.local` as `ENV~1.LOC`, `.ssh` as `SSH~1`.
 # Matched in a write target and a Read, Grep or Glob path; `ENVIRO~1` and the like are refused too.
-SHORT_NAME = re.compile(r"(?:env|ssh)[^/~]{0,5}~\d+(?:\.[^/]{0,3})?", re.IGNORECASE)
+SHORT_STEMS = ("env", "ssh")
+SHORT_FILLER = 5  # characters between the stem and the `~`
+SHORT_EXTENSION = 3  # characters of the extension after the `.`
+SHORT_NAME = re.compile(
+    rf"(?:{'|'.join(SHORT_STEMS)})[^/~]{{0,{SHORT_FILLER}}}~\d+(?:\.[^/]{{0,{SHORT_EXTENSION}}})?",
+    re.IGNORECASE,
+)
 # What splits a Bash command into the words a short name is looked for in, as for `.env`.
 SHELL_WORD_BREAK = re.compile(r"[\s\"'`;&|()<>=:,{}\\]+")
 # What cuts a Bash command into the words a brace is read in: blanks and the operators, but not the
@@ -202,6 +208,13 @@ SPELLED_STEMS = tuple(
 )
 CUT_RUN = 2  # literal characters of a stem (at its start or end) that an expansion may follow
 WILD_RUN = re.compile(f"{WILD}+")
+# `${x:-WORD}`, `${x-WORD}`, `${x:=WORD}`, `${x=WORD}`, `${x:+WORD}`, `${x+WORD}`: the name (or `$1`,
+# `$@`, an element `x[0]`) and the operator whose word may be the text of the expansion.
+DEFAULT_GROUP = re.compile(r"\$\{(?:[A-Za-z_]\w*|\d+|[@*?$!#-])(?:\[[^\]]*\])?:?[-=+]")
+# What ends a word of shell text, and what a word may be and still leave a command to come.
+WORD_ENDS = frozenset(" \t\n;&|()<>")
+COMMAND_STARTS = frozenset("\n;&|(")
+WORD_MARKS = frozenset("'\"\\$`")  # a word with one of these in it is no keyword
 
 
 class Checked(NamedTuple):
@@ -491,6 +504,17 @@ class _Group:
     quote: str = ""
     depth: int = 0
     chars: list[str] = field(default_factory=list)
+    # The default of `${x:-WORD}` read inline: its chars are the group it is in, and it is no
+    # reading of its own.
+    inline: bool = False
+    # What a `$(...)` group knows of the shell text in it, word by word, so that a `)` that ends a
+    # case pattern, or sits in a comment, is not taken for its close.
+    word: str = ""  # the unquoted word being read ("" between words)
+    command: bool = True  # the next word starts a command
+    awaiting: int = 0  # `case` words whose `in` has not come
+    arms: int = 0  # `case ... in` bodies that are open
+    pattern: bool = False  # a case pattern is being read: its `)` is its own
+    comment: bool = False  # in a comment, up to the end of the line
 
 
 def ansi_c_text(inner: str) -> str:
@@ -516,8 +540,12 @@ class _Reader:
     """One pass over a command's text: quotes removed as the shell removes them, each expansion
     replaced by WILD, and the inside of an expansion read as a text of its own."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, tracking: bool = True, defaults: bool = False) -> None:
+        """`tracking`: a `$(...)` group follows the case patterns and comments in it. `defaults`: the
+        word of `${x:-WORD}` and its like is part of the text around it, in place of the expansion."""
         self.text = text
+        self.tracking = tracking
+        self.defaults = defaults
         self.at = 0
         self.root = _Group()
         self.open = [self.root]
@@ -526,10 +554,17 @@ class _Reader:
     def readings(self) -> list[str]:
         while self.at < len(self.text):
             self._step(self.open[-1], self.text[self.at])
-        groups = [self.root, *self.closed, *self.open[1:]]
+        groups = [self.root, *self.closed, *(each for each in self.open[1:] if not each.inline)]
         return ["".join(group.chars) for group in groups]
 
+    def _close(self) -> None:
+        group = self.open.pop()
+        if not group.inline:
+            self.closed.append(group)
+
     def _step(self, group: _Group, char: str) -> None:
+        if group.quote != "'" and char in WORD_MARKS:
+            group.word += char
         if group.quote == "'":
             if char == "'":
                 group.quote = ""
@@ -563,13 +598,16 @@ class _Reader:
     def _backtick(self, group: _Group) -> None:
         self.at += 1
         if group.closer == "`":
-            self.closed.append(self.open.pop())
+            self._close()
         else:
             self._enter("", "`", group)
 
     def _dollar(self, group: _Group) -> None:
         follower = self.text[self.at + 1 : self.at + 2]
-        if follower in GROUP_CLOSERS:
+        if self.defaults and (match := DEFAULT_GROUP.match(self.text, self.at)):
+            self.at = match.end()
+            self.open.append(_Group("{", "}", chars=group.chars, inline=True))
+        elif follower in GROUP_CLOSERS:
             self.at += 2
             self._enter(follower, GROUP_CLOSERS[follower], group)
         elif follower == "'" and not group.quote:
@@ -596,6 +634,8 @@ class _Reader:
 
     def _plain(self, group: _Group, char: str) -> None:
         self.at += 1
+        if group.closer == ")" and not group.quote and self.tracking and self._follow(group, char):
+            return
         if group.quote or not group.closer or char not in (group.opener, group.closer):
             group.chars.append(char)
         elif char == group.opener:
@@ -605,7 +645,56 @@ class _Reader:
             group.depth -= 1
             group.chars.append(char)
         else:
-            self.closed.append(self.open.pop())
+            self._close()
+
+    def _follow(self, group: _Group, char: str) -> bool:
+        """Read `char`, unquoted in a `$(...)` group, as shell text: the words, so that a `case` and
+        its `in` are known, and a comment. True when the char is dealt with here and is no close or
+        opener of the group: a comment's own, a `)` that ends a case pattern."""
+        if group.comment:
+            group.chars.append(char)
+            group.comment = char != "\n"
+            return True
+        if char == "#" and not group.word:
+            group.comment = True
+            group.chars.append(char)
+            return True
+        if char not in WORD_ENDS:
+            group.word += char
+            return False
+        self._end_word(group)
+        if char == ")" and not group.depth and group.arms and group.pattern:
+            group.pattern = False
+            group.command = True
+            group.chars.append(char)
+            return True
+        if char in COMMAND_STARTS:
+            group.command = True
+        if char in ";&" and group.chars[-1:] == [";"]:
+            group.pattern = bool(group.arms)  # `;;`, `;&` and `;;&` end a case arm
+        return False
+
+    def _end_word(self, group: _Group) -> None:
+        """The unquoted word just read in a `$(...)` group: `case` at the start of a command waits
+        for its `in`, `in` opens a body, `esac` closes one; a keyword such as `then` leaves a
+        command to come, any other word does not."""
+        word, group.word = group.word, ""
+        if not word:
+            return
+        if group.command and word == "case":
+            group.awaiting += 1
+            group.command = False
+        elif group.awaiting and word == "in":
+            group.awaiting -= 1
+            group.arms += 1
+            group.pattern = True
+            group.command = False
+        elif group.command and group.arms and word == "esac":
+            group.arms -= 1
+            group.pattern = False
+            group.command = False
+        else:
+            group.command = word in _shell_words().COMPOUND_PREFIXES
 
 
 def readings(text: str) -> list[str]:
@@ -613,8 +702,23 @@ def readings(text: str) -> list[str]:
     (`$name`, `${...}`, `$(...)`, `$[...]`, a backtick pair, `$'...'` with an escape the guard
     cannot read) as WILD, then the inside of each `$(...)`, `${...}` and backtick pair the same
     way. One pass, so a long line costs a long line; an unterminated quote or group runs to the
-    end of the text."""
+    end of the text. A `$(...)` group closes at its own `)`: a `)` that ends a case pattern or
+    sits in a comment does not close it."""
     return _Reader(text).readings()
+
+
+def other_readings(text: str) -> list[str]:
+    """The readings of the text that `readings` does not give, each one more pass over it: with
+    every `$(...)` closed at its first `)` as the reader once read it (a case or a comment is read
+    in a way the reader cannot be sure of, so the old reading stays beside the new), and with the
+    word of `${x:-WORD}`, `${x-WORD}`, `${x:=WORD}`, `${x=WORD}` and the `+` forms in place of the
+    expansion: the shell gives the word when `x` has no value."""
+    found: list[str] = []
+    if "case" in text or "#" in text:
+        found += _Reader(text, tracking=False).readings()
+    if DEFAULT_GROUP.search(text):
+        found += _Reader(text, defaults=True).readings()
+    return found
 
 
 def starts_name(reading: str, at: int) -> bool:
@@ -679,6 +783,75 @@ def cut_by_an_expansion(reading: str, stem: str, *, closed: bool) -> bool:
     return False
 
 
+class _ShortName:
+    """The states of a DOS short name of `stem` (`env~1`, `enviro~2.loc`), counted along the name:
+    the stem's letters, then its filler, then the `~`, the digits and the extension."""
+
+    def __init__(self, stem: str) -> None:
+        self.stem = stem
+        self.letters = len(stem)
+        self.last_filler = self.letters + SHORT_FILLER
+        self.tilde = self.last_filler + 1
+        self.digits = self.tilde + 1
+        self.last = self.digits + 1 + SHORT_EXTENSION
+
+    def step(self, state: int, char: str) -> int | None:
+        """The state after one more char, or None when the name cannot go on."""
+        if state < self.letters:
+            return state + 1 if char == self.stem[state] else None
+        if state <= self.last_filler:
+            if char == "~":
+                return self.tilde
+            return state + 1 if state < self.last_filler and char != "/" else None
+        return self._after_the_tilde(state, char)
+
+    def _after_the_tilde(self, state: int, char: str) -> int | None:
+        if state == self.tilde:
+            return self.digits if char.isdecimal() else None
+        if state == self.digits and char.isdecimal():
+            return self.digits
+        if state == self.digits:
+            return self.digits + 1 if char == "." else None
+        return state + 1 if state < self.last and char != "/" else None
+
+    def reach(self, state: int) -> range:
+        """The states an expansion (any text without a slash or a tilde) can reach from `state`."""
+        return range(state, (self.last_filler if state <= self.last_filler else self.last) + 1)
+
+
+def spells_a_short_name(part: str, stem: str) -> bool:
+    """`part` (a component of a path, in lower case, each expansion in it any text without a slash
+    or a tilde) could be a DOS short name of `stem` with its `~` and at least CUT_RUN letters of the
+    stem written out: `e${x}v~1`, `en$x~1`, `${x}nv~1`. Each state holds the most letters of the
+    stem written out on the way to it."""
+    name = _ShortName(stem)
+    live = {0: 0}
+    for char in part:
+        following: dict[int, int] = {}
+        for state, written in live.items():
+            if char == WILD:
+                targets = [(each, written) for each in name.reach(state)]
+            else:
+                moved = name.step(state, char)
+                targets = [] if moved is None else [(moved, written + (state < name.letters))]
+            for target, count in targets:
+                following[target] = max(following.get(target, 0), count)
+        live = following
+    return any(state >= name.digits and written >= CUT_RUN for state, written in live.items())
+
+
+def spelled_short_name(reading: str) -> str | None:
+    """A component of a word of the reading that spells a short name across an expansion in it."""
+    for word in SHELL_WORD_BREAK.split(reading):
+        if WILD not in word:
+            continue
+        for part in word.split("/"):
+            folded = part.casefold()
+            if WILD in part and any(spells_a_short_name(folded, stem) for stem in SHORT_STEMS):
+                return part.replace(WILD, "*")
+    return None
+
+
 def spelled_name(reading: str) -> str | None:
     """The guarded name that a reading spells across an expansion in it, or None."""
     if WILD not in reading:
@@ -688,7 +861,7 @@ def spelled_name(reading: str) -> str | None:
             reading, stem, closed=closed
         ):
             return stem
-    return None
+    return spelled_short_name(reading)
 
 
 def quoted_name(text: str) -> str | None:
@@ -697,7 +870,7 @@ def quoted_name(text: str) -> str | None:
     `ENV${y}~1` too), or spelled across an expansion in it."""
     if not QUOTE_OR_EXPANSION.search(text):
         return None
-    for reading in readings(text):
+    for reading in [*readings(text), *other_readings(text)]:
         name = secret_name(reading.replace(WILD, FILLER), COMMAND) or spelled_name(reading)
         if name:
             return name
