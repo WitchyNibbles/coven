@@ -11,9 +11,9 @@ This hook answers instead:
   exit 0 with no output, so its normal prompt shows. Only a PM session is ever decided for.
 - In a PM session the hook always exits 0 and prints exactly one decision, and logs it with
   `hooklog.log_event` (the module next to this script). It approves a Bash command made only of
-  `cd <dir>`, plain `git push` of a feature branch, read-only git, and `gh pr create`,
-  `gh pr view` and `gh pr checks`; it refuses everything else, with a message that sends the step
-  to the GM (the user's main session).
+  `cd <dir>`, plain `git push` of a feature branch, plain `git fetch`, read-only git, `gh pr create`,
+  `gh pr view` and `gh pr checks`, and the PATCH of a pull request body with `gh api`; it refuses
+  everything else, with a message that sends the step to the GM (the user's main session).
 
 Claude Code ignores exit 2 on this event and lets any other failure through to the prompt, so the
 only way to fail closed is a deny decision on stdout: a bad payload, an internal error and a check
@@ -26,8 +26,8 @@ expands `~-`, `~+`, `~N`). The one redirect accepted is the word `2>&1` (stderr 
 off by spaces or tabs) as the last word of a git or gh segment; the one pipe accepted is the last
 segment, `tail` or `head` with no option, `-n <N>` or `-<N>`, fed by a git or gh segment. The rest
 is tokenised like a shell would, split on `&&`, `||`, `;`, `|` and parentheses, and every segment
-must be `cd` with one directory, `gh pr create|view|checks ...` (options as below) or
-`git [-C dir] [--no-pager] <push|read-only command> ...`.
+must be `cd` with one directory, `gh pr create|view|checks ...` (options as below), the one
+`gh api` call below, or `git [-C dir] [--no-pager] <push|fetch|read-only command> ...`.
 
 Quotes are refused everywhere but one place: the tokenizer cannot tell a quoted word from an
 injection, so `gh pr create --body "..."` is denied, and the message tells the PM to write the body
@@ -66,7 +66,42 @@ ls-files, cat-file and branch (listing forms only). Each has an allow-list of op
 program (`--ext-diff`, `--textconv`), reads config or a repository from the command line (`-c`,
 `--config-env`, `--git-dir`, `--work-tree`, `--namespace`) or reads a command list from stdin is on
 a list, and a `%G` placeholder in `--format` or `--pretty` (git runs gpg for it) is refused.
-`git fetch` is not approved: it moves refs, creates tags and can run programs through config.
+A plain `git fetch [-q|--quiet] [<remote>] [<branch>...]` is approved: the remote (the one named,
+else `branch.<b>.remote` of the current branch, else origin) must be a configured name of the
+repository the command runs in (resolved like a push: `git -C <dir>`, `cd <dir> &&`, every
+directory a `cd` may lead to); each branch must be a plain name (no `:`, `+`, `*`, `@`, `..`, no
+`refs/`, `heads/`, `tags/` or `remotes/` prefix, not `tag`, no leading `-`); a remote that is a URL
+or a path (`:`, `@` or a leading `/`) and every option but `-q` and `--quiet` are refused. The
+remote's config must hold no `uploadpack`, `receivepack`, `vcs`, `tagopt`, `mirror`, `prune` or
+`prunetags`, no `url.<base>.insteadOf` or `pushInsteadOf` that rewrites its URL or push URL, and
+only fetch refspecs that write under `refs/remotes/<remote>/`; and `fetch.prune`,
+`fetch.pruneTags`, `fetch.all`, `fetch.recurseSubmodules`, `submodule.recurse`, `core.sshCommand`
+and `core.gitProxy` must be off or unset (each would prune, fetch more or run a program the command
+does not show), except that a worktree whose top level holds a `.gitmodules` file needs
+`fetch.recurseSubmodules` or `submodule.recurse` set to false (git's default is to fetch submodules
+on demand, from URLs nothing here reads). A remote group (`remotes.<name>`) named like the remote
+refuses it, because git resolves the group first and fetches every member. A variable assignment
+before it (`GIT_DIR=x git fetch`) and a GIT_* variable in the hook's environment refuse it, as they
+do a push. The hook only reads config: it never runs the fetch.
+
+Both the push and the fetch also need every `remote.<name>.url` and `pushurl` of the remote to be
+an `https://`, `ssh://` or `git://` URL with a plain host, or scp-like `[user@]host:path` with a plain host or ssh alias (REMOTE_URL).
+Any other form is refused: `ext::` and `fd::` (any `<transport>::`) run a program, and `file://` or
+a path reads the disk. A remote group named like the remote refuses a push as well.
+
+One `gh api` call is approved, to rewrite a pull request's body: gh api -X PATCH
+repos/<owner>/<repo>/pulls/<number> -F body=@<file> (`--method` for `-X`, `--field` for `-F`, the
+three in any order, each option and its value as two words). `<owner>/<repo>` must be the repository
+every directory the command may run in names as `origin` (the test of `gh pr --repo`), `<number>` is
+digits, `-X` is exactly `PATCH`, and the only field is `body`, set from a file (`-f` and
+`--raw-field` send the text as it is, so they are refused, and so is any other field: `base`,
+`title`, `state`, `maintainer_can_modify`; a base retarget stays with the GM). The file passes the
+checks of `gh pr create --body-file` (`_body_file_problem`: a relative path inside the worktree, or
+an absolute path to a file the user owns under `/tmp` or `$TMPDIR`, with one link, not writable by
+others, not a symlink), and neither passes with a `.git` component in its resolved path (a
+repository's config would be sent to GitHub). No other option (`--hostname`, `-H`, `--input`, `--paginate`...), method,
+endpoint or spelling is approved, and neither is a hook environment that holds GH_HOST, GH_CONFIG_DIR (gh would read another config) or
+GIT_*. XDG_CONFIG_HOME is not checked: too much reads it, so it is not covered.
 
 Every directory a push could run in is checked with git. A segment joined to the start of its list
 (the command's start, or the last `;`) by `&&` alone runs only where the `cd` before it led: when
@@ -291,6 +326,13 @@ ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 QUOTE_CHARS = re.compile(r"['\"\\]")
 GH_PR_COMMANDS = frozenset({"create", "view", "checks"})
 PIPE_SOURCES = frozenset({"git", "gh"})
+# The one `gh api` call that is approved: the owner/repo of the endpoint is read from group 1.
+API_SHAPE = "gh api -X PATCH repos/<owner>/<repo>/pulls/<number> -F body=@<file>"
+API_ENDPOINT = re.compile(r"repos/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/pulls/[0-9]+")
+API_METHOD_OPTIONS = frozenset({"-X", "--method"})
+# Only -F and --field read `@<file>` (the raw-field options send the text as it is).
+API_FIELD_OPTIONS = frozenset({"-F", "--field"})
+API_ENVIRONMENT = ("GH_HOST", "GH_CONFIG_DIR")
 REPO_REASON = "gh pr with --repo or -R would act on another repository"
 TITLE_REASON = "a quote is approved only around the whole value of --title (or -t) of gh pr create"
 INTERACTIVE_REASON = (
@@ -390,6 +432,17 @@ BACKTICK_ESCAPES = frozenset("$`\\")
 MAX_NESTING = 8
 
 REMOTE_NAME = re.compile(r"[A-Za-z0-9._-]+")
+# The URL forms a remote may have: https://, ssh:// and git:// with a plain host, and scp-like
+# [user@]host:path (no `::` anywhere). Nothing else: a `<transport>::` URL (ext::, fd::) runs a program, and file://
+# and a path read the disk.
+REMOTE_HOST = r"[A-Za-z0-9][A-Za-z0-9.-]*"
+# The host of an scp-like URL may be an ssh alias (`github-work:org/repo.git`), so no user is
+# needed; a path that starts with `//` is the tail of an unknown scheme (`ftp://host/x`).
+SCP_HOST = r"[A-Za-z0-9_][A-Za-z0-9._-]*"
+REMOTE_URL = re.compile(
+    rf"(?:(?:https|ssh|git)://(?:[^@/\s]+@)?{REMOTE_HOST}(?::[0-9]+)?(?:/\S*)?"
+    rf"|(?!\S*::)(?:[A-Za-z0-9_][A-Za-z0-9._-]*@)?{SCP_HOST}:(?!//)\S+)"
+)
 # `--repo OWNER/NAME`, and the three forms of a GitHub remote URL a repository can be read from.
 REPO_VALUE = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
 GITHUB_REMOTE = re.compile(
@@ -433,9 +486,23 @@ REDIRECTING_CONFIG = (
 )
 # Boolean settings that widen a push when on (a value git cannot read as a boolean also refuses).
 WIDENING_BOOLEANS = ("push.followTags", "submodule.recurse")
-# push.recurseSubmodules is a boolean or one of check, on-demand, only, no; only these are off.
-SUBMODULE_PUSH_OFF = frozenset({"no", "false", "off", "0"})
-PUSH_REMOTE_DEFAULT = "origin"
+# The recurseSubmodules settings of a push and a fetch are a boolean or a word such as check or
+# on-demand; only these values are off.
+SUBMODULE_RECURSE_OFF = frozenset({"no", "false", "off", "0"})
+# The remote a push or a fetch uses when no setting names another.
+DEFAULT_REMOTE = "origin"
+# `git fetch` takes -q and --quiet and no other option. A branch to fetch is a plain name: this
+# charset has no `:`, `+`, `*`, `@`, `~`, `^` or a leading `-`.
+FETCH_QUIET = frozenset({"-q", "--quiet"})
+FETCH_BRANCH = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*")
+# `remote.<name>.<variable>` settings that run a program, add tags or prune, or fetch more than the
+# command says, whatever their value. `remote.<name>.url` and `fetch` are checked on their own.
+FETCH_REMOTE_VARIABLES = frozenset(
+    {"uploadpack", "receivepack", "vcs", "tagopt", "mirror", "prune", "prunetags"}
+)
+# Booleans that widen a fetch when on, and keys that run a program for any value.
+FETCH_WIDENING_BOOLEANS = ("fetch.prune", "fetch.pruneTags", "fetch.all", "submodule.recurse")
+FETCH_PROGRAM_KEYS = ("core.sshCommand", "core.gitProxy")
 
 
 def _allowed(flags: str = "", valued: str = "", short: str = "") -> re.Pattern[str]:
@@ -506,7 +573,7 @@ READ_ONLY_OPTIONS = {
     ),
     "cat-file": _allowed(flags="-t -s -e -p"),
 }
-APPROVED_SUBCOMMANDS = frozenset({"push", "branch", *READ_ONLY_OPTIONS})
+APPROVED_SUBCOMMANDS = frozenset({"push", "fetch", "branch", *READ_ONLY_OPTIONS})
 FORMAT_OPTIONS = ("--format=", "--pretty=")
 SIGNATURE_PLACEHOLDER = "%G"  # git runs gpg to fill %G?, %GS, %GK...
 BRANCH_FLAGS = re.compile(r"-[arv]+|--list|--all|--remotes|--verbose|--show-current")
@@ -570,6 +637,21 @@ class Refspec:
 class Push:
     remote: str | None
     refspecs: tuple[Refspec, ...]
+
+
+@dataclass(frozen=True)
+class ApiCall:
+    """The words of a `gh api` call: its methods, endpoints and fields, each as often as given."""
+
+    methods: tuple[str, ...]
+    endpoints: tuple[str, ...]
+    fields: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Fetch:
+    remote: str | None  # None: the default remote
+    branches: tuple[str, ...]
 
 
 def _past_deadline(_signum: int, _frame: object) -> NoReturn:
@@ -753,6 +835,16 @@ def _temp_roots() -> list[str]:
     return list(dict.fromkeys(roots))
 
 
+GIT_DIRECTORY = ".git"
+INSIDE_GIT_DIRECTORY = "is inside a .git directory"
+
+
+def _in_git_directory(path: str) -> bool:
+    """Whether a path component of the resolved `path` is `.git` (any case: a case-insensitive
+    file system reads `.GIT` as the same directory)."""
+    return GIT_DIRECTORY in (part.casefold() for part in Path(path).parts)
+
+
 def _temp_file_problem(value: str, cwd: str) -> str | None:
     """Why the absolute path `value` may not be a body file, or None. No `..`; its realpath is
     inside a temp dir; and now, at decision time, it is a regular file (a symlink is not one) with
@@ -764,6 +856,8 @@ def _temp_file_problem(value: str, cwd: str) -> str | None:
     real = os.path.realpath(value)
     if not any(os.path.commonpath([root, real]) == root for root in _temp_roots()):
         return "is not under the temp directory"
+    if _in_git_directory(real):
+        return INSIDE_GIT_DIRECTORY
     try:
         info = os.lstat(value)
     except OSError:
@@ -799,8 +893,11 @@ def _body_file_problem(
     root = os.path.realpath(cwd)
     guard = hook_support.sibling("deny_secrets")
     for directory in directories:
-        if os.path.commonpath([root, os.path.realpath(os.path.join(directory, value))]) != root:
+        real = os.path.realpath(os.path.join(directory, value))
+        if os.path.commonpath([root, real]) != root:
             return "leads outside the worktree"
+        if _in_git_directory(os.path.relpath(real, root)):
+            return INSIDE_GIT_DIRECTORY
         if guard.target_hit(value, directory, Path.home()):
             return "names a file that holds secrets"
     return None
@@ -843,14 +940,21 @@ def _origin_slug(directory: str) -> str | None:
     return slug if slug is not None and slug == _github_slug(in_use or "") else None
 
 
+def _names_origin(value: str, directories: Sequence[str]) -> bool:
+    """Whether `value` is `OWNER/NAME` naming the origin remote of every directory the command may
+    run in (case aside). Escalate when a GIT_* variable in the environment can change what git
+    reads."""
+    if not REPO_VALUE.fullmatch(value):
+        return False
+    _refuse_git_environment()
+    named = value.casefold()
+    return all(_origin_slug(directory) == named for directory in directories)
+
+
 def _check_repo(value: str, directories: Sequence[str]) -> None:
     """`--repo`/`-R` is approved only as `OWNER/NAME` naming the origin remote of every directory
     the command may run in (case aside); anything else acts on another repository."""
-    if not REPO_VALUE.fullmatch(value):
-        raise Escalate(REPO_REASON)
-    _refuse_git_environment()
-    named = value.casefold()
-    if any(_origin_slug(directory) != named for directory in directories):
+    if not _names_origin(value, directories):
         raise Escalate(REPO_REASON)
 
 
@@ -902,13 +1006,85 @@ def _check_short_options(
     return 0
 
 
+def _refuse_api(reason: str) -> NoReturn:
+    raise Escalate(f"gh api {reason} (approved only as {API_SHAPE})")
+
+
+def _parse_api(arguments: Sequence[str]) -> ApiCall:
+    """The words of a `gh api` call. Only `-X` and `--method` with a separate value, `-F` and
+    `--field` with a separate value, and one word that is not an option (the endpoint) are
+    understood; any other option, in any spelling (`-XPATCH`, `--method=PATCH`), is refused."""
+    methods: list[str] = []
+    endpoints: list[str] = []
+    fields: list[str] = []
+    pending = list(arguments)
+    while pending:
+        word = pending.pop(0)
+        if word in API_METHOD_OPTIONS:
+            methods.append(pending.pop(0) if pending else "")
+        elif word in API_FIELD_OPTIONS:
+            fields.append(pending.pop(0) if pending else "")
+        elif word.startswith("-"):
+            _refuse_api(f"option {word} is not approved")
+        else:
+            endpoints.append(word)
+    return ApiCall(tuple(methods), tuple(endpoints), tuple(fields))
+
+
+def _check_api_field(field: str, cwd: str, directories: Sequence[str]) -> None:
+    """The one field, `body=@<file>`, whose file passes the checks of a `gh pr` body file."""
+    key, _, value = field.partition("=")
+    if key != "body":
+        _refuse_api(f"field {key or field!r} is not approved: the only field is body")
+    if not value.startswith("@"):
+        _refuse_api("field body must read a file, as body=@<file>")
+    path = value.removeprefix("@")
+    problem = _body_file_problem(path, cwd, directories, temp_allowed=True)
+    if problem:
+        raise Escalate(
+            f"gh api -F body=@{path} {problem}: write the file inside the worktree and pass its"
+            " relative path, or write it under /tmp or $TMPDIR and pass its absolute path (a"
+            " regular file with one link that you own and no one else can write)"
+        )
+
+
+def _check_gh_api(arguments: Sequence[str], cwd: str, directories: Sequence[str]) -> None:
+    """A `gh api` segment (the words after `gh api`): only a PATCH of one pull request of this
+    repository's own origin remote that sets its body from a file (API_SHAPE). The field is
+    `body` and no other (a base retarget stays with the GM)."""
+    if any(TITLE_WORD in word for word in arguments):
+        raise Unsupported(TITLE_REASON)
+    call = _parse_api(arguments)
+    if call.methods != ("PATCH",):
+        _refuse_api("needs -X PATCH (or --method PATCH) exactly once")
+    endpoint = API_ENDPOINT.fullmatch(call.endpoints[0]) if len(call.endpoints) == 1 else None
+    if endpoint is None:
+        _refuse_api(
+            f"needs one endpoint, repos/<owner>/<repo>/pulls/<number>, not {call.endpoints}"
+        )
+    if len(call.fields) != 1:
+        _refuse_api("needs exactly one field, body=@<file>")
+    for name in API_ENVIRONMENT:
+        if name in os.environ:
+            raise Escalate(
+                f"{name} is set in the environment, which moves gh to another host or config"
+            )
+    if not _names_origin(endpoint[1], directories):
+        _refuse_api(f"{call.endpoints[0]} is not a pull request of this repository's own origin")
+    _check_api_field(call.fields[0], cwd, directories)
+
+
 def _check_gh(arguments: Sequence[str], cwd: str, directories: Sequence[str]) -> None:
-    """A `gh` segment (the words after `gh`): only `pr create`, `pr view` and `pr checks`. The
+    """A `gh` segment (the words after `gh`): only `pr create`, `pr view` and `pr checks`, and the
+    PATCH of a pull request body (`_check_gh_api`). The
     shell metacharacters were refused with the whole text, but for a quoted title, which arrives
     here as TITLE_WORD: it must be the value of `--title` or `-t` of `pr create`, and nowhere
     else. Options are free but for `--repo`/`-R` (only this directory's origin), a browser or
     editor (`--web`, `--editor`), and the file options (`--body-file`, `--template`,
     `--recover`, `-F`, `-T`), which read a file the PM can post."""
+    if arguments[:1] == ["api"]:
+        _check_gh_api(arguments[1:], cwd, directories)
+        return
     if len(arguments) < 2 or arguments[0] != "pr" or arguments[1] not in GH_PR_COMMANDS:
         name = " ".join(["gh", *arguments[:2]])
         raise Escalate(f"{name} is not approved automatically")
@@ -971,6 +1147,11 @@ def _plan(command: str, cwd: str) -> list[GitStep]:
             _check_gh(words[1:], cwd, possible)
         elif words[0] == "git":
             steps.append(_git_step(words[1:], directories))
+        elif ASSIGNMENT.match(words[0]):
+            raise Unsupported(
+                f"{words[0]} sets an environment variable for the command, which is not approved"
+                " automatically (a GIT_* one changes where git reads config or runs programs)"
+            )
         else:
             raise Unsupported(f"the command runs {words[0]}, not only git, gh pr and cd")
     if not segments:
@@ -1104,17 +1285,35 @@ def _push_remote(directory: str) -> str:
         found = _git(directory, "config", "--get", key)
         if found:
             return found
-    return PUSH_REMOTE_DEFAULT
+    return DEFAULT_REMOTE
 
 
-def _check_remote(directory: str, remote: str | None) -> str:
-    """The name of the remote the push goes to, once it is known to be a configured one."""
-    name = _push_remote(directory) if remote is None else remote
+def _configured_remote(directory: str, name: str) -> str:
+    """`name`, once it is known to be a configured remote of the repository at `directory`, and
+    not also a remote group: git resolves `remotes.<name>` before a remote of that name, so the
+    command would reach the group's other remotes, whose config nothing here checks."""
     if not REMOTE_NAME.fullmatch(name) or not _git(
         directory, "config", "--get", f"remote.{name}.url"
     ):
         raise Unsupported(f"{name} is not a configured remote")
+    for key in ("url", "pushurl"):
+        for url in (
+            _git(directory, "config", "--get-all", f"remote.{name}.{key}") or ""
+        ).splitlines():
+            if not REMOTE_URL.fullmatch(url):
+                raise Unsupported(
+                    f"remote.{name}.{key} is not an https://, ssh://, git:// or user@host:path URL"
+                )
+    if _git(directory, "config", "--get", f"remotes.{name}") is not None:
+        raise Unsupported(
+            f"remotes.{name} makes {name} a remote group, which reaches remotes that are not checked"
+        )
     return name
+
+
+def _check_remote(directory: str, remote: str | None) -> str:
+    """The name of the remote the push goes to, once it is known to be a configured one."""
+    return _configured_remote(directory, _push_remote(directory) if remote is None else remote)
 
 
 def _remote_default(directory: str, remote: str) -> str | None:
@@ -1134,7 +1333,7 @@ def _check_configuration(directory: str) -> None:
         if _git(directory, "config", "--type=bool", "--get", key) == "true":
             raise Unsupported(f"{key} is on, which pushes more than the command says")
     recurse = _git(directory, "config", "--get", "push.recurseSubmodules")
-    if recurse is not None and recurse.lower() not in SUBMODULE_PUSH_OFF:
+    if recurse is not None and recurse.lower() not in SUBMODULE_RECURSE_OFF:
         raise Unsupported("push.recurseSubmodules pushes more than the command says")
 
 
@@ -1156,6 +1355,129 @@ def _check_push(step: GitStep) -> None:
     push = _parse_push(step.arguments)
     for directory in step.directories:
         _check_in(directory, push)
+
+
+def _check_fetch_branch(name: str) -> None:
+    if (
+        not FETCH_BRANCH.fullmatch(name)
+        or name == "tag"
+        or name.startswith(QUALIFIED_PREFIXES)
+        or ".." in name
+        or "//" in name
+        or name.endswith(("/", "."))
+    ):
+        raise Escalate(
+            f"git fetch {name} is not a plain branch name (no refspec, +, *, refs/, tag or"
+            " leading -)"
+        )
+
+
+def _parse_fetch(arguments: Sequence[str]) -> Fetch:
+    """The remote and branches of a fetch's arguments, after refusing every option but -q and
+    --quiet, a remote that is a URL or a path, and a branch that is not a plain name."""
+    positional: list[str] = []
+    for argument in arguments:
+        if argument in FETCH_QUIET:
+            continue
+        if argument.startswith("-"):
+            raise Escalate(
+                f"git fetch option {argument} is not approved automatically (only -q or --quiet)"
+            )
+        positional.append(argument)
+    remote = positional[0] if positional else None
+    # `:` and `@` cover `://`, `user@host` and `host:path`.
+    if remote is not None and (":" in remote or "@" in remote or remote.startswith("/")):
+        raise Escalate(f"git fetch {remote} names a URL or a path, not a configured remote")
+    branches = tuple(positional[1:])
+    for branch in branches:
+        _check_fetch_branch(branch)
+    return Fetch(remote, branches)
+
+
+def _fetch_remote(directory: str) -> str:
+    """The remote a `git fetch` with no remote uses, resolved as git does: the current branch's
+    own remote, else origin."""
+    branch = _git(directory, "symbolic-ref", "--quiet", "--short", "HEAD")
+    found = _git(directory, "config", "--get", f"branch.{branch}.remote") if branch else None
+    return found or DEFAULT_REMOTE
+
+
+def _remote_settings(directory: str, remote: str) -> dict[str, list[str]]:
+    """The effective `remote.<remote>.*` config: each variable (lower case, as git prints it) and
+    its values."""
+    settings: dict[str, list[str]] = {}
+    prefix = f"remote.{remote}."
+    for line in (_git(directory, "config", "--get-regexp", r"^remote\.") or "").splitlines():
+        key, _, value = line.partition(" ")
+        if key.startswith(prefix):
+            settings.setdefault(key[len(prefix) :], []).append(value)
+    return settings
+
+
+def _check_fetch_refspecs(remote: str, refspecs: Iterable[str]) -> None:
+    """Every fetch refspec must write under `refs/remotes/<remote>/`, and only there."""
+    inside = f"refs/remotes/{remote}/"
+    for spec in refspecs:
+        destination = spec.removeprefix("+").partition(":")[2]
+        if (
+            not destination.startswith(inside)
+            or ":" in destination
+            or ".." in destination.split("/")
+        ):
+            raise Escalate(f"remote.{remote}.fetch {spec} writes outside {inside}")
+
+
+def _check_url_rewrites(directory: str, remote: str) -> None:
+    """A `url.<base>.insteadOf` or `pushInsteadOf` that applies to the remote makes the URL git
+    uses differ from the configured one: the first for the fetch URL, the second for the push URL."""
+    configured = _git(directory, "config", "--get-all", f"remote.{remote}.url") or ""
+    pushed = _git(directory, "config", "--get-all", f"remote.{remote}.pushurl") or configured
+    if _git(directory, "remote", "get-url", "--all", remote) != configured:
+        raise Escalate(f"a url.<base>.insteadOf rewrites the URL of remote {remote}")
+    if _git(directory, "remote", "get-url", "--push", "--all", remote) != pushed:
+        raise Escalate(f"a url.<base>.pushInsteadOf rewrites the push URL of remote {remote}")
+
+
+def _has_gitmodules(directory: str) -> bool:
+    """Whether the top level of the worktree `directory` is in holds a `.gitmodules` file."""
+    top = _git(directory, "rev-parse", "--show-toplevel")
+    return bool(top) and os.path.isfile(os.path.join(top or "", ".gitmodules"))
+
+
+def _check_fetch_configuration(directory: str, remote: str) -> None:
+    settings = _remote_settings(directory, remote)
+    changing = sorted(FETCH_REMOTE_VARIABLES & settings.keys())
+    if changing:
+        raise Escalate(f"remote.{remote}.{changing[0]} is set, which changes what a fetch does")
+    _check_fetch_refspecs(remote, settings.get("fetch", []))
+    _check_url_rewrites(directory, remote)
+    for key in FETCH_WIDENING_BOOLEANS:
+        if _git(directory, "config", "--type=bool", "--get", key) == "true":
+            raise Escalate(f"{key} is on, which fetches more than the command says")
+    for key in FETCH_PROGRAM_KEYS:
+        if _git(directory, "config", "--get", key) is not None:
+            raise Escalate(f"{key} is set, which runs a program the command does not show")
+    recurse = _git(directory, "config", "--get", "fetch.recurseSubmodules")
+    if recurse is not None and recurse.lower() not in SUBMODULE_RECURSE_OFF:
+        raise Escalate("fetch.recurseSubmodules fetches more than the command says")
+    # Unset, git fetches submodules on demand (fetch.recurseSubmodules, then submodule.recurse), so
+    # a worktree with submodules needs one of them set to false.
+    if (
+        recurse is None
+        and _has_gitmodules(directory)
+        and _git(directory, "config", "--type=bool", "--get", "submodule.recurse") != "false"
+    ):
+        raise Escalate(
+            "the worktree has a .gitmodules file, and git fetches submodules on demand unless"
+            " fetch.recurseSubmodules or submodule.recurse is set to false"
+        )
+
+
+def _check_fetch(step: GitStep) -> None:
+    fetch = _parse_fetch(step.arguments)
+    for directory in step.directories:
+        name = fetch.remote if fetch.remote is not None else _fetch_remote(directory)
+        _check_fetch_configuration(directory, _configured_remote(directory, name))
 
 
 def _options_before_paths(arguments: Sequence[str]) -> Iterable[str]:
@@ -1205,6 +1527,8 @@ def _check_step(step: GitStep) -> None:
     _refuse_git_environment()
     if step.subcommand == "push":
         _check_push(step)
+    elif step.subcommand == "fetch":
+        _check_fetch(step)
     else:
         _check_read_only(step)
 

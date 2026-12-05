@@ -19,6 +19,7 @@ ROLE = "COVEN_SESSION_ROLE"
 PREFIX = "coven pm-permissions:"
 DENIED = "a PM may not run this. Send it to the GM as a QUESTION or a PROD-STEP and carry on."
 BRANCHES = ("main", "pre", "staging", "feature")
+ORIGIN_URL = "https://example.test/acme/app.git"
 # Patient limits for the in-process tests: the shipped ones (3 s per git call, 10 s in all) would
 # deny a push on a loaded machine. A test of a limit sets its own.
 PATIENT_SECONDS = 30.0
@@ -76,7 +77,15 @@ def make_repo(base):
     for branch in BRANCHES:
         git(work, "push", "-q", "-u", "origin", branch)
     git(work, "checkout", "-q", "feature")
+    # The hook only reads the URL (it refuses a path or a program), and nothing is sent: the refs
+    # the pushes above recorded stay, and the URL is one it accepts.
+    git(work, "remote", "set-url", "origin", ORIGIN_URL)
     return work
+
+
+def add_remote(repo, name):
+    """A remote `name` with a URL the hook accepts (nothing is sent to it)."""
+    git(repo, "remote", "add", name, f"https://example.test/acme/{name}.git")
 
 
 @pytest.fixture
@@ -379,7 +388,7 @@ def test_configuration_that_switches_a_widening_feature_off_is_accepted(repo, ke
 
 
 def test_a_bare_push_goes_to_the_branch_push_remote(repo, tmp_path):
-    git(repo, "remote", "add", "backup", str(tmp_path / "origin.git"))
+    add_remote(repo, "backup")
     git(repo, "config", "branch.feature.pushRemote", "backup")
     assert verdict("git push", repo) == {"behavior": "allow"}
     git(repo, "config", "branch.feature.pushRemote", str(tmp_path / "elsewhere.git"))
@@ -387,7 +396,7 @@ def test_a_bare_push_goes_to_the_branch_push_remote(repo, tmp_path):
 
 
 def test_a_bare_push_goes_to_the_push_default_remote(repo, tmp_path):
-    git(repo, "remote", "add", "backup", str(tmp_path / "origin.git"))
+    add_remote(repo, "backup")
     git(repo, "config", "remote.pushDefault", "backup")
     assert verdict("git push", repo) == {"behavior": "allow"}
     git(repo, "config", "remote.pushDefault", str(tmp_path / "elsewhere.git"))
@@ -1082,6 +1091,9 @@ def snapshot(repo):
 def test_every_approved_read_only_command_really_moves_no_ref_and_writes_no_file(repo, command):
     # The allow-lists are a claim about git: run each approved command for real.
     before = snapshot(repo)
+    # A push in the command goes to a bare repository on disk: the hook refuses a path, this test
+    # runs the command for real.
+    git(repo, "remote", "set-url", "origin", str(repo.parent / "origin.git"))
     done = subprocess.run(
         ["/bin/sh", "-c", fill(command, repo)],
         cwd=repo,
@@ -1196,18 +1208,13 @@ READ_ONLY_REFUSED = [
     "git branch --contains=HEAD",
     "git branch --track x",
     "git branch -l",
-    # fetch moves refs, creates tags and talks to the network: it goes to the GM
-    "git fetch origin main",
-    "git fetch",
-    "git fetch origin",
+    # a fetch beyond the plain one (see FETCH_APPROVED) goes to the GM
     "git fetch --prune origin",
     "git fetch --tags origin",
     "git fetch origin tag v1",
     "git fetch origin +a:b",
     "git fetch --prune --tags origin",
     "git fetch --quiet --no-tags origin main feature",
-    "cd {repo} && git fetch origin main",
-    "git status && git fetch origin main",
     # `2>&1` and pipes other than the one allowed
     "git push -u origin feature 2>/tmp/x",
     "git push -u origin feature 2> /tmp/x",
@@ -1839,7 +1846,10 @@ def test_gh_file_options_inside_the_worktree_are_allowed(repo, command):
 def branch_on_origin(repo, name):
     """Check out a new branch `name` that tracks origin/<name>."""
     git(repo, "checkout", "-q", "-b", name)
-    git(repo, "push", "-q", "-u", "origin", name)
+    # What a push -u records, without a push: the hook never reaches the remote.
+    git(repo, "update-ref", f"refs/remotes/origin/{name}", "HEAD")
+    git(repo, "config", f"branch.{name}.remote", "origin")
+    git(repo, "config", f"branch.{name}.merge", f"refs/heads/{name}")
 
 
 @pytest.mark.parametrize("branch", ["develop", "trunk", "production", "Trunk"])
@@ -1888,9 +1898,7 @@ def test_an_unusual_branch_is_not_protected_when_it_is_not_the_default(repo):
 
 def test_the_default_branch_of_another_remote_does_not_protect_a_branch(repo, tmp_path):
     release_line_is_the_default(repo)
-    other = tmp_path / "other.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(other)], check=True, env=clean_env())
-    git(repo, "remote", "add", "fork", str(other))
+    add_remote(repo, "fork")
     assert verdict("git push fork release-line", repo)["behavior"] == "allow"
 
 
@@ -2673,7 +2681,7 @@ def https_login_url(login: str, host: str, path: str) -> str:
 
 
 def set_origin(repo, url):
-    git(repo, "remote", "set-url", "origin", url)
+    git(repo, "config", "remote.origin.url", url)
 
 
 @pytest.mark.parametrize(
@@ -2937,7 +2945,32 @@ def test_the_role_text_no_longer_sends_the_body_to_a_file_in_the_repo():
 
 def test_the_role_text_keeps_its_other_rules():
     assert "not retried or rephrased" in ROLE_TEXT
-    assert "(not `git fetch`)" in ROLE_TEXT
+
+
+# The PM role text on Claude Code and its two OpenCode copies (the override and the rendered
+# content) say what the hook approves; the hook now approves a plain fetch and a PR body PATCH.
+ROLE_TEXT_COPIES = [
+    SCRIPT.parents[1] / "agents" / "project-manager.md",
+    SCRIPT.parents[1] / "opencode" / "overrides" / "agents" / "project-manager.md",
+    SCRIPT.parents[1] / "opencode" / "content" / "agents" / "project-manager.md",
+]
+ROLE_TEXT_FETCH = "a plain `git fetch [-q] [<remote>] [<branch>...]` of a configured remote"
+ROLE_TEXT_PATCH = (
+    "`gh api -X PATCH repos/<this repo's origin>/pulls/<n> -F body=@<file>` for a PR body only"
+)
+ROLE_TEXT_BASE = "a base change stays with the GM"
+
+
+@pytest.mark.parametrize(
+    "path", ROLE_TEXT_COPIES, ids=["claude", "opencode-override", "opencode-content"]
+)
+def test_every_copy_of_the_role_text_names_the_approved_fetch_and_pr_body_patch(path):
+    text = " ".join(path.read_text().split())
+    assert "(not `git fetch`)" not in text
+    assert ROLE_TEXT_FETCH in text
+    assert ROLE_TEXT_PATCH in text
+    assert ROLE_TEXT_BASE in text
+    assert "same body-file rules as `--body-file`" in text
 
 
 # --- a redirect is not the start of another command -----------------------------------------------
@@ -4424,3 +4457,1062 @@ def test_a_shell_given_a_stdin_path_is_guarded(repo, command):
 def test_a_gh_body_file_on_stdin_is_refused_as_stdin(repo, path):
     message = denied(f"gh pr create --fill --body-file {path}", repo)
     assert "not stdin" in message
+
+
+# --- a plain `git fetch` -------------------------------------------------------------------------
+# Nothing here runs a fetch: the hook only reads config, and the tests use local bare repos.
+
+FETCH_APPROVED = [
+    "git fetch",
+    "git fetch -q",
+    "git fetch --quiet",
+    "git fetch origin",
+    "git fetch -q origin",
+    "git fetch --quiet origin",
+    "git fetch origin main",
+    "git fetch origin main feature",
+    "git fetch --quiet origin feature/x-1.2_y",
+    "git --no-pager fetch origin",
+    "git -C {repo} fetch origin",
+    "cd {repo} && git fetch origin main",
+    "git status && git fetch origin main",
+    "git fetch origin main 2>&1",
+    "git fetch origin main 2>&1 | tail -n 5",
+    "git fetch | head -5",
+    "cd {repo} && git fetch -q origin main 2>&1 | tail -n 5",
+]
+
+
+@pytest.mark.parametrize("command", FETCH_APPROVED)
+def test_a_plain_fetch_is_approved(repo, command):
+    assert_allowed(command, repo)
+
+
+def test_a_fetch_of_another_configured_remote_is_approved(repo, tmp_path):
+    add_remote(repo, "upstream")
+    assert_allowed("git fetch upstream main", repo)
+
+
+def test_a_fetch_with_no_remote_goes_to_the_remote_of_the_branch(repo, tmp_path):
+    add_remote(repo, "backup")
+    git(repo, "config", "branch.feature.remote", "backup")
+    git(repo, "config", "remote.backup.uploadpack", "x")
+    assert "remote.backup.uploadpack" in assert_refused("git fetch", repo)
+    assert_allowed("git fetch origin", repo)
+
+
+def test_a_fetch_with_no_remote_on_a_detached_head_goes_to_origin(repo):
+    git(repo, "checkout", "-q", "--detach")
+    assert_allowed("git fetch", repo)
+    git(repo, "config", "remote.origin.uploadpack", "x")
+    assert "remote.origin.uploadpack" in assert_refused("git fetch", repo)
+
+
+def test_a_fetch_with_no_configured_remote_is_refused(repo):
+    git(repo, "remote", "remove", "origin")
+    assert "not a configured remote" in assert_refused("git fetch", repo)
+    assert "not a configured remote" in assert_refused("git fetch origin", repo)
+
+
+def test_a_branch_whose_remote_is_not_a_name_is_refused(repo):
+    git(repo, "config", "branch.feature.remote", ".")
+    assert "not a configured remote" in assert_refused("git fetch", repo)
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://example.invalid/x",
+        "http://example.invalid/x",
+        "ssh://git@example.invalid/x",
+        "git@example.invalid:x/y",
+        "example.invalid:x/y",
+        "someone@example.invalid",
+        "/tmp/x",
+        "{repo}/../origin.git",
+    ],
+)
+def test_a_url_or_a_path_is_not_a_remote(repo, remote):
+    assert "URL or a path" in assert_refused(f"git fetch {remote}", repo)
+    assert "URL or a path" in assert_refused(f"git fetch -q {remote} main", repo)
+
+
+@pytest.mark.parametrize(
+    "remote", ["nowhere", "origin.git", "./origin.git", "../origin.git", "~/x"]
+)
+def test_a_name_that_is_not_a_configured_remote_is_refused(repo, remote):
+    assert "not a configured remote" in assert_refused(f"git fetch {remote}", repo)
+
+
+@pytest.mark.parametrize("environment", ["GIT_DIR", "GIT_CONFIG_COUNT", "GIT_SSH_COMMAND"])
+def test_a_git_variable_in_the_hook_environment_refuses_a_fetch(repo, monkeypatch, environment):
+    monkeypatch.setenv(environment, "x")
+    assert environment in assert_refused("git fetch origin", repo)
+
+
+@pytest.mark.parametrize("environment", ["GIT_TERMINAL_PROMPT", "GIT_EDITOR", "GIT_PAGER"])
+def test_a_harmless_git_variable_does_not_refuse_a_fetch(repo, monkeypatch, environment):
+    monkeypatch.setenv(environment, "0")
+    assert_allowed("git fetch origin", repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "GIT_DIR=x git fetch",
+        "GIT_DIR=x git fetch origin",
+        "GIT_SSH_COMMAND=x git fetch origin",
+        "GIT_CONFIG_COUNT=1 git fetch origin",
+        "FOO=1 git fetch origin",
+    ],
+)
+def test_an_environment_assignment_before_a_fetch_is_refused(repo, command):
+    assert "sets an environment variable" in assert_refused(command, repo)
+
+
+FETCH_CONFIG_REFUSED = [
+    ("remote.origin.uploadpack", "x"),
+    ("remote.origin.UploadPack", "x"),
+    ("remote.origin.receivepack", "x"),
+    ("remote.origin.vcs", "x"),
+    ("remote.origin.tagopt", "--tags"),
+    ("remote.origin.mirror", "true"),
+    ("remote.origin.prune", "true"),
+    ("remote.origin.prune", "false"),
+    ("remote.origin.pruneTags", "true"),
+    ("fetch.prune", "true"),
+    ("fetch.pruneTags", "true"),
+    ("fetch.all", "true"),
+    ("fetch.recurseSubmodules", "true"),
+    ("fetch.recurseSubmodules", "on-demand"),
+    ("submodule.recurse", "true"),
+    ("core.sshCommand", "x"),
+    ("core.gitProxy", "x"),
+]
+
+
+@pytest.mark.parametrize(("key", "value"), FETCH_CONFIG_REFUSED)
+@pytest.mark.parametrize("command", ["git fetch origin main", "git fetch"])
+def test_config_that_runs_a_program_or_widens_a_fetch_refuses_it(repo, key, value, command):
+    git(repo, "config", key, value)
+    assert key.lower() in assert_refused(command, repo).lower()
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("fetch.prune", "false"),
+        ("fetch.pruneTags", "no"),
+        ("fetch.all", "false"),
+        ("fetch.recurseSubmodules", "no"),
+        ("submodule.recurse", "false"),
+        ("remote.backup.uploadpack", "x"),  # another remote's
+    ],
+)
+def test_config_that_switches_a_widening_feature_off_or_is_for_another_remote_is_fine(
+    repo, tmp_path, key, value
+):
+    git(repo, "remote", "add", "backup", str(tmp_path / "backup.git"))
+    git(repo, "config", key, value)
+    assert_allowed("git fetch origin main", repo)
+
+
+def test_a_malformed_boolean_setting_refuses_a_fetch(repo):
+    git(repo, "config", "fetch.prune", "maybe")
+    assert_refused("git fetch origin", repo)
+
+
+def test_an_insteadof_that_applies_to_the_remote_is_refused(repo, tmp_path):
+    git(repo, "config", "url.https://elsewhere.test/.insteadOf", "https://example.test/")
+    assert "insteadOf" in assert_refused("git fetch origin", repo)
+    assert "insteadOf" in assert_refused("git fetch", repo)
+
+
+def test_a_pushinsteadof_that_applies_to_the_remote_is_refused(repo, tmp_path):
+    git(repo, "config", "url.https://elsewhere.test/.pushInsteadOf", "https://example.test/")
+    assert "pushInsteadOf" in assert_refused("git fetch origin", repo)
+
+
+def test_an_insteadof_that_does_not_apply_to_the_remote_is_fine(repo):
+    git(repo, "config", "url.https://example.invalid/.insteadOf", "http://nothing.invalid/")
+    git(repo, "config", "url.https://example.invalid/.pushInsteadOf", "http://nothing.invalid/")
+    assert_allowed("git fetch origin main", repo)
+
+
+@pytest.mark.parametrize(
+    "refspec",
+    [
+        "+refs/heads/*:refs/heads/*",
+        "refs/heads/*:refs/heads/*",
+        "+refs/heads/*:refs/tags/*",
+        "+refs/heads/*:refs/remotes/originx/*",
+        "+refs/heads/*:refs/remotes/other/*",
+        "+refs/heads/*:refs/remotes/origin",
+        "+refs/heads/*:refs/remotes/origin/../../heads/*",
+        "refs/heads/main",
+        "^refs/heads/x",
+    ],
+)
+def test_a_fetch_refspec_that_writes_outside_the_remote_is_refused(repo, refspec):
+    git(repo, "config", "--add", "remote.origin.fetch", refspec)
+    message = assert_refused("git fetch origin", repo)
+    assert "refs/remotes/origin/" in message
+    assert refspec in message
+
+
+def test_a_fetch_refspec_inside_the_remote_is_approved(repo):
+    git(repo, "config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/remotes/origin/tags/*")
+    git(repo, "config", "--add", "remote.origin.fetch", "refs/heads/main:refs/remotes/origin/main")
+    assert_allowed("git fetch origin main", repo)
+
+
+FETCH_OPTIONS_REFUSED = [
+    "--prune",
+    "-p",
+    "--prune-tags",
+    "-P",
+    "--tags",
+    "-t",
+    "--no-tags",
+    "--all",
+    "-a",
+    "--multiple",
+    "--mirror",
+    "--refmap=x",
+    "--upload-pack=x",
+    "--upload-pack",
+    "--recurse-submodules",
+    "--recurse-submodules=yes",
+    "--no-recurse-submodules",
+    "-u",
+    "--update-head-ok",
+    "--depth=1",
+    "--depth",
+    "--unshallow",
+    "--deepen=1",
+    "--shallow-since=2020-01-01",
+    "--force",
+    "-f",
+    "--dry-run",
+    "-n",
+    "--set-upstream",
+    "--jobs=4",
+    "-j",
+    "--atomic",
+    "--filter=blob:none",
+    "--negotiate-only",
+    "--append",
+    "-q-q",
+    "-qq",
+    "-qp",
+    "--quiet=1",
+    "--qui",
+    "--verbose",
+    "-v",
+    "--",
+    "-",
+]
+
+
+@pytest.mark.parametrize("option", FETCH_OPTIONS_REFUSED)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "git fetch {o}",
+        "git fetch {o} origin",
+        "git fetch -q {o} origin main",
+        "git fetch origin {o}",
+    ],
+)
+def test_a_fetch_option_but_quiet_is_refused(repo, option, template):
+    assert "only -q or --quiet" in assert_refused(template.format(o=option), repo)
+
+
+FETCH_BRANCHES_REFUSED = [
+    "main:main",
+    "feature:feature",
+    "feature:refs/remotes/origin/feature",
+    "HEAD:main",
+    ":main",
+    "main:",
+    "+main",
+    "+main:main",
+    "refs/heads/main",
+    "refs/tags/v1",
+    "refs/remotes/origin/main",
+    "heads/main",
+    "tags/v1",
+    "remotes/origin/main",
+    "tag",
+    "@",
+    "a..b",
+    "main/",
+    "a//b",
+    "main.",
+]
+
+
+@pytest.mark.parametrize("branch", FETCH_BRANCHES_REFUSED)
+def test_a_fetch_branch_that_is_not_a_plain_name_is_refused(repo, branch):
+    message = assert_refused(f"git fetch origin {branch}", repo)
+    assert "plain branch name" in message
+    assert branch in message
+    assert_refused(f"git fetch -q origin feature {branch}", repo)
+
+
+def test_a_fetch_of_tag_and_a_name_is_refused(repo):
+    assert "plain branch name" in assert_refused("git fetch origin tag v1", repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git fetch 'origin'",
+        'git fetch "origin" main',
+        "git fetch origin $B",
+        "git fetch origin `x`",
+        "git fetch origin $(x)",
+        "git fetch origin *",
+        "git fetch origin ma?n",
+        "git fetch origin > f",
+        "git fetch origin 2>/tmp/x",
+        "git fetch origin 2>&1 >/tmp/x",
+        "git fetch origin &",
+        "git fetch origin | sh",
+        "git fetch origin | cat",
+        "git fetch origin | tail -f",
+        "git fetch origin | tail -n 5 | cat",
+        "git fetch origin main\\:main",
+        "git fetch origin # x",
+        "git fetch origin\x0bmain",
+        "echo x | git fetch origin",
+    ],
+)
+def test_a_fetch_with_other_shell_shapes_is_refused(repo, command):
+    denied(command, repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git fetch origin && git push origin main",
+        "git fetch origin main:main && git status",
+        "git fetch --prune origin && git status",
+        "git status && git fetch origin main:main",
+        "git fetch origin; git push -f origin feature",
+        "git fetch origin main && git merge feature",
+    ],
+)
+def test_every_part_of_a_command_with_a_fetch_is_still_checked(repo, command):
+    denied(command, repo)
+
+
+def test_a_fetch_is_checked_where_cd_and_dash_c_lead(repo, tmp_path):
+    second = make_repo(tmp_path / "second")
+    git(repo, "config", "remote.origin.uploadpack", "x")
+    assert_allowed(f"cd {second} && git fetch origin", repo)
+    assert_allowed(f"git -C {second} fetch origin", repo)
+    assert_refused(f"cd {second}; git fetch origin", repo)  # the cd may fail
+    assert_refused(f"git status || cd {second} && git fetch origin", repo)
+    git(repo, "config", "--unset", "remote.origin.uploadpack")
+    git(second, "config", "remote.origin.uploadpack", "x")
+    assert "remote.origin.uploadpack" in assert_refused(f"cd {second} && git fetch origin", repo)
+    assert "remote.origin.uploadpack" in assert_refused(f"git -C {second} fetch origin", repo)
+
+
+def test_a_fetch_in_a_directory_that_is_not_a_repo_is_refused(repo, tmp_path):
+    (tmp_path / "plain").mkdir()
+    assert_refused(f"git -C {tmp_path / 'plain'} fetch origin", repo)
+
+
+def test_a_fetch_never_runs_git_fetch_or_the_network(repo, monkeypatch):
+    real_run = subprocess.run
+    seen = []
+
+    def watch(args, *rest, **kwargs):
+        seen.append(list(args))
+        return real_run(args, *rest, **kwargs)
+
+    monkeypatch.setattr(pm.subprocess, "run", watch)
+    assert_allowed("git fetch origin main", repo)
+    assert seen
+    assert {call[0] for call in seen} == {"git"}
+    assert not any(word in call for call in seen for word in ("fetch", "ls-remote", "push", "pull"))
+    assert any("--get-regexp" in call for call in seen)
+
+
+def test_a_fetch_asks_git_with_its_timeout_and_a_hang_refuses(repo, monkeypatch):
+    def hang(*_args, **kwargs):
+        assert kwargs["timeout"] == pm.GIT_TIMEOUT
+        raise subprocess.TimeoutExpired("git", kwargs["timeout"])
+
+    monkeypatch.setattr(pm.subprocess, "run", hang)
+    assert_refused("git fetch origin", repo)
+
+
+def test_the_guard_leaves_a_fetch_alone(repo):
+    # A fetch is neither a push, a merge nor gh: the guard is silent. No ask rule covers `git fetch`;
+    # the permission request decides it.
+    for command in ("git fetch origin main", "git fetch --prune origin main:main"):
+        assert guard(request(command, repo)) == (0, "", "")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git fetch --prune",
+        "git fetch origin main:main",
+        "git fetch https://example.invalid/x",
+        "GIT_DIR=x git fetch",
+    ],
+)
+def test_the_approval_path_still_refuses_these_fetches(repo, command):
+    assert_refused(command, repo)
+
+
+def test_the_module_text_describes_the_fetch_rule():
+    assert "`git fetch` is not approved" not in pm.__doc__
+    text = " ".join(pm.__doc__.split())
+    assert "A plain `git fetch [-q|--quiet] [<remote>] [<branch>...]` is approved" in text
+
+
+# --- a PR body PATCH with `gh api` ---------------------------------------------------------------
+# Nothing here runs gh: the hook only reads git config, and gh is never on the path of a test.
+
+API_BASE = "gh api -X PATCH repos/Owner/Name/pulls/12"
+
+
+@pytest.fixture
+def github_repo(repo):
+    set_origin(repo, "https://github.com/Owner/Name.git")
+    return repo
+
+
+API_APPROVED = [
+    "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@docs/body.md",
+    "gh api --method PATCH repos/Owner/Name/pulls/12 -F body=@docs/body.md",
+    "gh api -X PATCH repos/Owner/Name/pulls/12 --field body=@docs/body.md",
+    "gh api --method PATCH repos/Owner/Name/pulls/12 --field body=@body.md",
+    "gh api -X PATCH repos/owner/NAME/pulls/12 -F body=@docs/body.md",
+    "gh api -X PATCH repos/Owner/Name/pulls/7 -F body=@body.md",
+    "gh api -F body=@body.md -X PATCH repos/Owner/Name/pulls/12",
+    "gh api repos/Owner/Name/pulls/12 -X PATCH -F body=@body.md",
+    "cd {repo} && gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@docs/body.md",
+    "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@docs/body.md 2>&1",
+    "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@docs/body.md | tail -n 5",
+    "cd {repo} && gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@docs/body.md 2>&1 | head -5",
+]
+
+
+@pytest.mark.parametrize("command", API_APPROVED)
+def test_a_pr_body_patch_is_approved(github_repo, command):
+    assert_allowed(command, github_repo)
+
+
+@pytest.mark.parametrize("origin", ORIGINS)
+def test_a_pr_body_patch_is_approved_for_every_spelling_of_the_origin(repo, origin):
+    set_origin(repo, origin)
+    assert_allowed(f"{API_BASE} -F body=@body.md", repo)
+
+
+def test_a_pr_body_patch_with_a_body_file_in_the_temp_dir_is_approved(github_repo, temp_dir):
+    body = body_file(temp_dir)
+    assert_allowed(f"{API_BASE} -F body=@{body}", github_repo)
+    assert_allowed(f"cd {{repo}} && {API_BASE} --field body=@{body} 2>&1 | tail -n 5", github_repo)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "repos/Other/Name/pulls/12",
+        "repos/Owner/Other/pulls/12",
+        "repos/Owner/Name.git/pulls/12",
+        "repos/Owner/Name/Name/pulls/12",
+        "repos/Owner/./pulls/12",
+        "repos/Owner/../pulls/12",
+        "repos/../Owner/Name/pulls/12",
+    ],
+)
+def test_a_pr_body_patch_of_another_repository_is_refused(github_repo, path):
+    assert_refused(f"gh api -X PATCH {path} -F body=@body.md", github_repo)
+
+
+@pytest.mark.parametrize("setup", ["no origin", "another host", "a path", "two urls"])
+def test_a_pr_body_patch_needs_a_github_origin_of_this_repository(repo, setup):
+    if setup == "no origin":
+        git(repo, "remote", "remove", "origin")
+    elif setup == "another host":
+        set_origin(repo, "https://gitlab.com/Owner/Name.git")
+    elif setup == "a path":
+        set_origin(repo, "/srv/git/Owner/Name.git")
+    else:
+        set_origin(repo, "https://github.com/Owner/Name.git")
+        git(repo, "config", "--add", "remote.origin.url", "https://github.com/Owner/Other.git")
+    assert "own origin" in assert_refused(f"{API_BASE} -F body=@body.md", repo)
+
+
+def test_a_pr_body_patch_is_checked_in_every_directory_a_cd_may_lead_to(
+    github_repo, tmp_path, temp_dir
+):
+    second = make_repo(tmp_path / "second")
+    set_origin(second, "https://github.com/Owner/Other.git")
+    command = f"{API_BASE} -F body=@{body_file(temp_dir)}"
+    assert_refused(f"cd {second} && {command}", github_repo)
+    assert_refused(f"cd {second}; {command}", github_repo)
+    assert_refused(f"git status || cd {second} && {command}", github_repo)
+    set_origin(second, "https://github.com/Owner/Name.git")
+    assert_allowed(f"cd {second} && {command}", github_repo)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "repos/Owner/Name/pulls/x",
+        "repos/Owner/Name/pulls/",
+        "repos/Owner/Name/pulls",
+        "repos/Owner/Name/pulls/12/",
+        "repos/Owner/Name/pulls/12/merge",
+        "repos/Owner/Name/pulls/12/comments",
+        "repos/Owner/Name/pulls/12/files",
+        "repos/Owner/Name/pulls/12x",
+        "repos/Owner/Name/pulls/-1",
+        "repos/Owner/Name/pulls/1.5",
+        "repos/Owner/Name/pulls/１２",
+        "repos/Owner/Name/issues/12",
+        "repos/Owner/Name/pulls/12/../13",
+        "repos/Owner/Name",
+        "repos/Owner/Name/git/refs/heads/feature",
+        "/repos/Owner/Name/pulls/12",
+        "https://api.github.com/repos/Owner/Name/pulls/12",
+        "api.github.com/repos/Owner/Name/pulls/12",
+        "repositories/1/pulls/12",
+        "user",
+        "graphql",
+        "orgs/Owner/hooks",
+        "pulls/12",
+    ],
+)
+def test_a_patch_of_anything_but_one_pull_request_is_refused(github_repo, path):
+    message = assert_refused(f"gh api -X PATCH {path} -F body=@body.md", github_repo)
+    assert "repos/<owner>/<repo>/pulls/<number>" in message
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "-X POST",
+        "-X PUT",
+        "-X DELETE",
+        "-X GET",
+        "-X patch",
+        "-X Patch",
+        "-XPATCH",
+        "-X=PATCH",
+        "--method POST",
+        "--method DELETE",
+        "--method patch",
+        "--method=PATCH",
+        "-X PATCH -X PATCH",
+        "--method PATCH -X PATCH",
+        "-X PATCH --method POST",
+        "-X",
+        "--method",
+        "",
+    ],
+)
+def test_a_patch_needs_exactly_one_patch_method(github_repo, method):
+    message = assert_refused(
+        f"gh api {method} repos/Owner/Name/pulls/12 -F body=@body.md", github_repo
+    )
+    assert "-X PATCH" in message
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "-F base=main",
+        "-F title=x",
+        "-F state=closed",
+        "-F maintainer_can_modify=true",
+        "-F body=@body.md -F base=main",
+        "-F base=main -F body=@body.md",
+        "-F body=@body.md -F body=@other.md",
+        "-F body=@body.md --field state=closed",
+        "-F body=@body.md -f title=x",
+        "-F body=@body.md --raw-field title=x",
+        "-f body=@body.md",
+        "--raw-field body=@body.md",
+        "-f body=text",
+        "-F body=text",
+        "-F body=",
+        "-F body",
+        "-F BODY=@body.md",
+        "-F body.x=@body.md",
+        "-F xbody=@body.md",
+        "-F =@body.md",
+        "-F @body.md",
+        "-F=body=@body.md",
+        "-Fbody=@body.md",
+        "--field=body=@body.md",
+        "--field",
+        "-F",
+        "",
+    ],
+)
+def test_a_patch_sets_the_body_from_a_file_and_nothing_else(github_repo, field):
+    message = assert_refused(f"{API_BASE} {field}".rstrip(), github_repo)
+    assert "body=@<file>" in message
+
+
+@pytest.mark.parametrize(
+    "value", ["base=main", "title=x", "state=closed", "maintainer_can_modify=true"]
+)
+def test_a_patch_of_the_base_or_another_field_is_refused_by_name(github_repo, value):
+    message = assert_refused(f"{API_BASE} -F {value}", github_repo)
+    assert value.partition("=")[0] in message
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "--hostname example.com",
+        "--hostname=example.com",
+        "-H X:y",
+        "--header X:y",
+        "--input body.json",
+        "--input -",
+        "--paginate",
+        "--slurp",
+        "-i",
+        "--include",
+        "--jq .x",
+        "-q .x",
+        "--silent",
+        "--cache 1h",
+        "-p x",
+        "--preview x",
+        "--template x",
+        "-t x",
+        "--verbose",
+        "--allow-escape-sequences",
+        "--help",
+        "-h",
+        "--",
+        "-",
+        "extra",
+        "repos/Owner/Name/pulls/13",
+    ],
+)
+@pytest.mark.parametrize("where", ["before", "after"])
+def test_any_other_flag_or_word_on_a_patch_is_refused(github_repo, flag, where):
+    command = f"{API_BASE} -F body=@body.md"
+    command = f"gh api {flag} {command[7:]}" if where == "before" else f"{command} {flag}"
+    assert_refused(command, github_repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api",
+        "gh api repos/Owner/Name/pulls/12",
+        "gh api repos/Owner/Name/pulls/12 -F body=@body.md",
+        "gh api repos/Owner/Name/pulls",
+        "gh api repos/x/y -X DELETE",
+        "gh api -X PATCH repos/Owner/Name/pulls/12",
+        "gh api -X PATCH -F body=@body.md",
+        "gh api graphql -F query=@q.graphql",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md -X PATCH",
+        "gh api user",
+    ],
+)
+def test_any_other_gh_api_call_is_refused(github_repo, command):
+    assert_refused(command, github_repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "GH_HOST=example.com gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md",
+        "GH_REPO=a/b gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md",
+        "FOO=1 gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md",
+    ],
+)
+def test_an_environment_assignment_before_a_patch_is_refused(github_repo, command):
+    assert "sets an environment variable" in assert_refused(command, github_repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F 'body=@body.md'",
+        'gh api -X PATCH repos/Owner/Name/pulls/12 -F "body=@body.md"',
+        'gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md -t "x"',
+        'gh api -X PATCH repos/Owner/Name/pulls/12 --title "x" -F body=@body.md',
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@$B",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@`x`",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@*.md",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@~/notes.md",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body[]=@body.md",
+        "gh api -X PATCH repos/{owner}/{repo}/pulls/12 -F body=@body.md",
+        "gh api -X PATCH repos/Owner/Name/pulls/12?x=1 -F body=@body.md",
+        "gh api -X PATCH repos/Owner/Name/pulls/12#x -F body=@body.md",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md > out",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md 2>/tmp/x",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md | sh",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md | cat",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md &",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md && gh pr merge 12",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md; git push origin main",
+    ],
+)
+def test_a_patch_with_other_shell_shapes_is_refused(github_repo, command):
+    denied(command, github_repo)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/etc/passwd",
+        "/etc/hostname",
+        "../body.md",
+        "docs/../../body.md",
+        "-",
+        "",
+        ".env",
+        ".ssh/id_rsa",
+        "docs/../body.md",
+    ],
+)
+def test_a_patch_body_file_must_pass_the_body_file_checks(github_repo, path):
+    message = assert_refused(f"{API_BASE} -F body=@{path}", github_repo)
+    assert "inside the worktree" in message
+    assert "/tmp or $TMPDIR" in message
+
+
+@pytest.mark.parametrize("mode", [0o660, 0o666, 0o777])
+def test_a_patch_body_file_that_others_can_write_is_refused(github_repo, temp_dir, mode):
+    body = body_file(temp_dir, mode=mode)
+    assert "inside the worktree" in assert_refused(f"{API_BASE} -F body=@{body}", github_repo)
+
+
+def test_a_patch_body_file_that_is_a_symlink_or_has_two_links_is_refused(
+    github_repo, temp_dir, tmp_path
+):
+    target = outside_file(tmp_path)
+    (temp_dir / "link.md").symlink_to(target)
+    os.link(target, temp_dir / "hard.md")
+    assert_refused(f"{API_BASE} -F body=@{temp_dir / 'link.md'}", github_repo)
+    assert_refused(f"{API_BASE} -F body=@{temp_dir / 'hard.md'}", github_repo)
+
+
+def test_a_patch_body_file_outside_the_temp_dir_or_missing_is_refused(
+    github_repo, temp_dir, tmp_path
+):
+    assert_refused(f"{API_BASE} -F body=@{outside_file(tmp_path)}", github_repo)
+    assert_refused(f"{API_BASE} -F body=@{temp_dir / 'missing.md'}", github_repo)
+
+
+def test_a_patch_body_file_is_read_by_the_function_a_pr_body_file_uses(
+    github_repo, temp_dir, monkeypatch
+):
+    seen = []
+    real = pm._body_file_problem
+
+    def watch(value, cwd, directories, temp_allowed=False):
+        seen.append((value, temp_allowed))
+        return real(value, cwd, directories, temp_allowed)
+
+    monkeypatch.setattr(pm, "_body_file_problem", watch)
+    body = body_file(temp_dir)
+    assert_allowed(f"{API_BASE} -F body=@{body}", github_repo)
+    assert seen == [(str(body), True)]
+
+
+@pytest.mark.parametrize("environment", ["GIT_DIR", "GIT_CONFIG_COUNT", "GH_HOST", "GH_CONFIG_DIR"])
+def test_a_variable_in_the_hook_environment_that_moves_git_or_gh_refuses_a_patch(
+    github_repo, monkeypatch, environment
+):
+    monkeypatch.setenv(environment, "x")
+    assert environment in assert_refused(f"{API_BASE} -F body=@body.md", github_repo)
+
+
+def test_a_patch_never_runs_gh_or_the_network(github_repo, monkeypatch):
+    real_run = subprocess.run
+    seen = []
+
+    def watch(args, *rest, **kwargs):
+        seen.append(list(args))
+        return real_run(args, *rest, **kwargs)
+
+    monkeypatch.setattr(pm.subprocess, "run", watch)
+    assert_allowed(f"{API_BASE} -F body=@body.md", github_repo)
+    assert seen
+    assert {call[0] for call in seen} == {"git"}
+    assert not any(word in call for call in seen for word in ("fetch", "ls-remote", "push", "pull"))
+
+
+def test_a_patch_asks_git_with_its_timeout_and_a_hang_refuses(github_repo, monkeypatch):
+    def hang(*_args, **kwargs):
+        assert kwargs["timeout"] == pm.GIT_TIMEOUT
+        raise subprocess.TimeoutExpired("git", kwargs["timeout"])
+
+    monkeypatch.setattr(pm.subprocess, "run", hang)
+    assert_refused(f"{API_BASE} -F body=@body.md", github_repo)
+
+
+def test_the_guard_lets_an_approved_patch_through_and_blocks_the_others(github_repo):
+    approved = f"{API_BASE} -F body=@body.md"
+    assert guard(request(approved, github_repo)) == (0, "", "")
+    code, out, err = guard(request(f"{API_BASE} -F base=main", github_repo))
+    assert (code, out) == (2, "")
+    assert err.startswith(PREFIX)
+
+
+def test_the_approval_path_still_refuses_a_base_retarget(github_repo):
+    message = assert_refused(f"{API_BASE} -F base=main", github_repo)
+    assert "base" in message
+
+
+def test_the_module_text_describes_the_patch_rule():
+    text = " ".join(pm.__doc__.split())
+    assert "gh api -X PATCH repos/<owner>/<repo>/pulls/<number> -F body=@<file>" in text
+
+
+# --- review fixes: a remote group, submodules, URL schemes, a .git body file ----------------------
+
+
+@pytest.mark.parametrize("key", ["remotes.origin", "remotes.Origin"])
+@pytest.mark.parametrize("command", ["git fetch origin", "git fetch -q origin main", "git fetch"])
+def test_a_remote_group_named_like_the_remote_refuses_a_fetch(repo, tmp_path, key, command):
+    # git resolves a group before a remote of the same name: `git fetch origin` would fetch evil too.
+    git(repo, "remote", "add", "evil", "https://example.invalid/evil.git")
+    git(repo, "config", "remote.evil.uploadpack", "x")
+    git(repo, "config", key, "origin evil")
+    assert "remotes.origin" in assert_refused(command, repo)
+
+
+def test_a_remote_group_named_like_the_branchs_remote_refuses_a_fetch_with_no_remote(repo):
+    git(repo, "remote", "add", "backup", "https://example.invalid/backup.git")
+    git(repo, "config", "branch.feature.remote", "backup")
+    git(repo, "config", "remotes.backup", "backup origin")
+    assert "remotes.backup" in assert_refused("git fetch", repo)
+    assert_allowed("git fetch origin", repo)
+
+
+def test_a_remote_group_of_another_name_does_not_refuse_a_fetch(repo):
+    git(repo, "config", "remotes.everyone", "origin")
+    assert_allowed("git fetch origin", repo)
+
+
+def test_a_remote_group_named_like_the_remote_refuses_a_push_too(repo):
+    git(repo, "config", "remotes.origin", "origin evil")
+    assert "remotes.origin" in assert_refused("git push -u origin feature", repo)
+
+
+def with_gitmodules(repo):
+    (repo / ".gitmodules").write_text(
+        '[submodule "x"]\n\tpath = x\n\turl = https://example.invalid/x\n'
+    )
+
+
+@pytest.mark.parametrize("command", ["git fetch origin", "git fetch", "git fetch -q origin main"])
+def test_a_fetch_in_a_worktree_with_submodules_is_refused_by_default(repo, command):
+    # git fetches submodules on demand unless told otherwise, from URLs nothing here has read.
+    with_gitmodules(repo)
+    assert ".gitmodules" in assert_refused(command, repo)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("fetch.recurseSubmodules", "false"),
+        ("fetch.recurseSubmodules", "no"),
+        ("submodule.recurse", "false"),
+        ("submodule.recurse", "no"),
+    ],
+)
+def test_a_fetch_in_a_worktree_with_submodules_is_approved_when_recursion_is_off(repo, key, value):
+    with_gitmodules(repo)
+    git(repo, "config", key, value)
+    assert_allowed("git fetch origin main", repo)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("fetch.recurseSubmodules", "on-demand"),
+        ("fetch.recurseSubmodules", "true"),
+        ("submodule.recurse", "true"),
+    ],
+)
+def test_a_fetch_with_submodules_and_recursion_on_is_refused(repo, key, value):
+    with_gitmodules(repo)
+    git(repo, "config", key, value)
+    assert_refused("git fetch origin main", repo)
+
+
+def test_a_fetch_with_recursion_off_in_fetch_config_alone_is_approved(repo):
+    with_gitmodules(repo)
+    git(repo, "config", "fetch.recurseSubmodules", "false")
+    assert_allowed("git fetch", repo)
+
+
+def test_a_fetch_without_a_gitmodules_file_needs_no_setting(repo):
+    assert_allowed("git fetch origin main", repo)
+
+
+def test_a_gitmodules_file_is_looked_for_at_the_top_of_the_worktree(repo):
+    with_gitmodules(repo)
+    (repo / "sub").mkdir()
+    assert ".gitmodules" in assert_refused(f"git -C {repo / 'sub'} fetch origin", repo)
+
+
+def test_a_gitmodules_file_in_another_directory_the_fetch_may_run_in_refuses_it(repo, tmp_path):
+    second = make_repo(tmp_path / "second")
+    with_gitmodules(second)
+    assert ".gitmodules" in assert_refused(f"cd {second} && git fetch origin", repo)
+    assert_refused(f"cd {second}; git fetch origin", repo)
+    assert_allowed("git fetch origin", repo)
+
+
+REMOTE_URLS_ALLOWED = [
+    "https://github.com/Owner/Name.git",
+    "https://user:token@example.test/x/y.git",
+    "https://example.test:8443/x/y.git",
+    "ssh://git@example.test/x/y.git",
+    "ssh://git@example.test:2222/x/y.git",
+    "git://example.test/x/y.git",
+    "git@example.test:x/y.git",
+    "deploy_1@host-2.example.test:~/y.git",
+    "github-work:org/repo.git",
+    "example.test:x/y.git",
+    "host_1:/srv/git/y.git",
+]
+
+REMOTE_URLS_REFUSED = [
+    "ext::sh -c 'touch /tmp/pwned'",
+    "ext::sh",
+    "fd::3",
+    "foo::bar",
+    "file:///tmp/x.git",
+    "/tmp/x.git",
+    "../x.git",
+    "./x.git",
+    "x.git",
+    "~/x.git",
+    "-oProxyCommand=x:y",
+    "a::b",
+    "host:",
+    "host::x",
+    "user@host:",
+    "user@host::x",
+    "a/b:c",
+    "github-work://org/repo.git",
+    "-github:org/repo.git",
+    "http://example.test/x/y.git",
+    "ftp://example.test/x/y.git",
+    "git+ssh://git@example.test/x/y.git",
+    "HTTPS://example.test/x/y.git",
+    "ssh://-oProxyCommand=touch/x",
+    "ssh://git@-example.test/x",
+    "-oProxyCommand@host:y",
+    "https://",
+    "https:///x.git",
+    "https://example.test/x y.git",
+    "git@example.test:x y.git",
+]
+
+
+@pytest.mark.parametrize("url", REMOTE_URLS_ALLOWED)
+@pytest.mark.parametrize("command", ["git fetch origin", "git push -u origin feature"])
+def test_a_remote_url_of_an_allowed_form_is_approved(repo, url, command):
+    set_origin(repo, url)
+    assert_allowed(command, repo)
+
+
+@pytest.mark.parametrize("url", REMOTE_URLS_REFUSED)
+@pytest.mark.parametrize(
+    "command", ["git fetch origin", "git fetch", "git push -u origin feature", "git push"]
+)
+def test_a_remote_url_of_another_form_is_refused(repo, url, command):
+    # ext:: and fd:: run a program, file:// and a path read the disk: only https, ssh, git and
+    # scp-like URLs name a host.
+    set_origin(repo, url)
+    assert "origin" in assert_refused(command, repo)
+
+
+@pytest.mark.parametrize("command", ["git fetch origin", "git push -u origin feature"])
+def test_one_url_of_another_form_among_several_refuses_the_command(repo, command):
+    git(repo, "config", "--add", "remote.origin.url", "ext::sh -c id")
+    assert_refused(command, repo)
+
+
+@pytest.mark.parametrize("command", ["git fetch backup", "git push backup feature"])
+def test_a_remote_that_is_a_local_path_is_refused(repo, tmp_path, command):
+    git(repo, "remote", "add", "backup", str(tmp_path / "backup.git"))
+    assert "backup" in assert_refused(command, repo)
+
+
+def test_the_module_text_describes_the_remote_group_submodule_and_url_rules():
+    text = " ".join(pm.__doc__.split())
+    assert "A remote group (`remotes.<name>`) named like the remote refuses it" in text
+    assert "`.gitmodules` file needs `fetch.recurseSubmodules` or `submodule.recurse`" in text
+    assert "`ext::` and `fd::` (any `<transport>::`) run a program" in text
+
+
+GIT_DIRECTORY_FILES = [".git/config", ".git/HEAD", "sub/.git/config", ".GIT/config", ".git/"]
+
+
+@pytest.mark.parametrize("path", GIT_DIRECTORY_FILES)
+def test_a_patch_body_file_under_a_git_directory_is_refused(github_repo, path):
+    # The body would be the repository's config, and gh sends a body to GitHub as it reads it.
+    message = assert_refused(f"{API_BASE} -F body=@{path}", github_repo)
+    assert "is inside a .git directory" in message
+
+
+@pytest.mark.parametrize("path", GIT_DIRECTORY_FILES)
+def test_a_pr_create_body_file_under_a_git_directory_is_refused(repo, path):
+    assert "is inside a .git directory" in assert_refused(
+        f"gh pr create --fill --body-file {path}", repo
+    )
+
+
+def test_a_body_file_that_is_a_link_into_a_git_directory_is_refused(github_repo):
+    (github_repo / "link.md").symlink_to(github_repo / ".git" / "config")
+    assert "is inside a .git directory" in assert_refused(
+        f"{API_BASE} -F body=@link.md", github_repo
+    )
+    assert "is inside a .git directory" in assert_refused(
+        "gh pr create --fill --body-file link.md", github_repo
+    )
+
+
+def test_a_temp_body_file_under_a_git_directory_is_refused(github_repo, temp_dir):
+    hidden = temp_dir / ".git"
+    hidden.mkdir()
+    body = body_file(hidden)
+    assert "is inside a .git directory" in assert_refused(
+        f"{API_BASE} -F body=@{body}", github_repo
+    )
+    assert "is inside a .git directory" in assert_refused(
+        f"gh pr create --fill --body-file {body}", github_repo
+    )
+
+
+def test_a_body_file_named_like_git_but_not_a_git_directory_is_fine(github_repo):
+    (github_repo / "docs").mkdir()
+    (github_repo / "docs" / ".github.md").write_text("body")
+    (github_repo / "docs" / "git.md").write_text("body")
+    assert_allowed(f"{API_BASE} -F body=@docs/.github.md", github_repo)
+    assert_allowed("gh pr create --fill --body-file docs/git.md", github_repo)
+
+
+def test_the_module_text_names_the_git_directory_refusal_of_a_body_file():
+    text = " ".join(pm.__doc__.split())
+    assert "`.git` component in its resolved path" in text
+
+
+def test_the_module_text_says_xdg_config_home_is_not_covered():
+    text = " ".join(pm.__doc__.split())
+    assert "GH_CONFIG_DIR" in text
+    assert "XDG_CONFIG_HOME is not checked" in text
