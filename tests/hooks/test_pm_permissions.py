@@ -5262,3 +5262,34 @@ def test_the_approval_path_still_refuses_a_base_retarget(github_repo):
 def test_the_module_text_describes_the_patch_rule():
     text = " ".join(pm.__doc__.split())
     assert "gh api -X PATCH repos/<owner>/<repo>/pulls/<number> -F body=@<file>" in text
+
+
+# --- review fixes: a remote group, submodules, URL schemes, a .git body file ----------------------
+
+
+@pytest.mark.parametrize("key", ["remotes.origin", "remotes.Origin"])
+@pytest.mark.parametrize("command", ["git fetch origin", "git fetch -q origin main", "git fetch"])
+def test_a_remote_group_named_like_the_remote_refuses_a_fetch(repo, tmp_path, key, command):
+    # git resolves a group before a remote of the same name: `git fetch origin` would fetch evil too.
+    git(repo, "remote", "add", "evil", "https://example.invalid/evil.git")
+    git(repo, "config", "remote.evil.uploadpack", "x")
+    git(repo, "config", key, "origin evil")
+    assert "remotes.origin" in assert_refused(command, repo)
+
+
+def test_a_remote_group_named_like_the_branchs_remote_refuses_a_fetch_with_no_remote(repo):
+    git(repo, "remote", "add", "backup", "https://example.invalid/backup.git")
+    git(repo, "config", "branch.feature.remote", "backup")
+    git(repo, "config", "remotes.backup", "backup origin")
+    assert "remotes.backup" in assert_refused("git fetch", repo)
+    assert_allowed("git fetch origin", repo)
+
+
+def test_a_remote_group_of_another_name_does_not_refuse_a_fetch(repo):
+    git(repo, "config", "remotes.everyone", "origin")
+    assert_allowed("git fetch origin", repo)
+
+
+def test_a_remote_group_named_like_the_remote_refuses_a_push_too(repo):
+    git(repo, "config", "remotes.origin", "origin evil")
+    assert "remotes.origin" in assert_refused("git push -u origin feature", repo)

@@ -1249,11 +1249,17 @@ def _push_remote(directory: str) -> str:
 
 
 def _configured_remote(directory: str, name: str) -> str:
-    """`name`, once it is known to be a configured remote of the repository at `directory`."""
+    """`name`, once it is known to be a configured remote of the repository at `directory`, and
+    not also a remote group: git resolves `remotes.<name>` before a remote of that name, so the
+    command would reach the group's other remotes, whose config nothing here checks."""
     if not REMOTE_NAME.fullmatch(name) or not _git(
         directory, "config", "--get", f"remote.{name}.url"
     ):
         raise Unsupported(f"{name} is not a configured remote")
+    if _git(directory, "config", "--get", f"remotes.{name}") is not None:
+        raise Unsupported(
+            f"remotes.{name} makes {name} a remote group, which reaches remotes that are not checked"
+        )
     return name
 
 
