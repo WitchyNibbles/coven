@@ -350,53 +350,61 @@ STRICT_FAILURE_LINE = "✘ Validation failed (--strict treats warnings as errors
 
 
 def main_result_warnings(output: str) -> tuple[int, list[str]]:
-    """The count in the "⚠ Found N warning(s):" header and the lines of its block.
+    """The summed counts of every "⚠ Found N warning(s):" header and the lines of all its blocks.
 
-    Only the part before the plugin directory section is read: that section and the Advice after
-    it do not change the verdict, and their ❯ lines are not warnings. The block ends at the first
-    line that is neither blank nor indented.
+    The validator checks several parts in turn (marketplace, plugin, hooks) and each can print its
+    own block. Only the part before the plugin directory section is read: that section and the
+    Advice after it do not change the verdict, and their ❯ lines are not warnings. A block ends at
+    the first line that is neither blank nor indented.
     """
-    main = output.split(DIRECTORY_SECTION_START)[0].splitlines()
-    for start, line in enumerate(main):
+    count = 0
+    lines: list[str] = []
+    in_block = False
+    for line in output.split(DIRECTORY_SECTION_START)[0].splitlines():
         header = WARNING_COUNT_HEADER.fullmatch(line.strip())
-        if header is None:
-            continue
-        block = []
-        for following in main[start + 1 :]:
-            if following.strip() and not following[0].isspace():
-                break
-            if following.strip():
-                block.append(following.strip())
-        return int(header.group(1)), block
-    return 0, []
+        if header is not None:
+            count += int(header.group(1))
+            in_block = True
+        elif in_block and line.strip() and not line[0].isspace():
+            in_block = False
+        elif in_block and line.strip():
+            lines.append(line.strip())
+    return count, lines
 
 
 def only_the_accepted_warning(output: str) -> bool:
     """True when the strict failure is due to the one accepted warning and nothing else."""
-    count, block = main_result_warnings(output)
+    count, lines = main_result_warnings(output)
     failures = [line.strip() for line in output.splitlines() if line.strip().startswith("✘")]
-    return count == 1 and block == [ACCEPTED_VALIDATE_WARNING] and failures == [STRICT_FAILURE_LINE]
+    return count == 1 and lines == [ACCEPTED_VALIDATE_WARNING] and failures == [STRICT_FAILURE_LINE]
 
 
-BIN_WARNING_LINE = (
-    "❯ bin: claude.ai refuses a plugin with files in its bin/ folder, though Claude Code loads it."
-    " To publish there, move the files to another folder and run them by path."
-)
 OTHER_WARNING_LINE = "❯ skills: coven:setup: description is longer than the directory allows"
 STRICT_FAILURE_TEXT = "Validation failed (--strict treats warnings as errors)"
 
 
-def canned_validate_output(warnings: list[str], failures: list[str]) -> str:
-    """The CLI's `plugin validate --strict` output, in its real layout, with the given lines."""
+def canned_warning_block(warnings: list[str]) -> str:
     count = len(warnings)
-    header = f"⚠ Found {count} warning{'' if count == 1 else 's'}:\n\n" if warnings else ""
-    block = "".join(f"  {line}\n\n" for line in warnings)
+    if not count:
+        return ""
+    header = f"⚠ Found {count} warning{'' if count == 1 else 's'}:\n\n"
+    return header + "".join(f"  {line}\n\n" for line in warnings)
+
+
+def canned_validate_output(
+    warnings: list[str], failures: list[str], hooks_warnings: list[str] | None = None
+) -> str:
+    """The CLI's `plugin validate --strict` output, in its real layout, with the given lines.
+
+    `warnings` are in the plugin's block, `hooks_warnings` in the block under "Validating hooks:".
+    """
     failed = "".join(f"✘ {line}\n" for line in failures)
     return (
         "Validating marketplace manifest: /repo/marketplace.json\n\n"
         "Validating plugin: /repo/bin\n\n"
-        f"{header}{block}"
+        f"{canned_warning_block(warnings)}"
         "Validating hooks: /repo/plugins/aquelarre/hooks/hooks.json\n\n"
+        f"{canned_warning_block(hooks_warnings or [])}"
         "  ❯ ./register.tsx env writes: nothing\n"
         "  ❯ ./register.tsx env reads: CLAUDE_CONFIG_DIR, HOME\n\n"
         "Provides:\n\n"
@@ -419,12 +427,24 @@ def canned_validate_output(warnings: list[str], failures: list[str]) -> str:
 
 
 def test_validate_accepts_only_the_bin_warning() -> None:
-    output = canned_validate_output([BIN_WARNING_LINE], [STRICT_FAILURE_TEXT])
+    output = canned_validate_output([ACCEPTED_VALIDATE_WARNING], [STRICT_FAILURE_TEXT])
     assert only_the_accepted_warning(output)
 
 
 def test_validate_refuses_a_second_warning_beside_the_bin_one() -> None:
-    output = canned_validate_output([BIN_WARNING_LINE, OTHER_WARNING_LINE], [STRICT_FAILURE_TEXT])
+    output = canned_validate_output(
+        [ACCEPTED_VALIDATE_WARNING, OTHER_WARNING_LINE], [STRICT_FAILURE_TEXT]
+    )
+    assert not only_the_accepted_warning(output)
+
+
+def test_validate_refuses_a_warning_block_under_the_hooks() -> None:
+    output = canned_validate_output(
+        [ACCEPTED_VALIDATE_WARNING], [STRICT_FAILURE_TEXT], hooks_warnings=[OTHER_WARNING_LINE]
+    )
+    assert (
+        "Validating hooks: /repo/plugins/aquelarre/hooks/hooks.json\n\n⚠ Found 1 warning:" in output
+    )
     assert not only_the_accepted_warning(output)
 
 
@@ -434,22 +454,24 @@ def test_validate_refuses_a_different_warning() -> None:
 
 
 def test_validate_refuses_a_reworded_bin_warning() -> None:
-    reworded = BIN_WARNING_LINE.replace("refuses", "dislikes")
+    reworded = ACCEPTED_VALIDATE_WARNING.replace("refuses", "dislikes")
     assert not only_the_accepted_warning(canned_validate_output([reworded], [STRICT_FAILURE_TEXT]))
 
 
 def test_validate_refuses_an_error_beside_the_bin_warning() -> None:
-    output = canned_validate_output([BIN_WARNING_LINE], ["Found 1 error:", STRICT_FAILURE_TEXT])
+    output = canned_validate_output(
+        [ACCEPTED_VALIDATE_WARNING], ["Found 1 error:", STRICT_FAILURE_TEXT]
+    )
     assert not only_the_accepted_warning(output)
 
 
 def test_validate_refuses_a_failure_that_is_not_the_strict_one() -> None:
-    output = canned_validate_output([BIN_WARNING_LINE], ["Validation failed"])
+    output = canned_validate_output([ACCEPTED_VALIDATE_WARNING], ["Validation failed"])
     assert not only_the_accepted_warning(output)
 
 
 def test_validate_does_not_read_the_other_sections_as_warnings() -> None:
-    output = canned_validate_output([BIN_WARNING_LINE], [STRICT_FAILURE_TEXT])
+    output = canned_validate_output([ACCEPTED_VALIDATE_WARNING], [STRICT_FAILURE_TEXT])
     assert "Advice" in output
     assert "Plugin directory checks" in output
     assert only_the_accepted_warning(output)
