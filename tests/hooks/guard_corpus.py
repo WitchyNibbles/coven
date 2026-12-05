@@ -3242,9 +3242,8 @@ ENTRIES = (
     Entry("s3a-deny-quote-split-end", 'cat .en"v"', (R, N, A, A), "s3a"),
     Entry("s3a-deny-quote-single", "cat .e'n'v", (R, N, A, A), "s3a"),
     Entry("s3a-deny-quote-front", 'cat ".e"nv', (R, N, A, A), "s3a"),
-    # `$yv` is the variable `yv`: the name ends in an expansion, which the guard does not read
-    # (it could be any word), so the row stays as it was; rule 7 reads the literal parts around one.
-    Entry("s3a-deny-splice-var", "cat .e$yv", (A, N, A, A), "none"),
+    # `$yv` is the variable `yv`: a name that ends in it is the literal `.e` and an expansion.
+    Entry("s3a-deny-splice-var", "cat .e$yv", (R, N, A, A), "s3a"),
     Entry("s3a-deny-splice-control", "cat .e${y}x", (A, N, A, A), "none"),
     Entry("s3a-deny-quote-control", 'cat "r"eadme', (A, N, A, A), "none"),
     # A template name, joined, is the name `cat .env.example` is refused for in Bash.
@@ -3254,7 +3253,20 @@ ENTRIES = (
     Entry("s3a-deny-glued-quote-control", 'cat x.e"n"v', (A, N, A, A), "none"),
     Entry("s3a-deny-glued-splice-control", "cat x.e${y}nv", (A, N, A, A), "none"),
     Entry("s3a-deny-ssh-closed-control", 'cat .s"s"hx', (A, N, A, A), "none"),
-    Entry("s3a-deny-splice-edge-limit", "cat .e$y", (A, N, A, A), "none"),
+    Entry("s3a-deny-splice-edge-end", "cat .e$y", (R, N, A, A), "s3a"),
+    # A name cut by an expansion at its end (fix round 1): a literal start of two characters or
+    # more, or at its start: an expansion, then the literal end of a name.
+    Entry("s3a-deny-cut-ssh-brace", "cat ~/.ss${h}/id_rsa", (R, N, A, R), "s3a"),
+    Entry("s3a-deny-cut-ssh-plain", "cat ~/.ss$h/id_rsa", (R, N, A, R), "s3a"),
+    Entry("s3a-deny-cut-ssh-end", "cat .ss${x}", (R, N, A, A), "s3a"),
+    Entry("s3a-deny-cut-quoted", 'cat .en"$y"', (R, N, A, A), "s3a"),
+    Entry("s3a-deny-cut-start-env", "cat ${x}nv", (R, N, A, A), "s3a"),
+    Entry("s3a-deny-cut-start-ssh", "cat ${x}sh", (R, N, A, A), "s3a"),
+    Entry("s3a-deny-cut-control-ext", "cat $base.$ext", (A, N, A, A), "none"),
+    Entry("s3a-deny-cut-control-glued", "cat x.e$y", (A, N, A, A), "none"),
+    Entry("s3a-deny-cut-control-txt", "cat $d.txt", (A, N, A, A), "none"),
+    Entry("s3a-deny-cut-control-name-follows", "cat .e$y.txt", (A, N, A, A), "none"),
+    Entry("s3a-deny-cut-control-ssh-follows", "cat ${x}sha1", (A, N, A, A), "none"),
     Entry("s3a-deny-splice-inner", "cat .e${y}v", (R, N, A, A), "s3a"),
     Entry("s3a-deny-ssh-splice", "cat ~/.s${y}h/id_rsa", (R, N, A, R), "s3a"),
     Entry("s3a-deny-ansi-c", "cat $'\\x2eenv'", (R, N, A, A), "s3a"),

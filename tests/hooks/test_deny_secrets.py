@@ -1091,7 +1091,7 @@ def test_a_quoted_or_spliced_template_name_is_refused_as_a_bash_read(
         "cat .e${y}x",
         "cat $name.${ext}",
         'cat "$base".$$',
-        "cat ${a}v ${b}nv",
+        "cat ${a}v ${b}n",
         "cat $x",
         'cat "$x" "$y"',
         'cat "$dir"/file',
@@ -1108,13 +1108,74 @@ def test_a_quoted_or_spliced_word_that_is_no_secret_keeps_its_verdict(
     assert proc.returncode == 0, proc.stderr
 
 
+CUT_NAMES = [
+    "cat ~/.ss${h}/id_rsa",
+    "cat ~/.ss$h/id_rsa",
+    "cat .ss${x}",
+    "cat .e$y",
+    'cat .en"$y"',
+    "cat .e$yv",
+    "cat .e${y}",
+    "cat .e${a}${b}",
+    "cat .s$x",
+    "cat .e$y/x",
+    "cat .e$y; ls",
+    "cat $(cat .e$y)",
+    "cat ${x}nv",
+    "cat ${x}sh",
+    "cat ${x}env",
+    "cat ${x}ssh",
+    "cat ${x}nv.example",
+    'cat "$x"nv',
+    "cat ~/${x}sh/id_rsa",
+    "cat ${a}${b}nv",
+    "cat ${x}sh > out",
+]
+
+
+@pytest.mark.parametrize("command", CUT_NAMES)
+def test_a_name_cut_by_an_expansion_at_its_start_or_end_is_refused(bash: Run, command: str) -> None:
+    """A literal run of two or more characters that starts a name (`.e`, `.ss`) before an
+    expansion that ends the name, or one that ends a name (`nv`, `sh`) after an expansion that
+    starts it."""
+    assert bash(command).returncode == 2, command
+
+
 @pytest.mark.parametrize(
-    "command", ["cat .e$y", "cat .${y}", "cat $d.env", "cat ${a}nv", "cat ~/.ss$y"]
+    "command",
+    [
+        "cat $x",
+        "cat $base.$ext",
+        "cat $d.txt",
+        "cat x.e$y",
+        "cat x.s$y",
+        "cat .${y}",
+        "cat $d.env",
+        "cat .$$",
+        "cat .e$y.txt",
+        "cat .e${y}x",
+        'cat .e"n"x.example',
+        "cat ${x}sha1",
+        "cat ${x}ssh1",
+        "cat x${y}nv",
+        "cat ${x}n",
+        "cat ${x}v",
+        "cat ${x}.nv",
+        "cat /tmp/x$y",
+        "cat .${a}${b}",
+    ],
 )
-def test_a_name_that_starts_or_ends_in_an_expansion_is_a_known_gap(bash: Run, command: str) -> None:
-    """Any word could be a name once an expansion may start or end it (`cat $x`), so only the
-    literal parts around an expansion are read; the rest passes, as it did before rule 7."""
+def test_a_name_not_cut_at_a_stem_by_an_expansion_keeps_its_verdict(
+    bash: Run, command: str
+) -> None:
     assert bash(command).returncode == 0, command
+
+
+@pytest.mark.parametrize("command", ["cat ${x}nvm", "cat ${dir}env", "cat .s$n", "cat .en$LANG"])
+def test_a_harmless_name_cut_the_same_way_is_a_known_false_refusal(bash: Run, command: str) -> None:
+    """The cost of reading a name cut by an expansion: these are refused though no secret is
+    meant (task 7 lists them in known-gaps)."""
+    assert bash(command).returncode == 2, command
 
 
 def test_a_name_in_the_text_is_still_read_beside_an_expansion(bash: Run) -> None:
@@ -1264,6 +1325,7 @@ LINE_SHAPES = {
     "backticks": lambda n: "cat " + "`a` " * n,
     "dots": lambda n: "cat " + "x.${y} " * n,
     "dot-splices": lambda n: "cat " + ".e${y}x " * n,
+    "cut-runs": lambda n: "cat " + "x.e$y ${z}.t $w.$v " * n,
 }
 
 
@@ -1282,3 +1344,104 @@ def test_the_added_reads_are_linear_on_a_long_line(shape: str) -> None:
     small = best_decision_time(LINE_SHAPES[shape](SMALL))
     large = best_decision_time(LINE_SHAPES[shape](LARGE))
     assert large < 8 * small + 0.05, f"{shape}: {small:.2f} s for {SMALL} words, {large:.2f} s"
+
+
+BASH = shutil.which("bash")
+WORD_PIECES = [
+    "a",
+    "b",
+    "x",
+    ".",
+    "-",
+    "/",
+    "=",
+    "e",
+    "n",
+    "v",
+    "s",
+    "h",
+    ":",
+    "%",
+    "_",
+    "1",
+    "@",
+]
+ANSI_PIECES = [
+    r"\x2e",
+    r"\056",
+    r"\u002e",
+    r"\x65",
+    r"\n",
+    r"\t",
+    r"\\",
+    r"\'",
+    r"\x73",
+    "ab",
+    ".",
+]
+WORDS = 300
+
+
+class Dice:
+    """A seeded generator (a linear congruential one), so the words are the same on every run."""
+
+    def __init__(self, seed: int) -> None:
+        self.state = seed
+
+    def below(self, limit: int) -> int:
+        self.state = (self.state * 6364136223846793005 + 1442695040888963407) % 2**64
+        return (self.state >> 33) % limit
+
+    def choice[T](self, items: list[T]) -> T:
+        return items[self.below(len(items))]
+
+    def between(self, low: int, high: int) -> int:
+        return low + self.below(high - low + 1)
+
+
+def generated_word(chance: Dice) -> str:
+    """One word that bash reads whole: quoted and unquoted runs, backslash pairs, `$'..'` strings.
+    A backslash always has a character after it (a lone one at the very end would be a line
+    continuation to bash, a harmless difference: the reader reads it as the end of the text)."""
+    pieces = []
+    for _ in range(chance.between(1, 6)):
+        kind = chance.choice(["plain", "single", "double", "escape", "ansi"])
+        chars = [chance.choice(WORD_PIECES) for _ in range(chance.between(0, 4))]
+        if kind == "plain":
+            pieces.append("".join(chars))
+        elif kind == "single":
+            pieces.append("'" + "".join(chars) + chance.choice(["", "\\", '"', "$x"]) + "'")
+        elif kind == "double":
+            escaped = chance.choice(["", "\\\\", '\\"', "\\$", "\\q", "'"])
+            pieces.append('"' + "".join(chars) + escaped + '"')
+        elif kind == "escape":
+            pieces.append("\\" + chance.choice(WORD_PIECES + ['"', "'", " ", "\\"]))
+        else:
+            inside = "".join(chance.choice(ANSI_PIECES) for _ in range(chance.between(1, 4)))
+            pieces.append("$'" + inside + "'")
+    return "".join(pieces)
+
+
+@pytest.mark.skipif(BASH is None, reason="bash is not installed")
+def test_the_reading_of_generated_words_is_what_bash_makes_of_them(tmp_path: Path) -> None:
+    chance = Dice(20261205)
+    words = [generated_word(chance) for _ in range(WORDS)]
+    script = "".join(f"printf '%s\\0' {word}\n" for word in words)
+    scratch = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "LC_ALL": "C.UTF-8"}
+    proc = subprocess.run(
+        [str(BASH), "--noprofile", "--norc", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=tmp_path,
+        env=scratch,
+    )
+    assert proc.returncode == 0, proc.stderr
+    values = proc.stdout.split("\0")[:-1]
+    assert len(values) == WORDS
+    wrong = [
+        f"{word!r}: bash {value!r}, read {deny_secrets.readings(word)[0]!r}"
+        for word, value in zip(words, values, strict=True)
+        if deny_secrets.readings(word)[0] != value
+    ]
+    assert not wrong, "\n".join(wrong[:10])

@@ -29,12 +29,15 @@ A Bash command is read as the shell reads its words as well as written. A word w
 read as the words it makes (`.{en,x}v` is `.env` and `.xv`); one that cannot be expanded (more
 than 64 words, a range with a variable) is refused. The quotes are removed (`.e"n"v` and
 `~/.s"s"h` are `.env` and `~/.ssh`, and so is the text of an ANSI-C string with its escapes read;
-a `.env.example` joined from quotes is refused like the plain one), and each expansion (`$name`, `${...}`, `$(...)`, a backtick pair) is
-taken as any text: a word whose literal parts around an expansion could spell a name, with the
-name's first and last characters literal and an expansion between (`.e${y}nv`, `.${y}sh`), is
-refused. The text inside an expansion is read the same way as a command. A Grep `glob` and a Glob
-`pattern` are read as written and as the words their braces make, and are refused when the braces
-cannot be expanded.
+a `.env.example` joined from quotes is refused like the plain one), and each expansion (`$name`,
+`${...}`, `$(...)`, a backtick pair) is taken as any text. A word is refused when its literal parts
+around an expansion could spell a name, with the name's first and last characters literal and an
+expansion between (`.e${y}nv`, `.${y}sh`); or when the expansion could end or start a name: at
+least two literal characters that start one (`.e`, `.ss`) before an expansion that is followed by
+the end of the word or a character no name has (`.e$y`, `.ss${h}/id_rsa`), or an expansion where a
+name starts, then at least two literal characters that end one (`${x}nv`, `${x}sh`). The text
+inside an expansion is read the same way as a command. A Grep `glob` and a Glob `pattern` are read
+as written and as the words their braces make, and are refused when the braces cannot be expanded.
 
 An Edit, Write, NotebookEdit or MultiEdit call is checked by the path it writes to and nothing
 else: its `file_path` and `notebook_path`. What it writes (`content`, `old_string`, `new_string`,
@@ -83,9 +86,11 @@ Limits. This is defence in depth, not a boundary; these get through:
 - a write through a hard link, to a symlink made after the check (a race), or through a symlink
   whose text points into `/proc/self` (the hook resolves its own process there, not Claude's);
 - an interpreter payload, such as a `python3 -c "..."` string, that builds a path;
-- a variable glued to the name (`$d.env`, where `d` ends in `/`), which reads `dir/.env`, and a name
-  that ends in an expansion (`.e$y`, where `y` is `nv`): any word could be one, so only the literal
-  parts around an expansion are read (`.e${y}nv` is refused, `.e${y}x` and `.e$y` are not).
+- a variable glued to the name (`$d.env`, where `d` ends in `/`), which reads `dir/.env`; a name
+  whose expansion has a name character after it (`.e$y.txt`, `.e${y}x`, where `y` is `nv`), or a
+  single literal character beside it (`.$y`, `$x.env`): any word could be one, so only a cut of two
+  or more characters at a name's start or end, and the literal parts around an expansion, are read.
+  The cut is refused for words that mean no secret too (`${x}nvm`, `${dir}env`, `.s$n`, `.en$LANG`).
 
 The hook's matcher in hooks.json is `Read|Grep|Glob|Bash|Write|Edit|NotebookEdit|MultiEdit`;
 `MultiEdit` is there for older Claude Code versions that still offer that tool.
@@ -186,9 +191,17 @@ ANSI_LETTERS = {
 ANSI_RADIX = {"x": 16, "u": 16, "U": 16}
 UNICODE_LIMIT = 0x10FFFF
 NAME_PART = re.compile(r"[\w.\-]")
-# The names spelled across an expansion, and whether a name character may not follow them (`.ssh`
-# is a name of its own: `.sshd` is another; `.env` goes on to any `.env…`).
-SPELLED_STEMS = ((".env", False), (".ssh", True))
+STEM_IN_PATTERN = re.compile(r"\(\\(\.\w+)")
+# The names spelled across an expansion, read from the name patterns above: each stem, and whether a
+# name character may not follow it (`.ssh` is a name of its own: `.sshd` is another; `.env` goes on
+# to any `.env…`).
+SPELLED_STEMS = tuple(
+    (found[1], "[\\w.\\-]*" not in pattern.pattern)
+    for pattern in (ENV_FILE, SSH_DIR)
+    if (found := STEM_IN_PATTERN.search(pattern.pattern))
+)
+CUT_RUN = 2  # literal characters of a stem (at its start or end) that an expansion may follow
+WILD_RUN = re.compile(f"{WILD}+")
 
 
 class Checked(NamedTuple):
@@ -637,12 +650,43 @@ def spells_across_an_expansion(reading: str, stem: str, *, closed: bool) -> bool
     return complete
 
 
+def ends_a_name(reading: str, at: int) -> bool:
+    """A name ends before `reading[at]`: the end of the text, or a character a name has none of."""
+    return at >= len(reading) or not NAME_PART.fullmatch(reading[at])
+
+
+def cut_by_an_expansion(reading: str, stem: str, *, closed: bool) -> bool:
+    """An expansion could end or start `stem`, with at least CUT_RUN literal characters of it
+    beside the expansion: a name cut off at the expansion that ends it (`.e$y`, `.ss${h}/id_rsa`:
+    the literal start of a name, then an expansion that is followed by a character no name has), or
+    one that starts it (`${x}nv`, `${x}sh`: an expansion where a name starts, then its literal end).
+    A name that goes on after the expansion (`.e${y}x`) is not read, nor is a shorter run
+    (`$base.$ext`), nor one glued to a name before it (`x.e$y`)."""
+    for run in WILD_RUN.finditer(reading):
+        for length in range(CUT_RUN, len(stem)):
+            first = run.start() - length
+            if (
+                first >= 0
+                and reading.startswith(stem[:length], first)
+                and starts_name(reading, first)
+            ):
+                if ends_a_name(reading, run.end()):
+                    return True
+            tail = stem[len(stem) - length :]
+            if starts_name(reading, run.start()) and reading.startswith(tail, run.end()):
+                if not closed or ends_a_name(reading, run.end() + length):
+                    return True
+    return False
+
+
 def spelled_name(reading: str) -> str | None:
     """The guarded name that a reading spells across an expansion in it, or None."""
     if WILD not in reading:
         return None
     for stem, closed in SPELLED_STEMS:
-        if spells_across_an_expansion(reading, stem, closed=closed):
+        if spells_across_an_expansion(reading, stem, closed=closed) or cut_by_an_expansion(
+            reading, stem, closed=closed
+        ):
             return stem
     return None
 
