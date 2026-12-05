@@ -77,7 +77,9 @@ remote's config must hold no `uploadpack`, `receivepack`, `vcs`, `tagopt`, `mirr
 only fetch refspecs that write under `refs/remotes/<remote>/`; and `fetch.prune`,
 `fetch.pruneTags`, `fetch.all`, `fetch.recurseSubmodules`, `submodule.recurse`, `core.sshCommand`
 and `core.gitProxy` must be off or unset (each would prune, fetch more or run a program the command
-does not show). A variable assignment before it (`GIT_DIR=x git fetch`) and a GIT_* variable in the
+does not show), except that a worktree whose top level holds a `.gitmodules` file needs
+`fetch.recurseSubmodules` or `submodule.recurse` set to false (git's default is to fetch submodules
+on demand, from URLs nothing here reads). A variable assignment before it (`GIT_DIR=x git fetch`) and a GIT_* variable in the
 hook's environment refuse it, as they do a push. The hook only reads config: it never runs the fetch.
 
 One `gh api` call is approved, to rewrite a pull request's body: gh api -X PATCH
@@ -1390,6 +1392,12 @@ def _check_url_rewrites(directory: str, remote: str) -> None:
         raise Escalate(f"a url.<base>.pushInsteadOf rewrites the push URL of remote {remote}")
 
 
+def _has_gitmodules(directory: str) -> bool:
+    """Whether the top level of the worktree `directory` is in holds a `.gitmodules` file."""
+    top = _git(directory, "rev-parse", "--show-toplevel")
+    return bool(top) and os.path.isfile(os.path.join(top or "", ".gitmodules"))
+
+
 def _check_fetch_configuration(directory: str, remote: str) -> None:
     settings = _remote_settings(directory, remote)
     changing = sorted(FETCH_REMOTE_VARIABLES & settings.keys())
@@ -1406,6 +1414,17 @@ def _check_fetch_configuration(directory: str, remote: str) -> None:
     recurse = _git(directory, "config", "--get", "fetch.recurseSubmodules")
     if recurse is not None and recurse.lower() not in SUBMODULE_RECURSE_OFF:
         raise Escalate("fetch.recurseSubmodules fetches more than the command says")
+    # Unset, git fetches submodules on demand (fetch.recurseSubmodules, then submodule.recurse), so
+    # a worktree with submodules needs one of them set to false.
+    if (
+        recurse is None
+        and _has_gitmodules(directory)
+        and _git(directory, "config", "--type=bool", "--get", "submodule.recurse") != "false"
+    ):
+        raise Escalate(
+            "the worktree has a .gitmodules file, and git fetches submodules on demand unless"
+            " fetch.recurseSubmodules or submodule.recurse is set to false"
+        )
 
 
 def _check_fetch(step: GitStep) -> None:

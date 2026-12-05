@@ -5293,3 +5293,69 @@ def test_a_remote_group_of_another_name_does_not_refuse_a_fetch(repo):
 def test_a_remote_group_named_like_the_remote_refuses_a_push_too(repo):
     git(repo, "config", "remotes.origin", "origin evil")
     assert "remotes.origin" in assert_refused("git push -u origin feature", repo)
+
+
+def with_gitmodules(repo):
+    (repo / ".gitmodules").write_text(
+        '[submodule "x"]\n\tpath = x\n\turl = https://example.invalid/x\n'
+    )
+
+
+@pytest.mark.parametrize("command", ["git fetch origin", "git fetch", "git fetch -q origin main"])
+def test_a_fetch_in_a_worktree_with_submodules_is_refused_by_default(repo, command):
+    # git fetches submodules on demand unless told otherwise, from URLs nothing here has read.
+    with_gitmodules(repo)
+    assert ".gitmodules" in assert_refused(command, repo)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("fetch.recurseSubmodules", "false"),
+        ("fetch.recurseSubmodules", "no"),
+        ("submodule.recurse", "false"),
+        ("submodule.recurse", "no"),
+    ],
+)
+def test_a_fetch_in_a_worktree_with_submodules_is_approved_when_recursion_is_off(repo, key, value):
+    with_gitmodules(repo)
+    git(repo, "config", key, value)
+    assert_allowed("git fetch origin main", repo)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("fetch.recurseSubmodules", "on-demand"),
+        ("fetch.recurseSubmodules", "true"),
+        ("submodule.recurse", "true"),
+    ],
+)
+def test_a_fetch_with_submodules_and_recursion_on_is_refused(repo, key, value):
+    with_gitmodules(repo)
+    git(repo, "config", key, value)
+    assert_refused("git fetch origin main", repo)
+
+
+def test_a_fetch_with_recursion_off_in_fetch_config_alone_is_approved(repo):
+    with_gitmodules(repo)
+    git(repo, "config", "fetch.recurseSubmodules", "false")
+    assert_allowed("git fetch", repo)
+
+
+def test_a_fetch_without_a_gitmodules_file_needs_no_setting(repo):
+    assert_allowed("git fetch origin main", repo)
+
+
+def test_a_gitmodules_file_is_looked_for_at_the_top_of_the_worktree(repo):
+    with_gitmodules(repo)
+    (repo / "sub").mkdir()
+    assert ".gitmodules" in assert_refused(f"git -C {repo / 'sub'} fetch origin", repo)
+
+
+def test_a_gitmodules_file_in_another_directory_the_fetch_may_run_in_refuses_it(repo, tmp_path):
+    second = make_repo(tmp_path / "second")
+    with_gitmodules(second)
+    assert ".gitmodules" in assert_refused(f"cd {second} && git fetch origin", repo)
+    assert_refused(f"cd {second}; git fetch origin", repo)
+    assert_allowed("git fetch origin", repo)
