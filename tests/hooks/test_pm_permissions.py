@@ -61,14 +61,13 @@ def isolated_git(monkeypatch):
         monkeypatch.delenv(name)
 
 
-@pytest.fixture
-def repo(tmp_path):
+def make_repo(base):
     """A clone on branch feature (tracking origin/feature); origin has main, pre, staging."""
-    origin = tmp_path / "origin.git"
+    origin = base / "origin.git"
     subprocess.run(
         ["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, env=clean_env()
     )
-    work = tmp_path / "work"
+    work = base / "work"
     subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True, env=clean_env())
     git(work, "commit", "-q", "--allow-empty", "-m", "first")
     git(work, "remote", "add", "origin", str(origin))
@@ -78,6 +77,11 @@ def repo(tmp_path):
         git(work, "push", "-q", "-u", "origin", branch)
     git(work, "checkout", "-q", "feature")
     return work
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return make_repo(tmp_path)
 
 
 def request(command, cwd, tool="Bash"):
@@ -633,6 +637,53 @@ def test_cd_and_push_into_a_worktree_on_main_is_refused(repo, tmp_path):
     main_worktree = tmp_path / "wt-main"
     git(repo, "worktree", "add", "-q", str(main_worktree), "main")
     assert "pushing to main" in denied(f"cd {main_worktree} && git push", repo)
+
+
+@pytest.fixture
+def other_repo_worktree(tmp_path):
+    """A feature worktree of a second clone (with its own bare origin), under its .claude/worktrees."""
+    second = make_repo(tmp_path / "second")
+    return feature_worktree(second, second / ".claude" / "worktrees", "wt-other")
+
+
+@pytest.fixture(params=["no remote", "own origin"])
+def session_repo(repo, request):
+    """The session's repo, a different repository from the pushed worktree: with no remote at all,
+    or with its own origin that does not have the pushed branch."""
+    if request.param == "no remote":
+        git(repo, "remote", "remove", "origin")
+    return repo
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git -C {wt} push -u origin wt-other",
+        "cd {wt} && git push -u origin wt-other",
+        "cd {wt} && git push -u origin wt-other 2>&1 | tail -n 5",
+    ],
+)
+def test_a_push_from_another_repositorys_worktree_is_allowed(
+    session_repo, other_repo_worktree, command
+):
+    # A pin: this already holds. A push after `cd <dir> &&` or `git -C <dir>` is checked in <dir>
+    # alone, whatever repository the session is in.
+    decision = verdict(command.format(wt=other_repo_worktree), session_repo)
+    assert decision["behavior"] == "allow"
+
+
+def test_a_cd_after_a_semicolon_into_another_repositorys_worktree_is_refused(
+    session_repo, other_repo_worktree
+):
+    # The cd may fail and the push would then run in the session's own directory.
+    denied(f"cd {other_repo_worktree}; git push -u origin wt-other", session_repo)
+
+
+def test_the_split_message_names_both_ways_to_push_in_another_directory(repo, other_repo_worktree):
+    git(repo, "remote", "remove", "origin")
+    message = denied(f"cd {other_repo_worktree}; git push -u origin wt-other", repo)
+    assert "git -C <worktree> push -u origin <branch>" in message
+    assert "cd <worktree> && git push -u origin <branch>" in message
 
 
 @pytest.mark.parametrize(
