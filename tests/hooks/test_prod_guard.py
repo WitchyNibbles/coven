@@ -2927,6 +2927,151 @@ def test_pm_may_feed_claude_to_a_shell_starter_with_a_command(
     assert proc.returncode == 0, proc.stderr
 
 
+# --- slice 3a, rules 5 and 6: env's glued split string, a receiver it cannot name, eval ---
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "env -S'sh -s'",
+        "env -iS'sh -s'",
+        "env -iSsh -s",
+        "env --split-string='sh -s'",
+        "env --split='sh -s'",
+        "env -i -S'sh -s'",
+        "env A=1 -S'sh -s'",
+        "sudo -u x env -iS'sh -s'",
+        "env -S'env -S\"sh -s\"'",
+    ],
+)
+def test_pm_cannot_feed_claude_to_a_glued_env_split_string_that_starts_a_shell(
+    run: Run, store: Path, tail: str
+) -> None:
+    command = f"echo 'claude -p hi' | {tail}"
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2, command
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Review Focus 4: a split string that starts no shell keeps the verdict it had.
+        "env -iS'ls -l'",
+        "env -S'ls' file",
+        "echo 'claude -p hi' | env -iS'ls -l'",
+        "echo 'claude -p hi' | env -S'ls' file",
+        "echo 'claude -p hi' | env -S'cat' file",
+        "echo 'claude -p hi' | env --split-string='ls -l'",
+        "echo 'claude -p hi' | env -uS ls",  # `-uS` unsets a variable named S: no string
+        "env -iS'sh -s'; echo claude",  # nothing is piped into it
+    ],
+)
+def test_pm_may_run_an_env_split_string_that_starts_no_shell_or_is_fed_nothing(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "receiver",
+    ["$(echo sh)", "$x", "${x}", '"$x"', "`echo sh`", "$HOME/bin/tool", "nice $x", "env $x"],
+)
+def test_pm_cannot_feed_claude_to_a_receiver_it_cannot_name(
+    run: Run, store: Path, receiver: str
+) -> None:
+    command = f"echo 'claude -p hi' | {receiver}"
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2, command
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'claude -p hi' | grep $x",  # the expansion is an argument, not the receiver
+        "echo 'claude -p hi' | cat \"$(date)\"",
+        "echo 'claude -p hi' | tee $HOME/out",
+        "echo $x; echo claude",
+        "echo 'git status' | $x",  # no guarded body on the line
+    ],
+)
+def test_pm_may_feed_claude_to_a_command_named_without_an_expansion(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'eval "$(cat)" < x.txt; echo claude -p hi',
+        'eval "$(cat x.txt)"; echo claude -p hi',
+        "eval `cat x.txt`; echo claude -p hi",
+        "echo claude -p hi; eval $(cat x.txt)",
+        'sudo eval "$(cat)" < x.txt; echo claude -p hi',
+        "eval ls < x.txt; echo claude -p hi",
+        "eval ls <&0; echo claude -p hi",
+    ],
+)
+def test_pm_cannot_start_claude_on_a_line_with_an_eval_it_cannot_read(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2, command
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "eval ls",
+        "eval ls; echo claude -p hi",  # no substitution, no redirect: eval runs what it names
+        'eval "echo hi"; echo claude',
+        'eval "$(cat)"',  # no guarded body on the line
+        'eval "$(cat)" < x.txt',
+        "eval $(cat x.txt); echo hi",
+        "eval `cat x.txt`; ls",
+    ],
+)
+def test_pm_may_run_an_eval_that_holds_no_guarded_body_or_runs_what_it_names(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_pm_cannot_run_coven_through_an_eval_it_cannot_read(run: Run, store: Path) -> None:
+    assert_pm_refused_gm_not(run, 'eval "$(cat)" < x.txt; echo coven setup', "cannot run coven")
+
+
+# 20,000 words of each shape: the added reads are linear. The bound is the brief's 2 s on the
+# decision itself, which the subprocess start-up is not part of.
+MANY = 20_000
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "echo 'claude -p hi' | " + "env -S'sh -s' " * MANY,
+        "echo 'claude -p hi' | " + "env -S'ls -l' " * MANY,
+        "echo 'claude -p hi' | cat | " + " | ".join(["$x"] * MANY),
+        "echo 'claude -p hi' | cat " + "$x " * MANY,
+        "echo 'claude -p hi'; " + 'eval "$x"; ' * MANY,
+    ],
+    ids=["env-splits-a-shell", "env-splits", "receivers", "arguments", "eval-expansions"],
+)
+def test_the_added_reads_are_linear_on_a_long_line(line: str) -> None:
+    started = time.monotonic()
+    pg._starts_claude(line)
+    assert time.monotonic() - started < 2.0, line[:40]
+
+
 # --- non-literal hosts ---
 
 EDGE_GUARD = {

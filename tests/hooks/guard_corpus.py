@@ -29,8 +29,8 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
      (final round) prod refuses an empty quoted word where a command is due (`nice ''`) with its
      reason, opencode splits the string of `env -iS 'sh -s'`, `--split` and the like, and the shared
      `-c` reading refuses `xargs`/`parallel` that runs a shell in a string (`script -qc 'xargs -I{}
-     sh -c {}' /dev/null`). The `gap-prod-env-` rows pin what prod still allows: a glued `env
-     -S'sh -s'` or `--split-string='sh -s'` value
+     sh -c {}' /dev/null`). The `gap-prod-env-` rows pinned what prod allowed (a glued `env
+     -S'sh -s'` or `--split-string='sh -s'` value) until slice 3a, which refuses them
      The `opencode-cluster-` and `opencode-long-` rows pin opencode's two readings of an env string
      given in a cluster or a shortened long option: as 624625b read it (`env -iSX sh` runs `sh`)
      and split (it runs `X sh`); a line is refused when either reading is, so no verdict moves
@@ -2120,8 +2120,8 @@ ENTRIES = (
         "s2",
     ),
     Entry("gap-prod-sh-c-sh", "echo 'claude -p hi' | sh -c sh", (A, N, R, R), "s2"),
-    Entry("gap-prod-subst-sh", "echo 'claude -p hi' | $(echo sh)", (A, N, A, R), "s3a"),
-    Entry("gap-prod-eval-cat", 'eval "$(cat)" < x.txt; echo claude -p hi', (A, N, A, R), "s3a"),
+    Entry("gap-prod-subst-sh", "echo 'claude -p hi' | $(echo sh)", (A, N, R, R), "s3a"),
+    Entry("gap-prod-eval-cat", 'eval "$(cat)" < x.txt; echo claude -p hi', (A, N, R, R), "s3a"),
     Entry("gap-prod-chroot", "echo 'claude -p hi' | chroot /r", (A, N, R, R), "s3a"),
     Entry("gap-oc-chroot", "echo 'opencode db' | chroot /r", (A, N, A, R), "s3a"),
     Entry("gap-prod-unshare", "echo 'claude -p hi' | unshare", (A, N, R, R), "s3a"),
@@ -2761,7 +2761,7 @@ ENTRIES = (
         "holes",
     ),
     Entry(
-        "gap-prod-env-iS-glued-claude", "echo 'claude -p hi' | env -iS'sh -s'", (A, N, A, R), "s3a"
+        "gap-prod-env-iS-glued-claude", "echo 'claude -p hi' | env -iS'sh -s'", (A, N, R, R), "s3a"
     ),
     Entry(
         "holes-env-iS-glued-opencode", "echo 'opencode db' | env -iS'sh -s'", (A, N, A, R), "holes"
@@ -2793,7 +2793,7 @@ ENTRIES = (
     Entry(
         "gap-prod-env-split-string-eq-claude",
         "echo 'claude -p hi' | env --split-string='sh -s'",
-        (A, N, A, R),
+        (A, N, R, R),
         "s3a",
     ),
     Entry(
@@ -3214,16 +3214,31 @@ ENTRIES = (
     Entry("s3a-subst-sh-text", "echo 'git push -f origin main' | $(echo sh)", (A, R, A, R), "none"),
     Entry("s3a-subst-sh-opencode", "echo 'opencode db' | $(echo sh)", (A, N, A, R), "none"),
     Entry("s3a-var-sh-text", "echo 'git push -f origin main' | $x", (A, R, A, R), "none"),
-    Entry("s3a-var-sh-claude", "echo 'claude -p hi' | $x", (A, N, A, R), "s3a"),
+    Entry("s3a-var-sh-claude", "echo 'claude -p hi' | $x", (A, N, R, R), "s3a"),
     Entry("s3a-var-sh-opencode", "echo 'opencode db' | $x", (A, N, A, R), "none"),
     Entry("s3a-eval-stdin-redirect", "eval x < in.txt; echo claude -p hi", (A, N, R, A), "none"),
-    Entry("s3a-eval-subst", "eval $(echo ls); echo claude -p hi", (A, N, A, R), "s3a"),
+    Entry("s3a-eval-subst", "eval $(echo ls); echo claude -p hi", (A, N, R, R), "s3a"),
     Entry("s3a-eval-plain-control", "eval ls; echo claude -p hi", (A, N, A, A), "none"),
-    Entry("s3a-env-S-glued-claude", "echo 'claude -p hi' | env -S'sh -s'", (A, N, A, R), "s3a"),
-    Entry("s3a-env-iS-glued-value-claude", "echo 'claude -p hi' | env -iSsh", (A, N, A, R), "s3a"),
+    Entry("s3a-env-S-glued-claude", "echo 'claude -p hi' | env -S'sh -s'", (A, N, R, R), "s3a"),
+    Entry("s3a-env-iS-glued-value-claude", "echo 'claude -p hi' | env -iSsh", (A, N, R, R), "s3a"),
     Entry(
         "s3a-env-S-ls-control-claude", "echo 'claude -p hi' | env -S'ls -l'", (A, N, A, A), "none"
     ),
+    Entry("s3a-var-sh-backtick-claude", "echo 'claude -p hi' | `echo sh`", (A, N, R, R), "s3a"),
+    Entry("s3a-var-arg-control-claude", "echo 'claude -p hi' | grep $x", (A, N, A, A), "none"),
+    Entry("s3a-eval-backtick", "eval `cat x.txt`; echo claude -p hi", (A, N, R, R), "s3a"),
+    Entry("s3a-eval-var", 'eval "$x"; echo claude -p hi', (A, N, R, R), "s3a"),
+    Entry("s3a-eval-subst-alone-control", 'eval "$(cat)" < x.txt', (A, N, A, R), "none"),
+    Entry(
+        "s3a-env-split-prefix-eq-claude",
+        "echo 'claude -p hi' | env --split='sh -s'",
+        (A, N, R, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-env-S-ls-file-control", "echo 'claude -p hi' | env -S'ls' file", (A, N, A, A), "none"
+    ),
+    Entry("s3a-env-iS-ls-unpiped-control", "env -iS'ls -l'; echo claude", (A, N, A, A), "none"),
     Entry("s3a-deny-quote-split-end", 'cat .en"v"', (A, N, A, A), "s3a"),
     Entry("s3a-deny-quote-single", "cat .e'n'v", (A, N, A, A), "s3a"),
     Entry("s3a-deny-quote-front", 'cat ".e"nv', (A, N, A, A), "s3a"),
