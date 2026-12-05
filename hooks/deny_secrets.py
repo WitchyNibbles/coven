@@ -174,28 +174,6 @@ QUOTE_OR_EXPANSION = re.compile(r"""['"\\$`]""")
 EXPANSION = re.compile(r"\$[~=^+]*(?:\w+|[@*#?$!\-])")
 DOUBLE_QUOTE_ESCAPES = frozenset('$`"\\\n')
 GROUP_CLOSERS = {"(": ")", "{": "}", "[": "]"}  # `$(...)`, `${...}` and `$[...]`
-# The escapes of `$'...'`: a letter or one of its number forms (hex after `x`, `u` or `U`, octal, and
-# `\c` with a control letter).
-ANSI_ESCAPE = re.compile(
-    r"\\(x[0-9a-fA-F]{1,2}|[0-7]{1,3}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|c.|.)", re.DOTALL
-)
-ANSI_LETTERS = {
-    "a": "\a",
-    "b": "\b",
-    "e": "\x1b",
-    "E": "\x1b",
-    "f": "\f",
-    "n": "\n",
-    "r": "\r",
-    "t": "\t",
-    "v": "\v",
-    "\\": "\\",
-    "'": "'",
-    '"': '"',
-    "?": "?",
-}
-ANSI_RADIX = {"x": 16, "u": 16, "U": 16}
-UNICODE_LIMIT = 0x10FFFF
 NAME_PART = re.compile(r"[\w.\-]")
 STEM_IN_PATTERN = re.compile(r"\(\\(\.\w+)")
 # The names spelled across an expansion, read from the name patterns above: each stem, and whether a
@@ -517,25 +495,6 @@ class _Group:
     comment: bool = False  # in a comment, up to the end of the line
 
 
-def ansi_c_text(inner: str) -> str:
-    """The text of `$'inner'` after its escapes are read (`\\x2e` is `.`); an escape it does not
-    know stays as written, as bash keeps it."""
-
-    def one(match: re.Match[str]) -> str:
-        escape = match.group(1)
-        if escape[0] in ANSI_RADIX and len(escape) > 1:
-            code = int(escape[1:], ANSI_RADIX[escape[0]])
-        elif escape[0] in "01234567":
-            code = int(escape, 8) & 0xFF
-        elif escape[0] == "c" and len(escape) > 1:
-            code = ord(escape[1]) & 0x1F
-        else:
-            return ANSI_LETTERS.get(escape, match.group(0))
-        return chr(code) if code <= UNICODE_LIMIT else match.group(0)
-
-    return ANSI_ESCAPE.sub(one, inner)
-
-
 class _Reader:
     """One pass over a command's text: quotes removed as the shell removes them, each expansion
     replaced by WILD, and the inside of an expansion read as a text of its own."""
@@ -629,7 +588,7 @@ class _Reader:
         end = self.at + 2
         while end < len(self.text) and self.text[end] != "'":
             end += 2 if self.text[end] == "\\" else 1
-        group.chars.append(ansi_c_text(self.text[self.at + 2 : end]))
+        group.chars.append(_shell_words().ansi_c_text(self.text[self.at + 2 : end]))
         self.at = end + 1
 
     def _plain(self, group: _Group, char: str) -> None:

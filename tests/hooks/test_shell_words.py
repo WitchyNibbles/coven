@@ -1745,3 +1745,29 @@ def test_a_long_word_with_few_braces_is_read_in_one_pass() -> None:
     made = brace_words(word)
     assert made is not None
     assert [len(each) for each in made] == [400_001, 400_001]
+
+
+@pytest.mark.parametrize(
+    ("inner", "text"),
+    [
+        (r"\x2e", "."),
+        (r"\x2", "\x02"),
+        (r"\056", "."),
+        (r".\U0000002e", ".."),
+        (r"\n\t\\\'", "\n\t\\'"),
+        (r"\cA", "\x01"),
+        (r"\q", r"\q"),
+        (r"a\qb", r"a\qb"),
+        (r"\xZZ", r"\xZZ"),
+        (r"\U00110000", r"\U00110000"),
+        ("plain", "plain"),
+        ("", ""),
+    ],
+)
+def test_ansi_c_text_reads_the_escapes_of_dollar_single_quotes_as_bash_does(inner, text):
+    assert module.ansi_c_text(inner) == text
+
+
+def test_ansi_c_text_keeps_an_escape_it_does_not_know_without_a_warning():
+    """Python's `unicode_escape` warns on `\\q`, and a warning is an error under pytest."""
+    assert module.ansi_c_text("\\q\\w\\z") == "\\q\\w\\z"

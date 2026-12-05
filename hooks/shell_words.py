@@ -82,6 +82,7 @@ functions kept in tables) the scanner gives up, and `without_data` also gives up
 """
 
 import functools
+import re
 import string
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -725,6 +726,50 @@ COMPOUND_CLOSES = {
 # The words a command may start with before its own name: another opener, or what follows one.
 COMPOUND_PREFIXES = frozenset({*COMPOUND_CLOSES, "then", "do", "else", "elif", "!", "time"})
 PAREN_CLOSE = ")"
+
+
+# The escapes of `$'...'`: a letter or one of its number forms (hex after `x`, `u` or `U`, octal, and
+# `\\c` with a control letter).
+ANSI_ESCAPE = re.compile(
+    r"\\(x[0-9a-fA-F]{1,2}|[0-7]{1,3}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|c.|.)", re.DOTALL
+)
+ANSI_LETTERS = {
+    "a": "\a",
+    "b": "\b",
+    "e": "\x1b",
+    "E": "\x1b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "?": "?",
+}
+ANSI_RADIX = {"x": 16, "u": 16, "U": 16}
+UNICODE_LIMIT = 0x10FFFF
+
+
+def ansi_c_text(inner: str) -> str:
+    """The text of `$'inner'` after its escapes are read (`\\x2e` is `.`); an escape it does not
+    know stays as written, as bash keeps it. Each guard that decodes a `$'...'` string asks this
+    one, so they agree on what a string says."""
+
+    def one(match: re.Match[str]) -> str:
+        escape = match.group(1)
+        if escape[0] in ANSI_RADIX and len(escape) > 1:
+            code = int(escape[1:], ANSI_RADIX[escape[0]])
+        elif escape[0] in "01234567":
+            code = int(escape, 8) & 0xFF
+        elif escape[0] == "c" and len(escape) > 1:
+            code = ord(escape[1]) & 0x1F
+        else:
+            return ANSI_LETTERS.get(escape, match.group(0))
+        return chr(code) if code <= UNICODE_LIMIT else match.group(0)
+
+    return ANSI_ESCAPE.sub(one, inner)
 
 
 def compound_start(words: Sequence[str], *, braces: bool = True) -> tuple[bool, bool]:

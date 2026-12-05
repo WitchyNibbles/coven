@@ -61,7 +61,6 @@ model that follows its role, not a sandbox: a script that builds a path at run t
 """
 
 import argparse
-import codecs
 import glob
 import importlib
 import itertools
@@ -297,16 +296,9 @@ LOOPBACK_PORT = re.compile(
 
 
 def _ansi_c(text: str) -> str:
-    """`$'\\x70'` as the shell reads it."""
-
-    def decode(match: re.Match[str]) -> str:
-        try:
-            raw = match.group(1).encode("latin-1", "backslashreplace")
-            return codecs.decode(raw, "unicode_escape")
-        except (UnicodeError, ValueError):
-            return match.group(1)
-
-    return ANSI_C.sub(decode, text)
+    """`$'\\x70'` as the shell reads it (`shell_words.ansi_c_text`)."""
+    decode = hook_support.sibling("shell_words").ansi_c_text
+    return ANSI_C.sub(lambda match: str(decode(match.group(1))), text)
 
 
 @dataclass(frozen=True)

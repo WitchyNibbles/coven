@@ -2818,3 +2818,30 @@ def test_a_pipe_into_a_starter_given_a_command_that_reads_no_input_as_shell_is_a
     world: World, command: str
 ) -> None:
     assert world.call("Bash", "command", command) is None
+
+
+# The final review of slice 3a, F5: `$'...'` is decoded by the one reader of bash's escapes
+# (`shell_words.ansi_c_text`), which keeps an escape it does not know as written, as bash does;
+# Python's `unicode_escape` warns on one, and a warning is an error under pytest.
+def test_an_escape_bash_keeps_as_written_is_no_warning_and_no_refusal(world: World) -> None:
+    assert world.call("Bash", "command", r"echo a$'\q'c") is None
+    assert world.call("Bash", "command", r"cat a$'\q'c") is None
+    assert guard._ansi_c(r"echo a$'\q'c") == r"echo a\qc"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        r"cat <serve>/pass$'\x77'ord",
+        r"cat <serve>/$'\160'assword",
+        r"cat <serve>/$'password'",
+        r"cat <serve>/pass$'\q\x77'ord",
+        r"cat $'<serve>'/pas$'\163'word",
+    ],
+)
+def test_a_name_hidden_in_an_ansi_c_string_is_still_read(world: World, command: str) -> None:
+    assert world.call("Bash", "command", command) is not None, command
+
+
+def test_no_second_decoder_of_ansi_c_strings_beside_the_shared_one() -> None:
+    assert not hasattr(guard, "codecs")
