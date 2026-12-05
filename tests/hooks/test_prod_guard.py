@@ -2955,6 +2955,7 @@ NON_LITERAL_TWINS = [
     "read h < f; false && h=localhost; ssh $h",
     "h=localhost; h+=$x; ssh $h",
     "if true; then h=localhost; fi; ssh $h",
+    "! true; h=localhost; ssh $h",
     "h=localhost; for h in a $x; do :; done; ssh $h",
     "for h; do ssh $h; done",
     "for h in localhost; do h=$x; done; ssh $h",

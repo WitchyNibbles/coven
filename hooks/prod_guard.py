@@ -1291,14 +1291,14 @@ def _runs_claude(segment: str) -> bool:
     return any(_basename(words[index]) == "claude" for index in _command_candidates(words))
 
 
-COMPOUND_WORDS = frozenset({"if", "while", "until", "for", "select", "case"})
+OPENING_WORDS = frozenset({"if", "while", "until", "for", "select", "case"})
 
 
 def _opens_compound(run: str, part: str) -> bool:
     """Whether a pipe (`run`, the delimiters before `part`) feeds a compound: `| (a; b)`,
     `| { a; b; }` or a first word that opens `if`, `while`, `case` and the like."""
     words = _unquoted(part).split()
-    return "(" in run or "{" in run or bool(words and words[0] in COMPOUND_WORDS)
+    return "(" in run or "{" in run or bool(words and words[0] in OPENING_WORDS)
 
 
 def _fed_segments(text: str) -> Iterator[tuple[str, bool]]:
