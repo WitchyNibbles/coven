@@ -762,11 +762,24 @@ def _parallel_has_no_command(words: Sequence[str]) -> bool:
     return index is None or words[index] in INPUT_SOURCES
 
 
-def _shell_starter_has_no_command(words: Sequence[str], name: str) -> bool:
-    """Whether the words of a shell starter (`chroot /r`, `unshare`, `sg grp`) leave no command
-    after its options and operands, so that it starts a shell on its input."""
-    index = option_words(SHELL_STARTER_SYNTAX[name], words, 1)
-    return index is None or _command_index(words, index, assignments=False) is None
+def _shell_starter_reads_stdin(words: Sequence[str], depth: int) -> bool:
+    """Whether the shell starter at words[0] (`chroot /r`, `unshare`, `sg grp`) starts a shell on
+    its input: no command is left after its options and operands, or the command it starts reads
+    its input (`pkexec sh`, `sg grp sh`, `chroot /r su`). A starter that starts a starter is
+    followed in this loop; each hop counts as one string deeper, and past MAX_STRING_DEPTH of them
+    the line counts as running a shell (the stricter side, and a guard that asks this of every
+    word of a line of starters reads each at most MAX_STRING_DEPTH words further on)."""
+    start = 0
+    while depth <= MAX_STRING_DEPTH:
+        name = os.path.basename(words[start])
+        if name not in SHELL_STARTERS:
+            return _reads_stdin(Tail(words, start), depth)
+        index = option_words(SHELL_STARTER_SYNTAX[name], words, start + 1)
+        command = None if index is None else _command_index(words, index, assignments=False)
+        if command is None:
+            return True
+        start, depth = command, depth + 1
+    return True
 
 
 def _busybox_reads_stdin(words: Sequence[str], depth: int) -> bool:
@@ -800,7 +813,7 @@ def _reads_stdin(words: Sequence[str], depth: int) -> bool:
     if name in _SHELL_FRONTENDS:
         return True
     if name in SHELL_STARTERS:
-        return _shell_starter_has_no_command(words, name)
+        return _shell_starter_reads_stdin(words, depth)
     if name == "busybox":
         return _busybox_reads_stdin(words, depth)
     if name in READER_SYNTAX:

@@ -2782,3 +2782,39 @@ def test_a_long_piped_line_the_scanner_gave_up_on_is_decided_fast(
     started = time.monotonic()
     world.call("Bash", "command", command)
     assert time.monotonic() - started < DECISION_SECONDS
+
+
+# The final review of slice 3a, F3: a shell starter given an explicit shell (`pkexec sh`) starts
+# that shell on the piped text. The shared test walks past the starter's options and operands and
+# asks about the command it starts, so every guard reads it.
+STARTER_GIVEN_A_SHELL = [
+    "echo 'opencode db' | pkexec sh",
+    "echo 'opencode db' | sg grp sh",
+    "echo 'opencode db' | firejail --quiet sh",
+    "echo 'opencode db' | nsenter -a sh",
+    "echo 'opencode db' | chroot /r sh",
+    "echo 'opencode db' | unshare -r bash -s",
+    "echo 'opencode db' | chroot /r su",
+    "echo 'opencode db' | chroot /r chroot /r",
+    "echo 'opencode db' | nice -5 pkexec sh",
+]
+STARTER_GIVEN_A_COMMAND = [
+    "echo 'opencode db' | chroot /r ls",
+    "echo 'opencode db' | sg grp cat",
+    "echo 'opencode db' | pkexec sh script.sh",
+    "echo 'opencode db' | chroot /r chroot /r ls",
+]
+
+
+@pytest.mark.parametrize("command", STARTER_GIVEN_A_SHELL)
+def test_a_pipe_into_a_starter_given_a_shell_is_refused(world: World, command: str) -> None:
+    refused = world.call("Bash", "command", command)
+    assert refused is not None, command
+    assert "a pipe into a shell cannot be checked" in refused
+
+
+@pytest.mark.parametrize("command", STARTER_GIVEN_A_COMMAND)
+def test_a_pipe_into_a_starter_given_a_command_that_reads_no_input_as_shell_is_allowed(
+    world: World, command: str
+) -> None:
+    assert world.call("Bash", "command", command) is None

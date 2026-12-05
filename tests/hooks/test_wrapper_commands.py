@@ -710,6 +710,26 @@ READS_STDIN = [
     ["nsenter", "-a", "-t", "1"],
     ["nsenter", "--bogus"],
     ["/usr/sbin/chroot", "/r"],
+    # A starter given an explicit shell: the command it starts is the receiver (the final review).
+    ["pkexec", "sh"],
+    ["pkexec", "--user", "x", "bash", "-s"],
+    ["sg", "grp", "sh"],
+    ["firejail", "--quiet", "sh"],
+    ["nsenter", "-a", "sh"],
+    ["nsenter", "-t", "1", "-m", "--", "sh"],
+    ["unshare", "-r", "sh"],
+    ["chroot", "/r", "sh"],
+    ["chroot", "--userspec=a:b", "/r", "zsh", "-"],
+    ["chroot", "/r", "su"],
+    ["chroot", "/r", "sudo", "-s"],
+    ["chroot", "/r", "eval", "x"],
+    ["chroot", "/r", "busybox", "sh"],
+    ["pkexec", "sh", "-c", "sh"],
+    ["pkexec", "sh", "-c", "$x"],
+    ["chroot", "/r", "unshare", "-r", "sh"],  # a starter that starts a starter
+    ["chroot", "/r", "chroot", "/r"],
+    ["busybox", "chroot", "/r", "sh"],
+    ["/usr/bin/pkexec", "/bin/sh"],
     # busybox reads its first operand as the receiver.
     ["busybox", "login"],
     ["busybox", "sh"],
@@ -839,6 +859,13 @@ READS_NO_STDIN = [
     ["unshare", "--map-user=1", "--", "ls"],
     ["pkexec", "ls"],
     ["pkexec", "--user", "x", "ls"],
+    ["pkexec", "sh", "script.sh"],  # a shell given a script reads that, not its input
+    ["pkexec", "sh", "-c", "ls"],
+    ["sg", "grp", "cat"],
+    ["chroot", "/r", "env"],
+    ["chroot", "/r", "chroot", "/r", "ls"],
+    ["chroot", "/r", "chroot", "/r", "chroot", "/r", "chroot", "/r", "ls"],
+    ["nsenter", "-a", "ls"],
     ["firejail", "ls"],
     ["firejail", "--quiet", "ls"],
     ["sg", "grp", "ls"],
@@ -946,6 +973,25 @@ def test_a_tuple_reads_as_a_list(words: tuple[str, ...]) -> None:
 def test_the_test_reads_each_word_once(words: list[str]) -> None:
     """No clock: a walk that read the words more than once each would not end on this input."""
     assert isinstance(table.runs_stdin_as_commands(words), bool)
+
+
+@pytest.mark.parametrize(
+    ("words", "reads"),
+    [
+        (["chroot", "/r"] * 20_000 + ["ls"], True),  # past the depth cap: a shell
+        (["chroot", "/r"] * 20_000 + ["sh"], True),
+        (["chroot", "/r", "busybox"] * 20_000 + ["ls"], True),  # past the depth cap: a shell
+        (["pkexec", "unshare", "-r"] * 20_000 + ["sh"], True),
+    ],
+    ids=["chroot-ls", "chroot-sh", "chroot-busybox", "pkexec-unshare"],
+)
+def test_a_chain_of_starters_is_read_in_linear_time_and_never_raises(
+    words: list[str], reads: bool
+) -> None:
+    started = time.monotonic()
+    result = table.runs_stdin_as_commands(words)
+    assert time.monotonic() - started < 2
+    assert result is reads
 
 
 @pytest.mark.parametrize(

@@ -2924,6 +2924,12 @@ def test_pm_cannot_feed_text_to_a_command_string_of_su_runuser_or_script(
         "nsenter -t 1 -m",
         "busybox login",
         "busybox sh",
+        # Given an explicit shell the starter starts that (the final review of slice 3a, F3).
+        "pkexec sh",
+        "sg grp sh",
+        "firejail --quiet sh",
+        "nsenter -a sh",
+        "chroot /r sh",
     ],
 )
 @pytest.mark.parametrize(
@@ -2953,6 +2959,8 @@ def test_pm_cannot_feed_text_to_a_program_that_starts_a_shell(
         "nsenter -t 1 -m ls",
         "busybox cat",
         "busybox sh -c ls",
+        "sg grp cat",
+        "chroot /r chroot /r ls",
     ],
 )
 def test_pm_may_feed_claude_to_a_shell_starter_with_a_command(
