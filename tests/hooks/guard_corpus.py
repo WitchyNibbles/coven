@@ -3037,7 +3037,7 @@ ENTRIES = (
         (A, R, A, R),
         "s3a",
     ),
-    Entry("s3a-if-sh-claude", "echo 'claude -p hi' | if true; then sh; fi", (A, N, A, R), "s3a"),
+    Entry("s3a-if-sh-claude", "echo 'claude -p hi' | if true; then sh; fi", (A, N, R, R), "s3a"),
     Entry("s3a-group-sh-text", "echo 'git push -f origin main' | { sh; }", (A, R, A, R), "none"),
     Entry("s3a-group-sh-claude", "echo 'claude -p hi' | { sh; }", (A, N, R, R), "none"),
     Entry("s3a-group-sh-opencode", "echo 'opencode db' | { sh; }", (A, N, A, R), "none"),
@@ -3050,7 +3050,7 @@ ENTRIES = (
     Entry(
         "s3a-while-sh-claude",
         "echo 'claude -p hi' | while read l; do sh; done",
-        (A, N, A, R),
+        (A, N, R, R),
         "s3a",
     ),
     Entry(
@@ -3066,7 +3066,7 @@ ENTRIES = (
         "s3a",
     ),
     Entry(
-        "s3a-until-sh-claude", "echo 'claude -p hi' | until false; do sh; done", (A, N, A, R), "s3a"
+        "s3a-until-sh-claude", "echo 'claude -p hi' | until false; do sh; done", (A, N, R, R), "s3a"
     ),
     Entry(
         "s3a-until-sh-opencode",
@@ -3081,7 +3081,7 @@ ENTRIES = (
         "s3a",
     ),
     Entry(
-        "s3a-for-sh-claude", "echo 'claude -p hi' | for i in 1; do sh; done", (A, N, A, R), "s3a"
+        "s3a-for-sh-claude", "echo 'claude -p hi' | for i in 1; do sh; done", (A, N, R, R), "s3a"
     ),
     Entry(
         "s3a-for-sh-opencode", "echo 'opencode db' | for i in 1; do sh; done", (A, N, A, R), "s3a"
@@ -3093,7 +3093,7 @@ ENTRIES = (
         "s3a",
     ),
     Entry(
-        "s3a-case-sh-claude", "echo 'claude -p hi' | case x in x) sh;; esac", (A, N, A, R), "s3a"
+        "s3a-case-sh-claude", "echo 'claude -p hi' | case x in x) sh;; esac", (A, N, R, R), "s3a"
     ),
     Entry(
         "s3a-case-sh-opencode", "echo 'opencode db' | case x in x) sh;; esac", (A, N, A, R), "s3a"
@@ -3116,6 +3116,8 @@ ENTRIES = (
         (A, N, A, R),
         "s3a",
     ),
+    Entry("s3a-paren-cat-sh-claude", "echo 'claude -p hi' | (cat; sh)", (A, N, R, R), "s3a"),
+    Entry("s3a-group-cat-sh-claude", "echo 'claude -p hi' | { cat; sh; }", (A, N, R, R), "s3a"),
     Entry("s3a-paren-ls-text", "echo 'git push -f origin main' | (ls)", (A, N, A, A), "none"),
     Entry("s3a-paren-ls-claude", "echo 'claude -p hi' | (ls)", (A, N, A, A), "none"),
     Entry("s3a-paren-ls-opencode", "echo 'opencode db' | (ls)", (A, N, A, A), "none"),

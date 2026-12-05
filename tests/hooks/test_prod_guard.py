@@ -2572,6 +2572,44 @@ def test_pm_cannot_feed_claude_to_a_reader_that_runs_stdin(
 @pytest.mark.parametrize(
     "command",
     [
+        "echo 'claude -p hi' | if true; then sh; fi",
+        "echo 'claude -p hi' | while read l; do sh; done",
+        "echo 'claude -p hi' | until false; do sh; done",
+        "echo 'claude -p hi' | for i in 1; do sh; done",
+        "echo 'claude -p hi' | select i in 1; do sh; done",
+        "echo 'claude -p hi' | case x in x) sh;; esac",
+        "echo 'claude -p hi' | (cat; sh)",
+        "echo 'claude -p hi' | { cat; sh; }",
+        "echo 'claude -p hi' | (cat; if true; then sh; fi)",
+        "echo 'claude -p hi' | { cat; sudo -s; }",
+    ],
+)
+def test_pm_cannot_feed_claude_to_a_compound_that_runs_stdin(
+    run: Run, store: Path, command: str
+) -> None:
+    """A pipe into a compound feeds each command inside it, not only the first (s3-6)."""
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "if true; then sh; fi; echo claude",
+        "(cat; sh); echo claude",
+        "echo claude | cat; if true; then sh; fi",
+        "echo 'claude -p hi' | cat; { sh; }",
+    ],
+)
+def test_pm_may_run_a_compound_no_pipe_feeds(run: Run, store: Path, command: str) -> None:
+    assert run(bash(command), role="pm").returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "echo 'claude -p hi' | doas -n ls",  # `-n` is no option the shared table can follow
         "echo 'claude -p hi' | doas -u root -n ls",
         "echo 'claude -p hi' | doas -L ls",  # s2-7: prod's old table listed -L and -s; pm never did

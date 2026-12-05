@@ -1291,18 +1291,34 @@ def _runs_claude(segment: str) -> bool:
     return any(_basename(words[index]) == "claude" for index in _command_candidates(words))
 
 
+COMPOUND_WORDS = frozenset({"if", "while", "until", "for", "select", "case"})
+
+
+def _opens_compound(run: str, part: str) -> bool:
+    """Whether a pipe (`run`, the delimiters before `part`) feeds a compound: `| (a; b)`,
+    `| { a; b; }` or a first word that opens `if`, `while`, `case` and the like."""
+    words = _unquoted(part).split()
+    return "(" in run or "{" in run or bool(words and words[0] in COMPOUND_WORDS)
+
+
 def _fed_segments(text: str) -> Iterator[tuple[str, bool]]:
     """Each simple command in `text`, and whether the one before feeds its stdin: a pipe (`|`,
     `|&`, also into a subshell, `| (sh)`), not `||`, or an output process substitution
-    (`> >(sh)`). An empty `{}` (xargs' and find's placeholder) stays a word: it groups nothing."""
+    (`> >(sh)`). A pipe into a compound (`| (a; sh)`, `| if x; then sh; fi`) feeds every command
+    after its first to the end of the text: the close is not looked for, so a command after the
+    compound counts as fed too (the stricter side). An empty `{}` (xargs' and find's placeholder)
+    stays a word: it groups nothing."""
     parts = COMMAND_PARTS.split(text.replace(PLACEHOLDER, PLACEHOLDER_WORD))
     run, before = "", ""
+    inside = False  # a pipe fed a compound
     for index, part in enumerate(parts):
         if index % 2:
             run += part  # the delimiters between two simple commands
         elif part.strip():
             piped = run[:1] == "|" and run[:2] != "||"
-            yield part, piped or (run.endswith("(") and before.rstrip().endswith(">"))
+            inside = inside or (piped and _opens_compound(run, part))
+            fed = piped or inside or (run.endswith("(") and before.rstrip().endswith(">"))
+            yield part, fed
             run, before = "", part
 
 
