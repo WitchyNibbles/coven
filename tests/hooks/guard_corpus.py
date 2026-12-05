@@ -35,6 +35,12 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
      given in a cluster or a shortened long option: as 624625b read it (`env -iSX sh` runs `sh`)
      and split (it runs `X sh`); a line is refused when either reading is, so no verdict moves
      toward allow, and the rest keep 624625b's verdict
+  s3a  slice 3a of phase 2: the listed holes, each a local rule that only refuses more (spec
+     `2026-11-27-guard-shared-lexer-2-design.md`, "Design notes for slice 3a", rules 1-7). The
+     `gap-` rows it closes and the `s3a-` rows, which pin today's verdict of each shape the rules
+     name (a pipe into a compound command, a receiver behind a wrapper, `runuser -c`, a program
+     that starts a shell, a quoted secret name); a `s3a-` row tagged `none` is a control the
+     rules leave as it is
   none  no task may move it; the `gap-` entries pin holes the slices leave open (each was allowed
      at c202ca4 and is now): a later slice that closes one moves its entry toward refuse
 Slice 1's tag (h) and phase 1's (3, 4 and 5) are gone: every entry they named is at its end state.
@@ -52,7 +58,7 @@ from dataclasses import dataclass
 GUARDS = ("deny_secrets", "pm_permissions", "prod_guard", "opencode_server_guard")
 A, R, N = "allow", "refuse", "n/a"
 VERDICTS = (A, R, N)
-FLIPS = ("s2", "holes", "none")
+FLIPS = ("s2", "holes", "s3a", "none")
 # The word in an entry id for a table name that is not a word: `then` and `do` belong to the `if`
 # and `while` entries, `!` is `bang`, braces are `group`, the `.` builtin is `dot`.
 TOKENS = {"then": "if", "do": "while", "!": "bang", "{": "group", "}": "group", ".": "dot"}
@@ -2071,12 +2077,10 @@ ENTRIES = (
     # Left open for slice 3: opencode's own walk, not the shared test, reads a receiver behind a
     # wrapper or an assignment, so these stay allowed in opencode (prod and pm refuse the claude
     # and text forms). A later slice moves them toward refuse.
-    Entry("gap-oc-nice-doas-n", "echo 'opencode db' | nice -5 doas -n ls", (A, N, A, A), "none"),
-    Entry("gap-oc-assign-doas-n", "echo 'opencode db' | A=1 doas -n ls", (A, N, A, A), "none"),
-    Entry(
-        "gap-oc-sudo-u-doas-n", "echo 'opencode db' | sudo -u x doas -n ls", (A, N, A, A), "none"
-    ),
-    Entry("gap-oc-runuser-c-ls", "echo 'opencode db' | runuser -c ls", (A, N, A, A), "none"),
+    Entry("gap-oc-nice-doas-n", "echo 'opencode db' | nice -5 doas -n ls", (A, N, A, A), "s3a"),
+    Entry("gap-oc-assign-doas-n", "echo 'opencode db' | A=1 doas -n ls", (A, N, A, A), "s3a"),
+    Entry("gap-oc-sudo-u-doas-n", "echo 'opencode db' | sudo -u x doas -n ls", (A, N, A, A), "s3a"),
+    Entry("gap-oc-runuser-c-ls", "echo 'opencode db' | runuser -c ls", (A, N, A, A), "s3a"),
     # Ruling s2-13: the shared test reads `parallel` given only input sources as having no command,
     # so opencode refuses a body piped into `parallel ::: ls` (the `:::` arguments are what it runs,
     # not the piped text). A false refusal left for slice 3; pm already refused it, prod allows it.
@@ -2093,20 +2097,20 @@ ENTRIES = (
         "s2-parallel-sources-opencode", "echo 'opencode db' | parallel ::: ls", (A, N, A, R), "s2"
     ),
     # --- holes slice 1 leaves open (the same at c202ca4): pinned so a later slice must move them
-    Entry("gap-oc-paren-sh", "echo 'opencode db' | (sh)", (A, N, A, A), "none"),
-    Entry("gap-oc-paren-sudo-s", "echo 'opencode db' | (sudo -s)", (A, N, A, A), "none"),
-    Entry("gap-oc-if-sh", "echo 'opencode db' | if true; then sh; fi", (A, N, A, A), "none"),
+    Entry("gap-oc-paren-sh", "echo 'opencode db' | (sh)", (A, N, A, A), "s3a"),
+    Entry("gap-oc-paren-sudo-s", "echo 'opencode db' | (sudo -s)", (A, N, A, A), "s3a"),
+    Entry("gap-oc-if-sh", "echo 'opencode db' | if true; then sh; fi", (A, N, A, A), "s3a"),
     Entry("gap-pm-runuser", "echo 'git push -f origin main' | runuser x", (A, R, A, R), "s2"),
     Entry(
         "gap-pm-busybox-login",
         "echo 'git push -f origin main' | busybox login",
         (A, N, A, A),
-        "none",
+        "s3a",
     ),
-    Entry("gap-deny-quote-split", 'cat .e"n"v', (A, N, A, A), "none"),
-    Entry("gap-deny-quote-brace", 'cat .{"en",x}v', (A, N, A, A), "none"),
-    Entry("gap-deny-splice", "cat .e${y}nv", (A, N, A, A), "none"),
-    Entry("gap-deny-ssh-quote-split", 'cat ~/.s"s"h/id_rsa', (A, N, A, A), "none"),
+    Entry("gap-deny-quote-split", 'cat .e"n"v', (A, N, A, A), "s3a"),
+    Entry("gap-deny-quote-brace", 'cat .{"en",x}v', (A, N, A, A), "s3a"),
+    Entry("gap-deny-splice", "cat .e${y}nv", (A, N, A, A), "s3a"),
+    Entry("gap-deny-ssh-quote-split", 'cat ~/.s"s"h/id_rsa', (A, N, A, A), "s3a"),
     Entry(
         "gap-prod-script-qc-sh",
         "echo 'claude -p hi' | script -qc sh /dev/null",
@@ -2114,20 +2118,20 @@ ENTRIES = (
         "s2",
     ),
     Entry("gap-prod-sh-c-sh", "echo 'claude -p hi' | sh -c sh", (A, N, R, R), "s2"),
-    Entry("gap-prod-subst-sh", "echo 'claude -p hi' | $(echo sh)", (A, N, A, R), "none"),
-    Entry("gap-prod-eval-cat", 'eval "$(cat)" < x.txt; echo claude -p hi', (A, N, A, R), "none"),
-    Entry("gap-prod-chroot", "echo 'claude -p hi' | chroot /r", (A, N, A, A), "none"),
-    Entry("gap-oc-chroot", "echo 'opencode db' | chroot /r", (A, N, A, A), "none"),
-    Entry("gap-prod-unshare", "echo 'claude -p hi' | unshare", (A, N, A, A), "none"),
-    Entry("gap-oc-unshare", "echo 'opencode db' | unshare", (A, N, A, A), "none"),
-    Entry("gap-prod-pkexec", "echo 'claude -p hi' | pkexec", (A, N, A, A), "none"),
-    Entry("gap-oc-pkexec", "echo 'opencode db' | pkexec", (A, N, A, A), "none"),
-    Entry("gap-prod-firejail", "echo 'claude -p hi' | firejail", (A, N, A, A), "none"),
-    Entry("gap-oc-firejail", "echo 'opencode db' | firejail", (A, N, A, A), "none"),
-    Entry("gap-prod-sg", "echo 'claude -p hi' | sg grp", (A, N, A, A), "none"),
-    Entry("gap-oc-sg", "echo 'opencode db' | sg grp", (A, N, A, A), "none"),
-    Entry("gap-prod-nsenter", "echo 'claude -p hi' | nsenter -t 1 -m", (A, N, A, A), "none"),
-    Entry("gap-oc-nsenter", "echo 'opencode db' | nsenter -t 1 -m", (A, N, A, A), "none"),
+    Entry("gap-prod-subst-sh", "echo 'claude -p hi' | $(echo sh)", (A, N, A, R), "s3a"),
+    Entry("gap-prod-eval-cat", 'eval "$(cat)" < x.txt; echo claude -p hi', (A, N, A, R), "s3a"),
+    Entry("gap-prod-chroot", "echo 'claude -p hi' | chroot /r", (A, N, A, A), "s3a"),
+    Entry("gap-oc-chroot", "echo 'opencode db' | chroot /r", (A, N, A, A), "s3a"),
+    Entry("gap-prod-unshare", "echo 'claude -p hi' | unshare", (A, N, A, A), "s3a"),
+    Entry("gap-oc-unshare", "echo 'opencode db' | unshare", (A, N, A, A), "s3a"),
+    Entry("gap-prod-pkexec", "echo 'claude -p hi' | pkexec", (A, N, A, A), "s3a"),
+    Entry("gap-oc-pkexec", "echo 'opencode db' | pkexec", (A, N, A, A), "s3a"),
+    Entry("gap-prod-firejail", "echo 'claude -p hi' | firejail", (A, N, A, A), "s3a"),
+    Entry("gap-oc-firejail", "echo 'opencode db' | firejail", (A, N, A, A), "s3a"),
+    Entry("gap-prod-sg", "echo 'claude -p hi' | sg grp", (A, N, A, A), "s3a"),
+    Entry("gap-oc-sg", "echo 'opencode db' | sg grp", (A, N, A, A), "s3a"),
+    Entry("gap-prod-nsenter", "echo 'claude -p hi' | nsenter -t 1 -m", (A, N, A, A), "s3a"),
+    Entry("gap-oc-nsenter", "echo 'opencode db' | nsenter -t 1 -m", (A, N, A, A), "s3a"),
     Entry("gap-prod-runuser", "echo 'claude -p hi' | runuser x", (A, N, R, R), "s2"),
     Entry("gap-oc-runuser", "echo 'opencode db' | runuser x", (A, N, A, R), "s2"),
     # --- hole 1: a -c string is read whole (the first word alone let `su -c su` through)
@@ -2755,7 +2759,7 @@ ENTRIES = (
         "holes",
     ),
     Entry(
-        "gap-prod-env-iS-glued-claude", "echo 'claude -p hi' | env -iS'sh -s'", (A, N, A, R), "none"
+        "gap-prod-env-iS-glued-claude", "echo 'claude -p hi' | env -iS'sh -s'", (A, N, A, R), "s3a"
     ),
     Entry(
         "holes-env-iS-glued-opencode", "echo 'opencode db' | env -iS'sh -s'", (A, N, A, R), "holes"
@@ -2788,7 +2792,7 @@ ENTRIES = (
         "gap-prod-env-split-string-eq-claude",
         "echo 'claude -p hi' | env --split-string='sh -s'",
         (A, N, A, R),
-        "none",
+        "s3a",
     ),
     Entry(
         "holes-env-split-string-eq-opencode",
@@ -3020,5 +3024,214 @@ ENTRIES = (
         (A, N, A, A),
         "holes",
     ),
+    # --- slice 3a: the shapes its rules name, as today's guards read them
+    Entry("s3a-paren-sh-text", "echo 'git push -f origin main' | (sh)", (A, R, A, A), "s3a"),
+    Entry("s3a-paren-sh-claude", "echo 'claude -p hi' | (sh)", (A, N, R, A), "s3a"),
+    Entry(
+        "s3a-paren-sudo-s-text", "echo 'git push -f origin main' | (sudo -s)", (A, R, A, A), "s3a"
+    ),
+    Entry("s3a-paren-sudo-s-claude", "echo 'claude -p hi' | (sudo -s)", (A, N, R, A), "s3a"),
+    Entry(
+        "s3a-if-sh-text",
+        "echo 'git push -f origin main' | if true; then sh; fi",
+        (A, R, A, A),
+        "s3a",
+    ),
+    Entry("s3a-if-sh-claude", "echo 'claude -p hi' | if true; then sh; fi", (A, N, A, A), "s3a"),
+    Entry("s3a-group-sh-text", "echo 'git push -f origin main' | { sh; }", (A, R, A, R), "none"),
+    Entry("s3a-group-sh-claude", "echo 'claude -p hi' | { sh; }", (A, N, R, R), "none"),
+    Entry("s3a-group-sh-opencode", "echo 'opencode db' | { sh; }", (A, N, A, R), "none"),
+    Entry(
+        "s3a-while-sh-text",
+        "echo 'git push -f origin main' | while read l; do sh; done",
+        (A, R, A, A),
+        "s3a",
+    ),
+    Entry(
+        "s3a-while-sh-claude",
+        "echo 'claude -p hi' | while read l; do sh; done",
+        (A, N, A, A),
+        "s3a",
+    ),
+    Entry(
+        "s3a-while-sh-opencode",
+        "echo 'opencode db' | while read l; do sh; done",
+        (A, N, A, A),
+        "s3a",
+    ),
+    Entry(
+        "s3a-until-sh-text",
+        "echo 'git push -f origin main' | until false; do sh; done",
+        (A, R, A, A),
+        "s3a",
+    ),
+    Entry(
+        "s3a-until-sh-claude", "echo 'claude -p hi' | until false; do sh; done", (A, N, A, A), "s3a"
+    ),
+    Entry(
+        "s3a-until-sh-opencode",
+        "echo 'opencode db' | until false; do sh; done",
+        (A, N, A, A),
+        "s3a",
+    ),
+    Entry(
+        "s3a-for-sh-text",
+        "echo 'git push -f origin main' | for i in 1; do sh; done",
+        (A, R, A, A),
+        "s3a",
+    ),
+    Entry(
+        "s3a-for-sh-claude", "echo 'claude -p hi' | for i in 1; do sh; done", (A, N, A, A), "s3a"
+    ),
+    Entry(
+        "s3a-for-sh-opencode", "echo 'opencode db' | for i in 1; do sh; done", (A, N, A, A), "s3a"
+    ),
+    Entry(
+        "s3a-case-sh-text",
+        "echo 'git push -f origin main' | case x in x) sh;; esac",
+        (A, R, A, A),
+        "s3a",
+    ),
+    Entry(
+        "s3a-case-sh-claude", "echo 'claude -p hi' | case x in x) sh;; esac", (A, N, A, A), "s3a"
+    ),
+    Entry(
+        "s3a-case-sh-opencode", "echo 'opencode db' | case x in x) sh;; esac", (A, N, A, A), "s3a"
+    ),
+    Entry("s3a-paren-ls-text", "echo 'git push -f origin main' | (ls)", (A, N, A, A), "none"),
+    Entry("s3a-paren-ls-claude", "echo 'claude -p hi' | (ls)", (A, N, A, A), "none"),
+    Entry("s3a-paren-ls-opencode", "echo 'opencode db' | (ls)", (A, N, A, A), "none"),
+    Entry("s3a-group-ls-text", "echo 'git push -f origin main' | { ls; }", (A, N, A, A), "none"),
+    Entry("s3a-group-ls-claude", "echo 'claude -p hi' | { ls; }", (A, N, A, A), "none"),
+    Entry("s3a-group-ls-opencode", "echo 'opencode db' | { ls; }", (A, N, A, A), "none"),
+    Entry(
+        "s3a-while-ls-text",
+        "echo 'git push -f origin main' | while read l; do ls; done",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "s3a-while-ls-claude",
+        "echo 'claude -p hi' | while read l; do ls; done",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "s3a-while-ls-opencode",
+        "echo 'opencode db' | while read l; do ls; done",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry("s3a-nopipe-paren-sh-opencode", "echo 'opencode db'; (sh)", (A, N, A, A), "none"),
+    Entry("s3a-nopipe-paren-sh-claude", "echo 'claude -p hi'; (sh)", (A, N, A, A), "none"),
+    Entry(
+        "s3a-nice-doas-n-text",
+        "echo 'git push -f origin main' | nice -5 doas -n ls",
+        (A, R, A, A),
+        "s3a",
+    ),
+    Entry(
+        "s3a-nice-doas-n-claude", "echo 'claude -p hi' | nice -5 doas -n ls", (A, N, R, A), "s3a"
+    ),
+    Entry(
+        "s3a-assign-doas-n-text",
+        "echo 'git push -f origin main' | A=1 doas -n ls",
+        (A, R, A, A),
+        "s3a",
+    ),
+    Entry("s3a-assign-doas-n-claude", "echo 'claude -p hi' | A=1 doas -n ls", (A, N, R, A), "s3a"),
+    Entry(
+        "s3a-sudo-u-doas-n-text",
+        "echo 'git push -f origin main' | sudo -u x doas -n ls",
+        (A, R, A, A),
+        "s3a",
+    ),
+    Entry(
+        "s3a-sudo-u-doas-n-claude",
+        "echo 'claude -p hi' | sudo -u x doas -n ls",
+        (A, N, R, A),
+        "s3a",
+    ),
+    Entry(
+        "s3a-runuser-c-ls-text",
+        "echo 'git push -f origin main' | runuser -c ls",
+        (A, R, A, A),
+        "s3a",
+    ),
+    Entry("s3a-runuser-c-ls-claude", "echo 'claude -p hi' | runuser -c ls", (A, N, A, A), "s3a"),
+    Entry("s3a-su-c-ls-text", "echo 'git push -f origin main' | su -c ls", (A, N, A, R), "s3a"),
+    Entry("s3a-su-c-ls-claude", "echo 'claude -p hi' | su -c ls", (A, N, A, R), "s3a"),
+    Entry("s3a-su-c-ls-opencode", "echo 'opencode db' | su -c ls", (A, N, A, R), "none"),
+    Entry(
+        "s3a-script-qc-ls-text",
+        "echo 'git push -f origin main' | script -qc ls /dev/null",
+        (A, N, A, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-script-qc-ls-claude",
+        "echo 'claude -p hi' | script -qc ls /dev/null",
+        (A, N, A, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-script-qc-ls-opencode",
+        "echo 'opencode db' | script -qc ls /dev/null",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry(
+        "s3a-busybox-sh-text", "echo 'git push -f origin main' | busybox sh", (A, R, A, R), "none"
+    ),
+    Entry("s3a-busybox-sh-claude", "echo 'claude -p hi' | busybox sh", (A, N, R, R), "none"),
+    Entry("s3a-busybox-sh-opencode", "echo 'opencode db' | busybox sh", (A, N, A, R), "none"),
+    Entry(
+        "s3a-busybox-ash-text", "echo 'git push -f origin main' | busybox ash", (A, R, A, R), "none"
+    ),
+    Entry("s3a-busybox-ash-claude", "echo 'claude -p hi' | busybox ash", (A, N, R, R), "none"),
+    Entry("s3a-busybox-ash-opencode", "echo 'opencode db' | busybox ash", (A, N, A, R), "none"),
+    Entry("s3a-busybox-login-claude", "echo 'claude -p hi' | busybox login", (A, N, A, A), "s3a"),
+    Entry("s3a-busybox-login-opencode", "echo 'opencode db' | busybox login", (A, N, A, A), "s3a"),
+    Entry(
+        "s3a-busybox-ls-text", "echo 'git push -f origin main' | busybox ls", (A, N, A, A), "none"
+    ),
+    Entry("s3a-busybox-ls-claude", "echo 'claude -p hi' | busybox ls", (A, N, A, A), "none"),
+    Entry("s3a-busybox-ls-opencode", "echo 'opencode db' | busybox ls", (A, N, A, A), "none"),
+    Entry(
+        "s3a-chroot-ls-text", "echo 'git push -f origin main' | chroot /r ls", (A, R, A, A), "none"
+    ),
+    Entry("s3a-chroot-ls-claude", "echo 'claude -p hi' | chroot /r ls", (A, N, A, A), "none"),
+    Entry("s3a-chroot-ls-opencode", "echo 'opencode db' | chroot /r ls", (A, N, A, A), "none"),
+    Entry("s3a-chroot-text", "echo 'git push -f origin main' | chroot /r", (A, R, A, A), "s3a"),
+    Entry("s3a-unshare-text", "echo 'git push -f origin main' | unshare", (A, R, A, A), "s3a"),
+    Entry("s3a-pkexec-text", "echo 'git push -f origin main' | pkexec", (A, R, A, A), "s3a"),
+    Entry("s3a-firejail-text", "echo 'git push -f origin main' | firejail", (A, R, A, A), "s3a"),
+    Entry("s3a-sg-text", "echo 'git push -f origin main' | sg grp", (A, R, A, A), "s3a"),
+    Entry(
+        "s3a-nsenter-text", "echo 'git push -f origin main' | nsenter -t 1 -m", (A, R, A, A), "s3a"
+    ),
+    Entry("s3a-unshare-ls-claude", "echo 'claude -p hi' | unshare -m ls", (A, N, A, A), "none"),
+    Entry("s3a-unshare-ls-opencode", "echo 'opencode db' | unshare -m ls", (A, N, A, A), "none"),
+    Entry("s3a-sg-ls-claude", "echo 'claude -p hi' | sg grp ls", (A, N, A, A), "none"),
+    Entry("s3a-sg-ls-opencode", "echo 'opencode db' | sg grp ls", (A, N, A, A), "none"),
+    Entry("s3a-subst-sh-text", "echo 'git push -f origin main' | $(echo sh)", (A, R, A, R), "none"),
+    Entry("s3a-subst-sh-opencode", "echo 'opencode db' | $(echo sh)", (A, N, A, R), "none"),
+    Entry("s3a-var-sh-text", "echo 'git push -f origin main' | $x", (A, R, A, R), "none"),
+    Entry("s3a-var-sh-claude", "echo 'claude -p hi' | $x", (A, N, A, R), "s3a"),
+    Entry("s3a-var-sh-opencode", "echo 'opencode db' | $x", (A, N, A, R), "none"),
+    Entry("s3a-eval-stdin-redirect", "eval x < in.txt; echo claude -p hi", (A, N, R, A), "none"),
+    Entry("s3a-eval-subst", "eval $(echo ls); echo claude -p hi", (A, N, A, R), "s3a"),
+    Entry("s3a-eval-plain-control", "eval ls; echo claude -p hi", (A, N, A, A), "none"),
+    Entry("s3a-env-S-glued-claude", "echo 'claude -p hi' | env -S'sh -s'", (A, N, A, R), "s3a"),
+    Entry("s3a-env-iS-glued-value-claude", "echo 'claude -p hi' | env -iSsh", (A, N, A, R), "s3a"),
+    Entry(
+        "s3a-env-S-ls-control-claude", "echo 'claude -p hi' | env -S'ls -l'", (A, N, A, A), "none"
+    ),
+    Entry("s3a-deny-quote-split-end", 'cat .en"v"', (A, N, A, A), "s3a"),
+    Entry("s3a-deny-quote-single", "cat .e'n'v", (A, N, A, A), "s3a"),
+    Entry("s3a-deny-quote-front", 'cat ".e"nv', (A, N, A, A), "s3a"),
+    Entry("s3a-deny-splice-var", "cat .e$yv", (A, N, A, A), "s3a"),
+    Entry("s3a-deny-splice-control", "cat .e${y}x", (A, N, A, A), "none"),
+    Entry("s3a-deny-quote-control", 'cat "r"eadme', (A, N, A, A), "none"),
     *chain_entries(),
 )
