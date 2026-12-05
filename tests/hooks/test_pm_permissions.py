@@ -1196,18 +1196,13 @@ READ_ONLY_REFUSED = [
     "git branch --contains=HEAD",
     "git branch --track x",
     "git branch -l",
-    # fetch moves refs, creates tags and talks to the network: it goes to the GM
-    "git fetch origin main",
-    "git fetch",
-    "git fetch origin",
+    # a fetch beyond the plain one (see FETCH_APPROVED) goes to the GM
     "git fetch --prune origin",
     "git fetch --tags origin",
     "git fetch origin tag v1",
     "git fetch origin +a:b",
     "git fetch --prune --tags origin",
     "git fetch --quiet --no-tags origin main feature",
-    "cd {repo} && git fetch origin main",
-    "git status && git fetch origin main",
     # `2>&1` and pipes other than the one allowed
     "git push -u origin feature 2>/tmp/x",
     "git push -u origin feature 2> /tmp/x",
@@ -4424,3 +4419,419 @@ def test_a_shell_given_a_stdin_path_is_guarded(repo, command):
 def test_a_gh_body_file_on_stdin_is_refused_as_stdin(repo, path):
     message = denied(f"gh pr create --fill --body-file {path}", repo)
     assert "not stdin" in message
+
+
+# --- a plain `git fetch` -------------------------------------------------------------------------
+# Nothing here runs a fetch: the hook only reads config, and the tests use local bare repos.
+
+FETCH_APPROVED = [
+    "git fetch",
+    "git fetch -q",
+    "git fetch --quiet",
+    "git fetch origin",
+    "git fetch -q origin",
+    "git fetch --quiet origin",
+    "git fetch origin main",
+    "git fetch origin main feature",
+    "git fetch --quiet origin feature/x-1.2_y",
+    "git --no-pager fetch origin",
+    "git -C {repo} fetch origin",
+    "cd {repo} && git fetch origin main",
+    "git status && git fetch origin main",
+    "git fetch origin main 2>&1",
+    "git fetch origin main 2>&1 | tail -n 5",
+    "git fetch | head -5",
+    "cd {repo} && git fetch -q origin main 2>&1 | tail -n 5",
+]
+
+
+@pytest.mark.parametrize("command", FETCH_APPROVED)
+def test_a_plain_fetch_is_approved(repo, command):
+    assert_allowed(command, repo)
+
+
+def test_a_fetch_of_another_configured_remote_is_approved(repo, tmp_path):
+    git(repo, "remote", "add", "upstream", str(tmp_path / "upstream.git"))
+    assert_allowed("git fetch upstream main", repo)
+
+
+def test_a_fetch_with_no_remote_goes_to_the_remote_of_the_branch(repo, tmp_path):
+    git(repo, "remote", "add", "backup", str(tmp_path / "backup.git"))
+    git(repo, "config", "branch.feature.remote", "backup")
+    git(repo, "config", "remote.backup.uploadpack", "x")
+    assert "remote.backup.uploadpack" in assert_refused("git fetch", repo)
+    assert_allowed("git fetch origin", repo)
+
+
+def test_a_fetch_with_no_remote_on_a_detached_head_goes_to_origin(repo):
+    git(repo, "checkout", "-q", "--detach")
+    assert_allowed("git fetch", repo)
+    git(repo, "config", "remote.origin.uploadpack", "x")
+    assert "remote.origin.uploadpack" in assert_refused("git fetch", repo)
+
+
+def test_a_fetch_with_no_configured_remote_is_refused(repo):
+    git(repo, "remote", "remove", "origin")
+    assert "not a configured remote" in assert_refused("git fetch", repo)
+    assert "not a configured remote" in assert_refused("git fetch origin", repo)
+
+
+def test_a_branch_whose_remote_is_not_a_name_is_refused(repo):
+    git(repo, "config", "branch.feature.remote", ".")
+    assert "not a configured remote" in assert_refused("git fetch", repo)
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://example.invalid/x",
+        "http://example.invalid/x",
+        "ssh://git@example.invalid/x",
+        "git@example.invalid:x/y",
+        "example.invalid:x/y",
+        "someone@example.invalid",
+        "/tmp/x",
+        "{repo}/../origin.git",
+    ],
+)
+def test_a_url_or_a_path_is_not_a_remote(repo, remote):
+    assert "URL or a path" in assert_refused(f"git fetch {remote}", repo)
+    assert "URL or a path" in assert_refused(f"git fetch -q {remote} main", repo)
+
+
+@pytest.mark.parametrize(
+    "remote", ["nowhere", "origin.git", "./origin.git", "../origin.git", "~/x"]
+)
+def test_a_name_that_is_not_a_configured_remote_is_refused(repo, remote):
+    assert "not a configured remote" in assert_refused(f"git fetch {remote}", repo)
+
+
+@pytest.mark.parametrize("environment", ["GIT_DIR", "GIT_CONFIG_COUNT", "GIT_SSH_COMMAND"])
+def test_a_git_variable_in_the_hook_environment_refuses_a_fetch(repo, monkeypatch, environment):
+    monkeypatch.setenv(environment, "x")
+    assert environment in assert_refused("git fetch origin", repo)
+
+
+@pytest.mark.parametrize("environment", ["GIT_TERMINAL_PROMPT", "GIT_EDITOR", "GIT_PAGER"])
+def test_a_harmless_git_variable_does_not_refuse_a_fetch(repo, monkeypatch, environment):
+    monkeypatch.setenv(environment, "0")
+    assert_allowed("git fetch origin", repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "GIT_DIR=x git fetch",
+        "GIT_DIR=x git fetch origin",
+        "GIT_SSH_COMMAND=x git fetch origin",
+        "GIT_CONFIG_COUNT=1 git fetch origin",
+        "FOO=1 git fetch origin",
+    ],
+)
+def test_an_environment_assignment_before_a_fetch_is_refused(repo, command):
+    assert "sets an environment variable" in assert_refused(command, repo)
+
+
+FETCH_CONFIG_REFUSED = [
+    ("remote.origin.uploadpack", "x"),
+    ("remote.origin.UploadPack", "x"),
+    ("remote.origin.receivepack", "x"),
+    ("remote.origin.vcs", "x"),
+    ("remote.origin.tagopt", "--tags"),
+    ("remote.origin.mirror", "true"),
+    ("remote.origin.prune", "true"),
+    ("remote.origin.prune", "false"),
+    ("remote.origin.pruneTags", "true"),
+    ("fetch.prune", "true"),
+    ("fetch.pruneTags", "true"),
+    ("fetch.all", "true"),
+    ("fetch.recurseSubmodules", "true"),
+    ("fetch.recurseSubmodules", "on-demand"),
+    ("submodule.recurse", "true"),
+    ("core.sshCommand", "x"),
+    ("core.gitProxy", "x"),
+]
+
+
+@pytest.mark.parametrize(("key", "value"), FETCH_CONFIG_REFUSED)
+@pytest.mark.parametrize("command", ["git fetch origin main", "git fetch"])
+def test_config_that_runs_a_program_or_widens_a_fetch_refuses_it(repo, key, value, command):
+    git(repo, "config", key, value)
+    assert key.lower() in assert_refused(command, repo).lower()
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("fetch.prune", "false"),
+        ("fetch.pruneTags", "no"),
+        ("fetch.all", "false"),
+        ("fetch.recurseSubmodules", "no"),
+        ("submodule.recurse", "false"),
+        ("remote.backup.uploadpack", "x"),  # another remote's
+    ],
+)
+def test_config_that_switches_a_widening_feature_off_or_is_for_another_remote_is_fine(
+    repo, tmp_path, key, value
+):
+    git(repo, "remote", "add", "backup", str(tmp_path / "backup.git"))
+    git(repo, "config", key, value)
+    assert_allowed("git fetch origin main", repo)
+
+
+def test_a_malformed_boolean_setting_refuses_a_fetch(repo):
+    git(repo, "config", "fetch.prune", "maybe")
+    assert_refused("git fetch origin", repo)
+
+
+def test_an_insteadof_that_applies_to_the_remote_is_refused(repo, tmp_path):
+    git(repo, "config", f"url.{tmp_path}/elsewhere/.insteadOf", f"{tmp_path}/")
+    assert "insteadOf" in assert_refused("git fetch origin", repo)
+    assert "insteadOf" in assert_refused("git fetch", repo)
+
+
+def test_a_pushinsteadof_that_applies_to_the_remote_is_refused(repo, tmp_path):
+    git(repo, "config", f"url.{tmp_path}/elsewhere/.pushInsteadOf", f"{tmp_path}/")
+    assert "pushInsteadOf" in assert_refused("git fetch origin", repo)
+
+
+def test_an_insteadof_that_does_not_apply_to_the_remote_is_fine(repo):
+    git(repo, "config", "url.https://example.invalid/.insteadOf", "http://nothing.invalid/")
+    git(repo, "config", "url.https://example.invalid/.pushInsteadOf", "http://nothing.invalid/")
+    assert_allowed("git fetch origin main", repo)
+
+
+@pytest.mark.parametrize(
+    "refspec",
+    [
+        "+refs/heads/*:refs/heads/*",
+        "refs/heads/*:refs/heads/*",
+        "+refs/heads/*:refs/tags/*",
+        "+refs/heads/*:refs/remotes/originx/*",
+        "+refs/heads/*:refs/remotes/other/*",
+        "+refs/heads/*:refs/remotes/origin",
+        "+refs/heads/*:refs/remotes/origin/../../heads/*",
+        "refs/heads/main",
+        "^refs/heads/x",
+    ],
+)
+def test_a_fetch_refspec_that_writes_outside_the_remote_is_refused(repo, refspec):
+    git(repo, "config", "--add", "remote.origin.fetch", refspec)
+    message = assert_refused("git fetch origin", repo)
+    assert "refs/remotes/origin/" in message
+    assert refspec in message
+
+
+def test_a_fetch_refspec_inside_the_remote_is_approved(repo):
+    git(repo, "config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/remotes/origin/tags/*")
+    git(repo, "config", "--add", "remote.origin.fetch", "refs/heads/main:refs/remotes/origin/main")
+    assert_allowed("git fetch origin main", repo)
+
+
+FETCH_OPTIONS_REFUSED = [
+    "--prune",
+    "-p",
+    "--prune-tags",
+    "-P",
+    "--tags",
+    "-t",
+    "--no-tags",
+    "--all",
+    "-a",
+    "--multiple",
+    "--mirror",
+    "--refmap=x",
+    "--upload-pack=x",
+    "--upload-pack",
+    "--recurse-submodules",
+    "--recurse-submodules=yes",
+    "--no-recurse-submodules",
+    "-u",
+    "--update-head-ok",
+    "--depth=1",
+    "--depth",
+    "--unshallow",
+    "--deepen=1",
+    "--shallow-since=2020-01-01",
+    "--force",
+    "-f",
+    "--dry-run",
+    "-n",
+    "--set-upstream",
+    "--jobs=4",
+    "-j",
+    "--atomic",
+    "--filter=blob:none",
+    "--negotiate-only",
+    "--append",
+    "-q-q",
+    "-qq",
+    "-qp",
+    "--quiet=1",
+    "--qui",
+    "--verbose",
+    "-v",
+    "--",
+    "-",
+]
+
+
+@pytest.mark.parametrize("option", FETCH_OPTIONS_REFUSED)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "git fetch {o}",
+        "git fetch {o} origin",
+        "git fetch -q {o} origin main",
+        "git fetch origin {o}",
+    ],
+)
+def test_a_fetch_option_but_quiet_is_refused(repo, option, template):
+    assert "only -q or --quiet" in assert_refused(template.format(o=option), repo)
+
+
+FETCH_BRANCHES_REFUSED = [
+    "main:main",
+    "feature:feature",
+    "feature:refs/remotes/origin/feature",
+    "HEAD:main",
+    ":main",
+    "main:",
+    "+main",
+    "+main:main",
+    "refs/heads/main",
+    "refs/tags/v1",
+    "refs/remotes/origin/main",
+    "heads/main",
+    "tags/v1",
+    "remotes/origin/main",
+    "tag",
+    "@",
+    "a..b",
+    "main/",
+    "a//b",
+    "main.",
+]
+
+
+@pytest.mark.parametrize("branch", FETCH_BRANCHES_REFUSED)
+def test_a_fetch_branch_that_is_not_a_plain_name_is_refused(repo, branch):
+    message = assert_refused(f"git fetch origin {branch}", repo)
+    assert "plain branch name" in message
+    assert branch in message
+    assert_refused(f"git fetch -q origin feature {branch}", repo)
+
+
+def test_a_fetch_of_tag_and_a_name_is_refused(repo):
+    assert "plain branch name" in assert_refused("git fetch origin tag v1", repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git fetch 'origin'",
+        'git fetch "origin" main',
+        "git fetch origin $B",
+        "git fetch origin `x`",
+        "git fetch origin $(x)",
+        "git fetch origin *",
+        "git fetch origin ma?n",
+        "git fetch origin > f",
+        "git fetch origin 2>/tmp/x",
+        "git fetch origin 2>&1 >/tmp/x",
+        "git fetch origin &",
+        "git fetch origin | sh",
+        "git fetch origin | cat",
+        "git fetch origin | tail -f",
+        "git fetch origin | tail -n 5 | cat",
+        "git fetch origin main\\:main",
+        "git fetch origin # x",
+        "git fetch origin\x0bmain",
+        "echo x | git fetch origin",
+    ],
+)
+def test_a_fetch_with_other_shell_shapes_is_refused(repo, command):
+    denied(command, repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git fetch origin && git push origin main",
+        "git fetch origin main:main && git status",
+        "git fetch --prune origin && git status",
+        "git status && git fetch origin main:main",
+        "git fetch origin; git push -f origin feature",
+        "git fetch origin main && git merge feature",
+    ],
+)
+def test_every_part_of_a_command_with_a_fetch_is_still_checked(repo, command):
+    denied(command, repo)
+
+
+def test_a_fetch_is_checked_where_cd_and_dash_c_lead(repo, tmp_path):
+    second = make_repo(tmp_path / "second")
+    git(repo, "config", "remote.origin.uploadpack", "x")
+    assert_allowed(f"cd {second} && git fetch origin", repo)
+    assert_allowed(f"git -C {second} fetch origin", repo)
+    assert_refused(f"cd {second}; git fetch origin", repo)  # the cd may fail
+    assert_refused(f"git status || cd {second} && git fetch origin", repo)
+    git(repo, "config", "--unset", "remote.origin.uploadpack")
+    git(second, "config", "remote.origin.uploadpack", "x")
+    assert "remote.origin.uploadpack" in assert_refused(f"cd {second} && git fetch origin", repo)
+    assert "remote.origin.uploadpack" in assert_refused(f"git -C {second} fetch origin", repo)
+
+
+def test_a_fetch_in_a_directory_that_is_not_a_repo_is_refused(repo, tmp_path):
+    (tmp_path / "plain").mkdir()
+    assert_refused(f"git -C {tmp_path / 'plain'} fetch origin", repo)
+
+
+def test_a_fetch_never_runs_git_fetch_or_the_network(repo, monkeypatch):
+    real_run = subprocess.run
+    seen = []
+
+    def watch(args, *rest, **kwargs):
+        seen.append(list(args))
+        return real_run(args, *rest, **kwargs)
+
+    monkeypatch.setattr(pm.subprocess, "run", watch)
+    assert_allowed("git fetch origin main", repo)
+    assert seen
+    assert {call[0] for call in seen} == {"git"}
+    assert not any(word in call for call in seen for word in ("fetch", "ls-remote", "push", "pull"))
+    assert any("--get-regexp" in call for call in seen)
+
+
+def test_a_fetch_asks_git_with_its_timeout_and_a_hang_refuses(repo, monkeypatch):
+    def hang(*_args, **kwargs):
+        assert kwargs["timeout"] == pm.GIT_TIMEOUT
+        raise subprocess.TimeoutExpired("git", kwargs["timeout"])
+
+    monkeypatch.setattr(pm.subprocess, "run", hang)
+    assert_refused("git fetch origin", repo)
+
+
+def test_the_guard_leaves_a_fetch_alone(repo):
+    # A fetch is neither a push, a merge nor gh: the guard is silent, the ask rule decides.
+    for command in ("git fetch origin main", "git fetch --prune origin main:main"):
+        assert guard(request(command, repo)) == (0, "", "")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git fetch --prune",
+        "git fetch origin main:main",
+        "git fetch https://example.invalid/x",
+        "GIT_DIR=x git fetch",
+    ],
+)
+def test_the_approval_path_still_refuses_these_fetches(repo, command):
+    assert_refused(command, repo)
+
+
+def test_the_module_text_describes_the_fetch_rule():
+    assert "`git fetch` is not approved" not in pm.__doc__
+    text = " ".join(pm.__doc__.split())
+    assert "A plain `git fetch [-q|--quiet] [<remote>] [<branch>...]` is approved" in text

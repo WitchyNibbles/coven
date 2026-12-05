@@ -66,7 +66,19 @@ ls-files, cat-file and branch (listing forms only). Each has an allow-list of op
 program (`--ext-diff`, `--textconv`), reads config or a repository from the command line (`-c`,
 `--config-env`, `--git-dir`, `--work-tree`, `--namespace`) or reads a command list from stdin is on
 a list, and a `%G` placeholder in `--format` or `--pretty` (git runs gpg for it) is refused.
-`git fetch` is not approved: it moves refs, creates tags and can run programs through config.
+A plain `git fetch [-q|--quiet] [<remote>] [<branch>...]` is approved: the remote (the one named,
+else `branch.<b>.remote` of the current branch, else origin) must be a configured name of the
+repository the command runs in (resolved like a push: `git -C <dir>`, `cd <dir> &&`, every
+directory a `cd` may lead to); each branch must be a plain name (no `:`, `+`, `*`, `@`, `..`, no
+`refs/`, `heads/`, `tags/` or `remotes/` prefix, not `tag`, no leading `-`); a remote that is a URL
+or a path (`:`, `@` or a leading `/`) and every option but `-q` and `--quiet` are refused. The
+remote's config must hold no `uploadpack`, `receivepack`, `vcs`, `tagopt`, `mirror`, `prune` or
+`prunetags`, no `url.<base>.insteadOf` or `pushInsteadOf` that rewrites its URL or push URL, and
+only fetch refspecs that write under `refs/remotes/<remote>/`; and `fetch.prune`,
+`fetch.pruneTags`, `fetch.all`, `fetch.recurseSubmodules`, `submodule.recurse`, `core.sshCommand`
+and `core.gitProxy` must be off or unset (each would prune, fetch more or run a program the command
+does not show). A variable assignment before it (`GIT_DIR=x git fetch`) and a GIT_* variable in the
+hook's environment refuse it, as they do a push. The hook only reads config: it never runs the fetch.
 
 Every directory a push could run in is checked with git. A segment joined to the start of its list
 (the command's start, or the last `;`) by `&&` alone runs only where the `cd` before it led: when
@@ -433,9 +445,23 @@ REDIRECTING_CONFIG = (
 )
 # Boolean settings that widen a push when on (a value git cannot read as a boolean also refuses).
 WIDENING_BOOLEANS = ("push.followTags", "submodule.recurse")
-# push.recurseSubmodules is a boolean or one of check, on-demand, only, no; only these are off.
-SUBMODULE_PUSH_OFF = frozenset({"no", "false", "off", "0"})
-PUSH_REMOTE_DEFAULT = "origin"
+# The recurseSubmodules settings of a push and a fetch are a boolean or a word such as check or
+# on-demand; only these values are off.
+SUBMODULE_RECURSE_OFF = frozenset({"no", "false", "off", "0"})
+# The remote a push or a fetch uses when no setting names another.
+DEFAULT_REMOTE = "origin"
+# `git fetch` takes -q and --quiet and no other option. A branch to fetch is a plain name: this
+# charset has no `:`, `+`, `*`, `@`, `~`, `^` or a leading `-`.
+FETCH_QUIET = frozenset({"-q", "--quiet"})
+FETCH_BRANCH = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*")
+# `remote.<name>.<variable>` settings that run a program, add tags or prune, or fetch more than the
+# command says, whatever their value. `remote.<name>.url` and `fetch` are checked on their own.
+FETCH_REMOTE_VARIABLES = frozenset(
+    {"uploadpack", "receivepack", "vcs", "tagopt", "mirror", "prune", "prunetags"}
+)
+# Booleans that widen a fetch when on, and keys that run a program for any value.
+FETCH_WIDENING_BOOLEANS = ("fetch.prune", "fetch.pruneTags", "fetch.all", "submodule.recurse")
+FETCH_PROGRAM_KEYS = ("core.sshCommand", "core.gitProxy")
 
 
 def _allowed(flags: str = "", valued: str = "", short: str = "") -> re.Pattern[str]:
@@ -506,7 +532,7 @@ READ_ONLY_OPTIONS = {
     ),
     "cat-file": _allowed(flags="-t -s -e -p"),
 }
-APPROVED_SUBCOMMANDS = frozenset({"push", "branch", *READ_ONLY_OPTIONS})
+APPROVED_SUBCOMMANDS = frozenset({"push", "fetch", "branch", *READ_ONLY_OPTIONS})
 FORMAT_OPTIONS = ("--format=", "--pretty=")
 SIGNATURE_PLACEHOLDER = "%G"  # git runs gpg to fill %G?, %GS, %GK...
 BRANCH_FLAGS = re.compile(r"-[arv]+|--list|--all|--remotes|--verbose|--show-current")
@@ -570,6 +596,12 @@ class Refspec:
 class Push:
     remote: str | None
     refspecs: tuple[Refspec, ...]
+
+
+@dataclass(frozen=True)
+class Fetch:
+    remote: str | None  # None: the default remote
+    branches: tuple[str, ...]
 
 
 def _past_deadline(_signum: int, _frame: object) -> NoReturn:
@@ -978,6 +1010,11 @@ def _plan(command: str, cwd: str) -> list[GitStep]:
             _check_gh(words[1:], cwd, possible)
         elif words[0] == "git":
             steps.append(_git_step(words[1:], directories))
+        elif ASSIGNMENT.match(words[0]):
+            raise Unsupported(
+                f"{words[0]} sets an environment variable for the command, which is not approved"
+                " automatically (a GIT_* one changes where git reads config or runs programs)"
+            )
         else:
             raise Unsupported(f"the command runs {words[0]}, not only git, gh pr and cd")
     if not segments:
@@ -1111,7 +1148,7 @@ def _push_remote(directory: str) -> str:
         found = _git(directory, "config", "--get", key)
         if found:
             return found
-    return PUSH_REMOTE_DEFAULT
+    return DEFAULT_REMOTE
 
 
 def _configured_remote(directory: str, name: str) -> str:
@@ -1145,7 +1182,7 @@ def _check_configuration(directory: str) -> None:
         if _git(directory, "config", "--type=bool", "--get", key) == "true":
             raise Unsupported(f"{key} is on, which pushes more than the command says")
     recurse = _git(directory, "config", "--get", "push.recurseSubmodules")
-    if recurse is not None and recurse.lower() not in SUBMODULE_PUSH_OFF:
+    if recurse is not None and recurse.lower() not in SUBMODULE_RECURSE_OFF:
         raise Unsupported("push.recurseSubmodules pushes more than the command says")
 
 
@@ -1167,6 +1204,112 @@ def _check_push(step: GitStep) -> None:
     push = _parse_push(step.arguments)
     for directory in step.directories:
         _check_in(directory, push)
+
+
+def _check_fetch_branch(name: str) -> None:
+    if (
+        not FETCH_BRANCH.fullmatch(name)
+        or name == "tag"
+        or name.startswith(QUALIFIED_PREFIXES)
+        or ".." in name
+        or "//" in name
+        or name.endswith(("/", "."))
+    ):
+        raise Escalate(
+            f"git fetch {name} is not a plain branch name (no refspec, +, *, refs/, tag or"
+            " leading -)"
+        )
+
+
+def _parse_fetch(arguments: Sequence[str]) -> Fetch:
+    """The remote and branches of a fetch's arguments, after refusing every option but -q and
+    --quiet, a remote that is a URL or a path, and a branch that is not a plain name."""
+    positional: list[str] = []
+    for argument in arguments:
+        if argument in FETCH_QUIET:
+            continue
+        if argument.startswith("-"):
+            raise Escalate(
+                f"git fetch option {argument} is not approved automatically (only -q or --quiet)"
+            )
+        positional.append(argument)
+    remote = positional[0] if positional else None
+    # `:` and `@` cover `://`, `user@host` and `host:path`.
+    if remote is not None and (":" in remote or "@" in remote or remote.startswith("/")):
+        raise Escalate(f"git fetch {remote} names a URL or a path, not a configured remote")
+    branches = tuple(positional[1:])
+    for branch in branches:
+        _check_fetch_branch(branch)
+    return Fetch(remote, branches)
+
+
+def _fetch_remote(directory: str) -> str:
+    """The remote a `git fetch` with no remote uses, resolved as git does: the current branch's
+    own remote, else origin."""
+    branch = _git(directory, "symbolic-ref", "--quiet", "--short", "HEAD")
+    found = _git(directory, "config", "--get", f"branch.{branch}.remote") if branch else None
+    return found or DEFAULT_REMOTE
+
+
+def _remote_settings(directory: str, remote: str) -> dict[str, list[str]]:
+    """The effective `remote.<remote>.*` config: each variable (lower case, as git prints it) and
+    its values."""
+    settings: dict[str, list[str]] = {}
+    prefix = f"remote.{remote}."
+    for line in (_git(directory, "config", "--get-regexp", r"^remote\.") or "").splitlines():
+        key, _, value = line.partition(" ")
+        if key.startswith(prefix):
+            settings.setdefault(key[len(prefix) :], []).append(value)
+    return settings
+
+
+def _check_fetch_refspecs(remote: str, refspecs: Iterable[str]) -> None:
+    """Every fetch refspec must write under `refs/remotes/<remote>/`, and only there."""
+    inside = f"refs/remotes/{remote}/"
+    for spec in refspecs:
+        destination = spec.removeprefix("+").partition(":")[2]
+        if (
+            not destination.startswith(inside)
+            or ":" in destination
+            or ".." in destination.split("/")
+        ):
+            raise Escalate(f"remote.{remote}.fetch {spec} writes outside {inside}")
+
+
+def _check_url_rewrites(directory: str, remote: str) -> None:
+    """A `url.<base>.insteadOf` or `pushInsteadOf` that applies to the remote makes the URL git
+    uses differ from the configured one: the first for the fetch URL, the second for the push URL."""
+    configured = _git(directory, "config", "--get-all", f"remote.{remote}.url") or ""
+    pushed = _git(directory, "config", "--get-all", f"remote.{remote}.pushurl") or configured
+    if _git(directory, "remote", "get-url", "--all", remote) != configured:
+        raise Escalate(f"a url.<base>.insteadOf rewrites the URL of remote {remote}")
+    if _git(directory, "remote", "get-url", "--push", "--all", remote) != pushed:
+        raise Escalate(f"a url.<base>.pushInsteadOf rewrites the push URL of remote {remote}")
+
+
+def _check_fetch_configuration(directory: str, remote: str) -> None:
+    settings = _remote_settings(directory, remote)
+    changing = sorted(FETCH_REMOTE_VARIABLES & settings.keys())
+    if changing:
+        raise Escalate(f"remote.{remote}.{changing[0]} is set, which changes what a fetch does")
+    _check_fetch_refspecs(remote, settings.get("fetch", []))
+    _check_url_rewrites(directory, remote)
+    for key in FETCH_WIDENING_BOOLEANS:
+        if _git(directory, "config", "--type=bool", "--get", key) == "true":
+            raise Escalate(f"{key} is on, which fetches more than the command says")
+    for key in FETCH_PROGRAM_KEYS:
+        if _git(directory, "config", "--get", key) is not None:
+            raise Escalate(f"{key} is set, which runs a program the command does not show")
+    recurse = _git(directory, "config", "--get", "fetch.recurseSubmodules")
+    if recurse is not None and recurse.lower() not in SUBMODULE_RECURSE_OFF:
+        raise Escalate("fetch.recurseSubmodules fetches more than the command says")
+
+
+def _check_fetch(step: GitStep) -> None:
+    fetch = _parse_fetch(step.arguments)
+    for directory in step.directories:
+        name = fetch.remote if fetch.remote is not None else _fetch_remote(directory)
+        _check_fetch_configuration(directory, _configured_remote(directory, name))
 
 
 def _options_before_paths(arguments: Sequence[str]) -> Iterable[str]:
@@ -1216,6 +1359,8 @@ def _check_step(step: GitStep) -> None:
     _refuse_git_environment()
     if step.subcommand == "push":
         _check_push(step)
+    elif step.subcommand == "fetch":
+        _check_fetch(step)
     else:
         _check_read_only(step)
 
