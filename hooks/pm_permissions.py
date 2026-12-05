@@ -11,9 +11,9 @@ This hook answers instead:
   exit 0 with no output, so its normal prompt shows. Only a PM session is ever decided for.
 - In a PM session the hook always exits 0 and prints exactly one decision, and logs it with
   `hooklog.log_event` (the module next to this script). It approves a Bash command made only of
-  `cd <dir>`, plain `git push` of a feature branch, read-only git, and `gh pr create`,
-  `gh pr view` and `gh pr checks`; it refuses everything else, with a message that sends the step
-  to the GM (the user's main session).
+  `cd <dir>`, plain `git push` of a feature branch, plain `git fetch`, read-only git, `gh pr create`,
+  `gh pr view` and `gh pr checks`, and the PATCH of a pull request body with `gh api`; it refuses
+  everything else, with a message that sends the step to the GM (the user's main session).
 
 Claude Code ignores exit 2 on this event and lets any other failure through to the prompt, so the
 only way to fail closed is a deny decision on stdout: a bad payload, an internal error and a check
@@ -26,8 +26,8 @@ expands `~-`, `~+`, `~N`). The one redirect accepted is the word `2>&1` (stderr 
 off by spaces or tabs) as the last word of a git or gh segment; the one pipe accepted is the last
 segment, `tail` or `head` with no option, `-n <N>` or `-<N>`, fed by a git or gh segment. The rest
 is tokenised like a shell would, split on `&&`, `||`, `;`, `|` and parentheses, and every segment
-must be `cd` with one directory, `gh pr create|view|checks ...` (options as below) or
-`git [-C dir] [--no-pager] <push|read-only command> ...`.
+must be `cd` with one directory, `gh pr create|view|checks ...` (options as below), the one
+`gh api` call below, or `git [-C dir] [--no-pager] <push|fetch|read-only command> ...`.
 
 Quotes are refused everywhere but one place: the tokenizer cannot tell a quoted word from an
 injection, so `gh pr create --body "..."` is denied, and the message tells the PM to write the body
@@ -79,6 +79,18 @@ only fetch refspecs that write under `refs/remotes/<remote>/`; and `fetch.prune`
 and `core.gitProxy` must be off or unset (each would prune, fetch more or run a program the command
 does not show). A variable assignment before it (`GIT_DIR=x git fetch`) and a GIT_* variable in the
 hook's environment refuse it, as they do a push. The hook only reads config: it never runs the fetch.
+
+One `gh api` call is approved, to rewrite a pull request's body: gh api -X PATCH
+repos/<owner>/<repo>/pulls/<number> -F body=@<file> (`--method` for `-X`, `--field` for `-F`, the
+three in any order, each option and its value as two words). `<owner>/<repo>` must be the repository
+every directory the command may run in names as `origin` (the test of `gh pr --repo`), `<number>` is
+digits, `-X` is exactly `PATCH`, and the only field is `body`, set from a file (`-f` and
+`--raw-field` send the text as it is, so they are refused, and so is any other field: `base`,
+`title`, `state`, `maintainer_can_modify`; a base retarget stays with the GM). The file passes the
+checks of `gh pr create --body-file` (`_body_file_problem`: a relative path inside the worktree, or
+an absolute path to a file the user owns under `/tmp` or `$TMPDIR`, with one link, not writable by
+others, not a symlink). No other option (`--hostname`, `-H`, `--input`, `--paginate`...), method,
+endpoint or spelling is approved, and neither is a hook environment that holds GH_HOST or GIT_*.
 
 Every directory a push could run in is checked with git. A segment joined to the start of its list
 (the command's start, or the last `;`) by `&&` alone runs only where the `cd` before it led: when
@@ -303,6 +315,13 @@ ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 QUOTE_CHARS = re.compile(r"['\"\\]")
 GH_PR_COMMANDS = frozenset({"create", "view", "checks"})
 PIPE_SOURCES = frozenset({"git", "gh"})
+# The one `gh api` call that is approved: the owner/repo of the endpoint is read from group 1.
+API_SHAPE = "gh api -X PATCH repos/<owner>/<repo>/pulls/<number> -F body=@<file>"
+API_ENDPOINT = re.compile(r"repos/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/pulls/[0-9]+")
+API_METHOD_OPTIONS = frozenset({"-X", "--method"})
+# Only -F and --field read `@<file>` (the raw-field options send the text as it is).
+API_FIELD_OPTIONS = frozenset({"-F", "--field"})
+API_HOST_VARIABLE = "GH_HOST"
 REPO_REASON = "gh pr with --repo or -R would act on another repository"
 TITLE_REASON = "a quote is approved only around the whole value of --title (or -t) of gh pr create"
 INTERACTIVE_REASON = (
@@ -596,6 +615,15 @@ class Refspec:
 class Push:
     remote: str | None
     refspecs: tuple[Refspec, ...]
+
+
+@dataclass(frozen=True)
+class ApiCall:
+    """The words of a `gh api` call: its methods, endpoints and fields, each as often as given."""
+
+    methods: tuple[str, ...]
+    endpoints: tuple[str, ...]
+    fields: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -941,13 +969,82 @@ def _check_short_options(
     return 0
 
 
+def _refuse_api(reason: str) -> NoReturn:
+    raise Escalate(f"gh api {reason} (approved only as {API_SHAPE})")
+
+
+def _parse_api(arguments: Sequence[str]) -> ApiCall:
+    """The words of a `gh api` call. Only `-X` and `--method` with a separate value, `-F` and
+    `--field` with a separate value, and one word that is not an option (the endpoint) are
+    understood; any other option, in any spelling (`-XPATCH`, `--method=PATCH`), is refused."""
+    methods: list[str] = []
+    endpoints: list[str] = []
+    fields: list[str] = []
+    pending = list(arguments)
+    while pending:
+        word = pending.pop(0)
+        if word in API_METHOD_OPTIONS:
+            methods.append(pending.pop(0) if pending else "")
+        elif word in API_FIELD_OPTIONS:
+            fields.append(pending.pop(0) if pending else "")
+        elif word.startswith("-"):
+            _refuse_api(f"option {word} is not approved")
+        else:
+            endpoints.append(word)
+    return ApiCall(tuple(methods), tuple(endpoints), tuple(fields))
+
+
+def _check_api_field(field: str, cwd: str, directories: Sequence[str]) -> None:
+    """The one field, `body=@<file>`, whose file passes the checks of a `gh pr` body file."""
+    key, _, value = field.partition("=")
+    if key != "body":
+        _refuse_api(f"field {key or field!r} is not approved: the only field is body")
+    if not value.startswith("@"):
+        _refuse_api("field body must read a file, as body=@<file>")
+    path = value.removeprefix("@")
+    problem = _body_file_problem(path, cwd, directories, temp_allowed=True)
+    if problem:
+        raise Escalate(
+            f"gh api -F body=@{path} {problem}: write the file inside the worktree and pass its"
+            " relative path, or write it under /tmp or $TMPDIR and pass its absolute path (a"
+            " regular file with one link that you own and no one else can write)"
+        )
+
+
+def _check_gh_api(arguments: Sequence[str], cwd: str, directories: Sequence[str]) -> None:
+    """A `gh api` segment (the words after `gh api`): only a PATCH of one pull request of this
+    repository's own origin remote that sets its body from a file (API_SHAPE). The field is
+    `body` and no other (a base retarget stays with the GM)."""
+    if any(TITLE_WORD in word for word in arguments):
+        raise Unsupported(TITLE_REASON)
+    call = _parse_api(arguments)
+    if call.methods != ("PATCH",):
+        _refuse_api("needs -X PATCH (or --method PATCH) exactly once")
+    endpoint = API_ENDPOINT.fullmatch(call.endpoints[0]) if len(call.endpoints) == 1 else None
+    if endpoint is None:
+        _refuse_api(
+            f"needs one endpoint, repos/<owner>/<repo>/pulls/<number>, not {call.endpoints}"
+        )
+    if len(call.fields) != 1:
+        _refuse_api("needs exactly one field, body=@<file>")
+    if API_HOST_VARIABLE in os.environ:
+        raise Escalate(f"{API_HOST_VARIABLE} is set in the environment, which moves gh to a host")
+    if not _names_origin(endpoint[1], directories):
+        _refuse_api(f"{call.endpoints[0]} is not a pull request of this repository's own origin")
+    _check_api_field(call.fields[0], cwd, directories)
+
+
 def _check_gh(arguments: Sequence[str], cwd: str, directories: Sequence[str]) -> None:
-    """A `gh` segment (the words after `gh`): only `pr create`, `pr view` and `pr checks`. The
+    """A `gh` segment (the words after `gh`): only `pr create`, `pr view` and `pr checks`, and the
+    PATCH of a pull request body (`_check_gh_api`). The
     shell metacharacters were refused with the whole text, but for a quoted title, which arrives
     here as TITLE_WORD: it must be the value of `--title` or `-t` of `pr create`, and nowhere
     else. Options are free but for `--repo`/`-R` (only this directory's origin), a browser or
     editor (`--web`, `--editor`), and the file options (`--body-file`, `--template`,
     `--recover`, `-F`, `-T`), which read a file the PM can post."""
+    if arguments[:1] == ["api"]:
+        _check_gh_api(arguments[1:], cwd, directories)
+        return
     if len(arguments) < 2 or arguments[0] != "pr" or arguments[1] not in GH_PR_COMMANDS:
         name = " ".join(["gh", *arguments[:2]])
         raise Escalate(f"{name} is not approved automatically")

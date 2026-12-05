@@ -4835,3 +4835,405 @@ def test_the_module_text_describes_the_fetch_rule():
     assert "`git fetch` is not approved" not in pm.__doc__
     text = " ".join(pm.__doc__.split())
     assert "A plain `git fetch [-q|--quiet] [<remote>] [<branch>...]` is approved" in text
+
+
+# --- a PR body PATCH with `gh api` ---------------------------------------------------------------
+# Nothing here runs gh: the hook only reads git config, and gh is never on the path of a test.
+
+API_BASE = "gh api -X PATCH repos/Owner/Name/pulls/12"
+
+
+@pytest.fixture
+def github_repo(repo):
+    set_origin(repo, "https://github.com/Owner/Name.git")
+    return repo
+
+
+API_APPROVED = [
+    "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@docs/body.md",
+    "gh api --method PATCH repos/Owner/Name/pulls/12 -F body=@docs/body.md",
+    "gh api -X PATCH repos/Owner/Name/pulls/12 --field body=@docs/body.md",
+    "gh api --method PATCH repos/Owner/Name/pulls/12 --field body=@body.md",
+    "gh api -X PATCH repos/owner/NAME/pulls/12 -F body=@docs/body.md",
+    "gh api -X PATCH repos/Owner/Name/pulls/7 -F body=@body.md",
+    "gh api -F body=@body.md -X PATCH repos/Owner/Name/pulls/12",
+    "gh api repos/Owner/Name/pulls/12 -X PATCH -F body=@body.md",
+    "cd {repo} && gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@docs/body.md",
+    "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@docs/body.md 2>&1",
+    "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@docs/body.md | tail -n 5",
+    "cd {repo} && gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@docs/body.md 2>&1 | head -5",
+]
+
+
+@pytest.mark.parametrize("command", API_APPROVED)
+def test_a_pr_body_patch_is_approved(github_repo, command):
+    assert_allowed(command, github_repo)
+
+
+@pytest.mark.parametrize("origin", ORIGINS)
+def test_a_pr_body_patch_is_approved_for_every_spelling_of_the_origin(repo, origin):
+    set_origin(repo, origin)
+    assert_allowed(f"{API_BASE} -F body=@body.md", repo)
+
+
+def test_a_pr_body_patch_with_a_body_file_in_the_temp_dir_is_approved(github_repo, temp_dir):
+    body = body_file(temp_dir)
+    assert_allowed(f"{API_BASE} -F body=@{body}", github_repo)
+    assert_allowed(f"cd {{repo}} && {API_BASE} --field body=@{body} 2>&1 | tail -n 5", github_repo)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "repos/Other/Name/pulls/12",
+        "repos/Owner/Other/pulls/12",
+        "repos/Owner/Name.git/pulls/12",
+        "repos/Owner/Name/Name/pulls/12",
+        "repos/Owner/./pulls/12",
+        "repos/Owner/../pulls/12",
+        "repos/../Owner/Name/pulls/12",
+    ],
+)
+def test_a_pr_body_patch_of_another_repository_is_refused(github_repo, path):
+    assert_refused(f"gh api -X PATCH {path} -F body=@body.md", github_repo)
+
+
+@pytest.mark.parametrize("setup", ["no origin", "another host", "a path", "two urls"])
+def test_a_pr_body_patch_needs_a_github_origin_of_this_repository(repo, setup):
+    if setup == "no origin":
+        git(repo, "remote", "remove", "origin")
+    elif setup == "another host":
+        set_origin(repo, "https://gitlab.com/Owner/Name.git")
+    elif setup == "a path":
+        set_origin(repo, "/srv/git/Owner/Name.git")
+    else:
+        set_origin(repo, "https://github.com/Owner/Name.git")
+        git(repo, "config", "--add", "remote.origin.url", "https://github.com/Owner/Other.git")
+    assert "own origin" in assert_refused(f"{API_BASE} -F body=@body.md", repo)
+
+
+def test_a_pr_body_patch_is_checked_in_every_directory_a_cd_may_lead_to(
+    github_repo, tmp_path, temp_dir
+):
+    second = make_repo(tmp_path / "second")
+    set_origin(second, "https://github.com/Owner/Other.git")
+    command = f"{API_BASE} -F body=@{body_file(temp_dir)}"
+    assert_refused(f"cd {second} && {command}", github_repo)
+    assert_refused(f"cd {second}; {command}", github_repo)
+    assert_refused(f"git status || cd {second} && {command}", github_repo)
+    set_origin(second, "https://github.com/Owner/Name.git")
+    assert_allowed(f"cd {second} && {command}", github_repo)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "repos/Owner/Name/pulls/x",
+        "repos/Owner/Name/pulls/",
+        "repos/Owner/Name/pulls",
+        "repos/Owner/Name/pulls/12/",
+        "repos/Owner/Name/pulls/12/merge",
+        "repos/Owner/Name/pulls/12/comments",
+        "repos/Owner/Name/pulls/12/files",
+        "repos/Owner/Name/pulls/12x",
+        "repos/Owner/Name/pulls/-1",
+        "repos/Owner/Name/pulls/1.5",
+        "repos/Owner/Name/pulls/１２",
+        "repos/Owner/Name/issues/12",
+        "repos/Owner/Name/pulls/12/../13",
+        "repos/Owner/Name",
+        "repos/Owner/Name/git/refs/heads/feature",
+        "/repos/Owner/Name/pulls/12",
+        "https://api.github.com/repos/Owner/Name/pulls/12",
+        "api.github.com/repos/Owner/Name/pulls/12",
+        "repositories/1/pulls/12",
+        "user",
+        "graphql",
+        "orgs/Owner/hooks",
+        "pulls/12",
+    ],
+)
+def test_a_patch_of_anything_but_one_pull_request_is_refused(github_repo, path):
+    message = assert_refused(f"gh api -X PATCH {path} -F body=@body.md", github_repo)
+    assert "repos/<owner>/<repo>/pulls/<number>" in message
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "-X POST",
+        "-X PUT",
+        "-X DELETE",
+        "-X GET",
+        "-X patch",
+        "-X Patch",
+        "-XPATCH",
+        "-X=PATCH",
+        "--method POST",
+        "--method DELETE",
+        "--method patch",
+        "--method=PATCH",
+        "-X PATCH -X PATCH",
+        "--method PATCH -X PATCH",
+        "-X PATCH --method POST",
+        "-X",
+        "--method",
+        "",
+    ],
+)
+def test_a_patch_needs_exactly_one_patch_method(github_repo, method):
+    message = assert_refused(
+        f"gh api {method} repos/Owner/Name/pulls/12 -F body=@body.md", github_repo
+    )
+    assert "-X PATCH" in message
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "-F base=main",
+        "-F title=x",
+        "-F state=closed",
+        "-F maintainer_can_modify=true",
+        "-F body=@body.md -F base=main",
+        "-F base=main -F body=@body.md",
+        "-F body=@body.md -F body=@other.md",
+        "-F body=@body.md --field state=closed",
+        "-F body=@body.md -f title=x",
+        "-F body=@body.md --raw-field title=x",
+        "-f body=@body.md",
+        "--raw-field body=@body.md",
+        "-f body=text",
+        "-F body=text",
+        "-F body=",
+        "-F body",
+        "-F BODY=@body.md",
+        "-F body.x=@body.md",
+        "-F xbody=@body.md",
+        "-F =@body.md",
+        "-F @body.md",
+        "-F=body=@body.md",
+        "-Fbody=@body.md",
+        "--field=body=@body.md",
+        "--field",
+        "-F",
+        "",
+    ],
+)
+def test_a_patch_sets_the_body_from_a_file_and_nothing_else(github_repo, field):
+    message = assert_refused(f"{API_BASE} {field}".rstrip(), github_repo)
+    assert "body=@<file>" in message
+
+
+@pytest.mark.parametrize(
+    "value", ["base=main", "title=x", "state=closed", "maintainer_can_modify=true"]
+)
+def test_a_patch_of_the_base_or_another_field_is_refused_by_name(github_repo, value):
+    message = assert_refused(f"{API_BASE} -F {value}", github_repo)
+    assert value.partition("=")[0] in message
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "--hostname example.com",
+        "--hostname=example.com",
+        "-H X:y",
+        "--header X:y",
+        "--input body.json",
+        "--input -",
+        "--paginate",
+        "--slurp",
+        "-i",
+        "--include",
+        "--jq .x",
+        "-q .x",
+        "--silent",
+        "--cache 1h",
+        "-p x",
+        "--preview x",
+        "--template x",
+        "-t x",
+        "--verbose",
+        "--allow-escape-sequences",
+        "--help",
+        "-h",
+        "--",
+        "-",
+        "extra",
+        "repos/Owner/Name/pulls/13",
+    ],
+)
+@pytest.mark.parametrize("where", ["before", "after"])
+def test_any_other_flag_or_word_on_a_patch_is_refused(github_repo, flag, where):
+    command = f"{API_BASE} -F body=@body.md"
+    command = f"gh api {flag} {command[7:]}" if where == "before" else f"{command} {flag}"
+    assert_refused(command, github_repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api",
+        "gh api repos/Owner/Name/pulls/12",
+        "gh api repos/Owner/Name/pulls/12 -F body=@body.md",
+        "gh api repos/Owner/Name/pulls",
+        "gh api repos/x/y -X DELETE",
+        "gh api -X PATCH repos/Owner/Name/pulls/12",
+        "gh api -X PATCH -F body=@body.md",
+        "gh api graphql -F query=@q.graphql",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md -X PATCH",
+        "gh api user",
+    ],
+)
+def test_any_other_gh_api_call_is_refused(github_repo, command):
+    assert_refused(command, github_repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "GH_HOST=example.com gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md",
+        "GH_REPO=a/b gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md",
+        "FOO=1 gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md",
+    ],
+)
+def test_an_environment_assignment_before_a_patch_is_refused(github_repo, command):
+    assert "sets an environment variable" in assert_refused(command, github_repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F 'body=@body.md'",
+        'gh api -X PATCH repos/Owner/Name/pulls/12 -F "body=@body.md"',
+        'gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md -t "x"',
+        'gh api -X PATCH repos/Owner/Name/pulls/12 --title "x" -F body=@body.md',
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@$B",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@`x`",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@*.md",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@~/notes.md",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body[]=@body.md",
+        "gh api -X PATCH repos/{owner}/{repo}/pulls/12 -F body=@body.md",
+        "gh api -X PATCH repos/Owner/Name/pulls/12?x=1 -F body=@body.md",
+        "gh api -X PATCH repos/Owner/Name/pulls/12#x -F body=@body.md",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md > out",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md 2>/tmp/x",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md | sh",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md | cat",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md &",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md && gh pr merge 12",
+        "gh api -X PATCH repos/Owner/Name/pulls/12 -F body=@body.md; git push origin main",
+    ],
+)
+def test_a_patch_with_other_shell_shapes_is_refused(github_repo, command):
+    denied(command, github_repo)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/etc/passwd",
+        "/etc/hostname",
+        "../body.md",
+        "docs/../../body.md",
+        "-",
+        "",
+        ".env",
+        ".ssh/id_rsa",
+        "docs/../body.md",
+    ],
+)
+def test_a_patch_body_file_must_pass_the_body_file_checks(github_repo, path):
+    message = assert_refused(f"{API_BASE} -F body=@{path}", github_repo)
+    assert "inside the worktree" in message
+    assert "/tmp or $TMPDIR" in message
+
+
+@pytest.mark.parametrize("mode", [0o660, 0o666, 0o777])
+def test_a_patch_body_file_that_others_can_write_is_refused(github_repo, temp_dir, mode):
+    body = body_file(temp_dir, mode=mode)
+    assert "inside the worktree" in assert_refused(f"{API_BASE} -F body=@{body}", github_repo)
+
+
+def test_a_patch_body_file_that_is_a_symlink_or_has_two_links_is_refused(
+    github_repo, temp_dir, tmp_path
+):
+    target = outside_file(tmp_path)
+    (temp_dir / "link.md").symlink_to(target)
+    os.link(target, temp_dir / "hard.md")
+    assert_refused(f"{API_BASE} -F body=@{temp_dir / 'link.md'}", github_repo)
+    assert_refused(f"{API_BASE} -F body=@{temp_dir / 'hard.md'}", github_repo)
+
+
+def test_a_patch_body_file_outside_the_temp_dir_or_missing_is_refused(
+    github_repo, temp_dir, tmp_path
+):
+    assert_refused(f"{API_BASE} -F body=@{outside_file(tmp_path)}", github_repo)
+    assert_refused(f"{API_BASE} -F body=@{temp_dir / 'missing.md'}", github_repo)
+
+
+def test_a_patch_body_file_is_read_by_the_function_a_pr_body_file_uses(
+    github_repo, temp_dir, monkeypatch
+):
+    seen = []
+    real = pm._body_file_problem
+
+    def watch(value, cwd, directories, temp_allowed=False):
+        seen.append((value, temp_allowed))
+        return real(value, cwd, directories, temp_allowed)
+
+    monkeypatch.setattr(pm, "_body_file_problem", watch)
+    body = body_file(temp_dir)
+    assert_allowed(f"{API_BASE} -F body=@{body}", github_repo)
+    assert seen == [(str(body), True)]
+
+
+@pytest.mark.parametrize("environment", ["GIT_DIR", "GIT_CONFIG_COUNT", "GH_HOST"])
+def test_a_variable_in_the_hook_environment_that_moves_git_or_gh_refuses_a_patch(
+    github_repo, monkeypatch, environment
+):
+    monkeypatch.setenv(environment, "x")
+    assert environment in assert_refused(f"{API_BASE} -F body=@body.md", github_repo)
+
+
+def test_a_patch_never_runs_gh_or_the_network(github_repo, monkeypatch):
+    real_run = subprocess.run
+    seen = []
+
+    def watch(args, *rest, **kwargs):
+        seen.append(list(args))
+        return real_run(args, *rest, **kwargs)
+
+    monkeypatch.setattr(pm.subprocess, "run", watch)
+    assert_allowed(f"{API_BASE} -F body=@body.md", github_repo)
+    assert seen
+    assert {call[0] for call in seen} == {"git"}
+    assert not any(word in call for call in seen for word in ("fetch", "ls-remote", "push", "pull"))
+
+
+def test_a_patch_asks_git_with_its_timeout_and_a_hang_refuses(github_repo, monkeypatch):
+    def hang(*_args, **kwargs):
+        assert kwargs["timeout"] == pm.GIT_TIMEOUT
+        raise subprocess.TimeoutExpired("git", kwargs["timeout"])
+
+    monkeypatch.setattr(pm.subprocess, "run", hang)
+    assert_refused(f"{API_BASE} -F body=@body.md", github_repo)
+
+
+def test_the_guard_lets_an_approved_patch_through_and_blocks_the_others(github_repo):
+    approved = f"{API_BASE} -F body=@body.md"
+    assert guard(request(approved, github_repo)) == (0, "", "")
+    code, out, err = guard(request(f"{API_BASE} -F base=main", github_repo))
+    assert (code, out) == (2, "")
+    assert err.startswith(PREFIX)
+
+
+def test_the_approval_path_still_refuses_a_base_retarget(github_repo):
+    message = assert_refused(f"{API_BASE} -F base=main", github_repo)
+    assert "base" in message
+
+
+def test_the_module_text_describes_the_patch_rule():
+    text = " ".join(pm.__doc__.split())
+    assert "gh api -X PATCH repos/<owner>/<repo>/pulls/<number> -F body=@<file>" in text
