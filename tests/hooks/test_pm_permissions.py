@@ -2932,7 +2932,32 @@ def test_the_role_text_no_longer_sends_the_body_to_a_file_in_the_repo():
 
 def test_the_role_text_keeps_its_other_rules():
     assert "not retried or rephrased" in ROLE_TEXT
-    assert "(not `git fetch`)" in ROLE_TEXT
+
+
+# The PM role text on Claude Code and its two OpenCode copies (the override and the rendered
+# content) say what the hook approves; the hook now approves a plain fetch and a PR body PATCH.
+ROLE_TEXT_COPIES = [
+    SCRIPT.parents[1] / "agents" / "project-manager.md",
+    SCRIPT.parents[1] / "opencode" / "overrides" / "agents" / "project-manager.md",
+    SCRIPT.parents[1] / "opencode" / "content" / "agents" / "project-manager.md",
+]
+ROLE_TEXT_FETCH = "a plain `git fetch [-q] [<remote>] [<branch>...]` of a configured remote"
+ROLE_TEXT_PATCH = (
+    "`gh api -X PATCH repos/<this repo's origin>/pulls/<n> -F body=@<file>` for a PR body only"
+)
+ROLE_TEXT_BASE = "a base change stays with the GM"
+
+
+@pytest.mark.parametrize(
+    "path", ROLE_TEXT_COPIES, ids=["claude", "opencode-override", "opencode-content"]
+)
+def test_every_copy_of_the_role_text_names_the_approved_fetch_and_pr_body_patch(path):
+    text = " ".join(path.read_text().split())
+    assert "(not `git fetch`)" not in text
+    assert ROLE_TEXT_FETCH in text
+    assert ROLE_TEXT_PATCH in text
+    assert ROLE_TEXT_BASE in text
+    assert "same body-file rules as `--body-file`" in text
 
 
 # --- a redirect is not the start of another command -----------------------------------------------
