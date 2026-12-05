@@ -40,7 +40,10 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
      `gap-` rows it closes and the `s3a-` rows, which pin today's verdict of each shape the rules
      name (a pipe into a compound command, a receiver behind a wrapper, `runuser -c`, a program
      that starts a shell, a quoted secret name); a `s3a-` row tagged `none` is a control the
-     rules leave as it is
+     rules leave as it is. The `s3a-final-` rows are the final review's fixes (a pipe feed in the
+     OpenCode guard's crude splitter and across a newline or a comment, a starter given a shell,
+     a short name, a `$(...)` that closes at its real `)`, a default in deny-secrets, and an
+     unknown ANSI-C escape)
   none  no task may move it; the `gap-` entries pin holes the slices leave open (each was allowed
      at c202ca4 and is now): a later slice that closes one moves its entry toward refuse
 Slice 1's tag (h) and phase 1's (3, 4 and 5) are gone: every entry they named is at its end state.
@@ -3271,5 +3274,181 @@ ENTRIES = (
     Entry("s3a-deny-ssh-splice", "cat ~/.s${y}h/id_rsa", (R, N, A, R), "s3a"),
     Entry("s3a-deny-ansi-c", "cat $'\\x2eenv'", (R, N, A, A), "s3a"),
     Entry("s3a-deny-short-name-quoted", 'cat ENV"~"1', (R, N, A, R), "s3a"),
+    # The final review of slice 3a (F1-F5): a pipe feed in the crude splitter and across a newline
+    # or a comment, a starter given a shell, short names and defaults in deny-secrets, `$'\\q'`.
+    Entry(
+        "s3a-final-f1-oc-crude-paren-sh",
+        "echo 'opencode db' | (sh); echo ${x}",
+        (A, N, A, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-final-f1-oc-crude-if-sh",
+        "echo 'opencode db' | if true; then sh; fi; echo ${x}",
+        (A, N, A, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-final-f1-oc-crude-while-sh",
+        "echo 'opencode db' | while read l; do sh; done; : ${x}",
+        (A, N, A, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-final-f1-oc-crude-nested-paren",
+        "echo 'opencode db' | ( (true); sh ); echo ${x}",
+        (A, N, A, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-final-f1-oc-crude-brace-sh",
+        "echo 'opencode db' | { true; sh; }; echo ${x}",
+        (A, N, A, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-final-f1-oc-crude-bang-paren",
+        "echo 'opencode db' | ! (sh); echo ${x}",
+        (A, N, A, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-final-f1-oc-crude-pipe-and-paren",
+        "echo 'opencode db' |& (sh); echo ${x}",
+        (A, N, A, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-final-f1-oc-crude-pipe-and-newline",
+        "echo 'opencode db' |&\nsh; echo ${x}",
+        (A, N, A, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-final-f1-oc-crude-pipe-cat-control",
+        "echo 'opencode db' | cat; echo ${x}",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "s3a-final-f1-oc-crude-after-pipe-control",
+        "echo 'opencode db' | cat; (sh); echo ${x}",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry("s3a-final-f1-oc-crude-no-pipe-control", "echo ${x}; (sh)", (A, N, A, A), "none"),
+    Entry("s3a-final-f2-oc-newline-sh", "echo 'opencode db' |\nsh", (A, N, A, R), "s3a"),
+    Entry("s3a-final-f2-oc-comment-sh", "echo 'opencode db' | # c\nsh", (A, N, A, R), "s3a"),
+    Entry(
+        "s3a-final-f2-oc-newline-brace", "echo 'opencode db' |\n{ true; sh; }", (A, N, A, R), "s3a"
+    ),
+    Entry(
+        "s3a-final-f2-oc-cat-newline-control", "echo 'opencode db' | cat\nsh", (A, N, A, A), "none"
+    ),
+    Entry(
+        "s3a-final-f2-oc-cat-comment-control",
+        "echo 'opencode db' | cat # c\nsh",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry("s3a-final-f2-prod-comment-sh", "echo 'claude -p hi' | # c\nsh", (A, N, R, R), "s3a"),
+    Entry(
+        "s3a-final-f2-prod-comment-brace",
+        "echo 'claude -p hi' | # c\n{ true; sh; }",
+        (A, N, R, R),
+        "s3a",
+    ),
+    Entry("s3a-final-f2-prod-newline-sh", "echo 'claude -p hi' |\nsh", (A, N, R, R), "s3a"),
+    Entry(
+        "s3a-final-f2-pm-newline-sh", "echo 'git push -f origin main' |\nsh", (A, R, A, R), "s3a"
+    ),
+    Entry(
+        "s3a-final-f2-pm-comment-sh",
+        "echo 'git push -f origin main' | # c\nsh",
+        (A, R, A, R),
+        "s3a",
+    ),
+    Entry("s3a-final-f3-oc-pkexec-sh", "echo 'opencode db' | pkexec sh", (A, N, A, R), "s3a"),
+    Entry("s3a-final-f3-oc-sg-sh", "echo 'opencode db' | sg grp sh", (A, N, A, R), "s3a"),
+    Entry(
+        "s3a-final-f3-oc-firejail-sh",
+        "echo 'opencode db' | firejail --quiet sh",
+        (A, N, A, R),
+        "s3a",
+    ),
+    Entry("s3a-final-f3-oc-nsenter-sh", "echo 'opencode db' | nsenter -a sh", (A, N, A, R), "s3a"),
+    Entry(
+        "s3a-final-f3-oc-sg-cat-control", "echo 'opencode db' | sg grp cat", (A, N, A, A), "none"
+    ),
+    Entry("s3a-final-f3-prod-pkexec-sh", "echo 'claude -p hi' | pkexec sh", (A, N, R, R), "s3a"),
+    Entry("s3a-final-f3-prod-sg-sh", "echo 'claude -p hi' | sg grp sh", (A, N, R, R), "s3a"),
+    Entry(
+        "s3a-final-f3-prod-firejail-sh",
+        "echo 'claude -p hi' | firejail --quiet sh",
+        (A, N, R, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-final-f3-prod-nsenter-sh", "echo 'claude -p hi' | nsenter -a sh", (A, N, R, R), "s3a"
+    ),
+    Entry(
+        "s3a-final-f3-prod-sg-cat-control", "echo 'claude -p hi' | sg grp cat", (A, N, A, A), "none"
+    ),
+    Entry(
+        "s3a-final-f3-pm-pkexec-sh",
+        "echo 'git push -f origin main' | pkexec sh",
+        (A, R, A, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-final-f3-pm-sg-sh", "echo 'git push -f origin main' | sg grp sh", (A, R, A, R), "s3a"
+    ),
+    Entry(
+        "s3a-final-f3-pm-firejail-sh",
+        "echo 'git push -f origin main' | firejail --quiet sh",
+        (A, R, A, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-final-f3-pm-nsenter-sh",
+        "echo 'git push -f origin main' | nsenter -a sh",
+        (A, R, A, R),
+        "s3a",
+    ),
+    Entry(
+        "s3a-final-f3-pm-sg-cat-control",
+        "echo 'git push -f origin main' | sg grp cat",
+        (A, R, A, A),
+        "none",
+    ),
+    Entry("s3a-final-f4a-deny-short-brace-end", "cat E${x}V~1", (R, N, A, A), "s3a"),
+    Entry("s3a-final-f4a-deny-short-plain-mid", "cat EN$x~1", (R, N, A, A), "s3a"),
+    Entry("s3a-final-f4a-deny-short-ssh", "cat S${x}H~1", (R, N, A, A), "s3a"),
+    Entry("s3a-final-f4a-deny-short-start", "cat ${x}NV~1", (R, N, A, A), "s3a"),
+    Entry("s3a-final-f4a-deny-short-brace-mid", "cat EN${x}~1", (R, N, A, R), "s3a"),
+    Entry("s3a-final-f4a-deny-short-extension", "cat e${x}v~1.txt", (R, N, A, A), "s3a"),
+    Entry("s3a-final-f4a-deny-short-one-letter-control", "cat E$x~1", (A, N, A, A), "none"),
+    Entry("s3a-final-f4b-deny-case-arm", "cat .e$(case a in a)true;; esac)nv", (R, N, A, A), "s3a"),
+    Entry("s3a-final-f4b-deny-comment", "cat .e$(: #)x\n)nv", (R, N, A, A), "s3a"),
+    Entry("s3a-final-f4b-deny-plain-group-control", "cat .e$(true)nv", (R, N, A, A), "none"),
+    Entry(
+        "s3a-final-f4b-deny-case-group-control",
+        "cat .e$(case a in a)true;; esac)x",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry("s3a-final-f4b-deny-echo-group-control", "cat .e$(echo a)b", (A, N, A, A), "none"),
+    Entry("s3a-final-f4c-deny-default-dash-colon", "cat ${x:-.env}", (R, N, A, A), "s3a"),
+    Entry("s3a-final-f4c-deny-default-dash", "cat ${x-.env}", (R, N, A, A), "s3a"),
+    Entry("s3a-final-f4c-deny-default-quoted", 'cat "${x:-.env}"', (R, N, A, A), "s3a"),
+    Entry("s3a-final-f4c-deny-default-assign-colon", "cat ${x:=.env}", (R, N, A, A), "none"),
+    Entry("s3a-final-f4c-deny-default-assign", "cat ${x=.env}", (R, N, A, A), "none"),
+    Entry("s3a-final-f4c-deny-default-joined", "cat ${x:-.e}nv", (R, N, A, A), "none"),
+    Entry("s3a-final-f4c-deny-default-plain-control", "cat ${x:-foo}", (A, N, A, A), "none"),
+    Entry("s3a-final-f4c-deny-default-dash-plain-control", "cat ${x-foo}", (A, N, A, A), "none"),
+    Entry("s3a-final-f4c-deny-default-ext-control", "cat ${x:-foo}.txt", (A, N, A, A), "none"),
+    Entry("s3a-final-f4c-deny-default-glued-control", "cat ${x:-foo}bar", (A, N, A, A), "none"),
+    Entry("s3a-final-f5-oc-ansi-unknown-escape", "echo a$'\\q'c", (A, N, A, A), "s3a"),
+    Entry("s3a-final-f5-oc-ansi-unknown-escape-cat", "cat a$'\\q'c", (A, N, A, A), "s3a"),
     *chain_entries(),
 )
