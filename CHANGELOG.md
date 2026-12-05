@@ -35,6 +35,8 @@
 - pm-permissions: a plain `git push` after `cd <dir> &&` is checked in `<dir>` alone, so a PM can
   push a worktree's branch from the main checkout; after `;`, `||` or `|`, and anywhere in a command
   with a parenthesis, the old directory is still checked.
+- pm-permissions: the refusal of a push now names `git -C <worktree> push ...` and
+  `cd <worktree> && git push ...` as the ways to push in another repository's worktree (#46).
 - The manager, and the routing on Claude Code and OpenCode, keep replies to the user in the language
   they write in, also after a compaction or a resume; briefs and messages to agents stay English.
   The handoff and the PM brief name the user's language.
