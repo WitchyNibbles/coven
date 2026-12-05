@@ -1,6 +1,7 @@
 # coven on OpenCode: aquelarre in the TUI
 
-Status: draft for the user's review (2026-12-05). Nothing is built until the user approves it.
+Status: approved by the user on 2026-12-05. A4 yes: cards show the plan if the live check finds
+the todo list readable.
 Task coven-0-3/4. Plan phase 4 of [the OpenCode research](../research/2026-11-22-coven-on-opencode.md)
 ("TUI plugin: status in a prompt slot, pane, toasts"; done when the band shows the live PMs).
 
