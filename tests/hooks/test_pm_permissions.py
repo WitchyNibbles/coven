@@ -5384,6 +5384,9 @@ REMOTE_URLS_ALLOWED = [
     "git://example.test/x/y.git",
     "git@example.test:x/y.git",
     "deploy_1@host-2.example.test:~/y.git",
+    "github-work:org/repo.git",
+    "example.test:x/y.git",
+    "host_1:/srv/git/y.git",
 ]
 
 REMOTE_URLS_REFUSED = [
@@ -5397,7 +5400,15 @@ REMOTE_URLS_REFUSED = [
     "./x.git",
     "x.git",
     "~/x.git",
-    "example.test:x/y.git",
+    "-oProxyCommand=x:y",
+    "a::b",
+    "host:",
+    "host::x",
+    "user@host:",
+    "user@host::x",
+    "a/b:c",
+    "github-work://org/repo.git",
+    "-github:org/repo.git",
     "http://example.test/x/y.git",
     "ftp://example.test/x/y.git",
     "git+ssh://git@example.test/x/y.git",

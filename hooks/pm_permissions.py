@@ -85,7 +85,7 @@ before it (`GIT_DIR=x git fetch`) and a GIT_* variable in the hook's environment
 do a push. The hook only reads config: it never runs the fetch.
 
 Both the push and the fetch also need every `remote.<name>.url` and `pushurl` of the remote to be
-an `https://`, `ssh://` or `git://` URL with a plain host, or scp-like `user@host:path` (REMOTE_URL).
+an `https://`, `ssh://` or `git://` URL with a plain host, or scp-like `[user@]host:path` with a plain host or ssh alias (REMOTE_URL).
 Any other form is refused: `ext::` and `fd::` (any `<transport>::`) run a program, and `file://` or
 a path reads the disk. A remote group named like the remote refuses a push as well.
 
@@ -433,12 +433,15 @@ MAX_NESTING = 8
 
 REMOTE_NAME = re.compile(r"[A-Za-z0-9._-]+")
 # The URL forms a remote may have: https://, ssh:// and git:// with a plain host, and scp-like
-# user@host:path. Nothing else: a `<transport>::` URL (ext::, fd::) runs a program, and file://
+# [user@]host:path (no `::` anywhere). Nothing else: a `<transport>::` URL (ext::, fd::) runs a program, and file://
 # and a path read the disk.
 REMOTE_HOST = r"[A-Za-z0-9][A-Za-z0-9.-]*"
+# The host of an scp-like URL may be an ssh alias (`github-work:org/repo.git`), so no user is
+# needed; a path that starts with `//` is the tail of an unknown scheme (`ftp://host/x`).
+SCP_HOST = r"[A-Za-z0-9_][A-Za-z0-9._-]*"
 REMOTE_URL = re.compile(
     rf"(?:(?:https|ssh|git)://(?:[^@/\s]+@)?{REMOTE_HOST}(?::[0-9]+)?(?:/\S*)?"
-    rf"|[A-Za-z0-9_][A-Za-z0-9._-]*@{REMOTE_HOST}:\S+)"
+    rf"|(?!\S*::)(?:[A-Za-z0-9_][A-Za-z0-9._-]*@)?{SCP_HOST}:(?!//)\S+)"
 )
 # `--repo OWNER/NAME`, and the three forms of a GitHub remote URL a repository can be read from.
 REPO_VALUE = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
