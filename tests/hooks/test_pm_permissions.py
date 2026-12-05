@@ -5446,3 +5446,55 @@ def test_the_module_text_describes_the_remote_group_submodule_and_url_rules():
     assert "A remote group (`remotes.<name>`) named like the remote refuses it" in text
     assert "`.gitmodules` file needs `fetch.recurseSubmodules` or `submodule.recurse`" in text
     assert "`ext::` and `fd::` (any `<transport>::`) run a program" in text
+
+
+GIT_DIRECTORY_FILES = [".git/config", ".git/HEAD", "sub/.git/config", ".GIT/config", ".git/"]
+
+
+@pytest.mark.parametrize("path", GIT_DIRECTORY_FILES)
+def test_a_patch_body_file_under_a_git_directory_is_refused(github_repo, path):
+    # The body would be the repository's config, and gh sends a body to GitHub as it reads it.
+    message = assert_refused(f"{API_BASE} -F body=@{path}", github_repo)
+    assert "is inside a .git directory" in message
+
+
+@pytest.mark.parametrize("path", GIT_DIRECTORY_FILES)
+def test_a_pr_create_body_file_under_a_git_directory_is_refused(repo, path):
+    assert "is inside a .git directory" in assert_refused(
+        f"gh pr create --fill --body-file {path}", repo
+    )
+
+
+def test_a_body_file_that_is_a_link_into_a_git_directory_is_refused(github_repo):
+    (github_repo / "link.md").symlink_to(github_repo / ".git" / "config")
+    assert "is inside a .git directory" in assert_refused(
+        f"{API_BASE} -F body=@link.md", github_repo
+    )
+    assert "is inside a .git directory" in assert_refused(
+        "gh pr create --fill --body-file link.md", github_repo
+    )
+
+
+def test_a_temp_body_file_under_a_git_directory_is_refused(github_repo, temp_dir):
+    hidden = temp_dir / ".git"
+    hidden.mkdir()
+    body = body_file(hidden)
+    assert "is inside a .git directory" in assert_refused(
+        f"{API_BASE} -F body=@{body}", github_repo
+    )
+    assert "is inside a .git directory" in assert_refused(
+        f"gh pr create --fill --body-file {body}", github_repo
+    )
+
+
+def test_a_body_file_named_like_git_but_not_a_git_directory_is_fine(github_repo):
+    (github_repo / "docs").mkdir()
+    (github_repo / "docs" / ".github.md").write_text("body")
+    (github_repo / "docs" / "git.md").write_text("body")
+    assert_allowed(f"{API_BASE} -F body=@docs/.github.md", github_repo)
+    assert_allowed("gh pr create --fill --body-file docs/git.md", github_repo)
+
+
+def test_the_module_text_names_the_git_directory_refusal_of_a_body_file():
+    text = " ".join(pm.__doc__.split())
+    assert "`.git` component in its resolved path" in text

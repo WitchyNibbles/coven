@@ -98,7 +98,8 @@ digits, `-X` is exactly `PATCH`, and the only field is `body`, set from a file (
 `title`, `state`, `maintainer_can_modify`; a base retarget stays with the GM). The file passes the
 checks of `gh pr create --body-file` (`_body_file_problem`: a relative path inside the worktree, or
 an absolute path to a file the user owns under `/tmp` or `$TMPDIR`, with one link, not writable by
-others, not a symlink). No other option (`--hostname`, `-H`, `--input`, `--paginate`...), method,
+others, not a symlink), and neither passes with a `.git` component in its resolved path (a
+repository's config would be sent to GitHub). No other option (`--hostname`, `-H`, `--input`, `--paginate`...), method,
 endpoint or spelling is approved, and neither is a hook environment that holds GH_HOST or GIT_*.
 
 Every directory a push could run in is checked with git. A segment joined to the start of its list
@@ -830,6 +831,16 @@ def _temp_roots() -> list[str]:
     return list(dict.fromkeys(roots))
 
 
+GIT_DIRECTORY = ".git"
+INSIDE_GIT_DIRECTORY = "is inside a .git directory"
+
+
+def _in_git_directory(path: str) -> bool:
+    """Whether a path component of the resolved `path` is `.git` (any case: a case-insensitive
+    file system reads `.GIT` as the same directory)."""
+    return GIT_DIRECTORY in (part.casefold() for part in Path(path).parts)
+
+
 def _temp_file_problem(value: str, cwd: str) -> str | None:
     """Why the absolute path `value` may not be a body file, or None. No `..`; its realpath is
     inside a temp dir; and now, at decision time, it is a regular file (a symlink is not one) with
@@ -841,6 +852,8 @@ def _temp_file_problem(value: str, cwd: str) -> str | None:
     real = os.path.realpath(value)
     if not any(os.path.commonpath([root, real]) == root for root in _temp_roots()):
         return "is not under the temp directory"
+    if _in_git_directory(real):
+        return INSIDE_GIT_DIRECTORY
     try:
         info = os.lstat(value)
     except OSError:
@@ -876,8 +889,11 @@ def _body_file_problem(
     root = os.path.realpath(cwd)
     guard = hook_support.sibling("deny_secrets")
     for directory in directories:
-        if os.path.commonpath([root, os.path.realpath(os.path.join(directory, value))]) != root:
+        real = os.path.realpath(os.path.join(directory, value))
+        if os.path.commonpath([root, real]) != root:
             return "leads outside the worktree"
+        if _in_git_directory(os.path.relpath(real, root)):
+            return INSIDE_GIT_DIRECTORY
         if guard.target_hit(value, directory, Path.home()):
             return "names a file that holds secrets"
     return None
