@@ -169,6 +169,27 @@ The rules:
 Every closed hole gets a corpus row (or its `gap-` row is re-tagged) with flip tag `s3a`; known-gaps
 drops the closed lines and keeps the false refusals of Ruling s3-2.
 
+Corrections after building 3a (the rulings above stand; these fix what the notes assumed):
+
+- Ruling s3-4: rule 1 changes nothing in deny_secrets. It reads the line-wide piped flag, not
+  `Command.after_pipe`, so no deny_secrets row moved and none is pinned for rule 1.
+- Ruling s3-5: pm-permissions did not already refuse `su -c` and `script -c` with a piped body; it
+  gave n/a (they were in `COMMAND_STRING_ONLY`). Rule 3 moves them to refuse in pm too.
+- Ruling s3-6: prod's half of rule 1 was closed in 3a, by a local rule in prod's fed segments (a
+  compound opened right after a pipe marks every later segment fed, to the end of the text), since
+  prod reads no `after_pipe` of a compound's commands. It is not left to 3b.
+- Ruling s3-7: rule 4 is wired into prod as well: its `STDIN_READERS` takes the shell starters and
+  `busybox`.
+- Ruling s3-9: rule 6's `eval` refuses on any `$` or backtick in its words, not only `$(...)`, and a
+  piped receiver whose first word holds any expansion refuses, on a line with a guarded body
+  (ruling s3-2 keeps the false refusals this makes).
+- Ruling s3-10: the examples of Review Focus 5 that name the env-example file (`.env.example`) were
+  already refused by deny_secrets, so they move nothing; the controls are other quoted names that
+  are not secrets.
+- Ruling s3-12: deny_secrets keeps its own word reader for now. It must never give up, and
+  `shell_words` gives up on `${` and `$'..'`. It moves to a sibling module of `shell_words` when a
+  second guard needs the literal parts around a slot.
+
 ## Constraints
 
 - The guards' own tests stay green unchanged, except expected values listed as tightening.
