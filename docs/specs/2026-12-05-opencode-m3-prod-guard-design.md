@@ -1,6 +1,7 @@
 # coven on OpenCode, M3: the production guard
 
-Status: draft for the user's review (2026-12-05). Nothing is built until the user approves it.
+Status: approved by the user on 2026-12-05. M3-1 yes. M3-3 yes: MCP servers are supported if the
+live check shows the hook fires; otherwise the doctor refuses a profile with MCP servers.
 Task coven-0-3/3. Plan phase 3 of [the OpenCode research](../research/2026-11-22-coven-on-opencode.md)
 ("gate adapter for every tool, OpenCode zones, MCP names, `coven guard explain`").
 
