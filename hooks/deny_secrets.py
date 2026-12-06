@@ -495,18 +495,28 @@ class _Group:
     arms: int = 0  # `case ... in` bodies that are open
     pattern: bool = False  # a case pattern is being read: its `)` is its own
     comment: bool = False  # in a comment, up to the end of the line
+    # The reader cannot be sure where this `$(...)` group closes: a `case` sits inside a bracket of
+    # it (its arm's `)` is read as the bracket's), or a `<<` is in it (a heredoc's body is text).
+    unsure: bool = False
+    # The word the group ends in goes on in text the reader cannot place: it is read as an
+    # expansion, up to the next blank.
+    slot: bool = False
 
 
 class _Reader:
     """One pass over a command's text: quotes removed as the shell removes them, each expansion
     replaced by WILD, and the inside of an expansion read as a text of its own."""
 
-    def __init__(self, text: str, *, tracking: bool = True, defaults: bool = False) -> None:
+    def __init__(
+        self, text: str, *, tracking: bool = True, defaults: bool = False, slots: bool = False
+    ) -> None:
         """`tracking`: a `$(...)` group follows the case patterns and comments in it. `defaults`: the
-        word of `${x:-WORD}` and its like is part of the text around it, in place of the expansion."""
+        word of `${x:-WORD}` and its like is part of the text around it, in place of the expansion.
+        `slots`: the rest of the word a group the reader is unsure of ends in is any text."""
         self.text = text
         self.tracking = tracking
         self.defaults = defaults
+        self.slots = slots
         self.at = 0
         self.root = _Group()
         self.open = [self.root]
@@ -522,8 +532,23 @@ class _Reader:
         group = self.open.pop()
         if not group.inline:
             self.closed.append(group)
+        if group.unsure and self.slots:
+            self.open[-1].slot = True
 
     def _step(self, group: _Group, char: str) -> None:
+        if not group.slot:
+            self._read(group, char)
+            return
+        kept, quoted = len(group.chars), bool(group.quote)
+        self._read(group, char)
+        if char.isspace() and not quoted:
+            group.slot = False
+        else:  # the chars of a word the reader cannot place are the expansion's, not the word's
+            del group.chars[kept:]
+            if group.chars[-1:] != [WILD]:
+                group.chars.append(WILD)
+
+    def _read(self, group: _Group, char: str) -> None:
         if group.quote != "'" and char in WORD_MARKS:
             group.word += char
         if group.quote == "'":
@@ -620,6 +645,8 @@ class _Reader:
             group.comment = True
             group.chars.append(char)
             return True
+        if char == "<" and group.chars[-1:] == ["<"]:
+            group.unsure = True
         if char not in WORD_ENDS:
             group.word += char
             return False
@@ -643,6 +670,7 @@ class _Reader:
         if not word:
             return
         if group.command and word == "case":
+            group.unsure = group.unsure or group.depth > 0
             group.awaiting += 1
             group.command = False
         elif group.awaiting and word == "in":
@@ -671,12 +699,16 @@ def readings(text: str) -> list[str]:
 def other_readings(text: str) -> list[str]:
     """The readings of the text that `readings` does not give, each one more pass over it: with
     every `$(...)` closed at its first `)` as the reader once read it (a case or a comment is read
-    in a way the reader cannot be sure of, so the old reading stays beside the new), and with the
+    in a way the reader cannot be sure of, so the old reading stays beside the new), with the rest
+    of a word that follows a group the reader is unsure of (a `case` in a bracket, a `<<`) as an
+    expansion, and with the
     word of `${x:-WORD}`, `${x-WORD}`, `${x:=WORD}`, `${x=WORD}` and the `+` forms in place of the
     expansion: the shell gives the word when `x` has no value."""
     found: list[str] = []
     if "case" in text or "#" in text:
         found += _Reader(text, tracking=False).readings()
+    if "case" in text or "<<" in text:
+        found += _Reader(text, slots=True).readings()
     if DEFAULT_GROUP.search(text):
         found += _Reader(text, defaults=True).readings()
     return found

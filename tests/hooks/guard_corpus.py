@@ -3637,5 +3637,22 @@ ENTRIES = (
         (A, N, A, A),
         "none",
     ),
+    Entry(
+        "s3a-r2-f4b-deny-unsure-case",
+        "cat .e$( (case a in a) :;; esac)2>/dev/null)nv",
+        (R, N, A, A),
+        "s3a",
+    ),
+    Entry("s3a-r2-f4b-deny-unsure-heredoc", "cat .e$(: <<X\n)x\nX\n)nv", (R, N, A, A), "s3a"),
+    Entry(
+        "s3a-r2-f4b-deny-unsure-heredoc-quoted", "cat .e$(: <<'X'\n)x\nX\n)nv", (R, N, A, A), "s3a"
+    ),
+    Entry("s3a-r2-f4b-deny-unsure-heredoc-control", "cat $(cat <<X\na\nX\n)", (A, N, A, A), "none"),
+    Entry(
+        "s3a-r2-f4b-deny-unsure-case-control",
+        "echo $( (case a in a) :;; esac) ok",
+        (A, N, A, A),
+        "none",
+    ),
     *chain_entries(),
 )

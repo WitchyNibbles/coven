@@ -1242,6 +1242,50 @@ HIDDEN_BY_A_CLOSE_IN_THE_GROUP = [
     "cat ~/.s$(case a in a)true;; esac)sh/id_rsa",
 ]
 
+# The reader cannot be sure where a group closes when a `case` sits inside a bracket of it (`$( (case
+# a in a) :;; esac) 2>&1)`: the arm's `)` is read as a bracket's) or a `<<` is in it (the body of a
+# heredoc is text, its `)` no close). Then the rest of the word is any text, as an expansion is, and
+# the name cut off before it is refused (the re-review of the fix round).
+HIDDEN_BY_AN_UNSURE_CLOSE = [
+    "cat .e$( (case a in a) :;; esac)2>/dev/null)nv",
+    "cat .e$( ( case a in a) :;; esac ) 2>/dev/null)nv",
+    "cat .e$(: <<X\n)x\nX\n)nv",
+    "cat .e$(: <<'X'\n)x\nX\n)nv",
+    "cat .e$(: <<-X\n\t)x\nX\n)nv",
+    "cat ~/.s$(: <<X\n)x\nX\n)sh/id_rsa",
+    "cat .e$( (case a in a) :;; esac)'2>/dev/null)'nv",
+    "cat .e$(: <<X\n)x\nX\n)\\nv",
+    # The name after the group stays read as it was: no refusal of today is lost.
+    "cat $( (case a in a) :;; esac)2>&1)/.env",
+    "cat $(: <<X\n)x\nX\n)/.env",
+    "cat $(: <<X\n)x\nX\n).env",
+]
+
+
+@pytest.mark.parametrize("command", HIDDEN_BY_AN_UNSURE_CLOSE)
+def test_a_group_the_reader_is_unsure_of_makes_the_rest_of_the_word_an_expansion(
+    bash: Run, command: str
+) -> None:
+    assert bash(command).returncode == 2, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat $(cat <<X\na\nX\n)",
+        "cat x.e$(: <<X\n)x\nX\n)nv",
+        "echo $( (case a in a) :;; esac) ok",
+        "echo $(cat <<X\n)x\nX\n) ok",
+        "cat $((1<<2)).txt",
+        "cat $(cat <<< x)",
+        "cat $( (case a in a) :;; esac)",
+    ],
+)
+def test_a_group_the_reader_is_unsure_of_that_hides_no_secret_keeps_its_verdict(
+    bash: Run, command: str
+) -> None:
+    assert bash(command).returncode == 0, command
+
 
 @pytest.mark.parametrize("command", HIDDEN_BY_A_CLOSE_IN_THE_GROUP)
 def test_a_group_is_closed_at_its_own_paren_not_at_a_case_arm_or_a_comment(
@@ -1479,6 +1523,9 @@ LINE_SHAPES = {
     "case-groups": lambda n: "cat " + "$(case a in a) :;; esac) " * n,
     "comments": lambda n: "cat " + "$(: # c\n) " * n,
     "one-case-group": lambda n: "cat $(" + "case a in a) :;; esac; " * n + ")",
+    "unsure-case-groups": lambda n: "cat " + "$( (case a in a) :;; esac)xy " * n,
+    "unsure-heredoc-groups": lambda n: "cat " + "$(: <<X\n)x\nX\n)nv " * n,
+    "unsure-one-word": lambda n: "cat " + "$( (case a in a) :;; esac)'a b'" * n,
     "defaults": lambda n: "cat " + "${x:-a} " * n,
     "nested-defaults": lambda n: "cat " + "${x:-" * n + "a" + "}" * n,
 }
