@@ -344,14 +344,19 @@ stay.
   types such a chain. The same holds for the other long lines: the production guard on `echo
   'opencode db' | env -S ...` repeated 8,000 times takes 21 to 22 s (over its 20 s deadline, so
   it is refused), pm-permissions on `| $x` repeated 8,000 times takes 16 to 17 s, and the OpenCode
-  server guard on 8,000 nested `$(` takes about 9.3 s. All three took as long at 4f7961e.
+  server guard on 8,000 nested `$(` takes about 9.3 s. All three took as long at 4f7961e. The
+  OpenCode server guard is also quadratic in a chain of shell starters: `chroot /r ` repeated
+  20,000 times takes 30 to 51 s, `sg g ` 20,000 times 14 to 17 s and `pkexec ` 40,000 times 33 to
+  42 s (two machines), and it took as long at fad9fc1 (32, 14 and 36 s here); the call that passes
+  the plugin's timeout is refused.
 - Not planned: each guard keeps its own capability tables per program (what a program may read,
   write or run), its own hook entry, and, on pm-permissions' approval path, a plain `shlex` split.
   The approval path is a whitelist and stays as it is.
 
 What slice 3a closed is no longer listed here (a pipe into a compound command, also across a
-newline or a comment after the pipe, `doas` and the shell starters behind a wrapper, with or
-without a shell given (`pkexec sh`), `runuser -c`, `busybox login`, `chroot /r` and its family, the
+newline or a comment after the pipe, `doas` and the shell starters behind a wrapper, with no
+command or with a shell given, also past a wrapper (`pkexec sh`, `pkexec env sh`, `chroot /r sudo
+sh`, `sg grp -c sh`), `runuser -c`, `busybox login`, `chroot /r` and its family, the
 production guard's `$(echo sh)` receiver, `eval` and glued `env -S`, and deny-secrets on quoted and
 spliced names, short names, defaults and Grep and Glob braces). What is still open, and what 3a made refuse too much:
 
@@ -384,7 +389,13 @@ spliced names, short names, defaults and Grep and Glob braces). What is still op
   the shell gives when `x` has no value, so a non-secret default (`${x:-foo}`) stays allowed; the
   value `x` may hold is any text, so a name it spells is read only by the rules above. A short
   name (`ENV~1`) is read when its `~` and at least two letters of the name are written out
-  (`E${x}V~1`, `EN$x~1`); one with fewer letters (`E$x~1`) is not.
+  (`E${x}V~1`, `EN$x~1`); one with fewer letters (`E$x~1`) is not. An indirect default
+  (`${!x:-.env}`, `${!x-.env}`) is not read as a default, so its word is not read as text and the
+  name passes.
+- deny-secrets cannot always tell where a `$(...)` group closes: a `case` inside a bracket of it
+  (`$( (case a in a) :;; esac)2>&1)`) or a `<<` in it. It then reads the rest of the word as any
+  text, which refuses a literal start of a name before it (`.e$( (case a in a) :;; esac)2>&1)nv`)
+  and may refuse a harmless word that starts the same way (`.e$(: <<X` ... `)x`).
 - pm-permissions, guard mode: a wrapper the guard does not walk but has an option table for (the
   `WRAPPER_SYNTAX` entries `doas`, `setsid`, `flock`, `ionice` and the like) is read through that
   table. An option the table does not know stops the reading and is refused. A wrapper with no table

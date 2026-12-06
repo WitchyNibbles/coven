@@ -206,8 +206,11 @@
     gave no verdict on `su -c` and `script -c`, refuses it.
   - A program that starts a shell and is given one reads its input too: `| pkexec sh`,
     `| sg grp sh`, `| firejail --quiet sh`, `| nsenter -a sh` in the OpenCode server guard (the
-    production guard and pm-permissions already refused them); `chroot /r ls` and `sg grp cat`
-    run a command that reads no commands and stay allowed.
+    production guard and pm-permissions already refused them). The command it starts is read past
+    its wrappers (`| pkexec env sh`, `| chroot /r sudo sh`, `| chroot /r exec sh`) and sg's command
+    string is read as one (`| sg grp -c sh`, `| sg grp 'sh -s'`). `chroot /r ls`,
+    `chroot /r env ls`, `sg grp cat` and `sg grp -c 'ls -l'` run a command that reads no commands
+    and stay allowed.
   - Programs that start a shell when given no command read their input: `chroot /r`, `unshare`,
     `pkexec`, `firejail`, `sg grp`, `nsenter -t 1 -m` and `busybox login` in the
     production guard and the OpenCode server guard, and `busybox login` in pm-permissions.
@@ -221,9 +224,14 @@
     It also refuses a short name spelled around an expansion (`cat E${x}V~1`, `cat EN$x~1`), the
     word of a default read as text (`cat ${x:-.env}`, `${x:=.env}`; `${x:-foo}` stays allowed), and
     a `$(` group that closes at its own `)` when a case arm or a comment holds one
-    (`cat .e$(case a in a)true;; esac)nv`).
+    (`cat .e$(case a in a)true;; esac)nv`). When it cannot tell where a group closes (a `case`
+    inside a bracket of it, or a `<<`), the rest of the word is read as an expansion
+    (`cat .e$( (case a in a) :;; esac)2>/dev/null)nv`).
   - The OpenCode server guard reads `$'\q'` as a backslash and `q`, as bash does, with no
-    `unicode_escape` warning; it decodes `$'...'` with the same reader as deny-secrets.
+    `unicode_escape` warning; it decodes `$'...'` with the same reader as deny-secrets. It also
+    reads each `$'...'` the way it did before (Python's `unicode_escape`: `\N{LATIN SMALL LETTER E}`,
+    a backslash before a newline), which bash does not, so a word it refused before is refused
+    still.
 - Slice 3a refuses some harmless lines. The production guard refuses `eval` with any `$` or
   backtick, and a piped receiver whose first word holds an expansion, only where a guarded body is
   on the line (`eval "$(ssh-agent -s)"` beside a claude start). deny-secrets refuses a word that
@@ -238,11 +246,12 @@
   pm-permissions' approval path. It refuses 1,650 more in deny-secrets, 1,752 more in
   pm-permissions, 3,235 more in the production guard and 14,340 more in the OpenCode server guard.
 - The fixes made after that review (the pipe feed across a newline or comment and in the OpenCode
-  server guard's fallback reader, a shell given to a starter, short names, defaults and the close
-  of a `$(` group in deny-secrets, `$'\q'`) were checked the same way: a second differential of
-  226,107 commands against the guards before them shows none moving from refused to allowed and
-  no change in pm-permissions' approval path. It refuses 1,287 more in deny-secrets, 574 more in
-  the production guard and 7,958 more in the OpenCode server guard; pm-permissions does not move.
+  server guard's fallback reader, a shell given to a starter, also past a wrapper, short names,
+  defaults and the close of a `$(` group in deny-secrets, `$'\q'` and the old reading of
+  `$'...'`) were checked the same way: a second differential of 266,066 commands against the
+  guards before them shows none moving from refused to allowed and no change in
+  pm-permissions' approval path. It refuses 1,622 more in deny-secrets, 1,442 more in the
+  production guard and 24,049 more in the OpenCode server guard; pm-permissions does not move.
 
 ## 0.2.0 (2026-11-25)
 
