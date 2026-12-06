@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A PM's `git fetch` now prompts (`Bash(git fetch:*)` joins the ask list of its launch profile), so
+  pm-permissions checks every plain fetch. A fetch behind a git option or a wrapper
+  (`git -C . fetch`) still runs unchecked; see docs/known-gaps.md.
 - The GM/PM hierarchy on OpenCode: `coven opencode serve start|stop|status` runs one
   password-protected `opencode serve` on loopback for the profile, and `coven opencode gm` opens
   the OpenCode TUI on it as the general manager. The GM launches, lists, messages, resumes and
@@ -35,6 +38,21 @@
 - pm-permissions: a plain `git push` after `cd <dir> &&` is checked in `<dir>` alone, so a PM can
   push a worktree's branch from the main checkout; after `;`, `||` or `|`, and anywhere in a command
   with a parenthesis, the old directory is still checked.
+- pm-permissions: the refusal of a push now names `git -C <worktree> push ...` and
+  `cd <worktree> && git push ...` as the ways to push in another repository's worktree (#46).
+- pm-permissions approves a PM's plain `git fetch [-q|--quiet] [<remote>] [<branch>...]` and the
+  edit of a pull request body, `gh api -X PATCH repos/<owner>/<repo>/pulls/<n> -F body=@<file>`. A
+  fetch is refused for a remote that is a URL or a path or not configured, any other option, a
+  branch that is a refspec, tag or `refs/` name, and config that sets `uploadpack`, `receivepack`,
+  `tagopt`, `prune` or a URL rewrite on the remote or fetches outside `refs/remotes/<remote>/`. The
+  PATCH is approved only for this repository's own `origin`, a pull request number, the `body`
+  field, and a file that passes the `gh pr create --body-file` checks; a base retarget, any other
+  field, flag or method stays with the GM. A fetch is also refused in a worktree with a
+  `.gitmodules` file unless `fetch.recurseSubmodules` or `submodule.recurse` is false. For the fetch
+  and the push, a remote group named like the remote and any remote URL that is not `https://`,
+  `ssh://`, `git://` or scp-like (`ext::`, `fd::`, `file://`, a path) are refused. A body file with a
+  `.git` component in its resolved path (also for `gh pr create --body-file`) and a hook
+  environment with `GH_CONFIG_DIR` are refused.
 - The manager, and the routing on Claude Code and OpenCode, keep replies to the user in the language
   they write in, also after a compaction or a resume; briefs and messages to agents stay English.
   The handoff and the PM brief name the user's language.
