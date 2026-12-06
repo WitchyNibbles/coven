@@ -289,7 +289,8 @@ WRAPPER_SYNTAX = {
 
 # A wrapper's options are read as the real program reads them; `option_words` is the one walk of
 # them that the guards share (it was pm_permissions' `_option_words` and `_wrapped_start`).
-_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
+# ASSIGNMENT is the one test for a `NAME=value` word, which pm_permissions reads too.
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 
 
 def _option_width(syntax: WrapperSyntax, word: str, following: int) -> int | None:
@@ -330,7 +331,7 @@ def option_words(syntax: WrapperSyntax, words: Sequence[str], start: int) -> int
             return None
         index += taken
     index += syntax.operands
-    while syntax.assignments and index < len(words) and _ASSIGNMENT.match(words[index]):
+    while syntax.assignments and index < len(words) and ASSIGNMENT.match(words[index]):
         index += 1
     return index
 
@@ -393,7 +394,7 @@ def command_start(words: Sequence[str], start: int = 0) -> int:
     `function NAME` and `coproc` (with its NAME, before a `{`) come before it."""
     while start < len(words):
         word = words[start]
-        if _ASSIGNMENT.match(word) or word in SHELL_PREFIXES:
+        if ASSIGNMENT.match(word) or word in SHELL_PREFIXES:
             start += 1
         elif word == "function":
             start += 2
@@ -735,7 +736,7 @@ def _command_index(words: Sequence[str], index: int, assignments: bool) -> int |
             return None
         if _REDIRECT.match(word):
             index += 2 if _REDIRECT_OPERATOR.fullmatch(word) else 1
-        elif assignments and _ASSIGNMENT.match(word):
+        elif assignments and ASSIGNMENT.match(word):
             index += 1
         else:
             return index

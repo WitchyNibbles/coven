@@ -1659,6 +1659,26 @@ def test_the_damaged_hooks_stub_defines_every_name_pm_reads_from_the_shared_tabl
     assert read - set(vars(stubbed.wrapper_commands)) == set()
 
 
+def test_a_wrapper_commands_without_the_shared_assignment_test_makes_the_hook_refuse(
+    repo, run_hook, tmp_path
+):
+    """An older wrapper_commands.py (no public ASSIGNMENT) next to this hook must not crash it on
+    load, nor leave the env-assignment rule without its test: every request is refused."""
+    lone = tmp_path / "lone"
+    lone.mkdir()
+    shared = (SCRIPT.parent / "wrapper_commands.py").read_text()
+    older = re.sub(r"\bASSIGNMENT\b", "OLD_ASSIGNMENT", shared)
+    assert older != shared
+    (lone / "wrapper_commands.py").write_text(older)
+    for name in (SCRIPT.name, "hook_support.py"):
+        (lone / name).write_text((SCRIPT.parent / name).read_text())
+    for command in ("git status", "GIT_DIR=x git fetch"):
+        done = run_hook(lone / SCRIPT.name, request(command, repo), {ROLE: "pm"}, cwd=repo)
+        decision = json.loads(done.stdout)["hookSpecificOutput"]["decision"]
+        assert decision["behavior"] == "deny"
+        assert "hook files are damaged: AttributeError" in decision["message"]
+
+
 def test_a_missing_shell_words_makes_the_shared_walker_read_a_command_string_as_a_reader(tmp_path):
     """pm refuses a shell receiver whatever its string, so no pm verdict rests on shell_words: the
     one place the scanner is read is `wrapper_commands.runs_stdin_as_commands`, which pm asks

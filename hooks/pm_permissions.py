@@ -196,6 +196,9 @@ try:
     hook_support = importlib.import_module("hook_support")
     # The wrapper names and options, shared with the other guards (wrapper_commands.py).
     wrapper_commands = hook_support.sibling("wrapper_commands")
+    # An older wrapper_commands without the shared assignment test is damaged: refuse, as for a
+    # missing file, rather than approve a command the env-assignment rule cannot read.
+    ASSIGNMENT: re.Pattern[str] = wrapper_commands.ASSIGNMENT
     SUPPORT_ERROR: str | None = None
 except Exception as exc:
     logging.exception("coven pm-permissions: hook_support or wrapper_commands cannot be loaded")
@@ -212,6 +215,7 @@ except Exception as exc:
             frozenset[str](),
         ),
         WRAPPER_SYNTAX={"parallel": None},
+        ASSIGNMENT=re.compile(r"(?!)"),  # matches nothing
         # The shared walker and reads-its-input test refuse by default: no option can be
         # followed, and every receiver is read as running its stdin.
         option_words=lambda *_: None,
@@ -219,6 +223,7 @@ except Exception as exc:
         runs_stdin_as_commands=lambda *_: True,
         READER_SYNTAX={},
     )
+    ASSIGNMENT = wrapper_commands.ASSIGNMENT
     SUPPORT_ERROR = type(exc).__name__
 
 HOOK = "pm-permissions"
