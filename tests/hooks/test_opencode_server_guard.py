@@ -2909,3 +2909,13 @@ def test_a_control_escape_is_kept_as_written_not_read_as_a_control_character(wor
     the shared reader, so a word the guard refused for its backslash is refused still."""
     assert guard._ansi_c(r"cat $'\056\x2e\cab'") == r"cat ..\cab"
     assert world.call("Bash", "command", r"cat $'\056\x2e\cab'; echo ${x}") is not None
+
+
+@pytest.mark.parametrize(
+    "unit", ["$'a\\q' ", "$'\\N{LATIN SMALL LETTER E}' ", "$'\\\n' ", "$'" + "\\x41" * 40 + "' "]
+)
+def test_both_readings_of_a_dollar_quote_string_are_linear_on_a_long_line(unit: str) -> None:
+    text = "cat " + unit * 40_000
+    started = time.monotonic()
+    assert guard._ansi_c_readings(text)
+    assert time.monotonic() - started < 2
