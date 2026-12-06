@@ -1189,6 +1189,8 @@ SPELLED_SHORT_NAMES = [
     "cat e${x}v~1",
     "cat E${x}V~1.LOC",
     "cat E${x}VIRO~2",
+    "cat E${x}V~12",
+    "cat E${x}V~123.LOC",
     'cat "E${x}V"~1',
     "cat ~/S${x}H~1/id_rsa",
     "cat /mnt/c/p/E${x}V~1",

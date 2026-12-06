@@ -543,10 +543,8 @@ class _Reader:
         self._read(group, char)
         if char.isspace() and not quoted:
             group.slot = False
-        else:  # the chars of a word the reader cannot place are the expansion's, not the word's
+        else:  # the chars of a word the reader cannot place are the expansion's: its WILD stands
             del group.chars[kept:]
-            if group.chars[-1:] != [WILD]:
-                group.chars.append(WILD)
 
     def _read(self, group: _Group, char: str) -> None:
         if group.quote != "'" and char in WORD_MARKS:
