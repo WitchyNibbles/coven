@@ -1659,18 +1659,65 @@ def test_the_damaged_hooks_stub_defines_every_name_pm_reads_from_the_shared_tabl
     assert read - set(vars(stubbed.wrapper_commands)) == set()
 
 
-def test_a_missing_shell_words_refuses_a_command_string_in_the_guard(repo, run_hook, tmp_path):
-    """The shared test scans a `-c` string with shell_words: with no shell_words to load, the
-    string cannot be read, so a pipe into `su -c ls` counts as a pipe into a shell (hole 1)."""
+def test_a_wrapper_commands_without_the_shared_assignment_test_makes_the_hook_refuse(
+    repo, run_hook, tmp_path
+):
+    """An older wrapper_commands.py (no public ASSIGNMENT) next to this hook must not crash it on
+    load, nor leave the env-assignment rule without its test: every request is refused."""
+    lone = tmp_path / "lone"
+    lone.mkdir()
+    shared = (SCRIPT.parent / "wrapper_commands.py").read_text()
+    older = re.sub(r"\bASSIGNMENT\b", "OLD_ASSIGNMENT", shared)
+    assert older != shared
+    (lone / "wrapper_commands.py").write_text(older)
+    for name in (SCRIPT.name, "hook_support.py"):
+        (lone / name).write_text((SCRIPT.parent / name).read_text())
+    for command in ("git status", "GIT_DIR=x git fetch"):
+        done = run_hook(lone / SCRIPT.name, request(command, repo), {ROLE: "pm"}, cwd=repo)
+        decision = json.loads(done.stdout)["hookSpecificOutput"]["decision"]
+        assert decision["behavior"] == "deny"
+        assert "hook files are damaged: AttributeError" in decision["message"]
+
+
+def test_a_missing_shell_words_makes_the_shared_walker_read_a_command_string_as_a_reader(tmp_path):
+    """pm refuses a shell receiver whatever its string, so no pm verdict rests on shell_words: the
+    one place the scanner is read is `wrapper_commands.runs_stdin_as_commands`, which pm asks
+    about the wrappers it does not walk. With shell_words missing from a copy of the hooks that
+    answer flips from "no" (`sh -c ls` runs `ls`) to "yes" (a string it cannot scan may run
+    stdin), the fail-closed side, which pm then refuses. Both copies are asked in a process of
+    their own, as the hook is run."""
+    ask = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, str(Path(__file__).resolve().parent))\n"
+        "import hook_support\n"
+        "walker = hook_support.sibling('wrapper_commands')\n"
+        "print(walker.runs_stdin_as_commands(['sh', '-c', 'ls']))\n"
+        "print(walker.runs_stdin_as_commands(['sh', '-c', 'sh']))\n"
+    )
+
+    def answers(folder):
+        (folder / "ask.py").write_text(ask)
+        done = subprocess.run(
+            [sys.executable, "-I", str(folder / "ask.py")],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stdout.split()
+
     lone = tmp_path / "lone"
     lone.mkdir()
     for name in (SCRIPT.name, "hook_support.py", "wrapper_commands.py"):
         (lone / name).write_text((SCRIPT.parent / name).read_text())
-    payload = request(PUSH_TEXT + "su -c ls", repo)
-    intact = run_hook(SCRIPT, payload, {ROLE: "pm"}, args=GUARD_ARGV, cwd=repo)
-    damaged = run_hook(lone / SCRIPT.name, payload, {ROLE: "pm"}, args=GUARD_ARGV, cwd=repo)
-    assert (intact.returncode, intact.stderr) == (0, "")
-    assert damaged.returncode == 2
+    intact = tmp_path / "intact"
+    intact.mkdir()
+    for name in (SCRIPT.name, "hook_support.py", "wrapper_commands.py", "shell_words.py"):
+        (intact / name).write_text((SCRIPT.parent / name).read_text())
+    assert answers(intact) == ["False", "True"]
+    assert answers(lone) == ["True", "True"]
 
 
 @pytest.mark.parametrize("command", ["git push origin feature 2>&1 | tail -n 20", "git status"])
@@ -3969,6 +4016,19 @@ PIPES_INTO_A_WRAPPER_WITH_NO_COMMAND = [
     "echo 'git push -f origin main' | nsenter --target 1 --mount",
     "echo 'git push -f origin main' | chroot --userspec a:b /r",
     "echo 'git push -f origin main' | pkexec --user x",
+    "echo 'git push -f origin main' | pkexec sh",
+    "echo 'git push -f origin main' | sg grp sh",
+    "echo 'git push -f origin main' | firejail --quiet sh",
+    "echo 'git push -f origin main' | nsenter -a sh",
+    "echo 'git push -f origin main' | chroot /r sh",
+    "echo 'git push -f origin main' | pkexec env sh",
+    "echo 'git push -f origin main' | pkexec nice sh",
+    "echo 'git push -f origin main' | chroot /r sudo sh",
+    "echo 'git push -f origin main' | chroot /r env sh",
+    "echo 'git push -f origin main' | chroot /r exec sh",
+    "echo 'git push -f origin main' | chroot /r time sh",
+    "echo 'git push -f origin main' | sg grp -c sh",
+    "echo 'git push -f origin main' | sg grp 'sh -s'",
     "echo 'git push -f origin main' | ssh -p 22 host",
     "echo 'git push -f origin main' | ssh -i k host",
     "echo 'git push -f origin main' | ssh host cat",
@@ -3985,7 +4045,6 @@ def test_a_pipe_into_an_exec_wrapper_with_no_command_is_guarded(repo, command):
 # any other command does not.
 PIPES_INTO_A_WRAPPER_WITH_A_COMMAND = [
     "echo 'git push -f origin main' | doas -u me ls",
-    "echo 'git push -f origin main' | script -q -c ls /dev/null",
     "echo 'git push -f origin main' | screen -dmS x ls",
     "echo 'git push -f origin main' | nice -n 5 cat",
     "echo 'git push -f origin main' | timeout 9 cat",
@@ -4091,25 +4150,31 @@ def test_a_pipe_into_a_receiver_the_shared_test_reads_as_a_shell_is_guarded(repo
     assert_guarded(command, repo)
 
 
-# pm reads a command string given to runuser as no command (its table takes -c's value), and
-# `--session-command` for su and script as no command: the shared test alone would let these
-# through (Ruling s2-6), so pm keeps its own rule beside it.
-PIPES_PM_REFUSES_BESIDE_THE_SHARED_TEST = [
+# A command string given to su, runuser or script runs what the string says, which no guard follows
+# past its first word: the shared test reads each as a shell (rule 3, Ruling s2-6 made shared), and
+# pm refuses a pipe into one.
+PIPES_INTO_A_COMMAND_STRING = [
     PUSH_TEXT + tail
     for tail in (
         "runuser -c ls",
         "runuser -c 'git status'",
         "su --session-command ls",
         "script --session-command ls",
+        "su -c ls",
+        "su -c 'ls -l'",
+        "su -c 'sudo -u me ls'",
+        "script -qc ls /dev/null",
+        "script -q -c ls /dev/null",
+        "script -qc 'ls | wc' /dev/null",
+        "su -c 'xargs ls'",
+        "script -qc 'xargs -n1 grep x' /dev/null",
     )
 ]
 
 
-@pytest.mark.parametrize("command", PIPES_PM_REFUSES_BESIDE_THE_SHARED_TEST)
-def test_pm_keeps_refusing_a_command_string_the_shared_test_reads_as_a_command(repo, command):
-    assert not pm.wrapper_commands.runs_stdin_as_commands(
-        shlex.split(command.removeprefix(PUSH_TEXT))
-    )
+@pytest.mark.parametrize("command", PIPES_INTO_A_COMMAND_STRING)
+def test_pm_refuses_a_pipe_into_a_command_string_the_shared_test_reads_as_a_shell(repo, command):
+    assert pm.wrapper_commands.runs_stdin_as_commands(shlex.split(command.removeprefix(PUSH_TEXT)))
     assert_guarded(command, repo)
 
 
@@ -4122,13 +4187,6 @@ def test_pm_keeps_refusing_a_command_string_the_shared_test_reads_as_a_command(r
         "screen -dmS x ls",
         "nice -n 5 cat",
         "nice -5 cat",
-        "su -c ls",
-        "su -c 'ls -l'",
-        "su -c 'sudo -u me ls'",
-        "script -qc ls /dev/null",
-        "script -qc 'ls | wc' /dev/null",
-        "su -c 'xargs ls'",  # keeps the verdict of `| xargs ls`
-        "script -qc 'xargs -n1 grep x' /dev/null",
         "make",
         "make test",
         "parallel echo",

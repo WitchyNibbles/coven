@@ -68,7 +68,11 @@ review of that path.
 
 1. **Holes** (goal 1). Lowest risk: each is a local change in one guard plus corpus flips.
 2. **One reads-its-input test** (goal 2), with the four holes' rules moved onto it.
-3. **One tree for the guard paths** (goals 3 and 4).
+3. **One tree for the guard paths** (goals 3 and 4), split in two PRs (Ruling s3-1):
+   - 3a, **the listed holes**: every allow in `docs/known-gaps.md` "Guards: the shared lexing layer"
+     closed by a local rule, as slice 1 did, before any reader is replaced.
+   - 3b, **one tree**: opencode's `Argv` reader, `_crude` fallback and own walk, pm's guard-mode
+     `_Scanner` and prod's regex splitters read `shell_words`' commands; starts after 3a merges.
 
 ## Design notes for slice 1
 
@@ -115,6 +119,76 @@ command-string test and prod's own option walker.
   shared test, which is then made stricter.
 - pm's damaged-hooks stub defines every new name the module reads at load, and a missing or broken
   `wrapper_commands` still refuses in all three guards.
+
+## Design notes for slice 3a
+
+Status: task coven-0-3/2. Each rule only refuses more; the slice's differential against main must
+show 0 moves toward allow in all four guards and no change on pm's approval path.
+
+- Ruling s3-1: slice 3 is two PRs. The holes are local rules with low risk; the tree work replaces
+  about 450 lines of opencode's reader and touches pm's and prod's guard paths, and reviewing it
+  alone keeps each PR's differential readable. Cost if wrong: one more PR cycle.
+- Ruling s3-2: the false refusals listed in known-gaps stay (a quoted word shaped like a redirect
+  after a receiver, `parallel :::` in opencode, the fail-closed `-c` cases, 17 wrappers in
+  opencode). Fixing them moves verdicts toward allow, which the direction rule forbids; they are
+  harmless. Cost if wrong: a few refusals of harmless lines keep reaching the GM.
+- Ruling s3-3: the `screen -X` and `su -c` timing is measured again after 3b, not worked on in 3a; a
+  call that reaches the plugin's 5 s timeout is refused already.
+
+The rules:
+
+1. A pipe into a compound command (`(...)`, `{ ...; }`, `if`/`while`/`until`/`for`/`case` ... up
+   to its closing word) feeds every command inside it: `shell_words._commands` marks each of them
+   `after_pipe` until the compound closes (today the separator after `(` or `then` resets the flag,
+   `shell_words.py` ~747). Closes `echo x | (sh)`, `echo x | (sudo -s)` and
+   `echo x | if true; then sh; fi` in opencode, and the same shapes in prod and deny_secrets.
+2. opencode asks the shared `runs_stdin_as_commands` on the receiver's words after the shared walk
+   (`option_words`, as pm's `_unwrapped` does) as well as on the words as written, and refuses when
+   either says yes. Closes `| nice -5 doas -n ls`, `| A=1 doas -n ls`, `| sudo -u x doas -n ls`.
+3. `su`, `runuser` and `script` given a command string run what the string says, which no guard
+   follows past its first word: the shared test reads any command string as reading its input
+   (pm's rule, Ruling s2-6, becomes the shared one). Closes `| runuser -c ls` in prod and opencode.
+4. Programs that start a shell when given no command (`chroot NEWROOT`, `unshare`, `pkexec`,
+   `firejail`, `sg GROUP`, `nsenter`, `busybox` with a shell or `login` applet) read their input as
+   commands when their options and operands leave no command. Their option tables are the existing
+   `WRAPPER_SYNTAX` entries; an option a table does not list ends the walk with no command (the
+   stricter side). busybox's applet is read as the receiver: `busybox login` and `busybox sh`
+   read their input. Closes the pm `busybox login` hole and the prod and opencode `chroot /r`
+   family.
+5. prod reads env's split string in every form opencode reads: `-S` alone or in a cluster
+   (`-iS'sh -s'`, glued value) and `--split-string=`. Closes the `gap-prod-env-` corpus rows.
+6. prod: a receiver whose command name holds an expansion (`$(echo sh)`, `$x`) is a receiver it
+   cannot name, and reads its input (the stricter side); `eval` with a stdin redirect or a
+   substitution in its words runs text the guard cannot see, and is refused when the line holds a
+   guarded body. Closes the two prod rows in known-gaps.
+7. deny_secrets reads a word's value after quote removal as well as its text (`cat .e"n"v`,
+   `cat ~/.s"s"h/id_rsa`); a word whose literal parts around an expansion (`.e${y}nv`) match a secret
+   name once the expansion is taken as any text is refused; Grep's `glob` and Glob's `pattern`
+   are read through `brace_words` like a command word, and an unexpandable brace refuses.
+
+Every closed hole gets a corpus row (or its `gap-` row is re-tagged) with flip tag `s3a`; known-gaps
+drops the closed lines and keeps the false refusals of Ruling s3-2.
+
+Corrections after building 3a (the rulings above stand; these fix what the notes assumed):
+
+- Ruling s3-4: rule 1 changes nothing in deny_secrets. It reads the line-wide piped flag, not
+  `Command.after_pipe`, so no deny_secrets row moved and none is pinned for rule 1.
+- Ruling s3-5: pm-permissions did not already refuse `su -c` and `script -c` with a piped body; it
+  gave n/a (they were in `COMMAND_STRING_ONLY`). Rule 3 moves them to refuse in pm too.
+- Ruling s3-6: prod's half of rule 1 was closed in 3a, by a local rule in prod's fed segments (a
+  compound opened right after a pipe marks every later segment fed, to the end of the text), since
+  prod reads no `after_pipe` of a compound's commands. It is not left to 3b.
+- Ruling s3-7: rule 4 is wired into prod as well: its `STDIN_READERS` takes the shell starters and
+  `busybox`.
+- Ruling s3-9: rule 6's `eval` refuses on any `$` or backtick in its words, not only `$(...)`, and a
+  piped receiver whose first word holds any expansion refuses, on a line with a guarded body
+  (ruling s3-2 keeps the false refusals this makes).
+- Ruling s3-10: the examples of Review Focus 5 that name the env-example file (`.env.example`) were
+  already refused by deny_secrets, so they move nothing; the controls are other quoted names that
+  are not secrets.
+- Ruling s3-12: deny_secrets keeps its own word reader for now. It must never give up, and
+  `shell_words` gives up on `${` and `$'..'`. It moves to a sibling module of `shell_words` when a
+  second guard needs the literal parts around a slot.
 
 ## Constraints
 

@@ -15,8 +15,8 @@ the run.
 
 A verdict that moved fails with the command, the guard, and the expected and actual values. The
 `flips` field of an entry is `s2` when a task of slice 2 of phase 2 (one reads-its-input test) is
-expected to move it, and `none` when no task may. An entry changes its expected value only for a
-listed flip, and never from refuse to allow.
+expected to move it, `s3a` when a task of slice 3a (the listed holes) is, and `none` when no task
+may. An entry changes its expected value only for a listed flip, and never from refuse to allow.
 
 The runners, the context and the guards' fixtures are `conftest.py`'s, built from `corpus_harness.py`.
 """
@@ -58,6 +58,52 @@ def test_the_corpus_is_well_formed() -> None:
         assert len(entry.verdicts) == len(GUARDS), entry.id
         assert all(verdict in VERDICTS for verdict in entry.verdicts), entry.id
         assert entry.flips in FLIPS, entry.id
+
+
+# Pairs that shared a command before slice 3a (two sections of the corpus pinned the same line).
+# A command shared by any other entries fails `test_no_two_entries_share_a_command`.
+KNOWN_SAME_COMMAND = frozenset(
+    {
+        frozenset({"9a-number-step-far", "control-brace-numeric-step"}),
+        frozenset({"9b-cap-eight-groups", "9b-eight-groups-far-oc"}),
+        frozenset({"9b-cap-nine-groups", "9b-nine-groups-far-oc"}),
+        frozenset({"9b-cap-numeric-range-300", "9b-range-300-oc"}),
+        frozenset({"9d-pnpx-valued-claude", "wrap-pnpx-claude"}),
+        frozenset({"9e-npx-valued-push", "wrap-npx-push"}),
+        frozenset({"9e-pipx-push", "wrap-pipx-push"}),
+        frozenset({"9e-uvx-push", "wrap-uvx-push"}),
+        frozenset({"9f-sudo-known-opencode", "wrap-sudo-opencode"}),
+        frozenset({"9f-xargs-known-opencode", "wrap-xargs-opencode"}),
+        frozenset({"9i-heredoc-make-opencode", "readers-heredoc-make-opencode"}),
+        frozenset({"9l-gh-pr-merge", "refusal-20"}),
+        frozenset({"9l-push-feature-plain", "control-47"}),
+        frozenset({"9l-push-main", "refusal-17"}),
+        frozenset({"b-letter-range-far", "control-brace-letter-range"}),
+        frozenset({"d-psql-plain", "refusal-25"}),
+        frozenset({"focus4-sudo-user-command-opencode", "s2-sudo-u-me-ls-opencode"}),
+        frozenset({"focus5-push-nice-cat", "s2-nice-n-5-cat-push"}),
+        frozenset({"gap-oc-runuser", "s2-runuser-x-opencode"}),
+        frozenset({"gap-pm-runuser", "s2-runuser-x-text"}),
+        frozenset({"gap-prod-runuser", "s2-runuser-x-claude"}),
+        frozenset({"gap-prod-script-qc-sh", "s2-script-qc-sh-claude"}),
+        frozenset({"h-escaped-list", "h-only-escaped-list"}),
+        frozenset({"h-nested-range-in-list", "h-only-list-with-range-member"}),
+    }
+)
+
+
+def test_no_two_entries_share_a_command() -> None:
+    """One row per command: a second row with the same text pins the same verdicts under another
+    tag. The pairs in `KNOWN_SAME_COMMAND` were there before slice 3a; any other repeat fails."""
+    ids_of: dict[str, set[str]] = {}
+    for entry in ENTRIES:
+        ids_of.setdefault(entry.command, set()).add(entry.id)
+    repeats = [
+        sorted(ids)
+        for ids in ids_of.values()
+        if len(ids) > 1 and frozenset(ids) not in KNOWN_SAME_COMMAND
+    ]
+    assert not repeats, f"entries with the same command: {repeats}"
 
 
 def test_every_behaviour_difference_of_the_map_has_entries() -> None:

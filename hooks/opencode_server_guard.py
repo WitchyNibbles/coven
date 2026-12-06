@@ -70,6 +70,7 @@ import os
 import re
 import shlex
 import sys
+import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -77,7 +78,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from functools import cached_property
 from pathlib import Path
-from typing import NoReturn, Protocol, Self
+from typing import Any, NoReturn, Protocol, Self
 
 # `-I` leaves this folder off sys.path, so put it there for hook_support, the one module found so.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -297,16 +298,36 @@ LOOPBACK_PORT = re.compile(
 
 
 def _ansi_c(text: str) -> str:
-    """`$'\\x70'` as the shell reads it."""
+    """`$'\\x70'` as the shell reads it (`shell_words.ansi_c_text`), except that a `\\cA` stays as
+    written: the guard reads no control character, and a word it refused for the backslash is
+    refused still."""
+    decode = hook_support.sibling("shell_words").ansi_c_text
+    return ANSI_C.sub(lambda match: str(decode(match.group(1), control=False)), text)
+
+
+def _legacy_ansi_c(text: str) -> str:
+    """`$'...'` as Python's `unicode_escape` reads it, which the guard used before the shared
+    reader: it knows `\\N{NAME}` and a backslash before a newline, which bash does not. A word
+    spelled that way was refused then, and a refusal is not taken back, so the guard reads this text
+    too. Its warning for an escape it does not know is dropped; an escape it cannot read stays as
+    written, the way bash's reading keeps it."""
 
     def decode(match: re.Match[str]) -> str:
         try:
             raw = match.group(1).encode("latin-1", "backslashreplace")
             return codecs.decode(raw, "unicode_escape")
-        except (UnicodeError, ValueError):
-            return match.group(1)
+        except ValueError:  # a UnicodeError too; bash's text stands for what it cannot read
+            return str(hook_support.sibling("shell_words").ansi_c_text(match.group(1)))
 
-    return ANSI_C.sub(decode, text)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return ANSI_C.sub(decode, text)
+
+
+def _ansi_c_readings(text: str) -> tuple[str, ...]:
+    """`text` as written, as bash reads its `$'...'` strings, and as the old reader did: a name
+    spelled by any of the three is a name."""
+    return tuple(dict.fromkeys((text, _ansi_c(text), _legacy_ansi_c(text))))
 
 
 @dataclass(frozen=True)
@@ -322,7 +343,7 @@ class Quoting:
 
     @classmethod
     def of(cls, text: str) -> Self:
-        sources = tuple(dict.fromkeys((text, _ansi_c(text))))
+        sources = _ansi_c_readings(text)
         found: list[str] = []
         for source in sources:
             found.append(re.sub(r"['\"`\\]", " ", source))
@@ -688,6 +709,9 @@ SHELL_READERS: frozenset[str] = wrapper_commands.SHELL_READERS
 # Whether a program fed text runs it as shell commands, read when the guard loads: a
 # `wrapper_commands` without it fails the load, and the wrapper blocks the call.
 _RUNS_STDIN_AS_COMMANDS: Callable[[Sequence[str]], bool] = wrapper_commands.runs_stdin_as_commands
+# The words under a command's wrappers, their options and assignments (the walk pm_permissions
+# shares), read the same way.
+_UNWRAPPED: Callable[[Sequence[str]], Any] = wrapper_commands.unwrapped
 SHELL_PREFIXES = frozenset({"{", "}", "!", "if", "then", "else", "elif", "do", "while", "until"})
 SHELL_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 # `opencode`, `opencode-ai@1`, `opencode.exe`, and `opencode serve` as one word (`pkill -f`).
@@ -720,12 +744,6 @@ class _Syntax(Protocol):
 # wrapper that is not there (a shell, `su`, `script`, `tmux`...) is not walked past; its command
 # strings are read, and any word that names opencode after it is refused anyway.
 OPTION_SYNTAX: Mapping[str, _Syntax] = wrapper_commands.WRAPPER_SYNTAX
-# env's short options that take a value, so an `S` after one in a cluster is that value (`-uS`),
-# and its `--split-string`, which may be given as any unique prefix (`--split`).
-ENV_VALUED = frozenset(
-    option for option in OPTION_SYNTAX["env"].valued if not option.startswith("--")
-)
-SPLIT_STRING = "split-string"
 RUNNER_OPTIONS: _Syntax = wrapper_commands.WrapperSyntax(
     valued=frozenset({"-p", "--package", "-c", "--call", "-C", "--prefix", "--workspace", "-w"})
 )
@@ -840,21 +858,37 @@ def _here_strings(words: Sequence[str]) -> tuple[str, ...]:
 
 def _crude(text: str) -> list[Argv]:
     """The commands of a text the scanner could not follow: split at the separators, `(`, `)`,
-    `$(`, `<(` and backticks, then into words as the shell would (or at blanks when it cannot)."""
+    `$(`, `<(` and backticks, then into words as the shell would (or at blanks when it cannot).
+
+    A pipe joins the next command to the one before, past newlines and comments, and a compound
+    opened right after it (`| (sh)`, `| { sh; }`, `| if x; then sh; fi`, maybe after `!` or
+    `time`) feeds every command from there to the end of the text: the close is not looked for,
+    which is the stricter side (rule 1, as `shell_words` and prod's `_fed_segments` read it). A
+    paren is a `;` here, so a `;` right after a pipe that has no command yet is a compound, and
+    `|&` is a pipe the separators split in two."""
+    scanner = hook_support.sibling("shell_words")
     flat = CRUDE_BREAKS.sub(_crude_break, text)
     found: list[Argv] = []
-    piped = False
+    after_pipe = False  # a pipe, and no command, only newlines and comments, since
+    fed = False  # a compound a pipe feeds is open
+    previous, before = "", ""  # the separator before the last part, and the text before it
     for part in SEPARATORS.split(flat):
         if SEPARATORS.fullmatch(part):
-            piped = part == "|"
+            fed = fed or (part == ";" and after_pipe)
+            piped_on = part == "&" and previous == "|" and not before  # `|&` is split in two
+            after_pipe = part == "|" or piped_on or (part == "\n" and after_pipe)
+            previous = part
             continue
+        before = part
         try:
             words = shlex.split(part)
         except ValueError:
             words = part.split()
         if words:
-            found.append(Argv(tuple(words), piped, inputs=_here_strings(words)))
-        piped = False
+            found.append(Argv(tuple(words), after_pipe or fed, inputs=_here_strings(words)))
+        opens, bare = scanner.compound_start(words)
+        fed = fed or (after_pipe and opens)
+        after_pipe = after_pipe and (bare or not words or part.lstrip().startswith("#"))
     return found
 
 
@@ -941,44 +975,14 @@ def _after_prefixes(words: Sequence[str], start: int) -> int:
     return index
 
 
-def _split_option(word: str) -> tuple[str, str | None] | None:
-    """The flags that come before env's `-S` in the option word `word`, and the string glued on
-    after it (None: the string is the next word). `-iS` gives ("-i", None), `-iS'sh -s'` gives
-    ("-i", "sh -s"), `--split-string=x` and its abbreviations (`--split=x`) give ("", "x"). None
-    for any other word, and for a cluster whose `S` is the value of a letter before it (`-uS`)."""
-    if word.startswith("--"):
-        name, equals, value = word[2:].partition("=")
-        if not name or not SPLIT_STRING.startswith(name):
-            return None
-        return ("", value if equals else None)
-    letters, found, glued = word[1:].partition("S")
-    if not found or word[:1] != "-" or any(f"-{letter}" in ENV_VALUED for letter in letters):
-        return None
-    return (f"-{letters}" if letters else "", glued or None)
-
-
-def _string_words(value: str) -> list[str]:
-    """The words env splits a string into, read as the shell would (or at blanks when it cannot)."""
-    try:
-        return shlex.split(value)
-    except ValueError:
-        return value.split()
-
-
 def _split_string(words: Sequence[str], index: int) -> list[str] | None:
     """`env -S 'a b'` at words[index]: the words with the string split in place, and the flags
     glued before the `S` kept (`-iS 'a b'`)."""
-    split = _split_option(words[index])
+    split = wrapper_commands.split_env_string(words, index)
     if split is None:
         return None
-    flags, glued = split
-    if glued is None:
-        if index + 1 >= len(words):
-            return None
-        value, rest = words[index + 1], list(words[index + 2 :])
-    else:
-        value, rest = glued, list(words[index + 1 :])
-    return [*words[:index], *([flags] if flags else []), *_string_words(value), *rest]
+    replacement, taken = split
+    return [*words[:index], *replacement, *words[index + taken :]]
 
 
 def _split_as_written(words: Sequence[str], index: int) -> list[str] | None:
@@ -986,15 +990,15 @@ def _split_as_written(words: Sequence[str], index: int) -> list[str] | None:
     and `--split-string=X` split; a cluster (`-iS`) and an abbreviation (`--split`) are options
     as written. Kept as a second reading (`Argv.as_written_reading`), not as the guard's own."""
     word = words[index]
-    if word in ("-S", "--" + SPLIT_STRING) and index + 1 < len(words):
+    if word in ("-S", "--" + wrapper_commands.SPLIT_STRING) and index + 1 < len(words):
         value, rest = words[index + 1], list(words[index + 2 :])
-    elif word.startswith(f"--{SPLIT_STRING}="):
+    elif word.startswith(f"--{wrapper_commands.SPLIT_STRING}="):
         value, rest = word.partition("=")[2], list(words[index + 1 :])
     elif word.startswith("-S") and len(word) > len("-S"):
         value, rest = word[len("-S") :], list(words[index + 1 :])
     else:
         return None
-    return [*words[:index], *_string_words(value), *rest]
+    return [*words[:index], *wrapper_commands.string_words(value), *rest]
 
 
 @dataclass
@@ -1132,11 +1136,14 @@ def _find_actions(words: Sequence[str], piped: bool) -> list[Argv]:
 
 def _runs_stdin_as_shell(argv: Argv) -> bool:
     """Whether the command runs the text it is fed as shell: the shared test, asked on its words as
-    written (before this guard's own walk), or the walk leaves no command and a wrapper it walked
-    past (`sudo -s`, `doas -s`, `parallel`) is one that reads its input as shell. The second rule
-    is broader where this walk reads an option the shared test does not (`sudo -u x runuser -c ls`),
-    so it stays. With a command left that neither reads, that command is what the line runs."""
-    if _RUNS_STDIN_AS_COMMANDS(argv.words):
+    written (before this guard's own walk) or on the words after the shared walk (`nice -5 doas -n
+    ls`, `A=1 doas -n ls`), or the walk leaves no command and a wrapper it walked past (`sudo -s`,
+    `doas -s`, `parallel`) is one that reads its input as shell. The last rule is broader where
+    this walk reads an option the shared test does not (`sudo -u x runuser -c ls`), so it stays.
+    With a command left that none reads, that command is what the line runs."""
+    if _RUNS_STDIN_AS_COMMANDS(argv.words) or _RUNS_STDIN_AS_COMMANDS(
+        _UNWRAPPED(argv.words).command
+    ):
         return True
     return not argv.command and any(_base(word) in SHELL_READERS for word in argv.prefix)
 
@@ -1288,7 +1295,7 @@ def check_substitutions(text: str) -> None:
     path built by one cannot be judged. `echo $(date)` and `x=$(date); echo $x` are fine, and so
     is anything in a quoted heredoc body."""
     text = _without_quoted_bodies(text)
-    for source in dict.fromkeys((text, _ansi_c(text))):
+    for source in _ansi_c_readings(text):
         plain = re.sub(r"['\"\\]", "", source)
         spans = _substitution_spans(plain)
         if not spans:

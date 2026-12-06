@@ -202,6 +202,74 @@
   to allowed in any guard and no change in pm-permissions' approval path. It refuses 11,659 more in
   pm-permissions, 28,777 more in the production guard and 71,328 more in the OpenCode server guard;
   deny-secrets does not move.
+- Slice 3a of phase 2: deny-secrets, pm-permissions, the production guard and the OpenCode server
+  guard agree on how they read words and when stdin is run as commands, and most holes the two
+  earlier slices listed are closed. Each change only refuses more. Slice 3b (one shell tree) is next,
+  and what is still open is in `docs/known-gaps.md`: a compound or shell fed by a redirect or a
+  process substitution rather than a pipe (`{ true; sh; } < <(echo ...)`), a glob that matches a
+  secret name (`cat .en?`), and the slow lines.
+  - A pipe stays open across a newline or a comment after it (`echo x |` newline `sh`,
+    `| # c` newline `{ true; sh; }`), and the OpenCode server guard reads a compound after a pipe the
+    same way on a line it cannot scan (one with `${`, `$'..'` or `$((`): `| (sh); echo ${x}`,
+    `|& { true; sh; }`.
+  - A pipe into a compound command feeds every command inside it: the OpenCode server guard refuses
+    `echo x | (sh)`, `| (sudo -s)`, `| if true; then sh; fi` and the `while`, `until`, `for` and
+    `case` forms, and the production guard refuses a claude start piped into `(cat; sh)`,
+    `{ cat; sh; }`, `! (sh)` and `time { sh; }`.
+  - The OpenCode server guard asks the shared reads-its-input test on a receiver's words after the
+    walk past wrappers and assignments: `| nice -5 doas -n ls`, `| A=1 doas -n ls`,
+    `| sudo -u x doas -n ls`, and the same readers behind a `!`.
+  - `su`, `runuser` and `script` given a command string read their input: the production guard and
+    the OpenCode server guard refuse a body piped into `runuser -c ls`, and pm-permissions, which
+    gave no verdict on `su -c` and `script -c`, refuses it.
+  - A program that starts a shell and is given one reads its input too: `| pkexec sh`,
+    `| sg grp sh`, `| firejail --quiet sh`, `| nsenter -a sh` in the OpenCode server guard (the
+    production guard and pm-permissions already refused them). The command it starts is read past
+    its wrappers (`| pkexec env sh`, `| chroot /r sudo sh`, `| chroot /r exec sh`) and sg's command
+    string is read as one (`| sg grp -c sh`, `| sg grp 'sh -s'`). `chroot /r ls`,
+    `chroot /r env ls`, `sg grp cat` and `sg grp -c 'ls -l'` run a command that reads no commands
+    and stay allowed.
+  - Programs that start a shell when given no command read their input: `chroot /r`, `unshare`,
+    `pkexec`, `firejail`, `sg grp`, `nsenter -t 1 -m` and `busybox login` in the
+    production guard and the OpenCode server guard, and `busybox login` in pm-permissions.
+  - The production guard reads every `env` split string: `env -S'sh -s'`, `env -iS'sh -s'`,
+    `env --split-string='sh -s'`. It treats a receiver whose name holds an expansion
+    (`| $(echo sh)`, `| $x`) as one it cannot name, and refuses `eval` with an expansion or a
+    redirect when a guarded body is on the line (`eval "$(cat)" < x.txt; <claude start>`).
+  - deny-secrets removes quotes and backslashes as the shell does (`cat .e"n"v`,
+    `cat ~/.s"s"h/id_rsa`, `cat .\env`, `cat $'\x2eenv'`), refuses a name spelled around an
+    expansion (`cat .e${y}nv`), and expands the braces of Grep's `glob` and Glob's `pattern`.
+    It also refuses a short name spelled around an expansion (`cat E${x}V~1`, `cat EN$x~1`), the
+    word of a default read as text (`cat ${x:-.env}`, `${x:=.env}`; `${x:-foo}` stays allowed), and
+    a `$(` group that closes at its own `)` when a case arm or a comment holds one
+    (`cat .e$(case a in a)true;; esac)nv`). When it cannot tell where a group closes (a `case`
+    inside a bracket of it, or a `<<`), the rest of the word is read as an expansion
+    (`cat .e$( (case a in a) :;; esac)2>/dev/null)nv`).
+  - The OpenCode server guard reads `$'\q'` as a backslash and `q`, as bash does, with no
+    `unicode_escape` warning; it decodes `$'...'` with the same reader as deny-secrets. It also
+    reads each `$'...'` the way it did before (Python's `unicode_escape`: `\N{LATIN SMALL LETTER E}`,
+    a backslash before a newline), which bash does not, so a word it refused before is refused
+    still.
+- Slice 3a refuses some harmless lines. The production guard refuses `eval` with any `$` or
+  backtick, and a piped receiver whose first word holds an expansion, only where a guarded body is
+  on the line (`eval "$(ssh-agent -s)"` beside a claude start). deny-secrets refuses a word that
+  cuts a secret name at an expansion (`cat ${x}nvm`, `cat ${dir}env`, `cat .s$n`), a spliced name in
+  a `git commit -m` or `gh pr create --body` text, and one in an unquoted heredoc. The names it
+  still reads past, and the production guard's quadratic time on 8,000 `chroot /r` words, are in
+  `docs/known-gaps.md`.
+- No command that was refused before is allowed now. A differential of 187,910 commands (the
+  corpus, the guards' own test strings, the slice 2 generated lines, generated lines for each
+  closed shape, and commands pm-permissions approves joined to those shapes) against the guards
+  before this slice shows none moving from refused to allowed in any guard and no change in
+  pm-permissions' approval path. It refuses 1,650 more in deny-secrets, 1,752 more in
+  pm-permissions, 3,235 more in the production guard and 14,340 more in the OpenCode server guard.
+- The fixes made after that review (the pipe feed across a newline or comment and in the OpenCode
+  server guard's fallback reader, a shell given to a starter, also past a wrapper, short names,
+  defaults and the close of a `$(` group in deny-secrets, `$'\q'` and the old reading of
+  `$'...'`) were checked the same way: a second differential of 266,066 commands against the
+  guards before them shows none moving from refused to allowed and no change in
+  pm-permissions' approval path. It refuses 1,622 more in deny-secrets, 1,442 more in the
+  production guard and 24,049 more in the OpenCode server guard; pm-permissions does not move.
 
 ## 0.2.0 (2026-11-25)
 

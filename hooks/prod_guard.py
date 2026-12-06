@@ -317,14 +317,23 @@ SOURCES = frozenset({"source", "."})
 
 
 # The programs that run what stdin holds as shell text when their options leave no command to run
-# (sudo, doas and screen), or no command string (su, runuser and script), or that read their
-# program from stdin (make `-f -`, eval): wrapper_commands.runs_stdin_as_commands decides each from
-# the words as the receiver is given them, read when this module loads so that a copy of
-# wrapper_commands without it fails closed.
+# (sudo, doas and screen), or that always start a shell (su, runuser and script), or start one
+# when given no command (SHELL_STARTERS: chroot, unshare and the like; busybox, by its applet), or
+# that read their program from stdin (make `-f -`, eval): wrapper_commands.runs_stdin_as_commands
+# decides each from the words as the receiver is given them, read when this module loads so that a
+# copy of wrapper_commands without it fails closed.
 _RUNS_STDIN_AS_COMMANDS: Callable[[Sequence[str]], bool] = _WRAPPER_COMMANDS.runs_stdin_as_commands
 _Tail: Callable[[Sequence[str], int], Sequence[str]] = _WRAPPER_COMMANDS.Tail
-FIRST_ONLY_READERS = frozenset({"su", "runuser", "script", "make"})  # each holds the rest's words
-STDIN_READERS = frozenset({*_WRAPPER_COMMANDS.READER_SYNTAX, *FIRST_ONLY_READERS, "eval"})
+_SPLIT_ENV_STRING: Callable[[Sequence[str], int], tuple[list[str], int] | None] = (
+    _WRAPPER_COMMANDS.split_env_string
+)
+# Each of these holds the rest's words (busybox's applet may be another busybox).
+FIRST_ONLY_READERS = frozenset({"su", "runuser", "script", "make", "busybox"})
+EVAL = "eval"
+SHELL_STARTERS: frozenset[str] = _WRAPPER_COMMANDS.SHELL_STARTERS
+STDIN_READERS = frozenset(
+    {*_WRAPPER_COMMANDS.READER_SYNTAX, *FIRST_ONLY_READERS, *SHELL_STARTERS, EVAL}
+)
 INPUT_RUNNERS: frozenset[str] = _WRAPPER_COMMANDS.INPUT_RUNNERS
 PARALLEL = "parallel"
 ENV, SPLIT_LETTER, SPLIT_STRING = "env", "S", "split-string"  # `env -S 'cmd args'`
@@ -1291,19 +1300,52 @@ def _runs_claude(segment: str) -> bool:
     return any(_basename(words[index]) == "claude" for index in _command_candidates(words))
 
 
+def _backtick_segment(before: str, fed: bool, run: str, inside: bool) -> tuple[str, bool]:
+    """The simple command a backtick cuts off, with the backtick kept at its end, so that what the
+    cut hides is read as `$(` leaves it (`eval `cat``, `| `echo sh``): the text before the
+    backtick, fed as it was; or, with no text before it, the backtick alone as the command, fed
+    when a pipe (or a compound a pipe fed) comes right before it."""
+    if before.strip():
+        return f"{before} `", fed
+    piped = run[:1] == "|" and run[:2] != "||"
+    return "`", piped or inside
+
+
 def _fed_segments(text: str) -> Iterator[tuple[str, bool]]:
     """Each simple command in `text`, and whether the one before feeds its stdin: a pipe (`|`,
     `|&`, also into a subshell, `| (sh)`), not `||`, or an output process substitution
-    (`> >(sh)`). An empty `{}` (xargs' and find's placeholder) stays a word: it groups nothing."""
+    (`> >(sh)`). A pipe into a compound (`| (a; sh)`, `| if x; then sh; fi`) feeds every command
+    after its first to the end of the text: the close is not looked for, so a command after the
+    compound counts as fed too (the stricter side). A newline or a comment after a pipe leaves
+    the pipe open (`| # c`, newline, `sh`). An empty `{}` (xargs' and find's placeholder)
+    stays a word: it groups nothing."""
     parts = COMMAND_PARTS.split(text.replace(PLACEHOLDER, PLACEHOLDER_WORD))
     run, before = "", ""
+    fed = False
+    inside = False  # a pipe fed a compound
+    bare = False  # the segment before had only `!` or `time`: a `(` or `{` next opens a compound
     for index, part in enumerate(parts):
         if index % 2:
+            if part == "`":
+                yield _backtick_segment(parts[index - 1], fed, run, inside)
             run += part  # the delimiters between two simple commands
         elif part.strip():
             piped = run[:1] == "|" and run[:2] != "||"
-            yield part, piped or (run.endswith("(") and before.rstrip().endswith(">"))
-            run, before = "", part
+            opens, next_bare = (
+                _shell_words().compound_start(_unquoted(part).split(), braces=False)
+                if piped
+                else (False, False)
+            )
+            if piped:
+                opens = opens or "(" in run or "{" in run
+            else:
+                opens = bare and set(run) <= {"(", "{"}
+            inside = inside or opens
+            fed = piped or inside or (run.endswith("(") and before.rstrip().endswith(">"))
+            yield part, fed
+            run, before, bare = "", part, next_bare
+            if piped and part.lstrip().startswith("#"):
+                run = "|"  # a comment after a pipe: the shell reads on, the next line is fed
 
 
 def _is_fed(words: Sequence[str], fed: bool) -> bool:
@@ -1382,12 +1424,71 @@ def _scanned_words(segment: str) -> Iterator[list[str]]:
         ]
 
 
+def _is_unnamed(word: str) -> bool:
+    """Whether `word`, the last of a command's head, is a command name that holds an expansion
+    (not an assignment or a redirect: `A=$x` names no command)."""
+    return (
+        _holds_expansion(word)
+        and not ASSIGNMENT.match(_unquoted(word))
+        and not REDIRECT.match(word)
+    )
+
+
+def _holds_expansion(word: str) -> bool:
+    """Whether `word` holds `$` or a backtick: a name or a text the guard cannot read as written."""
+    return "$" in word or "`" in word
+
+
+def _env_split_words(words: Sequence[str]) -> list[str] | None:
+    """`words` with each env split string after an `env` read as the words it holds (`env
+    -iS'sh -s'` gives `env -i sh -s`, as opencode reads it), a string a string holds too; None when
+    no word splits one. One pass: a split word is replaced once, by words that are read in turn."""
+    pending = list(reversed(words))
+    split_words: list[str] = []
+    after_env, found = False, False
+    while pending:
+        word = pending.pop()
+        split = _SPLIT_ENV_STRING([word, *pending[-1:]], 0) if after_env else None
+        if split is None:
+            split_words.append(word)
+            after_env = after_env or _basename(word) == ENV
+            continue
+        replacement, taken = split
+        del pending[len(pending) - (taken - 1) :]
+        pending.extend(reversed(replacement))
+        found = True
+    return split_words if found else None
+
+
 def _words_run_stdin(words: Sequence[str], fed: bool) -> bool:
-    """`_runs_stdin` for the words of one simple command."""
+    """`_runs_stdin` for the words of one simple command, read as written and, when an `env`
+    holds a split string, with the string split."""
+    if _head_runs_stdin(words, fed):
+        return True
+    split = _env_split_words(words)
+    return split is not None and _head_runs_stdin(split, fed)
+
+
+def _hides_text(words: Sequence[str], head: _Head, names: Sequence[str]) -> bool:
+    """Whether the head holds an `eval` with an expansion in the words after it (`eval "$(cat)"`):
+    it runs text the guard cannot see. Only the first `eval` is read: it holds the words of any
+    later one."""
+    first = next(
+        (index for index, name in zip(head.indices, names, strict=True) if name == EVAL), None
+    )
+    return first is not None and any(_holds_expansion(word) for word in words[first + 1 :])
+
+
+def _head_runs_stdin(words: Sequence[str], fed: bool) -> bool:
+    """`_words_run_stdin` for the words as they are."""
     head = _command_head(words)
     names = [_basename(words[index]) for index in head.indices]
     if names and not names[-1] and _is_fed(words, fed):
         return True  # an empty word (`nice ''`) is no program it can follow, as an expansion is not
+    if names and _is_fed(words, fed) and _is_unnamed(words[head.indices[-1]]):
+        return True  # `| $x`, `| $(echo sh)`: a receiver it cannot name reads its input
+    if _hides_text(words, head, names):
+        return True
     shell = next((i for i, name in zip(head.indices, names, strict=True) if name in SHELLS), None)
     if shell is not None and _feeds_shell(words, shell, fed):
         return True

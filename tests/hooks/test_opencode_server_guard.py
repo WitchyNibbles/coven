@@ -2528,7 +2528,6 @@ def test_the_shared_test_is_asked_on_the_piped_words_as_written(
     monkeypatch.setattr(guard, "_RUNS_STDIN_AS_COMMANDS", record)
     assert world.call("Bash", "command", "echo x | nice -5 cat") is None
     assert ("nice", "-5", "cat") in asked
-    assert ("cat",) not in asked  # not the words after this guard's own walk
 
 
 def test_a_piped_command_the_shared_test_reads_as_running_its_input_is_refused(
@@ -2627,3 +2626,296 @@ def test_a_wrapper_commands_without_the_shared_reads_its_input_test_blocks(
     )
     assert proc.returncode == 2
     assert "coven: opencode-server-guard failed (exit 1); blocking" in proc.stderr
+
+
+# Guards phase 2, slice 3a, rule 2: the shared test is asked on the words after the shared walk
+# (`wrapper_commands.unwrapped`: wrappers, their options, assignments) as well as on the words as
+# written, and either saying yes refuses. Only the second question is new, so a verdict only
+# moves toward refusing.
+READER_BEHIND_A_WRAPPER = [
+    "echo 'opencode db' | nice -5 doas -n ls",
+    "echo 'opencode db' | A=1 doas -n ls",
+    "echo 'opencode db' | sudo -u x doas -n ls",
+]
+WRAPPED_COMMAND_ALLOWED = [
+    "echo 'opencode db' | nice -5 cat",
+    "echo 'opencode db' | sudo -u x cat",
+]
+
+
+@pytest.mark.parametrize("command", READER_BEHIND_A_WRAPPER)
+def test_a_receiver_that_reads_its_input_behind_a_wrapper_is_refused(
+    world: World, command: str
+) -> None:
+    refused = world.call("Bash", "command", command)
+    assert refused is not None, command
+    assert "a pipe into a shell cannot be checked" in refused
+
+
+@pytest.mark.parametrize("command", WRAPPED_COMMAND_ALLOWED)
+def test_a_wrapped_command_that_reads_no_input_as_shell_keeps_its_verdict(
+    world: World, command: str
+) -> None:
+    assert world.call("Bash", "command", command) is None
+
+
+def test_the_shared_test_is_asked_on_the_words_after_the_shared_walk_too(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[tuple[str, ...]] = []
+
+    def record(words: Sequence[str]) -> bool:
+        asked.append(tuple(words))
+        return False
+
+    monkeypatch.setattr(guard, "_RUNS_STDIN_AS_COMMANDS", record)
+    assert world.call("Bash", "command", "echo x | nice -5 cat") is None
+    assert ("nice", "-5", "cat") in asked
+    assert ("cat",) in asked
+
+
+def test_a_line_of_twenty_thousand_wrapper_words_is_decided_fast(world: World) -> None:
+    line = "echo 'opencode db' | " + "nice -5 " * 20_000 + "cat"
+    started = time.monotonic()
+    refused = world.call("Bash", "command", line)
+    assert time.monotonic() - started < DECISION_SECONDS
+    assert refused is not None
+    assert "more than 16 wrappers" in refused
+
+
+# The final review of slice 3a: a line with a `${` is read by the crude splitter, not the scanner,
+# and a compound opened right after a pipe feeds every command inside it there too (rule 1), as it
+# does on a line the scanner reads. A newline or a comment after the pipe leaves it open.
+CRUDE_PIPE_INTO_A_COMPOUND = [
+    "echo 'opencode db' | (sh); echo ${x}",
+    "echo 'opencode db' | if true; then sh; fi; echo ${x}",
+    "echo 'opencode db' | while read l; do sh; done; : ${x}",
+    "echo 'opencode db' | ( (true); sh )",
+    "echo 'opencode db' | ( (true); sh ); echo ${x}",
+    "echo 'opencode db' | { true; sh; }; echo ${x}",
+    "echo 'opencode db' | ! (sh); echo ${x}",
+    "echo 'opencode db' | time -p { sh; }; echo ${x}",
+    "echo ${x}; echo 'opencode db' | (cat; sh)",
+    "echo 'opencode db' |\nsh; echo ${x}",
+    "echo 'opencode db' | # c\n(sh); echo ${x}",
+    "echo 'opencode db' |& (sh); echo ${x}",
+    "echo 'opencode db' |&\nsh; echo ${x}",
+    "echo 'opencode db' |& { true; sh; }; echo ${x}",
+]
+CRUDE_PIPE_NOT_INTO_A_COMPOUND = [
+    "echo 'opencode db' | cat; echo ${x}",
+    "echo 'opencode db' | cat; (sh); echo ${x}",
+    "echo 'opencode db' | cat $(date); sh; echo ${x}",
+    "echo ${x}; (sh)",
+    "echo ${x} | cat",
+    "echo 'opencode db' | cat\nsh; echo ${x}",
+    "echo 'opencode db' | cat & (sh); echo ${x}",
+    "echo 'opencode db' | cat |& cat; (sh); echo ${x}",
+]
+
+
+@pytest.mark.parametrize("command", CRUDE_PIPE_INTO_A_COMPOUND)
+def test_a_pipe_into_a_compound_feeds_it_on_a_line_the_scanner_gave_up_on(
+    world: World, command: str
+) -> None:
+    refused = world.call("Bash", "command", command)
+    assert refused is not None, command
+    assert "a pipe into a shell cannot be checked" in refused
+
+
+@pytest.mark.parametrize("command", CRUDE_PIPE_NOT_INTO_A_COMPOUND)
+def test_a_compound_no_pipe_opens_stays_allowed_on_a_line_the_scanner_gave_up_on(
+    world: World, command: str
+) -> None:
+    assert world.call("Bash", "command", command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'opencode db' |\nsh",
+        "echo 'opencode db' | # c\nsh",
+        "echo 'opencode db' |\n\n# c\nsh",
+        "echo 'opencode db' |\n{ true; sh; }",
+    ],
+)
+def test_a_newline_or_comment_after_a_pipe_leaves_it_open_for_a_shell(
+    world: World, command: str
+) -> None:
+    refused = world.call("Bash", "command", command)
+    assert refused is not None, command
+    assert "a pipe into a shell cannot be checked" in refused
+
+
+@pytest.mark.parametrize(
+    "command", ["echo 'opencode db' | cat\nsh", "echo 'opencode db' | cat # c\nsh"]
+)
+def test_a_shell_after_a_finished_pipeline_stays_allowed(world: World, command: str) -> None:
+    assert world.call("Bash", "command", command) is None
+
+
+def test_the_crude_splitter_reads_a_compound_start_through_the_shared_helper(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The compound words are `shell_words`'s (`compound_start`), not a copy beside it."""
+    command = "echo 'opencode db' | if true; then sh; fi; echo ${x}"
+    assert world.call("Bash", "command", command) is not None
+    monkeypatch.setattr(
+        guard.hook_support.sibling("shell_words"), "compound_start", lambda *a, **k: (False, False)
+    )
+    assert world.call("Bash", "command", command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'opencode db' | " + "a; " * 20_000 + "sh; echo ${x}",
+        "echo 'opencode db' | " + "(" * 20_000 + "sh" + ")" * 20_000 + "; echo ${x}",
+        "echo 'opencode db' | " + "{ " * 20_000 + "sh; echo ${x}",
+        "echo 'opencode db' |\n" * 20_000 + "sh; echo ${x}",
+    ],
+    ids=["commands", "parens", "braces", "newlines"],
+)
+def test_a_long_piped_line_the_scanner_gave_up_on_is_decided_fast(
+    world: World, command: str
+) -> None:
+    started = time.monotonic()
+    world.call("Bash", "command", command)
+    assert time.monotonic() - started < DECISION_SECONDS
+
+
+# The final review of slice 3a, F3: a shell starter given an explicit shell (`pkexec sh`) starts
+# that shell on the piped text. The shared test walks past the starter's options and operands and
+# asks about the command it starts, so every guard reads it.
+STARTER_GIVEN_A_SHELL = [
+    "echo 'opencode db' | pkexec sh",
+    "echo 'opencode db' | sg grp sh",
+    "echo 'opencode db' | firejail --quiet sh",
+    "echo 'opencode db' | nsenter -a sh",
+    "echo 'opencode db' | chroot /r sh",
+    "echo 'opencode db' | unshare -r bash -s",
+    "echo 'opencode db' | chroot /r su",
+    "echo 'opencode db' | chroot /r chroot /r",
+    "echo 'opencode db' | nice -5 pkexec sh",
+    # With a wrapper between the starter and the shell (the re-review of the fix round).
+    "echo 'opencode db' | pkexec env sh",
+    "echo 'opencode db' | pkexec nice sh",
+    "echo 'opencode db' | chroot /r sudo sh",
+    "echo 'opencode db' | chroot /r env sh",
+    "echo 'opencode db' | chroot /r exec sh",
+    "echo 'opencode db' | chroot /r time sh",
+    "echo 'opencode db' | sg grp -c sh",
+    "echo 'opencode db' | sg grp 'sh -s'",
+]
+STARTER_GIVEN_A_COMMAND = [
+    "echo 'opencode db' | chroot /r ls",
+    "echo 'opencode db' | sg grp cat",
+    "echo 'opencode db' | pkexec sh script.sh",
+    "echo 'opencode db' | chroot /r chroot /r ls",
+    "echo 'opencode db' | pkexec env ls",
+    "echo 'opencode db' | pkexec nice ls",
+    "echo 'opencode db' | chroot /r sudo ls",
+    "echo 'opencode db' | chroot /r env ls",
+    "echo 'opencode db' | chroot /r time ls",
+    "echo 'opencode db' | sg grp -c 'ls -l'",
+    "echo 'opencode db' | sg grp 'ls -l'",
+]
+
+
+@pytest.mark.parametrize("command", STARTER_GIVEN_A_SHELL)
+def test_a_pipe_into_a_starter_given_a_shell_is_refused(world: World, command: str) -> None:
+    refused = world.call("Bash", "command", command)
+    assert refused is not None, command
+    assert "a pipe into a shell cannot be checked" in refused
+
+
+@pytest.mark.parametrize("command", STARTER_GIVEN_A_COMMAND)
+def test_a_pipe_into_a_starter_given_a_command_that_reads_no_input_as_shell_is_allowed(
+    world: World, command: str
+) -> None:
+    assert world.call("Bash", "command", command) is None
+
+
+# The final review of slice 3a, F5: `$'...'` is decoded by the one reader of bash's escapes
+# (`shell_words.ansi_c_text`), which keeps an escape it does not know as written, as bash does;
+# Python's `unicode_escape` warns on one, and a warning is an error under pytest.
+def test_an_escape_bash_keeps_as_written_is_no_warning_and_no_refusal(world: World) -> None:
+    assert world.call("Bash", "command", r"echo a$'\q'c") is None
+    assert world.call("Bash", "command", r"cat a$'\q'c") is None
+    assert guard._ansi_c(r"echo a$'\q'c") == r"echo a\qc"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        r"cat <serve>/pass$'\x77'ord",
+        r"cat <serve>/$'\160'assword",
+        r"cat <serve>/$'password'",
+        r"cat <serve>/pass$'\q\x77'ord",
+        r"cat $'<serve>'/pas$'\163'word",
+    ],
+)
+def test_a_name_hidden_in_an_ansi_c_string_is_still_read(world: World, command: str) -> None:
+    assert world.call("Bash", "command", command) is not None, command
+
+
+def test_the_bash_reading_of_an_ansi_c_string_is_the_shared_one() -> None:
+    shared = guard.hook_support.sibling("shell_words").ansi_c_text
+    assert guard._ansi_c(r"echo $'\x70\160'") == "echo " + shared(r"\x70\160")
+
+
+# The re-review of the fix round: the guard once read `$'...'` with Python's `unicode_escape`, which
+# knows `\N{NAME}` and a backslash before a newline; bash knows neither, so a word spelled that way
+# is not the name it looks like in bash, yet it was refused. A refusal is never taken back, so the
+# guard reads both: bash's text and the old one, and refuses if either one is a name it knows.
+LEGACY_ANSI_C_READINGS = [
+    "cat $'/proc/1/\\N{LATIN SMALL LETTER E}nviron' | cat",
+    "cat /proc/1/$'\\\ne'nviron",
+    "cat /proc/1/$'\\\nenviron'",
+    "cat $'/proc/1/\\N{LATIN SMALL LETTER E}nviron'",
+    "cat /proc/1/$'\\N{LATIN SMALL LETTER E}'nviron",
+    "cat /proc/1/$'\\N{LATIN SMALL LETTER E}N{LATIN SMALL LETTER N}viron'",
+    "cat /proc/1/en$'\\\nviron' | cat",
+]
+
+
+@pytest.mark.parametrize("command", LEGACY_ANSI_C_READINGS)
+def test_a_name_only_the_old_decoder_reads_is_refused_still(world: World, command: str) -> None:
+    assert world.call("Bash", "command", command) is not None, command
+
+
+def test_the_old_reading_of_an_ansi_c_string_is_kept_beside_bashs() -> None:
+    text = "cat /proc/1/$'\\N{LATIN SMALL LETTER E}nviron'"
+    assert guard._legacy_ansi_c(text) == "cat /proc/1/environ"
+    assert guard._ansi_c(text) != guard._legacy_ansi_c(text)
+    assert guard._legacy_ansi_c("cat /proc/1/$'\\q'") == "cat /proc/1/\\q"  # no exception
+
+
+def test_the_old_reading_raises_no_warning_and_never_an_exception(
+    recwarn: pytest.WarningsRecorder,
+) -> None:
+    for text in ("$'\\q'", "$'\\N{NO SUCH NAME}'", "$'\\x'", "$'\\u12'", "$'\\U110000ff'"):
+        assert isinstance(guard._legacy_ansi_c(text), str)
+    assert not recwarn.list
+
+
+def test_a_name_the_old_reading_spells_is_read_in_every_place_the_guard_decodes() -> None:
+    quoting = guard.Quoting.of("cat /proc/1/$'\\N{LATIN SMALL LETTER E}nviron'")
+    assert any("/proc/1/environ" in source for source in quoting.sources)
+
+
+def test_a_control_escape_is_kept_as_written_not_read_as_a_control_character(world: World) -> None:
+    """Bash reads `$'\\cA'` as the byte 1; the guard keeps it as the text `\\cA`, as it did before
+    the shared reader, so a word the guard refused for its backslash is refused still."""
+    assert guard._ansi_c(r"cat $'\056\x2e\cab'") == r"cat ..\cab"
+    assert world.call("Bash", "command", r"cat $'\056\x2e\cab'; echo ${x}") is not None
+
+
+@pytest.mark.parametrize(
+    "unit", ["$'a\\q' ", "$'\\N{LATIN SMALL LETTER E}' ", "$'\\\n' ", "$'" + "\\x41" * 40 + "' "]
+)
+def test_both_readings_of_a_dollar_quote_string_are_linear_on_a_long_line(unit: str) -> None:
+    text = "cat " + unit * 40_000
+    started = time.monotonic()
+    assert guard._ansi_c_readings(text)
+    assert time.monotonic() - started < 2

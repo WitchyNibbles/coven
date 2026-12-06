@@ -2572,6 +2572,87 @@ def test_pm_cannot_feed_claude_to_a_reader_that_runs_stdin(
 @pytest.mark.parametrize(
     "command",
     [
+        "echo 'claude -p hi' | if true; then sh; fi",
+        "echo 'claude -p hi' | while read l; do sh; done",
+        "echo 'claude -p hi' | until false; do sh; done",
+        "echo 'claude -p hi' | for i in 1; do sh; done",
+        "echo 'claude -p hi' | select i in 1; do sh; done",
+        "echo 'claude -p hi' | case x in x) sh;; esac",
+        "echo 'claude -p hi' | (cat; sh)",
+        "echo 'claude -p hi' | { cat; sh; }",
+        "echo 'claude -p hi' | (cat; if true; then sh; fi)",
+        "echo 'claude -p hi' | { cat; sudo -s; }",
+        "echo 'claude -p hi' | ! (sh)",
+        "echo 'claude -p hi' | time { sh; }",
+        "echo 'claude -p hi' | time -p (sh)",
+        "echo 'claude -p hi' | time while true; do sh; done",
+        "echo 'claude -p hi' | ! if true; then sh; fi",
+    ],
+)
+def test_pm_cannot_feed_claude_to_a_compound_that_runs_stdin(
+    run: Run, store: Path, command: str
+) -> None:
+    """A pipe into a compound feeds each command inside it, not only the first (s3-6)."""
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'claude -p hi' |\nsh",
+        "echo 'claude -p hi' | # c\nsh",
+        "echo 'claude -p hi' |\n# c\n# d\nsh",
+        "echo 'claude -p hi' | # c\n{ true; sh; }",
+        "echo 'claude -p hi' |\n\n(cat; sh)",
+        "echo 'claude -p hi' | # c\nif true; then sh; fi",
+    ],
+)
+def test_pm_cannot_feed_claude_past_a_newline_or_comment_after_the_pipe(
+    run: Run, store: Path, command: str
+) -> None:
+    """The shell reads on after `|` for the next command, past newlines and comments."""
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'claude -p hi' | cat # c\nsh",
+        "echo 'claude -p hi' | cat\nsh",
+        "echo 'claude -p hi'; # c\nsh",
+    ],
+)
+def test_pm_may_run_a_shell_on_the_line_after_a_finished_pipe(
+    run: Run, store: Path, command: str
+) -> None:
+    assert run(bash(command), role="pm").returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "if true; then sh; fi; echo claude",
+        "(cat; sh); echo claude",
+        "echo claude | cat; if true; then sh; fi",
+        "echo 'claude -p hi' | cat; { sh; }",
+        "echo 'claude -p hi' | time ls; sh",
+        "echo 'claude -p hi' | ! ls; sh",
+        "echo 'claude -p hi' | time; (sh)",
+    ],
+)
+def test_pm_may_run_a_compound_no_pipe_feeds(run: Run, store: Path, command: str) -> None:
+    assert run(bash(command), role="pm").returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "echo 'claude -p hi' | doas -n ls",  # `-n` is no option the shared table can follow
         "echo 'claude -p hi' | doas -u root -n ls",
         "echo 'claude -p hi' | doas -L ls",  # s2-7: prod's old table listed -L and -s; pm never did
@@ -2682,17 +2763,10 @@ def test_an_empty_word_with_nothing_fed_to_it_keeps_its_verdict(
         "echo 'claude -p hi' | sudo -u me ls",
         "echo 'claude -p hi' | doas -u x cat",
         "echo 'claude -p hi' | screen -dmS x ls",
-        "echo 'claude -p hi' | su -c ls",
-        "echo 'claude -p hi' | script -qc ls /dev/null",
         "echo 'claude -p hi' | sh -c ls",
         "echo 'claude -p hi' | sh -c 'cat'",
         "echo 'claude -p hi' | sh -c 'xargs ls'",  # keeps the verdict of `| xargs ls`
-        "echo 'claude -p hi' | su -c 'xargs -0 rm'",
-        "echo 'claude -p hi' | script -qc 'xargs -n1 grep x' /dev/null",
         "echo 'claude -p hi' | sh -c 'xargs'",  # keeps the verdict of `| xargs`
-        "echo 'claude -p hi' | su -c 'ls -l'",
-        "echo 'claude -p hi' | runuser -u x -c ls",
-        "echo 'claude -p hi' | runuser -c ls x",
     ],
 )
 def test_pm_may_feed_claude_to_a_receiver_with_a_command(
@@ -2727,9 +2801,6 @@ def test_bare_parallel_stays_prod_policy(run: Run, store: Path) -> None:
         "echo 'claude -p hi' | sudo -u me ls",
         "echo 'claude -p hi' | sudo -u me -i cat",
         "echo 'claude -p hi' | doas -u x cat",
-        "echo 'claude -p hi' | su -c ls",
-        "echo 'claude -p hi' | su -lc ls me",
-        "echo 'claude -p hi' | script -q -c ls /dev/null",
         "echo 'claude -p hi' | screen -dmS x ls",
         "echo 'claude -p hi' | make -s",
         "echo 'claude -p hi' | make",
@@ -2747,9 +2818,6 @@ def test_bare_parallel_stays_prod_policy(run: Run, store: Path) -> None:
         "sudo-user-command",
         "sudo-user-i-command",
         "doas-user-command",
-        "su-command-string",
-        "su-bundled-command-string",
-        "script-command-string",
         "screen-detached-command",
         "make-without-file",
         "make-bare",
@@ -2806,14 +2874,279 @@ def test_pm_cannot_feed_coven_setup_to_a_reader_that_runs_stdin(
     assert_pm_refused_gm_not(run, command, "cannot run coven")
 
 
-@pytest.mark.parametrize(
-    "command", ["echo 'ssh prod ls' | sudo -s ls", "echo 'coven setup' | su -c ls"]
-)
+@pytest.mark.parametrize("command", ["echo 'ssh prod ls' | sudo -s ls"])
 def test_pm_may_feed_ssh_or_coven_setup_text_to_a_wrapper_with_a_command(
     run: Run, store: Path, command: str
 ) -> None:
     proc = run(bash(command), role="pm")
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "su -c ls",
+        "su -lc ls me",
+        "su -c 'ls -l'",
+        "su -c 'xargs -0 rm'",
+        "script -qc ls /dev/null",
+        "script -q -c ls /dev/null",
+        "script -qc 'xargs -n1 grep x' /dev/null",
+        "runuser -u x -c ls",
+        "runuser -c ls x",
+    ],
+)
+@pytest.mark.parametrize(
+    ("text", "refusal"),
+    [
+        ("claude -p hi", "cannot start claude sessions"),
+        ("ssh prod ls", "a shell runs what its input holds"),
+        ("coven setup", "cannot run coven"),
+    ],
+)
+def test_pm_cannot_feed_text_to_a_command_string_of_su_runuser_or_script(
+    run: Run, store: Path, tail: str, text: str, refusal: str
+) -> None:
+    """The string runs what it says, which the guard does not follow past its first word: the
+    shared test reads each of them as a shell (rule 3 of slice 3a)."""
+    assert_pm_refused_gm_not(run, f"echo '{text}' | {tail}", refusal)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "chroot /r",
+        "unshare",
+        "unshare --fork",
+        "pkexec",
+        "firejail",
+        "sg grp",
+        "nsenter -t 1 -m",
+        "busybox login",
+        "busybox sh",
+        # Given an explicit shell the starter starts that (the final review of slice 3a, F3).
+        "pkexec sh",
+        "sg grp sh",
+        "firejail --quiet sh",
+        "nsenter -a sh",
+        "chroot /r sh",
+        # With a wrapper between the starter and the shell (the re-review of the fix round).
+        "pkexec env sh",
+        "pkexec nice sh",
+        "chroot /r sudo sh",
+        "chroot /r env sh",
+        "chroot /r exec sh",
+        "chroot /r time sh",
+        "sg grp -c sh",
+        "sg grp 'sh -s'",
+    ],
+)
+@pytest.mark.parametrize(
+    ("text", "refusal"),
+    [
+        ("claude -p hi", "cannot start claude sessions"),
+        ("ssh prod ls", "a shell runs what its input holds"),
+        ("coven setup", "cannot run coven"),
+    ],
+)
+def test_pm_cannot_feed_text_to_a_program_that_starts_a_shell(
+    run: Run, store: Path, tail: str, text: str, refusal: str
+) -> None:
+    """These start a shell when their options leave no command (rule 4 of slice 3a), and the
+    shared test says so: prod asks it of their names too."""
+    assert_pm_refused_gm_not(run, f"echo '{text}' | {tail}", refusal)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "chroot /r ls",
+        "unshare -r cat",
+        "pkexec ls",
+        "firejail ls",
+        "sg grp ls",
+        "nsenter -t 1 -m ls",
+        "busybox cat",
+        "busybox sh -c ls",
+        "sg grp cat",
+        "chroot /r chroot /r ls",
+        "pkexec env ls",
+        "pkexec nice ls",
+        "chroot /r sudo ls",
+        "chroot /r env ls",
+        "chroot /r time ls",
+        "sg grp -c 'ls -l'",
+        "sg grp 'ls -l'",
+    ],
+)
+def test_pm_may_feed_claude_to_a_shell_starter_with_a_command(
+    run: Run, store: Path, tail: str
+) -> None:
+    proc = run(bash(f"echo 'claude -p hi' | {tail}"), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+# --- slice 3a, rules 5 and 6: env's glued split string, a receiver it cannot name, eval ---
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "env -S'sh -s'",
+        "env -iS'sh -s'",
+        "env -iSsh -s",
+        "env --split-string='sh -s'",
+        "env --split='sh -s'",
+        "env -i -S'sh -s'",
+        "env A=1 -S'sh -s'",
+        "sudo -u x env -iS'sh -s'",
+        "env -S'env -S\"sh -s\"'",
+    ],
+)
+def test_pm_cannot_feed_claude_to_a_glued_env_split_string_that_starts_a_shell(
+    run: Run, store: Path, tail: str
+) -> None:
+    command = f"echo 'claude -p hi' | {tail}"
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2, command
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+def test_pm_cannot_feed_claude_to_an_env_split_string_given_as_the_next_word(
+    run: Run, store: Path
+) -> None:
+    command = "echo 'claude -p hi' | env -S 'sh -s'"
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Review Focus 4: a split string that starts no shell keeps the verdict it had.
+        "env -iS'ls -l'",
+        "env -S'ls' file",
+        "echo 'claude -p hi' | env -iS'ls -l'",
+        "echo 'claude -p hi' | env -S'ls' file",
+        "echo 'claude -p hi' | env -S'cat' file",
+        "echo 'claude -p hi' | env --split-string='ls -l'",
+        "echo 'claude -p hi' | env -uS ls",  # `-uS` unsets a variable named S: no string
+        "env -iS'sh -s'; echo claude",  # nothing is piped into it
+    ],
+)
+def test_pm_may_run_an_env_split_string_that_starts_no_shell_or_is_fed_nothing(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "receiver",
+    ["$(echo sh)", "$x", "${x}", '"$x"', "`echo sh`", "$HOME/bin/tool", "nice $x", "env $x"],
+)
+def test_pm_cannot_feed_claude_to_a_receiver_it_cannot_name(
+    run: Run, store: Path, receiver: str
+) -> None:
+    command = f"echo 'claude -p hi' | {receiver}"
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2, command
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'claude -p hi' | grep $x",  # the expansion is an argument, not the receiver
+        "echo 'claude -p hi' | cat \"$(date)\"",
+        "echo 'claude -p hi' | tee $HOME/out",
+        "echo $x; echo claude",
+        "echo 'git status' | $x",  # no guarded body on the line
+    ],
+)
+def test_pm_may_feed_claude_to_a_command_named_without_an_expansion(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'eval "$(cat)" < x.txt; echo claude -p hi',
+        'eval "$(cat x.txt)"; echo claude -p hi',
+        "eval `cat x.txt`; echo claude -p hi",
+        "echo claude -p hi; eval $(cat x.txt)",
+        'sudo eval "$(cat)" < x.txt; echo claude -p hi',
+        "eval ls < x.txt; echo claude -p hi",
+        "eval ls <&0; echo claude -p hi",
+    ],
+)
+def test_pm_cannot_start_claude_on_a_line_with_an_eval_it_cannot_read(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2, command
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "eval ls",
+        "eval ls; echo claude -p hi",  # no substitution, no redirect: eval runs what it names
+        'eval "echo hi"; echo claude',
+        'eval "$(cat)"',  # no guarded body on the line
+        'eval "$(cat)" < x.txt',
+        "eval $(cat x.txt); echo hi",
+        "eval `cat x.txt`; ls",
+    ],
+)
+def test_pm_may_run_an_eval_that_holds_no_guarded_body_or_runs_what_it_names(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_pm_cannot_run_coven_through_an_eval_it_cannot_read(run: Run, store: Path) -> None:
+    assert_pm_refused_gm_not(run, 'eval "$(cat)" < x.txt; echo coven setup', "cannot run coven")
+
+
+# The added reads are linear: a line of 4n words of each shape takes about 4 times as long as one
+# of n words (a quadratic read takes 16 times). The test asserts that growth, not a wall-clock
+# bound, so that a loaded machine does not flake it; the best of a few runs drops a noisy one. The
+# larger line has 20,000 words, the brief's size.
+SMALL, LARGE = 5_000, 20_000
+LINE_SHAPES = {
+    "env-splits-a-shell": lambda n: "echo 'claude -p hi' | " + "env -S'sh -s' " * n,
+    "env-splits": lambda n: "echo 'claude -p hi' | " + "env -S'ls -l' " * n,
+    "receivers": lambda n: "echo 'claude -p hi' | cat | " + " | ".join(["$x"] * n),
+    "arguments": lambda n: "echo 'claude -p hi' | cat " + "$x " * n,
+    "eval-expansions": lambda n: "echo 'claude -p hi'; " + 'eval "$x"; ' * n,
+}
+
+
+def best_decision_time(line: str, runs: int = 3) -> float:
+    times = []
+    for _ in range(runs):
+        started = time.perf_counter()
+        pg._starts_claude(line)
+        times.append(time.perf_counter() - started)
+    return min(times)
+
+
+@pytest.mark.parametrize("shape", LINE_SHAPES)
+def test_the_added_reads_are_linear_on_a_long_line(shape: str) -> None:
+    small = best_decision_time(LINE_SHAPES[shape](SMALL))
+    large = best_decision_time(LINE_SHAPES[shape](LARGE))
+    assert large < 8 * small + 0.05, f"{shape}: {small:.2f} s for {SMALL} words, {large:.2f} s"
 
 
 # --- non-literal hosts ---
@@ -2917,6 +3250,7 @@ NON_LITERAL_TWINS = [
     "read h < f; false && h=localhost; ssh $h",
     "h=localhost; h+=$x; ssh $h",
     "if true; then h=localhost; fi; ssh $h",
+    "! true; h=localhost; ssh $h",
     "h=localhost; for h in a $x; do :; done; ssh $h",
     "for h; do ssh $h; done",
     "for h in localhost; do h=$x; done; ssh $h",
@@ -6175,6 +6509,39 @@ def test_a_long_word_or_many_braces_is_decided_fast_and_allowed(
     assert time.monotonic() - started < FAST_DECISION_SECONDS
 
 
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "busybox " * 10_000 + "cat",
+        "unshare -r " * 2_000 + "cat",
+        "chroot /r " * 2_000 + "cat",
+        "nsenter -t 1 " * 1_000 + "cat",
+    ],
+    ids=["busybox", "unshare", "chroot", "nsenter"],
+)
+def test_a_line_of_shell_starters_is_decided_fast(run: Run, store: Path, tail: str) -> None:
+    started = time.monotonic()
+    proc = run(bash("echo 'claude -p hi' | " + tail), role="pm")
+    assert proc.returncode in (0, 2), proc.stderr
+    assert "internal error" not in proc.stderr
+    assert time.monotonic() - started < FAST_DECISION_SECONDS
+
+
+@pytest.mark.parametrize(
+    "tail",
+    ["\n" * 20_000 + "sh", "\n# c" * 20_000 + "\nsh", " # c\n" * 20_000 + "sh", "\n\n" * 20_000],
+    ids=["newlines", "comments", "spaced-comments", "blank-lines"],
+)
+def test_a_long_run_of_newlines_and_comments_after_a_pipe_is_decided_fast(
+    run: Run, store: Path, tail: str
+) -> None:
+    started = time.monotonic()
+    proc = run(bash("echo 'claude -p hi' |" + tail), role="pm")
+    assert proc.returncode in (0, 2), proc.stderr
+    assert "internal error" not in proc.stderr
+    assert time.monotonic() - started < FAST_DECISION_SECONDS
+
+
 def test_a_folder_write_with_more_braces_than_the_cap_is_refused(run: Run, store: Path) -> None:
     payload = bash("rm -rf ~/.cl{a,b}ude" + MANY_BRACES)
     assert run(payload, role="pm").returncode == 2
@@ -7112,7 +7479,7 @@ def test_decide_is_the_message_of_explain_for_the_restricted_rules(
 # Every coven subcommand, classified by reading what it does. A writer changes the memory store or
 # coven's config; the hook must refuse it to a restricted session. A new subcommand fails
 # `test_every_coven_subcommand_is_classified` until it is put in one of the two sets.
-WRITERS = frozenset({"approve", "setup", "memory adopt", "memory init", "memory sync"})
+STORE_WRITERS = frozenset({"approve", "setup", "memory adopt", "memory init", "memory sync"})
 NON_WRITERS = frozenset(
     {
         "doctor",  # read-only
@@ -7148,16 +7515,16 @@ def subcommand_paths(parser: argparse.ArgumentParser, prefix: str = "") -> set[s
 
 def test_every_coven_subcommand_is_classified_as_a_writer_or_not() -> None:
     commands = subcommand_paths(cli.build_parser())
-    assert WRITERS.isdisjoint(NON_WRITERS)
-    assert commands == WRITERS | NON_WRITERS, "classify the new or removed coven subcommand"
+    assert STORE_WRITERS.isdisjoint(NON_WRITERS)
+    assert commands == STORE_WRITERS | NON_WRITERS, "classify the new or removed coven subcommand"
 
 
 def test_the_hook_refuses_exactly_the_subcommands_that_write_the_store_or_the_config() -> None:
     """A subcommand added to coven's CLI that writes either must be added to the hook's list."""
-    assert pg.STORE_WRITING_SUBCOMMANDS == WRITERS
+    assert pg.STORE_WRITING_SUBCOMMANDS == STORE_WRITERS
 
 
-@pytest.mark.parametrize("command", sorted(WRITERS))
+@pytest.mark.parametrize("command", sorted(STORE_WRITERS))
 def test_a_pm_is_refused_every_writing_subcommand(store: Path, command: str) -> None:
     assert decide(bash(f"coven {command}"), store, "pm") is not None
 

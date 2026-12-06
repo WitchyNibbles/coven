@@ -196,6 +196,9 @@ try:
     hook_support = importlib.import_module("hook_support")
     # The wrapper names and options, shared with the other guards (wrapper_commands.py).
     wrapper_commands = hook_support.sibling("wrapper_commands")
+    # An older wrapper_commands without the shared assignment test is damaged: refuse, as for a
+    # missing file, rather than approve a command the env-assignment rule cannot read.
+    ASSIGNMENT: re.Pattern[str] = wrapper_commands.ASSIGNMENT
     SUPPORT_ERROR: str | None = None
 except Exception as exc:
     logging.exception("coven pm-permissions: hook_support or wrapper_commands cannot be loaded")
@@ -207,17 +210,20 @@ except Exception as exc:
         dict.fromkeys(
             (
                 *("SHELLS", "SHELL_KEYWORDS", "WRAPPERS", "EXEC_WRAPPERS", "WALKED"),
-                *("STDIN_PATHS", "INPUT_SOURCES"),
+                *("STDIN_PATHS", "INPUT_SOURCES", "SHELL_PREFIXES"),
             ),
             frozenset[str](),
         ),
         WRAPPER_SYNTAX={"parallel": None},
+        ASSIGNMENT=re.compile(r"(?!)"),  # matches nothing
         # The shared walker and reads-its-input test refuse by default: no option can be
         # followed, and every receiver is read as running its stdin.
         option_words=lambda *_: None,
+        unwrapped=lambda *_: None,
         runs_stdin_as_commands=lambda *_: True,
         READER_SYNTAX={},
     )
+    ASSIGNMENT = wrapper_commands.ASSIGNMENT
     SUPPORT_ERROR = type(exc).__name__
 
 HOOK = "pm-permissions"
@@ -305,7 +311,7 @@ WRAPPERS: frozenset[str] = wrapper_commands.WRAPPERS - wrapper_commands.SHELL_KE
 # a push, merge, send-pack or gh word among their words guards. find does so with an exec action.
 EXEC_WRAPPERS: frozenset[str] = wrapper_commands.EXEC_WRAPPERS
 FIND_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
-SHELL_PREFIXES = frozenset({"{", "}", "!", "if", "then", "else", "elif", "do", "while", "until"})
+SHELL_PREFIXES: frozenset[str] = wrapper_commands.SHELL_PREFIXES
 # The words that open and close a group or compound command, at the start of a command: a pipe
 # into one feeds every command inside it.
 GROUP_OPENERS = frozenset({"{", "if", "while", "until", "for", "select", "case"})
@@ -321,8 +327,6 @@ RESERVED_PREFIXES = frozenset({"time", "coproc"})
 TIME = frozenset({"time"})
 TIME_OPTIONS = frozenset({"-p"})
 COPROC = frozenset({"coproc"})
-# `NAME=`, `NAME+=`, `NAME[index]=` and `NAME[index]+=`.
-ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 QUOTE_CHARS = re.compile(r"['\"\\]")
 GH_PR_COMMANDS = frozenset({"create", "view", "checks"})
 PIPE_SOURCES = frozenset({"git", "gh"})
@@ -2114,14 +2118,11 @@ def _simple_commands(tokens: Sequence[Token]) -> list[SimpleCommand]:
     return _CommandList().read(tokens)
 
 
-# The wrappers whose options the guard follows to the command they run (wrapper_commands.WALKED:
-# their tables list every option). An option not listed (`env -S`, `sudo -s`, `sudo -h`) is not
-# followed, and the wrapper's words are checked for a push, merge, send-pack or gh word instead
-# (HOLDS_GUARDED). The other wrappers (EXEC_WRAPPERS) are not walked: their words are checked whole.
-# The guard only hands a table to wrapper_commands.option_words, so it types it as `object`.
-WRAPPER_SYNTAX: Mapping[str, object] = {
-    name: wrapper_commands.WRAPPER_SYNTAX[name] for name in wrapper_commands.WALKED
-}
+# The wrappers whose options the guard follows to the command they run are wrapper_commands.WALKED
+# (their tables list every option; the walk is wrapper_commands.unwrapped). An option not listed
+# (`env -S`, `sudo -s`, `sudo -h`) is not followed, and the wrapper's words are checked for a push,
+# merge, send-pack or gh word instead (HOLDS_GUARDED). The other wrappers (EXEC_WRAPPERS) are not
+# walked: their words are checked whole.
 # GNU parallel's options, to find the command it adds what it reads to. An option not listed means
 # the guard cannot tell where that command is.
 PARALLEL_SYNTAX: object = wrapper_commands.WRAPPER_SYNTAX["parallel"]
@@ -2130,49 +2131,7 @@ PARALLEL_SYNTAX: object = wrapper_commands.WRAPPER_SYNTAX["parallel"]
 COMMAND_STRING_ONLY = frozenset({"su", "script"})
 
 
-def _command_start(words: Sequence[str], start: int = 0) -> int:
-    """Where the command name is, from `start`: assignments, shell prefixes (`{`, `!`, `if`...),
-    `function NAME` and `coproc` (with its NAME, before a `{`) come before it."""
-    while start < len(words):
-        word = words[start]
-        if ASSIGNMENT.match(word) or word in SHELL_PREFIXES:
-            start += 1
-        elif word == "function":
-            start += 2
-        elif word == "coproc":
-            start += 2 if words[start + 2 : start + 3] == ["{"] else 1
-        else:
-            break
-    return start
-
-
-@dataclass(frozen=True)
-class Unwrapped:
-    """The command under a command's wrappers: its words, whether every wrapper's options could be
-    followed (else `command` is the wrapper that stopped the reading, with its words), and whether
-    xargs adds words it reads from stdin."""
-
-    command: list[str]
-    followed: bool = True
-    stdin_words: bool = False
-
-
-def _unwrapped(words: Sequence[str]) -> Unwrapped:
-    start = _command_start(words)
-    stdin_words = False
-    while start < len(words):
-        name = os.path.basename(words[start])
-        syntax = WRAPPER_SYNTAX.get(name)
-        if syntax is None:
-            break
-        inner = wrapper_commands.option_words(syntax, words, start + 1)
-        if inner is None:
-            return Unwrapped(list(words[start:]), followed=False, stdin_words=stdin_words)
-        if name == "xargs" and _command_start(words, inner) == len(words):
-            return Unwrapped(["echo"], stdin_words=True)  # xargs with no command runs echo
-        stdin_words = stdin_words or name == "xargs"
-        start = _command_start(words, inner)
-    return Unwrapped(list(words[start:]), stdin_words=stdin_words)
+_unwrapped = wrapper_commands.unwrapped
 
 
 def _expands(name: str) -> bool:

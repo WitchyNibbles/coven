@@ -3,13 +3,17 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from support import load_module
 
 HOOKS = Path(__file__).resolve().parents[2] / "hooks"
 SCRIPT = HOOKS / "deny_secrets.py"
+deny_secrets = load_module(SCRIPT, "coven_deny_secrets_slice_3a")
+shell_words = load_module(HOOKS / "shell_words.py", "coven_shell_words_slice_3a", register=True)
 
 Run = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -880,11 +884,11 @@ def test_a_dos_short_name_of_a_secret_is_blocked_as_a_read_search_or_glob_path(c
     assert call("Glob", pattern="*", path=target).returncode == 2, target
 
 
-def test_braces_in_a_search_glob_are_not_expanded_a_known_gap(call):
-    """The brace word `.{en,x}v` is refused in Bash (the corpus pins that), but Grep's `glob` and
-    Glob's `pattern` are not expanded: both are allowed, as at c202ca4. Slice 2 may close this."""
-    assert call("Grep", pattern="KEY", glob=".{en,x}v").returncode == 0
-    assert call("Glob", pattern=".{en,x}v").returncode == 0
+def test_braces_in_a_search_glob_are_expanded_like_a_command_word(call):
+    """The brace word `.{en,x}v` is refused in Bash, and so is Grep's `glob` and Glob's `pattern`
+    (slice 3a, rule 7); until then both were allowed, as at c202ca4."""
+    assert call("Grep", pattern="KEY", glob=".{en,x}v").returncode == 2
+    assert call("Glob", pattern=".{en,x}v").returncode == 2
 
 
 @pytest.mark.parametrize("tool", WRITERS)
@@ -987,3 +991,661 @@ def test_a_read_of_a_name_that_only_starts_like_env_is_still_blocked(project, ca
 @pytest.mark.parametrize("target", ["/procedures/x.md", "proc/x.md"])
 def test_a_write_to_a_name_like_proc_passes(project, write, target):
     assert write("Write", writer_input("Write", target), project).returncode == 0, target
+
+
+# --- slice 3a, rule 7: a quoted or spliced name, and the braces of a search glob ---
+
+QUOTED_NAMES = [
+    'cat .e"n"v',
+    "cat .e'n'v",
+    'cat ".e"nv',
+    'cat .en"v"',
+    'cat .e""nv',
+    r"cat .e\nv",
+    'cat ~/.s"s"h/id_rsa',
+    "cat ~/.s's'h",
+    'cat .{"en",x}v',
+    "cat .{'en',x}v",
+    'cat .e"n"{v,x}',
+    'x=.e"n"v; cat $x',
+    'cat "$(cat .e"n"v)"',
+    'echo `cat .e"n"v`',
+    'cat <(cat .e"n"v)',
+    'cat < .e"n"v',
+    'echo x > .e"n"v',
+    'cat ENV"~"1',
+    r"cat $'\x2eenv'",
+    r"cat $'.e\x6ev'",
+    r"cat $'\056env'",
+    'cat $".e"nv',
+]
+
+
+@pytest.mark.parametrize("command", QUOTED_NAMES)
+def test_a_name_with_quotes_in_it_is_read_without_them(bash: Run, command: str) -> None:
+    assert bash(command).returncode == 2, command
+
+
+SPLICED_NAMES = [
+    "cat .e${y}nv",
+    "cat .e${y}v",
+    "cat .${y}nv",
+    "cat .${y}${z}nv",
+    "cat .e$(echo n)v",
+    "cat .e`echo n`v",
+    'cat .e"$y"v',
+    "cat .e${y:-n}v",
+    "cat ~/.s${y}h/id_rsa",
+    "cat ~/.${y}sh/x",
+    'cat ".e${y}nv"',
+    "cat x .e${y}nv",
+    'echo "$(cat .e${y}nv)"',
+]
+
+
+@pytest.mark.parametrize("command", SPLICED_NAMES)
+def test_a_name_with_an_expansion_in_it_is_read_as_any_text(bash: Run, command: str) -> None:
+    assert bash(command).returncode == 2, command
+
+
+@pytest.mark.parametrize(
+    ("spelled", "plain"),
+    [
+        ('cat .e"n"v.example', "cat .env.example"),
+        ("cat .e${y}nv.example", "cat .env.example"),
+        ('cat .s"s"h.example', "cat .ssh.example"),
+        ('cat x.e"n"v.example', "cat x.env.example"),
+        ('cat .e"n"x.example', "cat .enx.example"),
+    ],
+)
+def test_a_joined_name_gets_the_verdict_its_plain_spelling_gets(
+    bash: Run, spelled: str, plain: str
+) -> None:
+    """The secret-name patterns decide, not the quotes: a Bash `cat` of a template name is refused
+    (see the module docstring), so its quoted spelling is too, and a name that is no secret stays
+    allowed."""
+    assert bash(spelled).returncode == bash(plain).returncode, spelled
+
+
+@pytest.mark.parametrize("command", ['cat .e"n"v.example', "cat .e${y}nv.example"])
+def test_a_quoted_or_spliced_template_name_is_refused_as_a_bash_read(
+    bash: Run, command: str
+) -> None:
+    assert bash(command).returncode == 2
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'cat .e"n"x',
+        'cat x.e"n"v',
+        'cat .e"n"x.example',
+        'cat x.e"n"v.example',
+        "cat x.e${y}nv",
+        "cat x.e${y}nv.example",
+        "cat .s${y}hx",
+        'cat .s"s"hx',
+        'cat .s"s"h.example',
+        'cat "r"eadme',
+        "cat .${y}x",
+        "cat .e${y}x",
+        "cat $name.${ext}",
+        'cat "$base".$$',
+        "cat ${a}v ${b}n",
+        "cat $x",
+        'cat "$x" "$y"',
+        'cat "$dir"/file',
+        "cat ${a}${b}",
+        "cat $(git rev-parse --show-toplevel)/README.md",
+        'cat "a b"',
+        "echo '.x' \"e\"",
+    ],
+)
+def test_a_quoted_or_spliced_word_that_is_no_secret_keeps_its_verdict(
+    bash: Run, command: str
+) -> None:
+    proc = bash(command)
+    assert proc.returncode == 0, proc.stderr
+
+
+CUT_NAMES = [
+    "cat ~/.ss${h}/id_rsa",
+    "cat ~/.ss$h/id_rsa",
+    "cat .ss${x}",
+    "cat .e$y",
+    'cat .en"$y"',
+    "cat .e$yv",
+    "cat .e${y}",
+    "cat .e${a}${b}",
+    "cat .s$x",
+    "cat .e$y/x",
+    "cat .e$y; ls",
+    "cat $(cat .e$y)",
+    "cat ${x}nv",
+    "cat ${x}sh",
+    "cat ${x}env",
+    "cat ${x}ssh",
+    "cat ${x}nv.example",
+    'cat "$x"nv',
+    "cat ~/${x}sh/id_rsa",
+    "cat ${a}${b}nv",
+    "cat ${x}sh > out",
+]
+
+
+@pytest.mark.parametrize("command", CUT_NAMES)
+def test_a_name_cut_by_an_expansion_at_its_start_or_end_is_refused(bash: Run, command: str) -> None:
+    """A literal run of two or more characters that starts a name (`.e`, `.ss`) before an
+    expansion that ends the name, or one that ends a name (`nv`, `sh`) after an expansion that
+    starts it."""
+    assert bash(command).returncode == 2, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat $x",
+        "cat $base.$ext",
+        "cat $d.txt",
+        "cat x.e$y",
+        "cat x.s$y",
+        "cat .${y}",
+        "cat $d.env",
+        "cat .$$",
+        "cat .e$y.txt",
+        "cat .e${y}x",
+        'cat .e"n"x.example',
+        "cat ${x}sha1",
+        "cat ${x}ssh1",
+        "cat x${y}nv",
+        "cat ${x}n",
+        "cat ${x}v",
+        "cat ${x}.nv",
+        "cat /tmp/x$y",
+        "cat .${a}${b}",
+    ],
+)
+def test_a_name_not_cut_at_a_stem_by_an_expansion_keeps_its_verdict(
+    bash: Run, command: str
+) -> None:
+    assert bash(command).returncode == 0, command
+
+
+@pytest.mark.parametrize("command", ["cat ${x}nvm", "cat ${dir}env", "cat .s$n", "cat .en$LANG"])
+def test_a_harmless_name_cut_the_same_way_is_a_known_false_refusal(bash: Run, command: str) -> None:
+    """The cost of reading a name cut by an expansion: these are refused though no secret is
+    meant (task 7 lists them in known-gaps)."""
+    assert bash(command).returncode == 2, command
+
+
+# The final review of slice 3a, F4a: a drvfs short name (`ENV~1`) spelled across an expansion, with
+# the tilde and at least two letters of the stem written out.
+SPELLED_SHORT_NAMES = [
+    "cat E${x}V~1",
+    "cat EN$x~1",
+    "cat S${x}H~1",
+    "cat ${x}NV~1",
+    "cat ${x}SH~1",
+    "cat e${x}v~1",
+    "cat E${x}V~1.LOC",
+    "cat E${x}VIRO~2",
+    "cat E${x}V~12",
+    "cat E${x}V~123.LOC",
+    'cat "E${x}V"~1',
+    "cat ~/S${x}H~1/id_rsa",
+    "cat /mnt/c/p/E${x}V~1",
+    "cat $(cat E${y}V~1)",
+]
+
+
+@pytest.mark.parametrize("command", SPELLED_SHORT_NAMES)
+def test_a_short_name_spelled_across_an_expansion_is_refused(bash: Run, command: str) -> None:
+    assert bash(command).returncode == 2, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat $x~1",
+        "cat ${x}~1",
+        "cat E$x~1",
+        "cat ${x}V~1",
+        "cat E${x}",
+        "cat ENV$x",
+        "cat HEAD~1",
+        "cat x$y~1",
+        "cat X${x}V~1",
+        "cat E${x}V~",
+        "cat E${x}V~x",
+        "cat $base~2",
+        "git diff $base~1 -- readme",
+        "cat E${x}VIROXXX~1",
+        "cat E${x}V~1x/y~z",
+    ],
+)
+def test_a_name_that_is_no_short_name_spelled_across_an_expansion_keeps_its_verdict(
+    bash: Run, command: str
+) -> None:
+    assert bash(command).returncode == 0, command
+
+
+# F4b: a `)` inside a `$(...)` that is not its close: a case arm's, or one in a comment.
+HIDDEN_BY_A_CLOSE_IN_THE_GROUP = [
+    "cat .e$(case a in a)true;; esac)nv",
+    "cat .e$(case a in (a) true;; esac)nv",
+    "cat .e$(case a in b|a) true;; c) false;; esac)nv",
+    "cat .e$(: #)x\n)nv",
+    "cat .e$(echo a # )\n)nv",
+    "cat .e$(case a in a) : #);;\n esac)nv",
+    "cat .e$(case $(echo a) in a)true;; esac)nv",
+    "cat .e$(case a in a) case b in b) true;; esac;; esac)nv",
+    "cat .e$(case a in @(a|b))true;; esac)nv",
+    "cat .$(case a in a)true;; esac)env",
+    "cat ~/.s$(case a in a)true;; esac)sh/id_rsa",
+]
+
+# The reader cannot be sure where a group closes when a `case` sits inside a bracket of it (`$( (case
+# a in a) :;; esac) 2>&1)`: the arm's `)` is read as a bracket's) or a `<<` is in it (the body of a
+# heredoc is text, its `)` no close). Then the rest of the word is any text, as an expansion is, and
+# the name cut off before it is refused (the re-review of the fix round).
+HIDDEN_BY_AN_UNSURE_CLOSE = [
+    "cat .e$( (case a in a) :;; esac)2>/dev/null)nv",
+    "cat .e$( ( case a in a) :;; esac ) 2>/dev/null)nv",
+    "cat .e$(: <<X\n)x\nX\n)nv",
+    "cat .e$(: <<'X'\n)x\nX\n)nv",
+    "cat .e$(: <<-X\n\t)x\nX\n)nv",
+    "cat ~/.s$(: <<X\n)x\nX\n)sh/id_rsa",
+    "cat .e$( (case a in a) :;; esac)'2>/dev/null)'nv",
+    "cat .e$(: <<X\n)x\nX\n)\\nv",
+    # The name after the group stays read as it was: no refusal of today is lost.
+    "cat $( (case a in a) :;; esac)2>&1)/.env",
+    "cat $(: <<X\n)x\nX\n)/.env",
+    "cat $(: <<X\n)x\nX\n).env",
+]
+
+
+@pytest.mark.parametrize("command", HIDDEN_BY_AN_UNSURE_CLOSE)
+def test_a_group_the_reader_is_unsure_of_makes_the_rest_of_the_word_an_expansion(
+    bash: Run, command: str
+) -> None:
+    assert bash(command).returncode == 2, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat $(cat <<X\na\nX\n)",
+        "cat x.e$(: <<X\n)x\nX\n)nv",
+        "echo $( (case a in a) :;; esac) ok",
+        "echo $(cat <<X\n)x\nX\n) ok",
+        "cat $((1<<2)).txt",
+        "cat $(cat <<< x)",
+        "cat $( (case a in a) :;; esac)",
+    ],
+)
+def test_a_group_the_reader_is_unsure_of_that_hides_no_secret_keeps_its_verdict(
+    bash: Run, command: str
+) -> None:
+    assert bash(command).returncode == 0, command
+
+
+@pytest.mark.parametrize("command", HIDDEN_BY_A_CLOSE_IN_THE_GROUP)
+def test_a_group_is_closed_at_its_own_paren_not_at_a_case_arm_or_a_comment(
+    bash: Run, command: str
+) -> None:
+    assert bash(command).returncode == 2, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo $(case a in a) echo x;; esac) ok",
+        "echo $(: #)\n) ok",
+        "cat $(case a in a) echo x;; esac).txt",
+        "cat x.e$(case a in a)true;; esac)nv",
+        "cat .e$(case a in a)true;; esac)x",
+        "echo $(echo a#b) ok",
+    ],
+)
+def test_a_group_with_a_case_or_a_comment_that_hides_no_secret_keeps_its_verdict(
+    bash: Run, command: str
+) -> None:
+    assert bash(command).returncode == 0, command
+
+
+def test_a_group_with_a_case_is_read_the_old_way_too() -> None:
+    """The reader is not sure of its own read of a case or a comment, so the old reading (close at
+    the first `)`) stays among the readings: a refusal of today is never lost."""
+    text = "cat .e$(case a in a)true;; esac)nv"
+    assert deny_secrets.other_readings(text)
+    assert "cat .e\0true;; esac)nv" in deny_secrets.other_readings(text)
+
+
+# F4c: the default of `${x:-WORD}`, `${x-WORD}`, `${x:=WORD}` and `${x=WORD}` may be the word.
+DEFAULTS_THAT_ARE_NAMES = [
+    "cat ${x:-.env}",
+    "cat ${x-.env}",
+    'cat "${x:-.env}"',
+    "cat ${x:=.env}",
+    "cat ${x=.env}",
+    "cat ${x:+.env}",
+    "cat ${x+.env}",
+    "cat ${1:-.env}",
+    "cat ${x[0]:-.env}",
+    "cat ${x:-.env}.local",
+    "cat ${x:-.e'n'v}",
+    "cat ${x:-.e${y}nv}",
+    "cat ${x:-${y:-.env}}",
+    "cat ~/${x:-.ssh}/id_rsa",
+    "cat ${x:-.e}${y:-nv}",
+    "cat ${x:-.e}nv",
+    "cat .e${x:-n}v",
+    'echo "$(cat ${x:-.env})"',
+]
+
+
+@pytest.mark.parametrize("command", DEFAULTS_THAT_ARE_NAMES)
+def test_the_default_of_a_parameter_expansion_is_read_as_part_of_the_word(
+    bash: Run, command: str
+) -> None:
+    assert bash(command).returncode == 2, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat ${x:-foo}",
+        "cat ${x-foo}",
+        'cat "${x:-foo}"',
+        "cat ${x:=foo}",
+        "cat ${x:-foo}.txt",
+        "cat ${x:-}",
+        "cat ${x:-$y}",
+        "cat ${x:-readme}.md",
+        "cat ${x#.e}",
+        "cat ${x:-a b}",
+        "cat '${x:-.e}'",
+    ],
+)
+def test_a_default_that_names_no_secret_keeps_its_verdict(bash: Run, command: str) -> None:
+    proc = bash(command)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_a_name_in_the_text_is_still_read_beside_an_expansion(bash: Run) -> None:
+    assert bash('cat "$x" .env').returncode == 2
+    assert bash("cat $x/.ssh/id_rsa").returncode == 2
+    assert bash("cat rows[0].env $x").returncode == 0
+
+
+def search(call: Run, tool: str, glob: str, **more: object):
+    key = "glob" if tool == "Grep" else "pattern"
+    extra = {"pattern": "KEY"} if tool == "Grep" else {}
+    return call(tool, **{key: glob}, **extra, **more)
+
+
+@pytest.mark.parametrize("tool", ["Grep", "Glob"])
+@pytest.mark.parametrize(
+    "glob",
+    [".{en,x}v", ".e{n,x}v", "~/.s{s,x}h/*", "{a,.env}", "dir/.{en,x}v", ".e{{n,m},x}v"],
+)
+def test_a_brace_glob_of_a_search_is_read_as_the_names_it_makes(
+    call: Run, tool: str, glob: str
+) -> None:
+    proc = search(call, tool, glob)
+    assert proc.returncode == 2, (tool, glob)
+    assert "blocked" in proc.stderr
+
+
+@pytest.mark.parametrize("tool", ["Grep", "Glob"])
+def test_a_brace_glob_is_read_from_the_search_path_too(call: Run, tool: str) -> None:
+    assert search(call, tool, "{x,.e{n,m}v}", path="/work").returncode == 2
+
+
+@pytest.mark.parametrize("tool", ["Grep", "Glob"])
+@pytest.mark.parametrize(
+    "glob",
+    [
+        "**/*.{py,md}",
+        "{src,tests}/**/*.py",
+        "*.{ts,tsx}",
+        "f{1..3}",
+        "{a b,c}",
+        "x{a,b}",
+    ],
+)
+def test_a_brace_glob_with_no_secret_name_is_allowed(call: Run, tool: str, glob: str) -> None:
+    proc = search(call, tool, glob)
+    assert proc.returncode == 0, (tool, glob, proc.stderr)
+
+
+@pytest.mark.parametrize("tool", ["Grep", "Glob"])
+@pytest.mark.parametrize("glob", [".env.{example,sample}", "x{a,b}.env"])
+def test_a_brace_glob_is_still_read_as_written(call: Run, tool: str, glob: str) -> None:
+    """Its words are read in addition to the glob as written, so no verdict moves toward allow."""
+    assert search(call, tool, glob).returncode == 2
+
+
+@pytest.mark.parametrize("tool", ["Grep", "Glob"])
+@pytest.mark.parametrize("glob", ["f{1..100}", "{a,b}" * 7, "{a,b}" * 30, "f{1..$N}", "{a,b}" * 65])
+def test_a_brace_glob_that_cannot_be_expanded_is_blocked_naming_braces(
+    call: Run, tool: str, glob: str
+) -> None:
+    started = time.perf_counter()
+    proc = search(call, tool, glob)
+    assert proc.returncode == 2
+    assert "brace" in proc.stderr
+    assert time.perf_counter() - started < 5
+
+
+def test_thirty_braces_deep_in_a_command_is_blocked_at_once(bash: Run) -> None:
+    started = time.perf_counter()
+    proc = bash("cat " + "{a,b}" * 30)
+    assert proc.returncode == 2
+    assert "brace" in proc.stderr
+    assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        '.e"n"v',
+        ".e'n'v",
+        '".e"nv',
+        r".e\nv",
+        '.e""nv',
+        "'a b'c",
+        r'"a\$b"',
+        r'"a\\b"',
+        r'"a\nb"',
+        'd/.s"s"h',
+        "'a'\"b\"c",
+    ],
+)
+def test_the_reading_of_a_word_is_the_value_shell_words_reads(word: str) -> None:
+    commands = shell_words.simple_commands("cat " + word)
+    assert commands is not None, word
+    value = commands[0].words[1].value
+    assert value is not None, word
+    assert deny_secrets.readings(word)[0] == value, word
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("a${y}b", ["a{W}b", "y"]),
+        ("a$y.b", ["a{W}.b"]),
+        ('a"$y"b', ["a{W}b"]),
+        ("a'$y'b", ["a$yb"]),
+        ("a$(echo 'x)')b", ["a{W}b", "echo x)"]),
+        ("a`b`c", ["a{W}c", "b"]),
+        ("a${y:-'}'}b", ["a{W}b", "y:-}"]),
+        ("a$(b $(c) (d))e", ["a{W}e", "c", "b {W} (d)"]),
+        ("a$((1+2))b", ["a{W}b", "(1+2)"]),
+        (r"a$'b\x41'c", ["abAc"]),
+        (r"a$'\x2e\056\u002e\n'c", ["a...\nc"]),
+        (r"a$'\q'c", [r"a\qc"]),
+        ("a$'b'c", ["abc"]),
+        ('a$"b"c', ["abc"]),
+        ('"unterminated', ["unterminated"]),
+        ("a$(unterminated", ["a{W}", "unterminated"]),
+        ("a$", ["a$"]),
+        ("a$ b", ["a$ b"]),
+        ('"a\\"b', ['a"b']),
+        ('"a\\$b"', ["a$b"]),
+        ('"a\\nb"', ["a\\nb"]),
+        ("a\\\nb", ["ab"]),
+    ],
+)
+def test_an_expansion_reads_as_a_wildcard_and_its_inside_as_text(
+    text: str, expected: list[str]
+) -> None:
+    wild = deny_secrets.WILD
+    assert deny_secrets.readings(text) == [one.replace("{W}", wild) for one in expected]
+
+
+# The added reads are linear: a line of 4n words takes about 4 times as long as one of n words (a
+# quadratic read takes 16 times). The test asserts that growth, not a wall-clock bound, so that a
+# loaded machine does not flake it; the best of a few runs drops a noisy one.
+SMALL, LARGE = 5_000, 20_000
+LINE_SHAPES = {
+    "quotes": lambda n: "cat " + "\"a\"b'c' " * n,
+    "splices": lambda n: "cat " + "x${y}z " * n,
+    "one-word": lambda n: "cat " + "a${y}" * n,
+    "glued-names": lambda n: "cat " + 'x.e"n"v ' * n,
+    "glued-splices": lambda n: "cat " + "x.e${y}nv " * n,
+    "substitutions": lambda n: "cat " + "$(echo a) " * n,
+    "nested": lambda n: "cat " + "$(" * n + ")" * n,
+    "backticks": lambda n: "cat " + "`a` " * n,
+    "dots": lambda n: "cat " + "x.${y} " * n,
+    "dot-splices": lambda n: "cat " + ".e${y}x " * n,
+    "cut-runs": lambda n: "cat " + "x.e$y ${z}.t $w.$v " * n,
+    "short-names": lambda n: "cat " + "E${x}V~1x " * n,
+    "short-name-word": lambda n: "cat " + "e${x}" * n + "~1",
+    "case-groups": lambda n: "cat " + "$(case a in a) :;; esac) " * n,
+    "comments": lambda n: "cat " + "$(: # c\n) " * n,
+    "one-case-group": lambda n: "cat $(" + "case a in a) :;; esac; " * n + ")",
+    "unsure-case-groups": lambda n: "cat " + "$( (case a in a) :;; esac)xy " * n,
+    "unsure-heredoc-groups": lambda n: "cat " + "$(: <<X\n)x\nX\n)nv " * n,
+    "unsure-one-word": lambda n: "cat " + "$( (case a in a) :;; esac)'a b'" * n,
+    "defaults": lambda n: "cat " + "${x:-a} " * n,
+    "nested-defaults": lambda n: "cat " + "${x:-" * n + "a" + "}" * n,
+}
+
+
+def best_decision_time(line: str, runs: int = 3) -> float:
+    payload = {"tool_name": "Bash", "tool_input": {"command": line}}
+    times = []
+    for _ in range(runs):
+        started = time.perf_counter()
+        deny_secrets.blocked(payload)
+        times.append(time.perf_counter() - started)
+    return min(times)
+
+
+@pytest.mark.parametrize("shape", LINE_SHAPES)
+def test_the_added_reads_are_linear_on_a_long_line(shape: str) -> None:
+    small = best_decision_time(LINE_SHAPES[shape](SMALL))
+    large = best_decision_time(LINE_SHAPES[shape](LARGE))
+    assert large < 8 * small + 0.05, f"{shape}: {small:.2f} s for {SMALL} words, {large:.2f} s"
+
+
+BASH = shutil.which("bash")
+WORD_PIECES = [
+    "a",
+    "b",
+    "x",
+    ".",
+    "-",
+    "/",
+    "=",
+    "e",
+    "n",
+    "v",
+    "s",
+    "h",
+    ":",
+    "%",
+    "_",
+    "1",
+    "@",
+]
+ANSI_PIECES = [
+    r"\x2e",
+    r"\056",
+    r"\u002e",
+    r"\x65",
+    r"\n",
+    r"\t",
+    r"\\",
+    r"\'",
+    r"\x73",
+    "ab",
+    ".",
+]
+WORDS = 300
+
+
+class Dice:
+    """A seeded generator (a linear congruential one), so the words are the same on every run."""
+
+    def __init__(self, seed: int) -> None:
+        self.state = seed
+
+    def below(self, limit: int) -> int:
+        self.state = (self.state * 6364136223846793005 + 1442695040888963407) % 2**64
+        return (self.state >> 33) % limit
+
+    def choice[T](self, items: list[T]) -> T:
+        return items[self.below(len(items))]
+
+    def between(self, low: int, high: int) -> int:
+        return low + self.below(high - low + 1)
+
+
+def generated_word(chance: Dice) -> str:
+    """One word that bash reads whole: quoted and unquoted runs, backslash pairs, `$'..'` strings.
+    A backslash always has a character after it (a lone one at the very end would be a line
+    continuation to bash, a harmless difference: the reader reads it as the end of the text)."""
+    pieces = []
+    for _ in range(chance.between(1, 6)):
+        kind = chance.choice(["plain", "single", "double", "escape", "ansi"])
+        chars = [chance.choice(WORD_PIECES) for _ in range(chance.between(0, 4))]
+        if kind == "plain":
+            pieces.append("".join(chars))
+        elif kind == "single":
+            pieces.append("'" + "".join(chars) + chance.choice(["", "\\", '"', "$x"]) + "'")
+        elif kind == "double":
+            escaped = chance.choice(["", "\\\\", '\\"', "\\$", "\\q", "'"])
+            pieces.append('"' + "".join(chars) + escaped + '"')
+        elif kind == "escape":
+            pieces.append("\\" + chance.choice(WORD_PIECES + ['"', "'", " ", "\\"]))
+        else:
+            inside = "".join(chance.choice(ANSI_PIECES) for _ in range(chance.between(1, 4)))
+            pieces.append("$'" + inside + "'")
+    return "".join(pieces)
+
+
+@pytest.mark.skipif(BASH is None, reason="bash is not installed")
+def test_the_reading_of_generated_words_is_what_bash_makes_of_them(tmp_path: Path) -> None:
+    chance = Dice(20261205)
+    words = [generated_word(chance) for _ in range(WORDS)]
+    script = "".join(f"printf '%s\\0' {word}\n" for word in words)
+    scratch = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "LC_ALL": "C.UTF-8"}
+    proc = subprocess.run(
+        [str(BASH), "--noprofile", "--norc", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=tmp_path,
+        env=scratch,
+    )
+    assert proc.returncode == 0, proc.stderr
+    values = proc.stdout.split("\0")[:-1]
+    assert len(values) == WORDS
+    wrong = [
+        f"{word!r}: bash {value!r}, read {deny_secrets.readings(word)[0]!r}"
+        for word, value in zip(words, values, strict=True)
+        if deny_secrets.readings(word)[0] != value
+    ]
+    assert not wrong, "\n".join(wrong[:10])

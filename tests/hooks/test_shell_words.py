@@ -3,6 +3,7 @@ deny-secrets; `code_text`, `heredoc_bodies`, `without_patterns` and `simple_comm
 production guard. The scanner only reads command strings: no test runs one."""
 
 import subprocess
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
@@ -813,6 +814,149 @@ def test_simple_commands_mark_each_command_a_pipe_joins_to_the_one_before():
     ]
 
 
+def _piped_names(command: str) -> list[str]:
+    """The words of each command that a pipe feeds, directly or from inside a compound (`then sh`
+    is one command: the keyword comes first)."""
+    commands = module.simple_commands(command)
+    return [word.value for c in commands if c.after_pipe for word in c.words]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | (sh)",
+        "echo x | { sh; }",
+        "echo x | if true; then sh; fi",
+        "echo x | while read l; do sh; done",
+        "echo x | until false; do sh; done",
+        "echo x | for i in 1; do sh; done",
+        "echo x | case $x in a) sh;; esac",
+    ],
+)
+def test_a_pipe_into_a_compound_feeds_its_commands(command):
+    assert "sh" in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | (cat); sh",
+        "echo x | { cat; }; sh",
+        "echo x | if true; then cat; fi; sh",
+        "echo x | while read l; do cat; done; sh",
+        "echo x | case $x in a) cat;; esac; sh",
+        "echo x | (cat) && sh",
+        "echo x | (cat)\nsh",
+    ],
+)
+def test_a_pipe_into_a_compound_ends_at_its_close(command):
+    assert "sh" not in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x |\nsh",
+        "echo x |\n\n  sh",
+        "echo x | # c\nsh",
+        "echo x |& # c\n# d\nsh",
+        "echo x |\n{ true; sh; }",
+        "echo x | # c\n(sh)",
+        "echo x |\nif true; then sh; fi",
+    ],
+)
+def test_a_newline_or_comment_after_a_pipe_keeps_the_feed(command):
+    """The shell reads on after `|` for the next command, past blank lines and comments."""
+    assert "sh" in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | cat\nsh",
+        "echo x | > f\nsh",
+        "echo x; # c\nsh",
+        "echo x &&\nsh",
+        "echo x | cat # c\nsh",
+        "echo x |\ncat\nsh",
+    ],
+)
+def test_a_newline_that_does_not_follow_a_bare_pipe_ends_the_feed(command):
+    assert "sh" not in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | (cat; (sh))",
+        "echo x | (cat; { sh; })",
+        "echo x | { if true; then sh; fi; }",
+        "echo x | (if true; then (cat); sh; fi)",
+        "echo x | while read l; do if true; then sh; fi; done",
+        "echo x | { cat; } | sh",
+    ],
+)
+def test_a_compound_inside_a_fed_compound_inherits_the_feed(command):
+    assert "sh" in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'echo x | while true; do "done"; sh; done',
+        'echo x | { cat; "}"; sh; }',
+        "echo x | while true; do \\done; sh; done",
+        "echo x | (cat; '}'; sh)",
+        "echo x | if true; then \\fi; sh; fi",
+        'echo x | case $x in a) "esac"; sh;; esac',
+    ],
+)
+def test_a_quoted_or_escaped_close_word_closes_nothing(command):
+    assert "sh" in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | " + "a " * 20_000,
+        "echo x | " + "{ " * 20_000 + "sh",
+        "echo x | " + "if " * 20_000 + "sh",
+        "echo x | (" + "a; " * 20_000 + "sh)",
+    ],
+    ids=["words", "braces", "ifs", "commands"],
+)
+def test_a_long_piped_command_is_read_in_linear_time(command):
+    started = time.monotonic()
+    assert module.simple_commands(command) is not None
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x |" + "\n" * 20_000 + "sh",
+        "echo x |" + "\n# c" * 20_000 + "\nsh",
+        "echo x |" + " # c\n" * 20_000 + "sh",
+        "echo x |" + "\n" * 20_000 + "{ sh; }",
+    ],
+    ids=["newlines", "comments", "spaced-comments", "newlines-then-brace"],
+)
+def test_a_long_run_of_newlines_and_comments_after_a_pipe_is_read_in_linear_time(command):
+    started = time.monotonic()
+    assert "sh" in _piped_names(command)
+    assert time.monotonic() - started < 2
+
+
+def test_a_command_after_a_nested_close_inside_a_fed_compound_stays_fed_to_the_outer_close():
+    command = "echo x | (if true; then cat; fi; sh); sh2"
+    assert "sh" in _piped_names(command)
+    assert "sh2" not in _piped_names(command)
+
+
+def test_a_compound_no_pipe_feeds_marks_nothing():
+    assert _piped_names("(sh); { sh; }; if true; then sh; fi; echo x | cat") == ["cat"]
+
+
 def test_heredoc_bodies_names_a_reader_by_its_path_in_the_home_folder():
     command = "~/.pyenv/versions/x/bin/python - <<'A'\nx\nA"
     assert module.heredoc_bodies(command).readers == ["~/.pyenv/versions/x/bin/python"]
@@ -1617,3 +1761,35 @@ def test_a_long_word_with_few_braces_is_read_in_one_pass() -> None:
     made = brace_words(word)
     assert made is not None
     assert [len(each) for each in made] == [400_001, 400_001]
+
+
+@pytest.mark.parametrize(
+    ("inner", "text"),
+    [
+        (r"\x2e", "."),
+        (r"\x2", "\x02"),
+        (r"\056", "."),
+        (r".\U0000002e", ".."),
+        (r"\n\t\\\'", "\n\t\\'"),
+        (r"\cA", "\x01"),
+        (r"\q", r"\q"),
+        (r"a\qb", r"a\qb"),
+        (r"\xZZ", r"\xZZ"),
+        (r"\U00110000", r"\U00110000"),
+        ("plain", "plain"),
+        ("", ""),
+    ],
+)
+def test_ansi_c_text_reads_the_escapes_of_dollar_single_quotes_as_bash_does(inner, text):
+    assert module.ansi_c_text(inner) == text
+
+
+def test_ansi_c_text_keeps_an_escape_it_does_not_know_without_a_warning():
+    """Python's `unicode_escape` warns on `\\q`, and a warning is an error under pytest."""
+    assert module.ansi_c_text("\\q\\w\\z") == "\\q\\w\\z"
+
+
+def test_ansi_c_text_can_keep_a_control_escape_as_written():
+    assert module.ansi_c_text(r"a\cAb", control=False) == r"a\cAb"
+    assert module.ansi_c_text(r"a\cAb") == "a\x01b"
+    assert module.ansi_c_text(r"\x2e\cA", control=False) == r".\cA"

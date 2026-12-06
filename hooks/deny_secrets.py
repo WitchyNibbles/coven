@@ -25,6 +25,20 @@ command given `-F -` (or the like) when the line has no pipe. A command the scan
 whole. This stops accidents, not a determined agent: a heredoc written to a file and run in a later
 command passes, as a Write would.
 
+A Bash command is read as the shell reads its words as well as written. A word with a brace is
+read as the words it makes (`.{en,x}v` is `.env` and `.xv`); one that cannot be expanded (more
+than 64 words, a range with a variable) is refused. The quotes are removed (`.e"n"v` and
+`~/.s"s"h` are `.env` and `~/.ssh`, and so is the text of an ANSI-C string with its escapes read;
+a `.env.example` joined from quotes is refused like the plain one), and each expansion (`$name`,
+`${...}`, `$(...)`, a backtick pair) is taken as any text. A word is refused when its literal parts
+around an expansion could spell a name, with the name's first and last characters literal and an
+expansion between (`.e${y}nv`, `.${y}sh`); or when the expansion could end or start a name: at
+least two literal characters that start one (`.e`, `.ss`) before an expansion that is followed by
+the end of the word or a character no name has (`.e$y`, `.ss${h}/id_rsa`), or an expansion where a
+name starts, then at least two literal characters that end one (`${x}nv`, `${x}sh`). The text
+inside an expansion is read the same way as a command. A Grep `glob` and a Glob `pattern` are read
+as written and as the words their braces make, and are refused when the braces cannot be expanded.
+
 An Edit, Write, NotebookEdit or MultiEdit call is checked by the path it writes to and nothing
 else: its `file_path` and `notebook_path`. What it writes (`content`, `old_string`, `new_string`,
 `edits`, `new_source`) and any other key are skipped, so a README that tells you to `cat .env`
@@ -72,20 +86,29 @@ Limits. This is defence in depth, not a boundary; these get through:
 - a write through a hard link, to a symlink made after the check (a race), or through a symlink
   whose text points into `/proc/self` (the hook resolves its own process there, not Claude's);
 - an interpreter payload, such as a `python3 -c "..."` string, that builds a path;
-- a variable glued to the name (`$d.env`, where `d` ends in `/`), which reads `dir/.env`.
+- a variable glued to the name (`$d.env`, where `d` ends in `/`), which reads `dir/.env`; a name
+  whose expansion has a name character after it (`.e$y.txt`, `.e${y}x`, where `y` is `nv`), or a
+  single literal character beside it (`.$y`, `$x.env`): any word could be one, so only a cut of two
+  or more characters at a name's start or end, and the literal parts around an expansion, are read.
+  The cut is refused for words that mean no secret too (`${x}nvm`, `${dir}env`, `.s$n`, `.en$LANG`);
+- a glob that matches a secret name (`.en?`, `.e?v`, `.en[v]`, `.e*`): only the braces of Grep's
+  `glob` and Glob's `pattern` are expanded, so a shell glob in a Bash command is not read.
 
 The hook's matcher in hooks.json is `Read|Grep|Glob|Bash|Write|Edit|NotebookEdit|MultiEdit`;
 `MultiEdit` is there for older Claude Code versions that still offer that tool.
 """
 
 import errno
+import functools
 import importlib
 import logging
 import os
 import re
 import sys
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import ModuleType
 from typing import NamedTuple
 
 # `-I` leaves this folder off sys.path, so put it there for hook_support, the one module found so.
@@ -117,7 +140,13 @@ TARGET_KEYS = ("file_path", "notebook_path")
 SSH_DIR_ANY_CASE = re.compile(SSH_DIR.pattern, re.IGNORECASE)
 # drvfs (WSL's /mnt/c) opens `.env` as `ENV~1`, `.env.local` as `ENV~1.LOC`, `.ssh` as `SSH~1`.
 # Matched in a write target and a Read, Grep or Glob path; `ENVIRO~1` and the like are refused too.
-SHORT_NAME = re.compile(r"(?:env|ssh)[^/~]{0,5}~\d+(?:\.[^/]{0,3})?", re.IGNORECASE)
+SHORT_STEMS = ("env", "ssh")
+SHORT_FILLER = 5  # characters between the stem and the `~`
+SHORT_EXTENSION = 3  # characters of the extension after the `.`
+SHORT_NAME = re.compile(
+    rf"(?:{'|'.join(SHORT_STEMS)})[^/~]{{0,{SHORT_FILLER}}}~\d+(?:\.[^/]{{0,{SHORT_EXTENSION}}})?",
+    re.IGNORECASE,
+)
 # What splits a Bash command into the words a short name is looked for in, as for `.env`.
 SHELL_WORD_BREAK = re.compile(r"[\s\"'`;&|()<>=:,{}\\]+")
 # What cuts a Bash command into the words a brace is read in: blanks and the operators, but not the
@@ -134,11 +163,44 @@ ENV_PART = re.compile(r"[._-]")
 ENV_TEMPLATE_PARTS = frozenset({"example", "sample", "template", "dist"})
 SEARCH_PATTERNS = frozenset({("Glob", "pattern"), ("Grep", "glob")})
 PATH, TEXT, COMMAND = "path", "text", "command"
+BRACES = "braces"  # a Glob pattern or Grep glob that holds a brace the guard cannot expand
+
+# What a Bash command is read as besides its text (`readings`): its words after quote removal, an
+# expansion standing for any text. A name is looked for in both, so `.e"n"v` and `.e${y}nv` are
+# read as `.env`.
+WILD = "\0"  # in a reading: an expansion, which may be any text
+FILLER = "_"  # in the reading the name patterns read: one character in place of an expansion
+QUOTE_OR_EXPANSION = re.compile(r"""['"\\$`]""")
+# `$name`, `$1`, `$?`, `$$` and the like, with the zsh flags (`$~name`, `$=name`) before them. A
+# name glued to digits and letters is taken whole (`$yv`), the stricter side: it is any text.
+EXPANSION = re.compile(r"\$[~=^+]*(?:\w+|[@*#?$!\-])")
+DOUBLE_QUOTE_ESCAPES = frozenset('$`"\\\n')
+GROUP_CLOSERS = {"(": ")", "{": "}", "[": "]"}  # `$(...)`, `${...}` and `$[...]`
+NAME_PART = re.compile(r"[\w.\-]")
+STEM_IN_PATTERN = re.compile(r"\(\\(\.\w+)")
+# The names spelled across an expansion, read from the name patterns above: each stem, and whether a
+# name character may not follow it (`.ssh` is a name of its own: `.sshd` is another; `.env` goes on
+# to any `.env…`).
+SPELLED_STEMS = tuple(
+    (found[1], "[\\w.\\-]*" not in pattern.pattern)
+    for pattern in (ENV_FILE, SSH_DIR)
+    if (found := STEM_IN_PATTERN.search(pattern.pattern))
+)
+CUT_RUN = 2  # literal characters of a stem (at its start or end) that an expansion may follow
+WILD_RUN = re.compile(f"{WILD}+")
+# `${x:-WORD}`, `${x-WORD}`, `${x:=WORD}`, `${x=WORD}`, `${x:+WORD}`, `${x+WORD}`: the name (or `$1`,
+# `$@`, an element `x[0]`) and the operator whose word may be the text of the expansion.
+DEFAULT_GROUP = re.compile(r"\$\{(?:[A-Za-z_]\w*|\d+|[@*?$!#-])(?:\[[^\]]*\])?:?[-=+]")
+# What ends a word of shell text, and what a word may be and still leave a command to come.
+WORD_ENDS = frozenset(" \t\n;&|()<>")
+COMMAND_STARTS = frozenset("\n;&|(")
+WORD_MARKS = frozenset("'\"\\$`")  # a word with one of these in it is no keyword
 
 
 class Checked(NamedTuple):
     text: str
     kind: str  # PATH: a path or glob; TEXT: any other string of a tool call; COMMAND: Bash code
+    # (BRACES: a search pattern with a brace that cannot be expanded, which is refused as it is)
 
 
 class Hit(NamedTuple):
@@ -157,8 +219,15 @@ def strings(value: object) -> Iterator[str]:
             yield from strings(item)
 
 
+@functools.cache
+def _shell_words() -> ModuleType:
+    """The shell_words module next to this script, loaded once."""
+    module: ModuleType = hook_support.sibling("shell_words")
+    return module
+
+
 def _without_data() -> Callable[[str], str]:
-    function: Callable[[str], str] = hook_support.sibling("shell_words").without_data
+    function: Callable[[str], str] = _shell_words().without_data
     return function
 
 
@@ -189,9 +258,21 @@ def checked_strings(payload: dict[str, object]) -> Iterator[Checked]:
         elif tool == "Bash" and key == "description":
             continue
         elif (tool, key) in SEARCH_PATTERNS:
-            yield Checked(joined(tool_input.get("path"), value), PATH)
+            yield from search_pattern(tool_input.get("path"), value)
         else:
             yield Checked(value, PATH if key in PATH_KEYS else TEXT)
+
+
+def search_pattern(base: object, pattern: str) -> Iterator[Checked]:
+    """A Glob `pattern` or Grep `glob` as written, then as each word its braces make (the shell's
+    brace expansion, as for a command word), each relative to the search path `base`; a pattern
+    whose braces cannot be expanded is refused as it is."""
+    yield Checked(joined(base, pattern), PATH)
+    made = _shell_words().brace_words(pattern, one_word=True)
+    if made is None:
+        yield Checked(pattern, BRACES)
+    elif made != [pattern]:
+        yield from (Checked(joined(base, one), PATH) for one in made)
 
 
 def write_targets(tool_input: object) -> list[str]:
@@ -392,33 +473,439 @@ def secret_name(text: str, kind: str) -> str | None:
     return next(filter(None, map(short_name, words)), None)
 
 
+@dataclass
+class _Group:
+    """A part of the text read apart: the root, or the inside of a `$(...)`, `${...}`, `$[...]` or
+    backtick pair. `quote` is the quote it is in (`'`, `"`, or none); `depth` counts the brackets
+    opened inside it, which its closer must not be taken for."""
+
+    opener: str = ""
+    closer: str = ""
+    quote: str = ""
+    depth: int = 0
+    chars: list[str] = field(default_factory=list)
+    # The default of `${x:-WORD}` read inline: its chars are the group it is in, and it is no
+    # reading of its own.
+    inline: bool = False
+    # What a `$(...)` group knows of the shell text in it, word by word, so that a `)` that ends a
+    # case pattern, or sits in a comment, is not taken for its close.
+    word: str = ""  # the unquoted word being read ("" between words)
+    command: bool = True  # the next word starts a command
+    awaiting: int = 0  # `case` words whose `in` has not come
+    arms: int = 0  # `case ... in` bodies that are open
+    pattern: bool = False  # a case pattern is being read: its `)` is its own
+    comment: bool = False  # in a comment, up to the end of the line
+    # The reader cannot be sure where this `$(...)` group closes: a `case` sits inside a bracket of
+    # it (its arm's `)` is read as the bracket's), or a `<<` is in it (a heredoc's body is text).
+    unsure: bool = False
+    # The word the group ends in goes on in text the reader cannot place: it is read as an
+    # expansion, up to the next blank.
+    slot: bool = False
+
+
+class _Reader:
+    """One pass over a command's text: quotes removed as the shell removes them, each expansion
+    replaced by WILD, and the inside of an expansion read as a text of its own."""
+
+    def __init__(
+        self, text: str, *, tracking: bool = True, defaults: bool = False, slots: bool = False
+    ) -> None:
+        """`tracking`: a `$(...)` group follows the case patterns and comments in it. `defaults`: the
+        word of `${x:-WORD}` and its like is part of the text around it, in place of the expansion.
+        `slots`: the rest of the word a group the reader is unsure of ends in is any text."""
+        self.text = text
+        self.tracking = tracking
+        self.defaults = defaults
+        self.slots = slots
+        self.at = 0
+        self.root = _Group()
+        self.open = [self.root]
+        self.closed: list[_Group] = []
+
+    def readings(self) -> list[str]:
+        while self.at < len(self.text):
+            self._step(self.open[-1], self.text[self.at])
+        groups = [self.root, *self.closed, *(each for each in self.open[1:] if not each.inline)]
+        return ["".join(group.chars) for group in groups]
+
+    def _close(self) -> None:
+        group = self.open.pop()
+        if not group.inline:
+            self.closed.append(group)
+        if group.unsure and self.slots:
+            self.open[-1].slot = True
+
+    def _step(self, group: _Group, char: str) -> None:
+        if not group.slot:
+            self._read(group, char)
+            return
+        kept, quoted = len(group.chars), bool(group.quote)
+        self._read(group, char)
+        if char.isspace() and not quoted:
+            group.slot = False
+        else:  # the chars of a word the reader cannot place are the expansion's: its WILD stands
+            del group.chars[kept:]
+
+    def _read(self, group: _Group, char: str) -> None:
+        if group.quote != "'" and char in WORD_MARKS:
+            group.word += char
+        if group.quote == "'":
+            if char == "'":
+                group.quote = ""
+            else:
+                group.chars.append(char)
+            self.at += 1
+        elif char == "\\":
+            self._backslash(group)
+        elif char == '"':
+            group.quote = "" if group.quote else '"'
+            self.at += 1
+        elif char == "'" and not group.quote:
+            group.quote = "'"
+            self.at += 1
+        elif char == "`":
+            self._backtick(group)
+        elif char == "$":
+            self._dollar(group)
+        else:
+            self._plain(group, char)
+
+    def _backslash(self, group: _Group) -> None:
+        follower = self.text[self.at + 1 : self.at + 2]
+        if group.quote and follower not in DOUBLE_QUOTE_ESCAPES:
+            group.chars.append("\\")  # in double quotes a backslash escapes only these
+            self.at += 1
+            return
+        group.chars.append("" if follower == "\n" else follower)
+        self.at += 2
+
+    def _backtick(self, group: _Group) -> None:
+        self.at += 1
+        if group.closer == "`":
+            self._close()
+        else:
+            self._enter("", "`", group)
+
+    def _dollar(self, group: _Group) -> None:
+        follower = self.text[self.at + 1 : self.at + 2]
+        if self.defaults and (match := DEFAULT_GROUP.match(self.text, self.at)):
+            self.at = match.end()
+            self.open.append(_Group("{", "}", chars=group.chars, inline=True))
+        elif follower in GROUP_CLOSERS:
+            self.at += 2
+            self._enter(follower, GROUP_CLOSERS[follower], group)
+        elif follower == "'" and not group.quote:
+            self._ansi_c(group)
+        elif follower == '"' and not group.quote:
+            self.at += 1  # `$"..."` is a translated string: read as the double quotes
+        elif match := EXPANSION.match(self.text, self.at):
+            group.chars.append(WILD)
+            self.at = match.end()
+        else:
+            group.chars.append("$")
+            self.at += 1
+
+    def _enter(self, opener: str, closer: str, group: _Group) -> None:
+        group.chars.append(WILD)
+        self.open.append(_Group(opener, closer))
+
+    def _ansi_c(self, group: _Group) -> None:
+        end = self.at + 2
+        while end < len(self.text) and self.text[end] != "'":
+            end += 2 if self.text[end] == "\\" else 1
+        group.chars.append(_shell_words().ansi_c_text(self.text[self.at + 2 : end]))
+        self.at = end + 1
+
+    def _plain(self, group: _Group, char: str) -> None:
+        self.at += 1
+        if group.closer == ")" and not group.quote and self.tracking and self._follow(group, char):
+            return
+        if group.quote or not group.closer or char not in (group.opener, group.closer):
+            group.chars.append(char)
+        elif char == group.opener:
+            group.depth += 1
+            group.chars.append(char)
+        elif group.depth:
+            group.depth -= 1
+            group.chars.append(char)
+        else:
+            self._close()
+
+    def _follow(self, group: _Group, char: str) -> bool:
+        """Read `char`, unquoted in a `$(...)` group, as shell text: the words, so that a `case` and
+        its `in` are known, and a comment. True when the char is dealt with here and is no close or
+        opener of the group: a comment's own, a `)` that ends a case pattern."""
+        if group.comment:
+            group.chars.append(char)
+            group.comment = char != "\n"
+            return True
+        if char == "#" and not group.word:
+            group.comment = True
+            group.chars.append(char)
+            return True
+        if char == "<" and group.chars[-1:] == ["<"]:
+            group.unsure = True
+        if char not in WORD_ENDS:
+            group.word += char
+            return False
+        self._end_word(group)
+        if char == ")" and not group.depth and group.arms and group.pattern:
+            group.pattern = False
+            group.command = True
+            group.chars.append(char)
+            return True
+        if char in COMMAND_STARTS:
+            group.command = True
+        if char in ";&" and group.chars[-1:] == [";"]:
+            group.pattern = bool(group.arms)  # `;;`, `;&` and `;;&` end a case arm
+        return False
+
+    def _end_word(self, group: _Group) -> None:
+        """The unquoted word just read in a `$(...)` group: `case` at the start of a command waits
+        for its `in`, `in` opens a body, `esac` closes one; a keyword such as `then` leaves a
+        command to come, any other word does not."""
+        word, group.word = group.word, ""
+        if not word:
+            return
+        if group.command and word == "case":
+            group.unsure = group.unsure or group.depth > 0
+            group.awaiting += 1
+            group.command = False
+        elif group.awaiting and word == "in":
+            group.awaiting -= 1
+            group.arms += 1
+            group.pattern = True
+            group.command = False
+        elif group.command and group.arms and word == "esac":
+            group.arms -= 1
+            group.pattern = False
+            group.command = False
+        else:
+            group.command = word in _shell_words().COMPOUND_PREFIXES
+
+
+def readings(text: str) -> list[str]:
+    """The texts a Bash command says: first the command with its quotes removed and each expansion
+    (`$name`, `${...}`, `$(...)`, `$[...]`, a backtick pair, `$'...'` with an escape the guard
+    cannot read) as WILD, then the inside of each `$(...)`, `${...}` and backtick pair the same
+    way. One pass, so a long line costs a long line; an unterminated quote or group runs to the
+    end of the text. A `$(...)` group closes at its own `)`: a `)` that ends a case pattern or
+    sits in a comment does not close it."""
+    return _Reader(text).readings()
+
+
+def other_readings(text: str) -> list[str]:
+    """The readings of the text that `readings` does not give, each one more pass over it: with
+    every `$(...)` closed at its first `)` as the reader once read it (a case or a comment is read
+    in a way the reader cannot be sure of, so the old reading stays beside the new), with the rest
+    of a word that follows a group the reader is unsure of (a `case` in a bracket, a `<<`) as an
+    expansion, and with the
+    word of `${x:-WORD}`, `${x-WORD}`, `${x:=WORD}`, `${x=WORD}` and the `+` forms in place of the
+    expansion: the shell gives the word when `x` has no value."""
+    found: list[str] = []
+    if "case" in text or "#" in text:
+        found += _Reader(text, tracking=False).readings()
+    if "case" in text or "<<" in text:
+        found += _Reader(text, slots=True).readings()
+    if DEFAULT_GROUP.search(text):
+        found += _Reader(text, defaults=True).readings()
+    return found
+
+
+def starts_name(reading: str, at: int) -> bool:
+    """A name may start at `reading[at]`: not glued to a name character before it (an expansion
+    before it may end in a blank or a slash)."""
+    return at == 0 or reading[at - 1] == WILD or not NAME_PART.fullmatch(reading[at - 1])
+
+
+def spells_across_an_expansion(reading: str, stem: str, *, closed: bool) -> bool:
+    """`stem` could be the text of `reading` when each expansion in it is any text, with a literal
+    first and last character and an expansion between them (`.e${y}nv`, `.${y}sh`): the literal
+    parts around an expansion. A name that starts or ends in an expansion (`$d.env`, `.e$y`) is
+    not read: any word could be one. `closed`: a name character after it goes on the name."""
+    live: set[tuple[int, bool]] = set()  # (stem characters read, an expansion among them)
+    complete = False
+    for at, char in enumerate(reading):
+        if complete and (not closed or char == WILD or not NAME_PART.fullmatch(char)):
+            return True
+        complete = False
+        following: set[tuple[int, bool]] = set()
+        if char == WILD:
+            for read, _ in live:
+                following.update((more, True) for more in range(read, len(stem)))
+        else:
+            for read, expanded in live:
+                if char == stem[read] and read + 1 < len(stem):
+                    following.add((read + 1, expanded))
+                elif char == stem[read]:
+                    complete = complete or expanded
+            if char == stem[0] and starts_name(reading, at):
+                following.add((1, False))
+        live = following
+    return complete
+
+
+def ends_a_name(reading: str, at: int) -> bool:
+    """A name ends before `reading[at]`: the end of the text, or a character a name has none of."""
+    return at >= len(reading) or not NAME_PART.fullmatch(reading[at])
+
+
+def cut_by_an_expansion(reading: str, stem: str, *, closed: bool) -> bool:
+    """An expansion could end or start `stem`, with at least CUT_RUN literal characters of it
+    beside the expansion: a name cut off at the expansion that ends it (`.e$y`, `.ss${h}/id_rsa`:
+    the literal start of a name, then an expansion that is followed by a character no name has), or
+    one that starts it (`${x}nv`, `${x}sh`: an expansion where a name starts, then its literal end).
+    A name that goes on after the expansion (`.e${y}x`) is not read, nor is a shorter run
+    (`$base.$ext`), nor one glued to a name before it (`x.e$y`)."""
+    for run in WILD_RUN.finditer(reading):
+        for length in range(CUT_RUN, len(stem)):
+            first = run.start() - length
+            if (
+                first >= 0
+                and reading.startswith(stem[:length], first)
+                and starts_name(reading, first)
+            ):
+                if ends_a_name(reading, run.end()):
+                    return True
+            tail = stem[len(stem) - length :]
+            if starts_name(reading, run.start()) and reading.startswith(tail, run.end()):
+                if not closed or ends_a_name(reading, run.end() + length):
+                    return True
+    return False
+
+
+class _ShortName:
+    """The states of a DOS short name of `stem` (`env~1`, `enviro~2.loc`), counted along the name:
+    the stem's letters, then its filler, then the `~`, the digits and the extension."""
+
+    def __init__(self, stem: str) -> None:
+        self.stem = stem
+        self.letters = len(stem)
+        self.last_filler = self.letters + SHORT_FILLER
+        self.tilde = self.last_filler + 1
+        self.digits = self.tilde + 1
+        self.last = self.digits + 1 + SHORT_EXTENSION
+
+    def step(self, state: int, char: str) -> int | None:
+        """The state after one more char, or None when the name cannot go on."""
+        if state < self.letters:
+            return state + 1 if char == self.stem[state] else None
+        if state <= self.last_filler:
+            if char == "~":
+                return self.tilde
+            return state + 1 if state < self.last_filler and char != "/" else None
+        return self._after_the_tilde(state, char)
+
+    def _after_the_tilde(self, state: int, char: str) -> int | None:
+        if state == self.tilde:
+            return self.digits if char.isdecimal() else None
+        if state == self.digits and char.isdecimal():
+            return self.digits
+        if state == self.digits:
+            return self.digits + 1 if char == "." else None
+        return state + 1 if state < self.last and char != "/" else None
+
+    def reach(self, state: int) -> range:
+        """The states an expansion (any text without a slash or a tilde) can reach from `state`."""
+        return range(state, (self.last_filler if state <= self.last_filler else self.last) + 1)
+
+
+def spells_a_short_name(part: str, stem: str) -> bool:
+    """`part` (a component of a path, in lower case, each expansion in it any text without a slash
+    or a tilde) could be a DOS short name of `stem` with its `~` and at least CUT_RUN letters of the
+    stem written out: `e${x}v~1`, `en$x~1`, `${x}nv~1`. Each state holds the most letters of the
+    stem written out on the way to it."""
+    name = _ShortName(stem)
+    live = {0: 0}
+    for char in part:
+        following: dict[int, int] = {}
+        for state, written in live.items():
+            if char == WILD:
+                targets = [(each, written) for each in name.reach(state)]
+            else:
+                moved = name.step(state, char)
+                targets = [] if moved is None else [(moved, written + (state < name.letters))]
+            for target, count in targets:
+                following[target] = max(following.get(target, 0), count)
+        live = following
+    return any(state >= name.digits and written >= CUT_RUN for state, written in live.items())
+
+
+def spelled_short_name(reading: str) -> str | None:
+    """A component of a word of the reading that spells a short name across an expansion in it."""
+    for word in SHELL_WORD_BREAK.split(reading):
+        if WILD not in word:
+            continue
+        for part in word.split("/"):
+            folded = part.casefold()
+            if WILD in part and any(spells_a_short_name(folded, stem) for stem in SHORT_STEMS):
+                return part.replace(WILD, "*")
+    return None
+
+
+def spelled_name(reading: str) -> str | None:
+    """The guarded name that a reading spells across an expansion in it, or None."""
+    if WILD not in reading:
+        return None
+    for stem, closed in SPELLED_STEMS:
+        if spells_across_an_expansion(reading, stem, closed=closed) or cut_by_an_expansion(
+            reading, stem, closed=closed
+        ):
+            return stem
+    return spelled_short_name(reading)
+
+
+def quoted_name(text: str) -> str | None:
+    """A guarded name in a Bash text that its quotes or an expansion in it hide: in one of its
+    `readings`, with each expansion as one name character (what `secret_name` reads: a short name
+    `ENV${y}~1` too), or spelled across an expansion in it."""
+    if not QUOTE_OR_EXPANSION.search(text):
+        return None
+    for reading in [*readings(text), *other_readings(text)]:
+        name = secret_name(reading.replace(WILD, FILLER), COMMAND) or spelled_name(reading)
+        if name:
+            return name
+    return None
+
+
 def brace_hit(command: str) -> Hit | None:
     """A word of a command that holds a brace, read as the words the shell makes of it
     (shell_words.brace_words): a guarded name in one of them, or a word that cannot be expanded
     (more than the cap, a range that holds a variable), which is refused."""
-    expand = hook_support.sibling("shell_words").brace_words
+    expand = _shell_words().brace_words
     for word in filter(lambda part: "{" in part, BRACE_WORD_SPLIT.split(command)):
         made: list[str] | None = expand(word)
         if made is None:
             return Hit(f"{word[:BRACE_WORD_SHOWN]}...", UNREADABLE_BRACES)
-        name = next(filter(None, (secret_name(one, COMMAND) for one in made)), None)
+        name = next(filter(None, (command_name(one) for one in made)), None)
         if name:
             return Hit(name, "secrets")
     return None
+
+
+def command_name(text: str) -> str | None:
+    """The guarded name in a Bash text: as written, or as its quotes and expansions read."""
+    return secret_name(text, COMMAND) or quoted_name(text)
 
 
 def text_hit(checked: Checked, cwd: object, home: Path) -> Hit | None:
     """A `.env…` or `.ssh` word in one string of a Read, Grep, Glob or Bash call, or a short name
     in one of its paths or as a word of its command (the data parts blanked, as for `.env`). The
     basename of a path that is an env template is left out. A word of a command that holds a brace
-    is read as the names it expands to too."""
+    is read as the names it expands to too, and a command as its quotes and expansions read it
+    (`quoted_name`)."""
     text = checked.text
+    if checked.kind == BRACES:
+        return Hit(f"{text[:BRACE_WORD_SHOWN]}...", UNREADABLE_BRACES)
     if checked.kind == PATH and is_template_path(text, cwd, home):
         text = os.path.dirname(text)
     name = secret_name(text, checked.kind)
     if name:
         return Hit(name, "secrets")
-    return brace_hit(text) if checked.kind == COMMAND else None
+    if checked.kind != COMMAND:
+        return None
+    name = quoted_name(text)
+    return Hit(name, "secrets") if name else brace_hit(text)
 
 
 def blocked(payload: dict[str, object]) -> Hit | None:
