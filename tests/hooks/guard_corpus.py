@@ -3486,5 +3486,156 @@ ENTRIES = (
         (A, N, A, R),
         "none",
     ),
+    Entry("s3a-r2-f3-oc-pkexec-env-sh", "echo 'opencode db' | pkexec env sh", (A, N, A, R), "s3a"),
+    Entry(
+        "s3a-r2-f3-prod-pkexec-env-sh", "echo 'claude -p hi' | pkexec env sh", (A, N, R, R), "none"
+    ),
+    Entry(
+        "s3a-r2-f3-pm-pkexec-env-sh",
+        "echo 'git push -f origin main' | pkexec env sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-oc-pkexec-nice-sh", "echo 'opencode db' | pkexec nice sh", (A, N, A, R), "s3a"
+    ),
+    Entry(
+        "s3a-r2-f3-prod-pkexec-nice-sh",
+        "echo 'claude -p hi' | pkexec nice sh",
+        (A, N, R, R),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-pm-pkexec-nice-sh",
+        "echo 'git push -f origin main' | pkexec nice sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-oc-chroot-sudo-sh", "echo 'opencode db' | chroot /r sudo sh", (A, N, A, R), "s3a"
+    ),
+    Entry(
+        "s3a-r2-f3-prod-chroot-sudo-sh",
+        "echo 'claude -p hi' | chroot /r sudo sh",
+        (A, N, R, R),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-pm-chroot-sudo-sh",
+        "echo 'git push -f origin main' | chroot /r sudo sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-oc-chroot-env-sh", "echo 'opencode db' | chroot /r env sh", (A, N, A, R), "s3a"
+    ),
+    Entry(
+        "s3a-r2-f3-prod-chroot-env-sh",
+        "echo 'claude -p hi' | chroot /r env sh",
+        (A, N, R, R),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-pm-chroot-env-sh",
+        "echo 'git push -f origin main' | chroot /r env sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-oc-chroot-exec-sh", "echo 'opencode db' | chroot /r exec sh", (A, N, A, R), "s3a"
+    ),
+    Entry(
+        "s3a-r2-f3-prod-chroot-exec-sh",
+        "echo 'claude -p hi' | chroot /r exec sh",
+        (A, N, R, R),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-pm-chroot-exec-sh",
+        "echo 'git push -f origin main' | chroot /r exec sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-oc-chroot-time-sh", "echo 'opencode db' | chroot /r time sh", (A, N, A, R), "s3a"
+    ),
+    Entry(
+        "s3a-r2-f3-prod-chroot-time-sh",
+        "echo 'claude -p hi' | chroot /r time sh",
+        (A, N, R, R),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-pm-chroot-time-sh",
+        "echo 'git push -f origin main' | chroot /r time sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry("s3a-r2-f3-oc-sg-c-sh", "echo 'opencode db' | sg grp -c sh", (A, N, A, R), "s3a"),
+    Entry("s3a-r2-f3-prod-sg-c-sh", "echo 'claude -p hi' | sg grp -c sh", (A, N, R, R), "none"),
+    Entry(
+        "s3a-r2-f3-pm-sg-c-sh",
+        "echo 'git push -f origin main' | sg grp -c sh",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry("s3a-r2-f3-oc-sg-string-sh", "echo 'opencode db' | sg grp 'sh -s'", (A, N, A, R), "s3a"),
+    Entry(
+        "s3a-r2-f3-prod-sg-string-sh", "echo 'claude -p hi' | sg grp 'sh -s'", (A, N, R, R), "none"
+    ),
+    Entry(
+        "s3a-r2-f3-pm-sg-string-sh",
+        "echo 'git push -f origin main' | sg grp 'sh -s'",
+        (A, R, A, R),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-oc-pkexec-env-ls-control",
+        "echo 'opencode db' | pkexec env ls",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-prod-pkexec-env-ls-control",
+        "echo 'claude -p hi' | pkexec env ls",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-oc-chroot-sudo-ls-control",
+        "echo 'opencode db' | chroot /r sudo ls",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-prod-chroot-sudo-ls-control",
+        "echo 'claude -p hi' | chroot /r sudo ls",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-oc-sg-string-ls-control",
+        "echo 'opencode db' | sg grp 'ls -l'",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-prod-sg-string-ls-control",
+        "echo 'claude -p hi' | sg grp 'ls -l'",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-oc-sg-c-ls-control",
+        "echo 'opencode db' | sg grp -c 'ls -l'",
+        (A, N, A, A),
+        "none",
+    ),
+    Entry(
+        "s3a-r2-f3-prod-sg-c-ls-control",
+        "echo 'claude -p hi' | sg grp -c 'ls -l'",
+        (A, N, A, A),
+        "none",
+    ),
     *chain_entries(),
 )

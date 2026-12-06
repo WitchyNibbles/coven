@@ -762,22 +762,42 @@ def _parallel_has_no_command(words: Sequence[str]) -> bool:
     return index is None or words[index] in INPUT_SOURCES
 
 
+def _sg_string_reads_stdin(words: Sequence[str], command: int, depth: int) -> bool | None:
+    """Whether the command string sg gets at words[command] (just after its group) runs a shell on
+    its input: sg(1) passes its command to `/bin/sh -c`, as `-c COMMAND` or as one operand, which
+    may hold several words (`sg grp 'sh -s'`). None when the operand is a plain word, which the
+    walk of the command it starts reads as it does for any starter."""
+    if words[command] == "-c":
+        if command + 1 >= len(words):
+            return True  # a `-c` with no command: the stricter side
+        return _string_reads_stdin(words[command + 1], depth + 1) or _command_reads_stdin(
+            Tail(words, command + 1), depth + 1
+        )
+    if any(char.isspace() for char in words[command]):
+        return _string_reads_stdin(words[command], depth + 1)
+    return None
+
+
 def _shell_starter_reads_stdin(words: Sequence[str], depth: int) -> bool:
     """Whether the shell starter at words[0] (`chroot /r`, `unshare`, `sg grp`) starts a shell on
-    its input: no command is left after its options and operands, or the command it starts reads
-    its input (`pkexec sh`, `sg grp sh`, `chroot /r su`). A starter that starts a starter is
-    followed in this loop; each hop counts as one string deeper, and past MAX_STRING_DEPTH of them
-    the line counts as running a shell (the stricter side, and a guard that asks this of every
-    word of a line of starters reads each at most MAX_STRING_DEPTH words further on)."""
+    its input: no command is left after its options and operands, or the command it starts runs
+    its input as commands (`pkexec sh`, `chroot /r su`, `pkexec env sh`, `chroot /r sudo sh`: the
+    command is read past its wrappers, as a command string's is) or is a command string of sg's
+    (`sg grp -c sh`). A starter that starts a starter is followed in this loop; each hop counts as
+    one string deeper, and past MAX_STRING_DEPTH of them the line counts as running a shell (the
+    stricter side, and a guard that asks this of every word of a line of starters reads each at
+    most MAX_STRING_DEPTH words further on)."""
     start = 0
     while depth <= MAX_STRING_DEPTH:
         name = os.path.basename(words[start])
         if name not in SHELL_STARTERS:
-            return _reads_stdin(Tail(words, start), depth)
+            return _command_reads_stdin(Tail(words, start), depth + 1)
         index = option_words(SHELL_STARTER_SYNTAX[name], words, start + 1)
         command = None if index is None else _command_index(words, index, assignments=False)
         if command is None:
             return True
+        if name == "sg" and (string := _sg_string_reads_stdin(words, command, depth)) is not None:
+            return string
         start, depth = command, depth + 1
     return True
 

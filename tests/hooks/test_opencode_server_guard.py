@@ -2797,12 +2797,28 @@ STARTER_GIVEN_A_SHELL = [
     "echo 'opencode db' | chroot /r su",
     "echo 'opencode db' | chroot /r chroot /r",
     "echo 'opencode db' | nice -5 pkexec sh",
+    # With a wrapper between the starter and the shell (the re-review of the fix round).
+    "echo 'opencode db' | pkexec env sh",
+    "echo 'opencode db' | pkexec nice sh",
+    "echo 'opencode db' | chroot /r sudo sh",
+    "echo 'opencode db' | chroot /r env sh",
+    "echo 'opencode db' | chroot /r exec sh",
+    "echo 'opencode db' | chroot /r time sh",
+    "echo 'opencode db' | sg grp -c sh",
+    "echo 'opencode db' | sg grp 'sh -s'",
 ]
 STARTER_GIVEN_A_COMMAND = [
     "echo 'opencode db' | chroot /r ls",
     "echo 'opencode db' | sg grp cat",
     "echo 'opencode db' | pkexec sh script.sh",
     "echo 'opencode db' | chroot /r chroot /r ls",
+    "echo 'opencode db' | pkexec env ls",
+    "echo 'opencode db' | pkexec nice ls",
+    "echo 'opencode db' | chroot /r sudo ls",
+    "echo 'opencode db' | chroot /r env ls",
+    "echo 'opencode db' | chroot /r time ls",
+    "echo 'opencode db' | sg grp -c 'ls -l'",
+    "echo 'opencode db' | sg grp 'ls -l'",
 ]
 
 
