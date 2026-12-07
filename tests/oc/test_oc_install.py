@@ -338,15 +338,17 @@ def test_a_clone_that_times_out_is_killed_with_everything_it_started(
     assert not process_is_running(child)
 
 
-def test_git_is_started_alone_in_its_session_with_both_streams_captured(
+def test_git_is_started_alone_in_its_session_reading_dev_null_and_writing_files(
     home: Layout, npm_dir: Path
 ):
+    """Files, not pipes: a member that outlives git and keeps a pipe open would hold the read."""
     fake_git(npm_dir)
     installer.install(home, "2.3.2")
     first = git_calls(npm_dir)[0]
     assert first["session_leader"] is True
-    assert first["stdout_pipe"] is True
-    assert first["stderr_pipe"] is True
+    assert first["stdin"] == "/dev/null"
+    assert first["stdout_pipe"] is False
+    assert first["stderr_pipe"] is False
 
 
 def test_git_clones_one_commit_of_the_tag_over_a_single_allowed_protocol(

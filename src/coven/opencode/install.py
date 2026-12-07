@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import re
 import shutil
-import signal
 import subprocess
 from pathlib import Path
 from typing import Final
@@ -98,40 +96,23 @@ def _git_env() -> dict[str, str]:
     return env
 
 
-def _kill_group(process: subprocess.Popen[str]) -> None:
-    """Kill git and every process it started (`git-remote-https`, `index-pack`)."""
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(process.pid, signal.SIGKILL)
-
-
 def _run_git(git: str, arguments: list[str]) -> str:
-    """The stdout of `git` with `arguments`: no prompt, no hooks, bounded in time."""
+    """The stdout of `git` with `arguments`: no prompt, no hooks, bounded in time.
+
+    Run reaped: its own session, stdin from /dev/null, and the whole group killed when the call
+    ends, so nothing git started (`git-remote-https`, `index-pack`) stays.
+    """
     command = [git, *git_options(superpowers.REPO_URL), *arguments]
     try:
-        # Its own session, so a timeout can kill the whole group and nothing keeps writing.
-        with subprocess.Popen(
-            command,
-            env=_git_env(),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        ) as process:
-            try:
-                stdout, stderr = process.communicate(timeout=GIT_TIMEOUT)
-            except subprocess.TimeoutExpired as error:
-                _kill_group(process)
-                process.communicate()
-                raise _GitFailed(f"git did not finish within {GIT_TIMEOUT:g} s") from error
-            finally:
-                _kill_group(process)  # whatever ends the call, nothing git started stays
+        done = proc.run_reaped(command, timeout=GIT_TIMEOUT, env=_git_env())
+    except subprocess.TimeoutExpired as error:
+        raise _GitFailed(f"git did not finish within {GIT_TIMEOUT:g} s") from error
     except OSError as error:
         raise _GitFailed(f"cannot run git: {error}") from error
-    if process.returncode != 0:
-        tail = " | ".join(stderr.strip().splitlines()[-_STDERR_LINES:])
-        raise _GitFailed(f"git exited {process.returncode}: {tail}")
-    return stdout
+    if done.returncode != 0:
+        tail = " | ".join(done.stderr.strip().splitlines()[-_STDERR_LINES:])
+        raise _GitFailed(f"git exited {done.returncode}: {tail}")
+    return done.stdout
 
 
 def _skip_superpowers(why: str) -> None:

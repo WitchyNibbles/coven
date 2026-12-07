@@ -263,6 +263,7 @@ with RECORD.open("a") as stream:
     stream.write(json.dumps({
         "argv": sys.argv[1:],
         "env": dict(os.environ),
+        "stdin": os.readlink("/proc/self/fd/0"),
         "stdout_pipe": is_pipe(1),
         "stderr_pipe": is_pipe(2),
         "session_leader": os.getsid(0) == os.getpid(),
