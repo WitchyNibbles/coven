@@ -37,6 +37,10 @@ class Suppression:
 STAGE_TIMEOUT_ENV = "COVEN_CHECK_STAGE_TIMEOUT"
 DEFAULT_STAGE_TIMEOUT = 3600.0
 STAGE_TIMED_OUT = 124  # the exit code `timeout(1)` gives, and the one a stopped tool reports
+# The check's own `git` calls end within this many seconds (`ls-files` and `status` on a very large
+# tree take a few seconds); `COVEN_CHECK_GIT_TIMEOUT` (seconds) replaces it.
+GIT_TIMEOUT_ENV = "COVEN_CHECK_GIT_TIMEOUT"
+DEFAULT_GIT_TIMEOUT = 120.0
 # After the KILL the leader is gone within a moment; this only bounds a wait that is stuck.
 REAP_SECONDS = 5.0
 
@@ -78,32 +82,43 @@ def _command(tool: str, *args: str, locked: bool = True) -> list[str]:
     return ["uv", "run", "--frozen", tool, *args]
 
 
-def stage_timeout() -> float:
-    """The seconds a stage's tool may run: the environment's positive finite number, else an hour.
+def _seconds_from_env(name: str, default: float) -> float:
+    """The environment's positive finite number of seconds; unset or empty keeps `default`.
 
-    Unset or empty keeps the hour. Anything else that is not a positive finite number raises
-    ValueError with the refusal's text: a typo must not turn the limit off or back to the default
-    without a word. `check.py` refuses it as a setup error before any stage runs.
+    Anything else that is not a positive finite number raises ValueError with the refusal's text:
+    a typo must not turn the limit off or back to the default without a word. `check.py` refuses
+    it as a setup error before any stage runs.
     """
-    raw = os.environ.get(STAGE_TIMEOUT_ENV, "")
+    raw = os.environ.get(name, "")
     if raw == "":
-        return DEFAULT_STAGE_TIMEOUT
+        return default
     try:
         seconds = float(raw)
     except ValueError:
         seconds = math.nan
     if not (math.isfinite(seconds) and seconds > 0):
         shown = raw if raw.isprintable() and '"' not in raw else repr(raw)
-        raise ValueError(f"{STAGE_TIMEOUT_ENV}={shown} is not a positive number of seconds")
+        raise ValueError(f"{name}={shown} is not a positive number of seconds")
     return seconds
 
 
-def stage_timeout_problem() -> str | None:
-    """The refusal for a bad `COVEN_CHECK_STAGE_TIMEOUT`, or None when the setting is usable."""
-    try:
-        stage_timeout()
-    except ValueError as error:
-        return str(error)
+def stage_timeout() -> float:
+    """The seconds a stage's tool may run: `COVEN_CHECK_STAGE_TIMEOUT`, else an hour."""
+    return _seconds_from_env(STAGE_TIMEOUT_ENV, DEFAULT_STAGE_TIMEOUT)
+
+
+def git_timeout() -> float:
+    """The seconds one of the check's `git` calls may run: `COVEN_CHECK_GIT_TIMEOUT`, else two minutes."""
+    return _seconds_from_env(GIT_TIMEOUT_ENV, DEFAULT_GIT_TIMEOUT)
+
+
+def timeout_problem() -> str | None:
+    """The refusal for a bad timeout setting (the stage's first), or None when both are usable."""
+    for setting in (stage_timeout, git_timeout):
+        try:
+            setting()
+        except ValueError as error:
+            return str(error)
     return None
 
 
@@ -116,6 +131,20 @@ def _kill_group(group: int) -> None:
 def _read_back(file: IO[bytes]) -> str:
     file.seek(0)
     return file.read().decode(errors="replace")
+
+
+class GroupResult(subprocess.CompletedProcess[str]):
+    """What `run_group` returns: the finished process, and whether it was stopped at its limit.
+
+    A stopped tool reports `STAGE_TIMED_OUT`, which a tool can also exit with by itself, so
+    callers that must tell the two apart read `stopped`, not the exit code.
+    """
+
+    def __init__(
+        self, command: Sequence[str], returncode: int, stdout: str, stderr: str, *, stopped: bool
+    ) -> None:
+        super().__init__(list(command), returncode, stdout, stderr)
+        self.stopped = stopped
 
 
 class Limit(NamedTuple):
@@ -132,7 +161,7 @@ def run_group(
     stage: str | Limit,
     env: Mapping[str, str] | None = None,
     input: str | None = None,
-) -> subprocess.CompletedProcess[str]:
+) -> GroupResult:
     """Run a stage's tool to its end, or to the stage timeout, and leave nothing of it running.
 
     This is the no-orphans rule for the check, which runs without the `coven` package: stdin is
@@ -185,8 +214,8 @@ def run_group(
     if stopped:
         note = f"{name}: stopped after {seconds:g} s{named}\n"
         stderr = f"{stderr}\n{note}" if stderr else note
-        return subprocess.CompletedProcess(list(command), STAGE_TIMED_OUT, stdout, stderr)
-    return subprocess.CompletedProcess(list(command), process.returncode, stdout, stderr)
+        return GroupResult(command, STAGE_TIMED_OUT, stdout, stderr, stopped=True)
+    return GroupResult(command, process.returncode, stdout, stderr, stopped=False)
 
 
 def run_tool(

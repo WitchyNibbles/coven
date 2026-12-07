@@ -24,13 +24,9 @@ else:
 # The standard's version: the same in every module of it (check.py refuses a mismatch).
 STANDARD_VERSION = 7
 
-# A `git` call of the check ends within this many seconds (`ls-files` and `status` on a very large
-# tree take a few seconds). The call is stopped after it, and the check ends with a setup error.
-GIT_TIMEOUT = 120.0
-
 
 class GitStopped(RuntimeError):
-    """A `git` call ran past `GIT_TIMEOUT` and was stopped; the message names the call."""
+    """A `git` call ran past `check_stages.git_timeout()` and was stopped; the message names it."""
 
 
 def _run_git(
@@ -41,14 +37,16 @@ def _run_git(
     env: Mapping[str, str] | None = None,
     input: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run `git` for the check: stdin from /dev/null (or `input`), its own session, `GIT_TIMEOUT`,
-    the group killed after. Raises GitStopped on a timeout: a call that did not finish says
-    nothing, and the callers read empty output as "nothing to report"."""
+    """Run `git` for the check: stdin from /dev/null (or `input`), its own session, the git
+    timeout, the group killed after. Raises GitStopped when the call is stopped: a call that did
+    not finish says nothing, and the callers read empty output as "nothing to report". A `git`
+    that exits 124 by itself is an answer like any other."""
+    seconds = check_stages.git_timeout()
     done = check_stages.run_group(
-        argv, cwd=root, stage=check_stages.Limit(stage, GIT_TIMEOUT), env=env, input=input
+        argv, cwd=root, stage=check_stages.Limit(stage, seconds), env=env, input=input
     )
-    if done.returncode == check_stages.STAGE_TIMED_OUT:
-        raise GitStopped(done.stderr.strip().splitlines()[-1])
+    if done.stopped:
+        raise GitStopped(f"{stage}: stopped after {seconds:g} s ({check_stages.GIT_TIMEOUT_ENV})")
     return done
 
 

@@ -579,3 +579,10 @@ def test_the_readme_documents_the_check_stage_timeout() -> None:
     assert "`COVEN_CHECK_STAGE_TIMEOUT` (seconds)" in text
     assert "3600 seconds" in text
     assert "refused with a setup error" in text
+
+
+def test_the_readme_documents_the_check_git_timeout() -> None:
+    text = " ".join(readme().split())
+    assert "`COVEN_CHECK_GIT_TIMEOUT` (seconds)" in text
+    assert "120 seconds" in text
+    assert "refused with a setup error" in text

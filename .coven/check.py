@@ -693,7 +693,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse(argv)
     if LOAD_PROBLEM:
         return _refuse(args.mode, LOAD_PROBLEM)
-    problem = check_stages.stage_timeout_problem()
+    problem = check_stages.timeout_problem()
     if problem:
         return _refuse(args.mode, problem)
     cwd = Path.cwd()
