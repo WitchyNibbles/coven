@@ -1,9 +1,8 @@
-import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 
 import { covenCommand } from "./coven.ts";
-import { stop } from "./process.ts";
+import { spawnGroup, stop } from "./process.ts";
 
 export interface Api {
   get(path: string): Promise<unknown>;
@@ -102,10 +101,9 @@ export async function withServer<T>(
     "--port",
     "0",
   ]);
-  const child = spawn(run.command, run.args, {
+  const child = spawnGroup(run.command, run.args, {
     cwd: options.cwd,
     env: { ...options.env, OPENCODE_SERVER_PASSWORD: password },
-    stdio: ["ignore", "pipe", "pipe"],
   });
   try {
     return await body(apiFor(await listeningURL(child), password));
