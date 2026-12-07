@@ -30,8 +30,8 @@ export interface ReapedOptions {
  * Runs `command` to its end, or to `timeoutMs`, and leaves no process of its group behind: stdin
  * is /dev/null, the child leads a group of its own (`detached`), and the group is killed when the
  * child exits, times out or fails to start. Resolves with the output of a clean exit; rejects
- * with an Error (`code`, `stdout` and `stderr` on it) for a failed one, a timeout, or a command
- * that cannot start.
+ * with an Error for a failed one (`code`, `stdout` and `stderr` on it), a timeout (the same, with a
+ * `code` of null and the output so far) or a command that cannot start.
  */
 export function runReaped(
   command: string,
@@ -63,7 +63,12 @@ export function runReaped(
       }
     };
     const timer = setTimeout(() => {
-      finish(new Error(`${command} timed out after ${options.timeoutMs} ms`));
+      finish(
+        Object.assign(
+          new Error(`${command} timed out after ${options.timeoutMs} ms`),
+          { code: null, stdout, stderr },
+        ),
+      );
     }, options.timeoutMs);
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {

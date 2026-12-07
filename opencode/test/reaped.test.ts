@@ -70,6 +70,32 @@ await test("a command that times out is rejected and its members die with it", a
   }
 });
 
+await test("a timeout carries the output captured so far, as a failure does", async () => {
+  const world = scratch();
+  try {
+    await assert.rejects(
+      runReaped(
+        "sh",
+        [
+          "-c",
+          `echo out; echo err >&2; sleep 30 & echo $! > ${world.file}; wait`,
+        ],
+        {
+          timeoutMs: 600,
+        },
+      ),
+      (error: unknown) =>
+        error instanceof Error &&
+        (error as { code?: unknown }).code === null &&
+        (error as { stdout?: unknown }).stdout === "out\n" &&
+        (error as { stderr?: unknown }).stderr === "err\n",
+    );
+    assert.ok(await diesWithin(world.member(), 2000));
+  } finally {
+    world.cleanup();
+  }
+});
+
 await test("a command that ends leaves no member behind", async () => {
   const world = scratch();
   try {

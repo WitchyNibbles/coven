@@ -23,6 +23,7 @@ export interface GuardChild {
     on(event: "data", listener: (chunk: string) => void): unknown;
   };
   on(event: "error", listener: (error: Error) => void): unknown;
+  on(event: "exit", listener: () => void): unknown;
   on(
     event: "close",
     listener: (code: number | null, signal: string | null) => void,
@@ -152,6 +153,13 @@ function runChild(run: Run): Promise<void> {
     child.stdin.on("error", () => undefined);
     child.on("error", (error) => {
       finish(startFailure(label, error));
+    });
+    // A member that outlives the leader and keeps stderr open would hold `close` back until the
+    // timeout; the leader's exit is the verdict, so the group goes with it.
+    child.on("exit", () => {
+      if (child.pid !== undefined) {
+        killGroup(child.pid);
+      }
     });
     child.on("close", (code, signal) => {
       finish(verdict(label, code, signal, stderr));

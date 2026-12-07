@@ -93,7 +93,7 @@ await test("a guard that times out takes the member it started with it", async (
 
 await test("a guard that ends leaves no member behind", async () => {
   const world = plugin({
-    "fail-closed.sh": `sleep 30 2>/dev/null &\necho $! > "$${MEMBER_FILE}"\nexit 0\n`,
+    "fail-closed.sh": `sleep 30 &\necho $! > "$${MEMBER_FILE}"\nexit 0\n`,
   });
   try {
     await runHookScript(world.root, "x.py", [], PAYLOAD, 5000, world.env);
