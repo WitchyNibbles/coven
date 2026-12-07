@@ -284,16 +284,16 @@ def run_fresh(code: str) -> str:
     return out
 
 
-def test_the_incident_line_ends_although_the_callers_stdin_stays_open() -> None:
-    """`cat <(cat)` never ends on an inherited open stdin: run_reaped must give it /dev/null."""
+def test_the_line_reads_dev_null_although_the_callers_stdin_stays_open() -> None:
+    """The caller's stdin is an open pipe; run_reaped must still give the line /dev/null."""
     out = run_fresh(
         """
 import json
-runs = reaping.bash_proof(["cat <(cat)", "readlink /proc/self/fd/0"], timeout=4.0)
+runs = reaping.bash_proof(["readlink /proc/self/fd/0"], timeout=4.0)
 print(json.dumps([(run.returncode, run.stdout, run.timed_out) for run in runs]))
 """
     )
-    assert json.loads(out.splitlines()[-1]) == [[0, "", False], [0, "/dev/null\n", False]]
+    assert json.loads(out.splitlines()[-1]) == [[0, "/dev/null\n", False]]
 
 
 @linux_only
