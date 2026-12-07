@@ -9,7 +9,6 @@ or root: the real run is the e2e's job.
 import json
 import os
 import shutil
-import signal
 import stat
 import subprocess
 import sys
@@ -18,9 +17,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import reaping
 from support import REPO
-
-from coven import proc
 
 WRAPPER = REPO / "hooks" / "pm-shell-isolate.sh"
 OUTER = (
@@ -736,23 +734,35 @@ def isolation_available() -> bool:
     if shutil.which("unshare") is None:
         return False
     try:
-        return proc.run_reaped(list(UNSHARE_PROBE), timeout=10.0).returncode == 0
+        return reaping.run_reaped(list(UNSHARE_PROBE), timeout=10.0).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
 
-def running(marker: str) -> list[int]:
-    """The pids of the processes whose command line holds `marker`, read from /proc."""
-    found = []
-    for entry in Path("/proc").iterdir():
-        if entry.name.isdigit() and entry.name != str(os.getpid()):
-            try:
-                line = (entry / "cmdline").read_bytes()
-            except OSError:
-                continue
-            if marker.encode() in line:
-                found.append(int(entry.name))
-    return found
+# What runs under the test's reaper: the wrapper on a command that leaves a job, then a look for the
+# job. The look is made here, before the reaper kills the group and sweeps what it adopted, which
+# would hide a leak from a check made after it.
+WRAPPER_RUN = """
+import json, os, subprocess, sys, tempfile
+wrapper, marker = sys.argv[1:3]
+with tempfile.TemporaryFile() as err:
+    done = subprocess.run(
+        [wrapper, "-c", f"sleep {marker} & true"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, timeout=20.0, check=False,
+    )
+    err.seek(0)
+    stderr = err.read().decode()
+left = []
+for entry in os.listdir("/proc"):
+    if entry.isdigit() and int(entry) != os.getpid():
+        try:
+            line = open(f"/proc/{entry}/cmdline", "rb").read()
+        except OSError:
+            continue
+        if f"sleep\\0{marker}".encode() in line:
+            left.append(int(entry))
+print(json.dumps({"code": done.returncode, "stderr": stderr, "left": left}))
+"""
 
 
 @pytest.mark.skipif(
@@ -771,25 +781,11 @@ def test_a_background_job_of_a_command_ends_with_the_command(tmp_path: Path) -> 
         "COVEN_PM_PIDS": str(pids),
         "TMPDIR": str(tmp_path),
     }
-    # Not `proc.run_reaped`: it kills the group of what it runs, and here the wrapper alone must
-    # end what the command started. The output goes to files, so that a leftover cannot hold a pipe.
-    try:
-        with (tmp_path / "out").open("w+") as out, (tmp_path / "err").open("w+") as err:
-            done = subprocess.run(
-                [str(WRAPPER), "-c", f"sleep {marker} & true"],
-                stdin=subprocess.DEVNULL,
-                stdout=out,
-                stderr=err,
-                timeout=20.0,
-                cwd=work,
-                env=env,
-                check=False,
-            )
-            err.seek(0)
-            stderr = err.read()
-        left = running(f"sleep\0{marker}")
-    finally:
-        for pid in running(f"sleep\0{marker}"):
-            os.kill(pid, signal.SIGKILL)
-    assert (done.returncode, stderr) == (0, "")
-    assert left == []
+    done = reaping.run_reaped(
+        [sys.executable, "-I", "-c", WRAPPER_RUN, str(WRAPPER), marker],
+        timeout=30.0,
+        cwd=work,
+        env=env,
+    )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {"code": 0, "stderr": "", "left": []}
