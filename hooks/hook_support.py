@@ -103,7 +103,9 @@ def run_reaped_bytes(
     goes to temp files, so a member that outlives the leader and keeps a pipe open cannot hold the
     read for the whole of its life. A timeout raises `subprocess.TimeoutExpired` with the output
     so far, after the group is killed. Keep this in step with `coven.proc.run_reaped`: the hooks
-    cannot import it, and `tests/test_proc.py` runs both on the same cases.
+    cannot import it, and `tests/test_proc.py` runs both on the same cases. A third copy is the
+    `git` call of `memory_pre_commit.py`, which is installed alone into a store and cannot import
+    this module; keep it in step too (its cases are in `tests/memory/test_pre_commit.py`).
     """
     with contextlib.ExitStack() as files:
         out = files.enter_context(tempfile.TemporaryFile())

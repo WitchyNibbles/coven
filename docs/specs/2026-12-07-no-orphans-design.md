@@ -84,7 +84,12 @@ Sites that can leave a child, by risk:
 
 ## Rulings
 
-- Two copies of `run_reaped` (`coven.proc`, `hooks/hook_support.py`). The hooks cannot import the
-  CLI package, and one test runs both. If wrong, it costs one merge later.
+- Three copies of `run_reaped` in Python (`coven.proc`, `hooks/hook_support.py`, and the `git`
+  call inline in `hooks/memory_pre_commit.py`). The hooks cannot import the CLI package, and the
+  memory pre-commit hook is copied alone into a store's `.git/hooks`, so it cannot import
+  `hook_support` either. One test runs the first two on the same cases; the third has its own cases
+  for the ones that matter (stdin, member killed, member holding the output, timeout, interrupt).
+  The TypeScript plugin has its own (`opencode/src/reaped.ts`, `guard.ts`). If wrong, it costs one
+  merge later.
 - Check stages time out after 3600 s by default, not without limit. A longer suite sets
   `COVEN_CHECK_STAGE_TIMEOUT`. If wrong, a very long suite needs the variable.

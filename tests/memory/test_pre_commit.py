@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import ModuleType
 
@@ -422,3 +423,48 @@ def test_a_git_that_does_not_answer_times_out_and_leaves_nothing(
     with pytest.raises(subprocess.TimeoutExpired):
         hook.git("status")
     assert test_proc.wait_until_dead(int((tmp_path / "member").read_text()))
+
+
+def fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> Path:
+    """A `git` that runs `script`, first on PATH; its member's pid lands in `tmp_path/member`."""
+    folder = tmp_path / "tools"
+    folder.mkdir()
+    (folder / "git").write_text(f"#!/bin/sh\nsleep 30 & echo $! > {tmp_path}/member\n{script}\n")
+    (folder / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    return tmp_path / "member"
+
+
+def test_a_member_that_holds_the_output_does_not_stall_the_read(
+    hook: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the member keeps git's stdout open: a pipe read would wait for it, the temp file does not
+    member = fake_git(tmp_path, monkeypatch, "echo hi")
+    began = time.monotonic()
+    assert hook.git("status") == b"hi\n"
+    assert time.monotonic() - began < test_proc.QUICK
+    assert test_proc.wait_until_dead(int(member.read_text()))
+
+
+def test_an_interrupt_while_waiting_kills_the_group_then_propagates(
+    hook: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    member = fake_git(tmp_path, monkeypatch, "wait")
+    original = subprocess.Popen.wait
+    seen: list[int] = []
+
+    def interrupted(self: subprocess.Popen[bytes], timeout: float | None = None) -> int:
+        if not seen:
+            seen.append(self.pid)
+            # the member's pid is written a moment after the start
+            deadline = time.monotonic() + 2.0
+            while not member.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            raise KeyboardInterrupt
+        return original(self, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        hook.git("status")
+    monkeypatch.undo()
+    assert test_proc.wait_until_dead(int(member.read_text()))
