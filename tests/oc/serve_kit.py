@@ -27,7 +27,8 @@ SKILLS = {"data": [{"id": "opencode", "path": "skill://opencode/SKILL.md"}]}
 # once the basic-auth password matches. `mute` makes it listen to nothing and print nothing;
 # `ignore_term` makes it ignore SIGTERM; `exit_at_once` makes it exit before it listens;
 # `echo_requests` makes it print one line per request, as a server that keeps writing its log;
-# `member_file` makes it start a `sleep 30` of its own, whose pid it writes to that path.
+# `member_file` makes it start a `sleep 30` of its own, whose pid it writes to that path;
+# `member_ignores_term` makes that member ignore SIGTERM while the server itself obeys it.
 FAKE_OPENCODE = """#!%(python)s
 import base64
 import json
@@ -70,7 +71,14 @@ def main(argv):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     if CONFIG.get("member_file"):
         null = subprocess.DEVNULL
-        member = subprocess.Popen(["sleep", "30"], stdin=null, stdout=null, stderr=null)
+        deaf = CONFIG.get("member_ignores_term")
+        member = subprocess.Popen(
+            ["sleep", "30"],
+            stdin=null,
+            stdout=null,
+            stderr=null,
+            preexec_fn=(lambda: signal.signal(signal.SIGTERM, signal.SIG_IGN)) if deaf else None,
+        )
         with open(CONFIG["member_file"], "w") as written:
             written.write(str(member.pid))
     if CONFIG.get("mute"):

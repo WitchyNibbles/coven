@@ -106,7 +106,10 @@ def run_reaped(
                     list(argv), timeout, output=read_back(out), stderr=read_back(err)
                 ) from None
         finally:
-            signal_group(process.pid)  # the members the leader left running
+            # The members the leader left running. The leader is reaped before this KILL, so its pid
+            # could be reused first; closing that needs waitid(WNOWAIT), which macOS lacks, and
+            # Linux hands out pids in sequence, so the risk is negligible.
+            signal_group(process.pid)
             # A leader that will not die must not hide the error that brought us here.
             with contextlib.suppress(subprocess.TimeoutExpired):
                 process.wait(timeout=REAP_SECONDS)

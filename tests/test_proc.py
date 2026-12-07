@@ -255,7 +255,8 @@ def test_stop_group_kills_the_group_when_the_wait_is_interrupted(
 def test_stop_group_on_a_server_that_already_ended_returns_its_code(
     server_script: Callable[[str], Server],
 ) -> None:
-    server = server_script("sleep 30 & echo $!; exit 4")
+    # the member ignores TERM, so only the final KILL can end it, and the leader is long gone
+    server = server_script('(trap "" TERM; exec sh -c "echo \\$\\$; exec sleep 30") & exit 4')
     assert server.process.wait(timeout=5.0) == 4
     assert proc.stop_group(server.process, GRACE) == 4
     assert wait_until_dead(server.member)
