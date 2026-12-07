@@ -908,20 +908,18 @@ def check_file(path: Path) -> str:
 # --- the store, read through git at HEAD ---
 
 
-def _git(store: Path, *args: str, stdin: bytes = b"") -> bytes:
+def _git(store: Path, *args: str, stdin: bytes | None = None) -> bytes:
     """git's stdout, run on the store's own repository (never one found above it or named by the
     environment), with every GIT_* variable of the caller dropped and replace refs ignored.
     StoreError when git is missing, fails or times out."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env[NO_REPLACE[0]] = NO_REPLACE[1]
     try:
-        proc = subprocess.run(
+        proc: subprocess.CompletedProcess[bytes] = hook_support.run_reaped_bytes(
             ["git", f"--git-dir={store / '.git'}", *args],
             input=stdin,
-            capture_output=True,
             timeout=GIT_TIMEOUT,
             env=env,
-            check=False,
         )
     except subprocess.TimeoutExpired:
         raise StoreError(f"git timed out after {GIT_TIMEOUT:g} s") from None

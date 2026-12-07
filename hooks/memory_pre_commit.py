@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# coven-hook-version: 4
+# coven-hook-version: 5
 """Pre-commit hook of the coven memory store: refuse token patterns, regenerate INDEX.md files.
 
 `coven memory init` copies this file to `<store>/.git/hooks/pre-commit`; git runs it in the store's
@@ -19,10 +19,13 @@ a committed index. It is a security gate: any internal error refuses the commit.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import signal
 import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
@@ -55,6 +58,7 @@ INIT_PID = 1
 # Read at call time, so a test can point the ancestor walk at a fake /proc.
 PROC_ROOT = Path("/proc")
 GIT_TIMEOUT = 30  # seconds per git command
+REAP_SECONDS = 5.0  # what the wait for a killed git may take; it only bounds a stuck one
 # The same line `memory_context.py` reads: a line that matches in full.
 ORIGIN_LINE = re.compile(r"origin:[ \t]*(\S+)[ \t]*")
 TOP_LEVEL = re.compile(r"([A-Za-z_][\w-]*):[ \t]*(.*)")
@@ -193,10 +197,35 @@ def index_text(entries: list[Entry], origin: str | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
+def kill_group(group: int) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(group, signal.SIGKILL)
+
+
 def git(*args: str) -> bytes:
-    return subprocess.run(
-        ["git", *args], capture_output=True, check=True, timeout=GIT_TIMEOUT
-    ).stdout
+    """git's stdout; CalledProcessError when it fails, TimeoutExpired after GIT_TIMEOUT.
+
+    This file is copied alone into `.git/hooks`, so it cannot import `hooks/hook_support.py`: git
+    runs here as `run_reaped_bytes` runs it there (stdin /dev/null, its own session, output in temp
+    files, the whole group killed however the call ends), so that nothing git started outlives it.
+    """
+    argv = ["git", *args]
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        process = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True
+        )
+        try:
+            process.wait(timeout=GIT_TIMEOUT)
+        finally:
+            kill_group(process.pid)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=REAP_SECONDS)
+        out.seek(0)
+        err.seek(0)
+        stdout, stderr = out.read(), err.read()
+    if process.returncode != 0:  # None: git would not die, and a gate refuses what it cannot read
+        raise subprocess.CalledProcessError(process.returncode, argv, stdout, stderr)
+    return stdout
 
 
 def paths_z(*args: str) -> list[str]:

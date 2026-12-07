@@ -11,6 +11,8 @@ import type { RoleLookup } from "./pm/role.ts";
 
 /** The part of a child process the guard uses; `ChildProcess` fits, so a test can stand in for it. */
 export interface GuardChild {
+  /** The process id, which is also the id of the group the child leads; none when it did not start. */
+  readonly pid?: number | undefined;
   readonly stdin: {
     end(data: string): unknown;
     on(event: "error", listener: () => void): unknown;
@@ -48,9 +50,13 @@ const MAX_MESSAGE = 2000;
 /** Stderr kept for the message; more than the message can show. */
 const MAX_STDERR = 100_000;
 
-/** The server's own environment goes to the child, plus `env`; no shell string is ever built. */
+/**
+ * The server's own environment goes to the child, plus `env`; no shell string is ever built. The
+ * child leads a group of its own (`detached`), so that `runChild` can kill what it started in turn.
+ */
 const spawnShell: SpawnFn = (command, args, env) =>
   spawn(command, args, {
+    detached: true,
     stdio: ["pipe", "ignore", "pipe"],
     ...(env === undefined ? {} : { env: { ...process.env, ...env } }),
   });
@@ -87,6 +93,24 @@ function verdict(
   return cut(`coven ${label}: guard failed (${how}); blocking`);
 }
 
+/**
+ * Kills every process of the group that `group` leads. A group that is already empty (ESRCH) is
+ * fine, and so is one that holds a process this user may not signal (EPERM): the guard's verdict
+ * stands either way, and a throw here would leave its promise unsettled. The leader may be reaped
+ * before this runs, so its id could in theory be reused first; Linux hands out ids in sequence, so
+ * the risk is negligible.
+ */
+function killGroup(group: number): void {
+  try {
+    process.kill(-group, "SIGKILL");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ESRCH" && code !== "EPERM") {
+      throw error;
+    }
+  }
+}
+
 interface Run {
   command: string;
   args: readonly string[];
@@ -116,6 +140,11 @@ function runChild(run: Run): Promise<void> {
       }
       over = true;
       clearTimeout(timer);
+      // However the guard ended, nothing it started stays: `fail-closed.sh` does not `exec` its
+      // python3, and a hook may leave a member of its own.
+      if (child.pid !== undefined) {
+        killGroup(child.pid);
+      }
       if (outcome === undefined) {
         resolve();
       } else {
@@ -123,7 +152,9 @@ function runChild(run: Run): Promise<void> {
       }
     };
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
+      if (child.pid === undefined) {
+        child.kill("SIGKILL");
+      }
       finish(
         cut(`coven ${label}: guard timed out after ${timeoutMs} ms; blocking`),
       );

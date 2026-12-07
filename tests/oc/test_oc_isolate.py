@@ -9,6 +9,7 @@ or root: the real run is the e2e's job.
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -18,6 +19,8 @@ from typing import Any
 
 import pytest
 from support import REPO
+
+from coven import proc
 
 WRAPPER = REPO / "hooks" / "pm-shell-isolate.sh"
 OUTER = (
@@ -721,3 +724,72 @@ def test_the_trusted_path_is_exported_when_the_caller_has_none(world: World) -> 
     assert {call["env"]["PATH"] for call in world.calls("mount")} == {str(world.bin)}
     # The real shell gets the caller's PATH; with none, whatever default the wrapper's sh had.
     assert world.calls("shell")[0]["env"]["PATH"]
+
+
+# ---- the real wrapper: what a command leaves running ends with it --------------------------------
+
+UNSHARE_PROBE = (*OUTER, "true")
+
+
+def isolation_available() -> bool:
+    """Whether this machine can start the wrapper's namespaces at all (no root is needed)."""
+    if shutil.which("unshare") is None:
+        return False
+    try:
+        return proc.run_reaped(list(UNSHARE_PROBE), timeout=10.0).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def running(marker: str) -> list[int]:
+    """The pids of the processes whose command line holds `marker`, read from /proc."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit() and entry.name != str(os.getpid()):
+            try:
+                line = (entry / "cmdline").read_bytes()
+            except OSError:
+                continue
+            if marker.encode() in line:
+                found.append(int(entry.name))
+    return found
+
+
+@pytest.mark.skipif(
+    not isolation_available(), reason="unshare or user namespaces are not available here"
+)
+def test_a_background_job_of_a_command_ends_with_the_command(tmp_path: Path) -> None:
+    # A duration no other process on the machine sleeps for.
+    marker = f"{29 + os.getpid() % 1000 / 1000:.3f}"
+    work, hidden, pids = tmp_path / "work", tmp_path / "serve", tmp_path / "pids"
+    for folder in (work, hidden, pids):
+        folder.mkdir()
+    env = {
+        "PATH": os.environ["PATH"],
+        "COVEN_PM_REAL_SHELL": "/bin/sh",
+        "COVEN_PM_HIDE": str(hidden),
+        "COVEN_PM_PIDS": str(pids),
+        "TMPDIR": str(tmp_path),
+    }
+    # Not `proc.run_reaped`: it kills the group of what it runs, and here the wrapper alone must
+    # end what the command started. The output goes to files, so that a leftover cannot hold a pipe.
+    try:
+        with (tmp_path / "out").open("w+") as out, (tmp_path / "err").open("w+") as err:
+            done = subprocess.run(
+                [str(WRAPPER), "-c", f"sleep {marker} & true"],
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                timeout=20.0,
+                cwd=work,
+                env=env,
+                check=False,
+            )
+            err.seek(0)
+            stderr = err.read()
+        left = running(f"sleep\0{marker}")
+    finally:
+        for pid in running(f"sleep\0{marker}"):
+            os.kill(pid, signal.SIGKILL)
+    assert (done.returncode, stderr) == (0, "")
+    assert left == []

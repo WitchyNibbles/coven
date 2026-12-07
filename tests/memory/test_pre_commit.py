@@ -5,6 +5,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+import test_proc
 from memory_support import Lab, load_hook
 
 from coven.memory import entries
@@ -381,3 +382,43 @@ def test_index_that_is_a_symlink_is_not_written_through(hook, repo, tmp_path: Pa
     repo.stage("user/a.md", "---\nname: Alpha\ndescription: first\n---\n")
     assert hook.main() == 0
     assert outside.read_text() == "hand-written\n"
+
+
+# ---- the hook's git calls leave nothing behind ----------------------------------------------------
+
+tools = test_proc.tools
+open_stdin = test_proc.open_stdin
+
+
+@pytest.mark.usefixtures("open_stdin")
+def test_git_gets_dev_null_and_its_member_is_killed(
+    hook: ModuleType, tools, tmp_path: Path
+) -> None:
+    tool = tools("git", "out")
+    assert hook.git("status") == b"out"
+    assert tool.stdin == "/dev/null"
+    assert test_proc.wait_until_dead(tool.member)
+
+
+def test_a_git_that_fails_raises_with_what_it_said_and_leaves_nothing(
+    hook: ModuleType, tools
+) -> None:
+    tool = tools("git", "partial", exit_code=3)
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        hook.git("status")
+    assert (raised.value.returncode, raised.value.output) == (3, b"partial")
+    assert test_proc.wait_until_dead(tool.member)
+
+
+def test_a_git_that_does_not_answer_times_out_and_leaves_nothing(
+    hook: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "tools"
+    folder.mkdir()
+    (folder / "git").write_text(f"#!/bin/sh\nsleep 30 & echo $! > {tmp_path}/member\nwait\n")
+    (folder / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(hook, "GIT_TIMEOUT", 0.5)
+    with pytest.raises(subprocess.TimeoutExpired):
+        hook.git("status")
+    assert test_proc.wait_until_dead(int((tmp_path / "member").read_text()))

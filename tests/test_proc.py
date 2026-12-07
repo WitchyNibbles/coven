@@ -2,7 +2,7 @@
 
 `run_reaped` is the one runner for the CLI. The hooks cannot import `coven`, so they have their own
 copy in `hooks/hook_support.py`; both must pass the same cases, so the cases below take the runner
-as a parameter (the hooks' copy is added to `RUNNERS` where it lands).
+as a parameter and `RUNNERS` holds both.
 
 A member that escaped the group with `setsid` is not tested here: the CLI is not a child subreaper
 (it must not adopt the user's orphans), so it cannot reach one. `tests/test_reaping.py` covers that
@@ -18,13 +18,20 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support import load_module
 
 from coven import claude_version, proc, project
 from coven.memory import store
 from coven.opencode import checks_isolation, install, runtime
 from coven.pm import rows
 
-RUNNERS = [pytest.param(proc.run_reaped, id="coven.proc")]
+HOOKS = Path(__file__).resolve().parents[1] / "hooks"
+hook_support = load_module(HOOKS / "hook_support.py", "coven_hook_support_proc")
+
+RUNNERS = [
+    pytest.param(proc.run_reaped, id="coven.proc"),
+    pytest.param(hook_support.run_reaped, id="hook_support"),
+]
 # What a test that expects "well before the 30 s of a stray sleep" allows.
 QUICK = 3.0
 GRACE = 0.3
