@@ -4,16 +4,31 @@ Not a hook itself: `memory_context.py` loads it by path (hooks run under `python
 a package, so they cannot import each other or `coven`).
 """
 
-import importlib
+import importlib.util
 import os
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 
-# `-I` leaves this folder off sys.path, so put it there for hook_support, the one module found so.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-# By name, not an import statement: ruff rejects one below code (E402) and suppressions are banned.
-hook_support = importlib.import_module("hook_support")
+
+def _load_support() -> ModuleType:
+    """hook_support: the module a hook already imported, else the file next to this one, loaded by
+    path. The CLI loads this file too, for `normalise`: neither its sys.path nor its modules may
+    change for that."""
+    loaded = sys.modules.get("hook_support")
+    if loaded is not None:
+        return loaded
+    path = Path(__file__).resolve().with_name("hook_support.py")
+    spec = importlib.util.spec_from_file_location("coven_hook_support_of_project_key", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+hook_support = _load_support()
 
 GIT_TIMEOUT = 2  # seconds: a SessionStart hook must never hang a session
 
