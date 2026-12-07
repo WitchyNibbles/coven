@@ -17,17 +17,94 @@ import os
 import signal
 import subprocess
 import tempfile
-from collections.abc import Mapping, Sequence
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from types import FrameType
 from typing import IO, Any, Final
 
 # After the KILL the leader is gone within a moment; this only bounds a wait that is stuck.
 REAP_SECONDS: Final = 5.0
+# What a group gets to end on TERM, when its parent is signalled, before the KILL.
+SIGNAL_GRACE: Final = 0.2
+PARENT_SIGNALS: Final[tuple[int, ...]] = (signal.SIGTERM, signal.SIGHUP)
+
+type Handler = Callable[[int, FrameType | None], object] | int | None
 
 
 def signal_group(group: int, signum: int = signal.SIGKILL) -> None:
     """Send `signum` to every process of the group; a group that is already empty is fine."""
     with contextlib.suppress(ProcessLookupError):
         os.killpg(group, signum)
+
+
+class GroupGuard:
+    """What `signals_end_group` yields: the handlers it installed, and the group they kill.
+
+    A group's own session keeps it out of the signals sent to its parent's group, so a parent
+    killed by TERM or HUP would leave it running. `arm` names the group once it exists; a signal
+    that came before that is dealt with at `arm`, or at the end of the guard if the group never
+    started.
+    """
+
+    def __init__(self, previous: Mapping[int, Handler]) -> None:
+        self._previous = previous
+        self._group: int | None = None
+        self._early: tuple[int, FrameType | None] | None = None
+
+    def arm(self, group: int) -> None:
+        self._group = group
+        self.release()
+
+    def release(self) -> None:
+        """Deal with a signal that came before there was a group; once, whatever is installed."""
+        early, self._early = self._early, None
+        if early is not None:
+            self._act(early[0], early[1])
+
+    def handler(self, signum: int, frame: FrameType | None) -> None:
+        if self._group is None:
+            self._early = (signum, frame)
+        else:
+            self._act(signum, frame)
+
+    def _act(self, signum: int, frame: FrameType | None) -> None:
+        previous = self._previous[signum]
+        if previous is signal.SIG_IGN:
+            return
+        if self._group is not None:
+            signal_group(self._group, signal.SIGTERM)
+            time.sleep(SIGNAL_GRACE)
+            signal_group(self._group)
+        if callable(previous):
+            previous(signum, frame)
+        else:  # the default action: this process dies by the signal, as it would have
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+
+
+@contextlib.contextmanager
+def signals_end_group() -> Iterator[GroupGuard]:
+    """While inside, a TERM or HUP to this process kills the group the guard is armed with.
+
+    Then it does what this process would have done without the handler: dies by the signal (the
+    default), calls the Python handler that was there, or carries on when the signal was ignored.
+    The previous handlers are back on the way out. Only the main thread can install a handler; in
+    another thread this guards nothing.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield GroupGuard({})
+        return
+    previous: dict[int, Handler] = {sig: signal.getsignal(sig) for sig in PARENT_SIGNALS}
+    guard = GroupGuard(previous)
+    for sig in PARENT_SIGNALS:
+        signal.signal(sig, guard.handler)
+    try:
+        yield guard
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, signal.SIG_DFL if handler is None else handler)
+        guard.release()
 
 
 def start_group(argv: Sequence[str], **popen_kwargs: Any) -> subprocess.Popen[Any]:
@@ -89,6 +166,7 @@ def run_reaped(
             stdin.write(input.encode())
             stdin.flush()
             stdin.seek(0)
+        guard = files.enter_context(signals_end_group())
         process = start_group(
             argv,
             stdin=stdin,
@@ -97,6 +175,7 @@ def run_reaped(
             cwd=cwd,
             env=None if env is None else dict(env),
         )
+        guard.arm(process.pid)
         try:
             try:
                 process.wait(timeout=timeout)

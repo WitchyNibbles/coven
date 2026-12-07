@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from fakes import Serve, fake_opencode
+from reaping import wait_until_dead
 
 from coven.opencode import canary
 from coven.opencode.canary import Fetch, ServerOptions, ServerView, http_json, read_server
@@ -311,3 +312,39 @@ def test_http_json_names_a_bad_reply_without_the_password(
     with pytest.raises(OpencodeError, match=message) as caught:
         http_json("GET", "http://127.0.0.1:1/api/plugin", "secret-pw")
     assert "secret-pw" not in str(caught.value)
+
+
+def test_a_term_while_the_server_is_read_ends_its_group_and_goes_on_to_the_old_handler(
+    tmp_path: Path, spawned: list[Spawn]
+):
+    """The server has its own session: a TERM to coven would not reach it, so the guard does."""
+    member = tmp_path / "member"
+    server = tmp_path / "server"
+    server.write_text(
+        "#!/bin/sh\n"
+        f"sleep 30 >/dev/null 2>&1 & echo $! > {member}\n"
+        'echo "server listening on http://127.0.0.1:1"\n'
+        "while :; do sleep 0.1; done\n"
+    )
+    server.chmod(0o755)
+    work = tmp_path / "work"
+    work.mkdir()
+    seen: list[tuple[bool, bool]] = []
+
+    def old_handler(_signum: int, _frame: object) -> None:
+        seen.append(
+            (wait_until_dead(int(member.read_text())), spawned[0].process.poll() is not None)
+        )
+
+    def fetch(method: str, url: str, password: str) -> object:
+        if not seen:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return {"data": []}
+
+    before = signal.signal(signal.SIGTERM, old_handler)
+    try:
+        read_server(server, {"PATH": "/usr/bin:/bin"}, work, ServerOptions(fetch=fetch))
+        assert signal.getsignal(signal.SIGTERM) == old_handler
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert seen == [(True, True)]

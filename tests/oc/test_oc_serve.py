@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from doctor_kit import Good
+from reaping import alive, wait_until_dead
 from serve_kit import LAST_CURSOR, Procs, install_fake, start
 
 from coven import cli
@@ -174,21 +175,6 @@ def no_sigkill(pid: int, signum: int) -> None:
     """A kill that never delivers SIGKILL, so a server that ignores SIGTERM does not stop."""
     if signum != signal.SIGKILL:
         os.killpg(pid, signum)
-
-
-def alive(pid: int) -> bool:
-    try:
-        state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()[0]
-    except (OSError, IndexError):
-        return False
-    return state not in {b"Z", b"X"}
-
-
-def wait_until_dead(pid: int) -> bool:
-    deadline = time.monotonic() + 2.0
-    while alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.01)
-    return not alive(pid)
 
 
 def test_stop_ends_the_member_the_server_started_and_one_that_ignores_term(
@@ -640,3 +626,30 @@ def test_a_started_server_shares_its_log_with_the_plugins_writes(
     assert lines.count("coven notice") == 1
     assert lines[-1] == "request /api/session"
     assert lines.index("coven notice") < len(lines) - 1
+
+
+def test_a_term_while_start_waits_ends_the_server_group_and_goes_on_to_the_old_handler(
+    good: Good, procs: Procs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server has its own session: a TERM to coven would not reach it, so start's guard does."""
+    member_file = tmp_path / "member"
+    install_fake(tmp_path, monkeypatch, member_file=str(member_file))
+    seen: list[tuple[bool, bool]] = []
+
+    def old_handler(_signum: int, _frame: object) -> None:
+        member = int(member_file.read_text())
+        seen.append((wait_until_dead(member), wait_until_dead(procs.started[0].pid)))
+
+    def answers(_port: int, _password: str) -> bool:
+        if not seen:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return True
+
+    before = signal.signal(signal.SIGTERM, old_handler)
+    monkeypatch.setattr(serve, "_answers", answers)
+    try:
+        start(good, procs)
+        assert signal.getsignal(signal.SIGTERM) == old_handler
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert seen == [(True, True)]

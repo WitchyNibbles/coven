@@ -499,6 +499,14 @@ spliced names, short names, defaults and Grep and Glob braces). What is still op
 - A process that calls `setsid` leaves its group, so the group kill misses it. A test run's sweep
   still takes it. Coven's own runtime, hooks and checks have no sweep, so a tool that detaches on
   purpose outlives its call.
+- A parent killed by SIGKILL (the OOM killer, `kill -9`) leaves the groups of its reaped children
+  running: no handler runs, and each child leads its own session, so nothing else reaches it.
+  While a runner waits it handles TERM and HUP (the group is killed, then the parent dies by the
+  signal as before), so `timeout`, a closed terminal and a CI cancel are covered. The runners
+  are the CLI's `proc`, the hooks' `hook_support` and the check's `check_stages`; the memory
+  pre-commit hook and the OpenCode plugin's `reaped.ts` and `guard.ts` do not install handlers
+  (git calls of a few milliseconds each, and a plugin that runs inside OpenCode's own handlers).
+  `coven opencode serve` is guarded only while it starts; once it is up, `serve stop` ends it.
 - Windows is untested. Linux, macOS and WSL 2 are the target platforms.
 - Setup rewrites a settings file as JSON with 2-space indent, so a hand-made layout is not kept; the
   backup beside the file holds the original.

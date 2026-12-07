@@ -181,15 +181,18 @@ def read_server(binary: Path, env: Mapping[str, str], cwd: Path, opts: ServerOpt
     """Start `serve` with a fresh password, read plugins and skills, and always stop it."""
     password = secrets.token_urlsafe(24)
     server_env = {k: v for k, v in env.items() if k != USERNAME_ENV} | {AUTH_VAR: password}
-    process = _start(binary, server_env, cwd)
-    watcher: threading.Thread | None = None
-    try:
-        found: queue.Queue[str | None] = queue.Queue()
-        watcher = _start_watcher(process, found)
-        return _read_view(_wait_for_url(found, opts.start_timeout), password, opts.fetch)
-    finally:
-        proc.stop_group(process, opts.grace)
-        if watcher is not None:
-            watcher.join(WATCHER_JOIN)
-        if process.stdout and (watcher is None or not watcher.is_alive()):
-            process.stdout.close()
+    # The server leads its own session, so a TERM or HUP to coven does not reach it: the guard does.
+    with proc.signals_end_group() as guard:
+        process = _start(binary, server_env, cwd)
+        guard.arm(process.pid)
+        watcher: threading.Thread | None = None
+        try:
+            found: queue.Queue[str | None] = queue.Queue()
+            watcher = _start_watcher(process, found)
+            return _read_view(_wait_for_url(found, opts.start_timeout), password, opts.fetch)
+        finally:
+            proc.stop_group(process, opts.grace)
+            if watcher is not None:
+                watcher.join(WATCHER_JOIN)
+            if process.stdout and (watcher is None or not watcher.is_alive()):
+                process.stdout.close()

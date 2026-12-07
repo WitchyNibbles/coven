@@ -218,16 +218,20 @@ def start(
         binary = runtime.checked_binary(layout, os.environ)
         password = _password(paths)
         env = _server_env(profile, layout, password)
-        process = _spawn(spawn, binary, port or 0, env, layout)
-        log = paths.log
-        try:
-            bound = _wait_for(lambda: _listening_port(log), process, "listened", wait_s, log)
-            _wait_for(lambda: _answers(bound, password), process, "answered", wait_s, log)
-            paths.pid.write_text(f"{process.pid}\n")
-            write_atomic(paths.port, f"{bound}\n".encode(), mode=PORT_MODE, backup=False)
-        except BaseException:
-            proc.stop_group(process, GRACE)
-            raise
+        # The server leads its own session, so a TERM or HUP to coven does not reach it. The guard
+        # covers the start; a server that is up is meant to outlive this call, and `stop` ends it.
+        with proc.signals_end_group() as guard:
+            process = _spawn(spawn, binary, port or 0, env, layout)
+            guard.arm(process.pid)
+            log = paths.log
+            try:
+                bound = _wait_for(lambda: _listening_port(log), process, "listened", wait_s, log)
+                _wait_for(lambda: _answers(bound, password), process, "answered", wait_s, log)
+                paths.pid.write_text(f"{process.pid}\n")
+                write_atomic(paths.port, f"{bound}\n".encode(), mode=PORT_MODE, backup=False)
+            except BaseException:
+                proc.stop_group(process, GRACE)
+                raise
     return ServerInfo(process.pid, bound)
 
 
