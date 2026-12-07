@@ -121,10 +121,12 @@ def _git_answers(check: ModuleType) -> Iterator[None]:
 
     A bad `COVEN_CHECK_GIT_TIMEOUT` is refused before the first call, and a call the standard
     stopped (`check_repo.GitStopped`, a RuntimeError the CLI does not catch) becomes a ProjectError.
+    No stage runs here, so `COVEN_CHECK_STAGE_TIMEOUT` is not looked at.
     """
-    problem = check.check_stages.timeout_problem()
-    if problem:
-        raise ProjectError(problem)
+    try:
+        check.check_stages.git_timeout()
+    except ValueError as error:
+        raise ProjectError(str(error)) from error
     try:
         yield
     except check.check_repo.GitStopped as error:

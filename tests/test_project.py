@@ -431,3 +431,11 @@ def test_a_bad_git_timeout_is_a_project_error(
     monkeypatch.setenv("COVEN_CHECK_GIT_TIMEOUT", "soon")
     with pytest.raises(ProjectError, match="COVEN_CHECK_GIT_TIMEOUT=soon is not a positive number"):
         action(bare_repo)
+
+
+@pytest.mark.parametrize("action", [drift, setup])
+def test_a_bad_stage_timeout_does_not_stop_a_command_that_runs_no_stage(
+    bare_repo: Path, monkeypatch: pytest.MonkeyPatch, action: Callable[[Path], object]
+):
+    monkeypatch.setenv("COVEN_CHECK_STAGE_TIMEOUT", "soon")
+    action(bare_repo)
