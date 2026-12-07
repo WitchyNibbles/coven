@@ -7,6 +7,7 @@ when it fails. Copied next to `check.py`, which loads it.
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import re
 import signal
@@ -15,10 +16,10 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO
+from typing import IO, NamedTuple
 
 # The standard's version: the same in every module of it (check.py refuses a mismatch).
-STANDARD_VERSION = 6
+STANDARD_VERSION = 7
 
 COVERAGE_FLOOR: int = 80
 TAIL_LINES: int = 20
@@ -78,12 +79,32 @@ def _command(tool: str, *args: str, locked: bool = True) -> list[str]:
 
 
 def stage_timeout() -> float:
-    """The seconds a stage's tool may run: the environment's positive number, else an hour."""
-    try:
-        seconds = float(os.environ.get(STAGE_TIMEOUT_ENV, ""))
-    except ValueError:
+    """The seconds a stage's tool may run: the environment's positive finite number, else an hour.
+
+    Unset or empty keeps the hour. Anything else that is not a positive finite number raises
+    ValueError with the refusal's text: a typo must not turn the limit off or back to the default
+    without a word. `check.py` refuses it as a setup error before any stage runs.
+    """
+    raw = os.environ.get(STAGE_TIMEOUT_ENV, "")
+    if raw == "":
         return DEFAULT_STAGE_TIMEOUT
-    return seconds if seconds > 0 else DEFAULT_STAGE_TIMEOUT
+    try:
+        seconds = float(raw)
+    except ValueError:
+        seconds = math.nan
+    if not (math.isfinite(seconds) and seconds > 0):
+        shown = raw if raw.isprintable() and '"' not in raw else repr(raw)
+        raise ValueError(f"{STAGE_TIMEOUT_ENV}={shown} is not a positive number of seconds")
+    return seconds
+
+
+def stage_timeout_problem() -> str | None:
+    """The refusal for a bad `COVEN_CHECK_STAGE_TIMEOUT`, or None when the setting is usable."""
+    try:
+        stage_timeout()
+    except ValueError as error:
+        return str(error)
+    return None
 
 
 def _kill_group(group: int) -> None:
@@ -97,11 +118,18 @@ def _read_back(file: IO[bytes]) -> str:
     return file.read().decode(errors="replace")
 
 
+class Limit(NamedTuple):
+    """A name and a time limit of its own, for a call that does not use the stage timeout."""
+
+    name: str
+    seconds: float
+
+
 def run_group(
     command: Sequence[str],
     *,
     cwd: str | os.PathLike[str],
-    stage: str,
+    stage: str | Limit,
     env: Mapping[str, str] | None = None,
     input: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
@@ -114,8 +142,13 @@ def run_group(
     running cannot hold the read. A tool that is stopped reports `STAGE_TIMED_OUT` and a last
     stderr line that names `stage`. Raises OSError when the program cannot start. Output is read
     as UTF-8 and never fails on a stray byte.
+
+    A `Limit` as `stage` gives the name and a time limit of its own (a `git` call).
     """
-    seconds = stage_timeout()
+    if isinstance(stage, Limit):
+        name, seconds, named = stage.name, stage.seconds, ""
+    else:
+        name, seconds, named = stage, stage_timeout(), f" ({STAGE_TIMEOUT_ENV})"
     with contextlib.ExitStack() as files:
         out = files.enter_context(tempfile.TemporaryFile())
         err = files.enter_context(tempfile.TemporaryFile())
@@ -150,7 +183,7 @@ def run_group(
                 process.wait(timeout=REAP_SECONDS)
         stdout, stderr = _read_back(out), _read_back(err)
     if stopped:
-        note = f"{stage}: stopped after {seconds:g} s ({STAGE_TIMEOUT_ENV})\n"
+        note = f"{name}: stopped after {seconds:g} s{named}\n"
         stderr = f"{stderr}\n{note}" if stderr else note
         return subprocess.CompletedProcess(list(command), STAGE_TIMED_OUT, stdout, stderr)
     return subprocess.CompletedProcess(list(command), process.returncode, stdout, stderr)

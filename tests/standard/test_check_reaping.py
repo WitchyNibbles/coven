@@ -107,9 +107,9 @@ def test_a_stage_over_the_timeout_is_stopped_with_a_message_naming_it(
 
 @pytest.mark.parametrize(
     ("value", "seconds"),
-    [(None, 3600.0), ("", 3600.0), ("90", 90.0), ("0.5", 0.5), ("soon", 3600.0), ("0", 3600.0)],
+    [(None, 3600.0), ("", 3600.0), ("90", 90.0), ("0.5", 0.5)],
 )
-def test_the_stage_timeout_is_an_hour_unless_the_environment_says_otherwise(
+def test_the_stage_timeout_is_an_hour_unless_the_environment_gives_a_number(
     check_stages: ModuleType, monkeypatch: pytest.MonkeyPatch, value: str | None, seconds: float
 ):
     if value is None:

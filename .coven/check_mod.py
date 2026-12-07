@@ -23,7 +23,7 @@ else:
     check_ts = importlib.import_module("coven_check_ts")
 
 # The standard's version: the same in every module of it (check.py refuses a mismatch).
-STANDARD_VERSION = 6
+STANDARD_VERSION = 7
 
 CLAUDE = "claude"
 # The summary lines of `claude plugin test`: ` 253 pass`, ` 0 fail`.

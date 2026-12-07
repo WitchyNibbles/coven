@@ -6,20 +6,54 @@ belong to the repo rather than a project. Copied next to `check.py`, which loads
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import re
 import subprocess
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    import check_stages
+else:
+    check_stages = importlib.import_module("coven_check_stages")
 
 # The standard's version: the same in every module of it (check.py refuses a mismatch).
-STANDARD_VERSION = 6
+STANDARD_VERSION = 7
+
+# A `git` call of the check ends within this many seconds (`ls-files` and `status` on a very large
+# tree take a few seconds). The call is stopped after it, and the check ends with a setup error.
+GIT_TIMEOUT = 120.0
+
+
+class GitStopped(RuntimeError):
+    """A `git` call ran past `GIT_TIMEOUT` and was stopped; the message names the call."""
+
+
+def _run_git(
+    argv: Sequence[str],
+    root: Path,
+    stage: str,
+    *,
+    env: Mapping[str, str] | None = None,
+    input: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run `git` for the check: stdin from /dev/null (or `input`), its own session, `GIT_TIMEOUT`,
+    the group killed after. Raises GitStopped on a timeout: a call that did not finish says
+    nothing, and the callers read empty output as "nothing to report"."""
+    done = check_stages.run_group(
+        argv, cwd=root, stage=check_stages.Limit(stage, GIT_TIMEOUT), env=env, input=input
+    )
+    if done.returncode == check_stages.STAGE_TIMED_OUT:
+        raise GitStopped(done.stderr.strip().splitlines()[-1])
+    return done
 
 
 def git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False)
+    return _run_git(["git", *args], root, f"git {args[0]}")
 
 
 @dataclass(frozen=True)
@@ -96,14 +130,12 @@ def excluded_files(root: Path, files: list[Path]) -> set[Path]:
         return set()
     names = [file.relative_to(root).as_posix() for file in files]
     command = ["git", "-c", "core.attributesFile=/dev/null", "check-attr", "--source=HEAD"]
-    done = subprocess.run(
+    done = _run_git(
         [*command, "-z", "--stdin", *OUT_OF_SCOPE_ATTRIBUTES],
-        cwd=root,
+        root,
+        "git check-attr",
         env={**os.environ, "GIT_ATTR_NOSYSTEM": "1"},
         input="\0".join(names) + "\0",
-        capture_output=True,
-        text=True,
-        check=False,
     )
     fields = done.stdout.split("\0")
     marked = {
