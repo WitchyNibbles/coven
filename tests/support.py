@@ -136,8 +136,15 @@ CORE = "def add(a: int, b: int) -> int:\n    return a + b\n"
 TEST_CORE = "from pkg.core import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
 
 
+# Building a test repo takes well under a second; a minute is a call that is stuck.
+GIT_TIMEOUT = 60.0
+
+
 def git(root: Path, *args: str) -> str:
-    done = subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+    argv = ["git", *args]
+    done = reaping.run_reaped(argv, timeout=GIT_TIMEOUT, cwd=root)
+    if done.returncode != 0:
+        raise subprocess.CalledProcessError(done.returncode, argv, done.stdout, done.stderr)
     return done.stdout
 
 

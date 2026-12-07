@@ -2,6 +2,7 @@
 
 import os
 import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -171,4 +172,53 @@ def test_npm_ci_that_hangs_is_stopped_and_fails_the_test(
     monkeypatch.setattr(support, "NPM_CI_TIMEOUT", 1.0)
     with pytest.raises(pytest.fail.Exception, match=r"npm ci did not finish in 1 s"):
         support.npm_ci(fixture, home)
+    assert wait_until_dead(int((tmp_path / "member.txt").read_text()))
+
+
+# support.git: the helper every test uses to build a repo
+
+FAKE_GIT = """#!/bin/sh
+sleep 30 &
+echo $! > "$NPM_MEMBER"
+readlink /proc/self/fd/0 > "$NPM_STDIN"
+echo "$@"
+{ending}
+"""
+
+
+def fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str) -> None:
+    bin_dir = tmp_path / "gitbin"
+    bin_dir.mkdir()
+    script = bin_dir / "git"
+    script.write_text(FAKE_GIT.format(ending=ending))
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("NPM_MEMBER", str(tmp_path / "member.txt"))
+    monkeypatch.setenv("NPM_STDIN", str(tmp_path / "stdin.txt"))
+
+
+def test_git_helper_reads_dev_null_returns_stdout_and_leaves_no_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_git(tmp_path, monkeypatch, "exit 0")
+    assert support.git(tmp_path, "status", "-s") == "status -s\n"
+    assert (tmp_path / "stdin.txt").read_text().strip() == "/dev/null"
+    assert wait_until_dead(int((tmp_path / "member.txt").read_text()))
+
+
+def test_git_helper_raises_called_process_error_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_git(tmp_path, monkeypatch, "exit 3")
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        support.git(tmp_path, "commit")
+    assert raised.value.returncode == 3
+    assert wait_until_dead(int((tmp_path / "member.txt").read_text()))
+
+
+def test_git_helper_that_hangs_is_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_git(tmp_path, monkeypatch, "wait")
+    monkeypatch.setattr(support, "GIT_TIMEOUT", 1.0)
+    with pytest.raises(subprocess.TimeoutExpired):
+        support.git(tmp_path, "fetch")
     assert wait_until_dead(int((tmp_path / "member.txt").read_text()))
