@@ -17,15 +17,20 @@
     own group and reaps it. The canary and `opencode serve` stop kill the group, not the leader
     alone.
   - Hooks: `hooks/hook_support.py` has `run_reaped` and `run_reaped_bytes`, which the hooks' git
-    calls use; `memory_pre_commit.py` carries its own copy. `coven-hook-version` is now 5, so a
-    store with the old hook sees `coven doctor` say "version 4, coven ships 5; run coven memory
-    init".
+    calls use; `memory_pre_commit.py` carries its own copy. `coven-hook-version` is now 5. A store
+    with the old hook sees `coven doctor` say "version 4, coven ships 5; run coven memory init",
+    and the memory sync refuses to push ("not pushing: the pre-commit hook ... is not current")
+    until you run `coven memory init` on each store.
   - OpenCode: `opencode/src/reaped.ts` (`runReaped`, `killGroup`) spawns the guard and the PM
     launch detached and kills the group. Output a member writes after the leader exits is dropped.
   - Checks: each `standard/` tool runs in its own group. A stage stops after
     `COVEN_CHECK_STAGE_TIMEOUT` seconds (default 3600) and a git call after
     `COVEN_CHECK_GIT_TIMEOUT` (default 120); a bad value is refused with exit 2.
     `STANDARD_VERSION` is now 7, so repos run `coven project` again.
+  - A parent killed by TERM or HUP (`timeout`, a closed terminal, a CI cancel) takes the groups of
+    its reaped children with it: each runner handles both signals while it waits, kills the
+    group, and then dies by the signal as before. A SIGKILL of the parent still leaves them (see
+    `docs/known-gaps.md`).
   - The bench, the test support, the OpenCode test harness and the CI install smoke reap what
     they start too.
   - The implementer, reviewer, final-reviewer and explorer agents say that every process they
