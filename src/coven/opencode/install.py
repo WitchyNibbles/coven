@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Final
 from urllib.parse import urlparse
 
+from coven import proc
 from coven.errors import warn
 from coven.opencode import superpowers
 from coven.opencode.canary import AUTH_VAR, USERNAME_ENV
@@ -40,9 +41,7 @@ def _failure(code: int, stderr: str) -> OpencodeError:
 def _run_npm(npm: str, prefix: Path, version: str, env: dict[str, str]) -> None:
     command = [npm, "install", "--prefix", str(prefix), "--save-exact", f"{PACKAGE}@{version}"]
     try:
-        done = subprocess.run(
-            command, env=env, capture_output=True, text=True, timeout=NPM_TIMEOUT, check=False
-        )
+        done = proc.run_reaped(command, timeout=NPM_TIMEOUT, env=env)
     except subprocess.TimeoutExpired as error:
         raise OpencodeError(f"npm install did not finish within {NPM_TIMEOUT:.0f} s") from error
     except OSError as error:
@@ -113,6 +112,7 @@ def _run_git(git: str, arguments: list[str]) -> str:
         with subprocess.Popen(
             command,
             env=_git_env(),
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -124,9 +124,8 @@ def _run_git(git: str, arguments: list[str]) -> str:
                 _kill_group(process)
                 process.communicate()
                 raise _GitFailed(f"git did not finish within {GIT_TIMEOUT:g} s") from error
-            except BaseException:
-                _kill_group(process)
-                raise
+            finally:
+                _kill_group(process)  # whatever ends the call, nothing git started stays
     except OSError as error:
         raise _GitFailed(f"cannot run git: {error}") from error
     if process.returncode != 0:

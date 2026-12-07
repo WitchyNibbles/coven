@@ -19,7 +19,10 @@ from typing import Any
 
 import pytest
 
-from coven import proc
+from coven import claude_version, proc, project
+from coven.memory import store
+from coven.opencode import checks_isolation, install, runtime
+from coven.pm import rows
 
 RUNNERS = [pytest.param(proc.run_reaped, id="coven.proc")]
 # What a test that expects "well before the 30 s of a stray sleep" allows.
@@ -256,3 +259,167 @@ def test_stop_group_on_a_server_that_already_ended_returns_its_code(
     assert server.process.wait(timeout=5.0) == 4
     assert proc.stop_group(server.process, GRACE) == 4
     assert wait_until_dead(server.member)
+
+
+# ---- the sites: each place the CLI starts a process goes through coven.proc ----------------------
+
+
+class Leaky:
+    """A fake tool that records its stdin, starts a `sleep 30` member and prints `stdout`.
+
+    The member's own output goes to /dev/null, so a runner that reads pipes does not wait for it:
+    what the sites are tested for is that the member is gone when the call returns.
+    """
+
+    def __init__(self, folder: Path, name: str, stdout: str = "", exit_code: int = 0) -> None:
+        self.record = folder / f"{name}.record"
+        self.record.mkdir(parents=True)
+        self.path = folder / name
+        self.path.write_text(
+            "#!/bin/sh\n"
+            f"readlink /proc/self/fd/0 > {self.record}/stdin\n"
+            f"sleep 30 >/dev/null 2>&1 &\n"
+            f"echo $! > {self.record}/member\n"
+            f"printf '%s' '{stdout}'\n"
+            f"exit {exit_code}\n"
+        )
+        self.path.chmod(0o755)
+
+    @property
+    def member(self) -> int:
+        return int((self.record / "member").read_text())
+
+    @property
+    def stdin(self) -> str:
+        return (self.record / "stdin").read_text().strip()
+
+
+@pytest.fixture
+def tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Leaky]:
+    """Make fake tools in a folder that leads PATH; every member they start is killed at the end."""
+    folder = tmp_path / "tools"
+    folder.mkdir()
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    made: list[Leaky] = []
+
+    def make(name: str, stdout: str = "", exit_code: int = 0) -> Leaky:
+        made.append(Leaky(folder, name, stdout, exit_code))
+        return made[-1]
+
+    yield make
+    for tool in made:
+        try:
+            os.kill(tool.member, 9)
+        except (ProcessLookupError, FileNotFoundError):
+            pass
+
+
+@pytest.fixture
+def open_stdin() -> Any:
+    """This process's stdin is a pipe that stays open: what a tool would inherit from a terminal."""
+    saved = os.dup(0)
+    read, write = os.pipe()
+    os.dup2(read, 0)
+    yield
+    os.dup2(saved, 0)
+    for fd in (saved, read, write):
+        os.close(fd)
+
+
+def tool_env() -> dict[str, str]:
+    return {"PATH": os.environ["PATH"]}
+
+
+def call_claude_version(tools: Callable[..., Leaky], tmp_path: Path) -> Leaky:
+    tool = tools("claude", "2.1.325 (Claude Code)\n")
+    claude_version.installed()
+    return tool
+
+
+def call_pm_rows(tools: Callable[..., Leaky], tmp_path: Path) -> Leaky:
+    tool = tools("claude", "[]")
+    rows.load_rows()
+    return tool
+
+
+def call_project_toplevel(tools: Callable[..., Leaky], tmp_path: Path) -> Leaky:
+    tool = tools("git", str(tmp_path))
+    project._toplevel(tmp_path)
+    return tool
+
+
+def call_memory_git(tools: Callable[..., Leaky], tmp_path: Path) -> Leaky:
+    tool = tools("git")
+    store.git(tmp_path, "status")
+    return tool
+
+
+def call_memory_gh(tools: Callable[..., Leaky], tmp_path: Path) -> Leaky:
+    tool = tools("gh", '{"visibility": "PRIVATE"}')
+    assert store.remote_warning("owner/name") is None
+    return tool
+
+
+def call_opencode_probe(tools: Callable[..., Leaky], tmp_path: Path) -> Leaky:
+    tool = tools("opencode", "opencode 2.3.2\n")
+    runtime.probe(tool.path, ["--version"], tool_env())
+    return tool
+
+
+def call_npm_install(tools: Callable[..., Leaky], tmp_path: Path) -> Leaky:
+    tool = tools("npm")
+    install._run_npm(str(tool.path), tmp_path, "1.0.0", tool_env())
+    return tool
+
+
+def call_git_clone(tools: Callable[..., Leaky], tmp_path: Path) -> Leaky:
+    tool = tools("git")
+    install._run_git(str(tool.path), ["status"])
+    return tool
+
+
+def call_isolation_probe(tools: Callable[..., Leaky], tmp_path: Path) -> Leaky:
+    tool = tools("wrapper")
+    checks_isolation.probe_isolation(tool.path, tool_env())
+    return tool
+
+
+SITES = [
+    pytest.param(call_claude_version, id="claude_version"),
+    pytest.param(call_pm_rows, id="pm.rows"),
+    pytest.param(call_project_toplevel, id="project"),
+    pytest.param(call_memory_git, id="memory.store git"),
+    pytest.param(call_memory_gh, id="memory.store gh"),
+    pytest.param(call_opencode_probe, id="opencode.runtime"),
+    pytest.param(call_npm_install, id="opencode.install npm"),
+    pytest.param(call_git_clone, id="opencode.install git"),
+    pytest.param(call_isolation_probe, id="opencode.checks_isolation"),
+]
+
+
+@pytest.mark.usefixtures("open_stdin")
+@pytest.mark.parametrize("call", SITES)
+def test_a_site_gives_the_tool_dev_null_and_kills_the_member_it_leaves(
+    call: Callable[[Callable[..., Leaky], Path], Leaky],
+    tools: Callable[..., Leaky],
+    tmp_path: Path,
+) -> None:
+    tool = call(tools, tmp_path)
+    assert tool.stdin == "/dev/null"
+    assert wait_until_dead(tool.member)
+
+
+def test_project_gives_up_on_a_git_that_does_not_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "tools"
+    folder.mkdir()
+    (folder / "git").write_text("#!/bin/sh\nsleep 30 & echo $! > member\nwait\n")
+    (folder / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(project, "GIT_TIMEOUT", 0.5)
+    work = tmp_path / "work"
+    work.mkdir()
+    with pytest.raises(project.ProjectError, match="git did not answer in 0.5 s"):
+        project._toplevel(work)
+    assert wait_until_dead(int((work / "member").read_text()))

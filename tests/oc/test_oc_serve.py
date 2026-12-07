@@ -173,7 +173,35 @@ def test_stop_of_a_server_that_dies_while_stopping_succeeds(
 def no_sigkill(pid: int, signum: int) -> None:
     """A kill that never delivers SIGKILL, so a server that ignores SIGTERM does not stop."""
     if signum != signal.SIGKILL:
-        os.kill(pid, signum)
+        os.killpg(pid, signum)
+
+
+def alive(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state not in {b"Z", b"X"}
+
+
+def test_stop_ends_the_member_the_server_started_and_one_that_ignores_term(
+    good: Good, procs: Procs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    member_file = tmp_path / "member"
+    install_fake(tmp_path, monkeypatch, ignore_term=True, member_file=str(member_file))
+    info = start(good, procs)
+    member = int(member_file.read_text())
+    try:
+        assert serve.stop(good.layout, grace_s=0.2) is True
+        procs.started[0].wait(timeout=5)
+        deadline = time.monotonic() + 2.0
+        while alive(member) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not alive(member)
+        assert info.pid == procs.started[0].pid
+    finally:
+        if alive(member):
+            os.kill(member, signal.SIGKILL)
 
 
 def test_stop_keeps_the_files_of_a_server_that_does_not_stop(

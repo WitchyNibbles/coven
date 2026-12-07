@@ -16,9 +16,10 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Final, Protocol
 
-from coven import paths
+from coven import paths, proc
 from coven.errors import CovenError
 
+GIT_TIMEOUT: Final = 30  # seconds for `git rev-parse`, which reads one repository
 STANDARD_DIR = ".coven"
 WORKFLOW = ".github/workflows/coven-check.yml"
 RUFF = f"{STANDARD_DIR}/ruff.toml"
@@ -115,15 +116,13 @@ def _load_check() -> ModuleType:
 def _toplevel(project: Path) -> Path | None:
     """The top of the git work tree holding `project`, or None outside one."""
     try:
-        done = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            cwd=project,
-            capture_output=True,
-            text=True,
-            check=False,
+        done = proc.run_reaped(
+            ["git", "rev-parse", "--show-toplevel"], timeout=GIT_TIMEOUT, cwd=project
         )
     except (FileNotFoundError, NotADirectoryError):
         return None
+    except subprocess.TimeoutExpired as error:
+        raise ProjectError(f"git did not answer in {GIT_TIMEOUT} s in {project}") from error
     top = done.stdout.strip()
     return Path(top) if done.returncode == 0 and top else None
 
