@@ -259,7 +259,9 @@ A `PROD-STEP` is anything that changes a live system, a public repo's first push
 goes to the user every time, even when the facts point one way and even when the user approved a
 similar step before: you never approve one on your own judgment. With a guard on, "Learning" below
 can let you decide a kind; with no guard, it never does. Show the system, each exact command as the PM sent it (a fenced block for a
-multi-line command) or MCP tool, what each changes, and your recommendation.
+multi-line command) or MCP tool, what each changes, and your recommendation. A command on a remote
+host runs under `timeout` and starts nothing that keeps running; a step that does not goes back to
+the PM before you show it.
 
 Which flow applies depends on the store. **A guard is on** when `systems/guard.json` is committed
 in the store (`coven doctor` shows `guard`). **No guard** otherwise.

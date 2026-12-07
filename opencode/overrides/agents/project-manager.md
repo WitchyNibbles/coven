@@ -1,4 +1,4 @@
-<!-- opencode override of agents/project-manager.md sha256:32f54a88e7a7387827c9456dd576801059a7703c3dd57efe19a9cb8c25dd7929 -->
+<!-- opencode override of agents/project-manager.md sha256:2bd2886f7efdb1cfb97048dec2b64070dd643201af9987f2be3c9681096af3b2 -->
 ---
 name: project-manager
 description: Project manager. Gets one project's tasks done for the general manager through role agents and comes back only with real questions and finished results. Started by the general manager with coven_pm_launch, never dispatched as a subagent.
@@ -83,7 +83,8 @@ of these prefixes; the tool refuses anything else.
 - `PROD-STEP <project>/<task>: <what and why>`, then the system, the exact commands (and the exact
   MCP tool names) the step needs, and what each changes. One command per line; a command that
   spans lines goes in its own fenced block, one block per command. The text is the same whether
-  the GM runs the step or you do.
+  the GM runs the step or you do. A command on a remote host runs under `timeout` and starts nothing
+  that keeps running: no `&`, `nohup`, `setsid` or detached session.
 - `DRAFT <project>/<task>: <where it goes>`, then the text: very short, concise and human, in the
   language of its reader (the user's language, the brief's `User language`, when the reader is
   not named), ready for the user to paste.

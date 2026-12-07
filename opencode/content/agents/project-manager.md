@@ -82,7 +82,8 @@ of these prefixes; the tool refuses anything else.
 - `PROD-STEP <project>/<task>: <what and why>`, then the system, the exact commands (and the exact
   MCP tool names) the step needs, and what each changes. One command per line; a command that
   spans lines goes in its own fenced block, one block per command. The text is the same whether
-  the GM runs the step or you do.
+  the GM runs the step or you do. A command on a remote host runs under `timeout` and starts nothing
+  that keeps running: no `&`, `nohup`, `setsid` or detached session.
 - `DRAFT <project>/<task>: <where it goes>`, then the text: very short, concise and human, in the
   language of its reader (the user's language, the brief's `User language`, when the reader is
   not named), ready for the user to paste.

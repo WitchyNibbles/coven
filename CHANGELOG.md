@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- coven no longer leaves processes behind. On 2026-12-07 about 24,000 orphaned `bash`, `sh` and
+  `cat` processes from agents' bash-proving probes filled a machine's process table. Every process
+  coven starts now reads stdin from `/dev/null` unless the caller feeds it, runs in its own group,
+  has a timeout, and has its whole group killed when the call ends. On a remote host a command
+  runs under `timeout` and starts nothing that keeps running.
+  - Tests: `tests/reaping.py` makes the test process a child subreaper and sweeps what it adopts.
+    `run_reaped` runs a command under it, and `bash_proof` runs generated lines in a real shell.
+    From a shell, `python3 tests/reaping.py prove FILE` reads a JSON list of lines and prints a
+    JSON list of results. The `no_orphans` session fixture (`tests/orphans.py`), bound in every
+    conftest, fails a test run if any process outlives it.
+  - CLI: `src/coven/proc.py` (`run_reaped`, `start_group`, `stop_group`) runs every spawn in its
+    own group and reaps it. The canary and `opencode serve` stop kill the group, not the leader
+    alone.
+  - Hooks: `hooks/hook_support.py` has `run_reaped` and `run_reaped_bytes`, which the hooks' git
+    calls use; `memory_pre_commit.py` carries its own copy. `coven-hook-version` is now 5, so a
+    store with the old hook sees `coven doctor` say "version 4, coven ships 5; run coven memory
+    init".
+  - OpenCode: `opencode/src/reaped.ts` (`runReaped`, `killGroup`) spawns the guard and the PM
+    launch detached and kills the group. Output a member writes after the leader exits is dropped.
+  - Checks: each `standard/` tool runs in its own group. A stage stops after
+    `COVEN_CHECK_STAGE_TIMEOUT` seconds (default 3600) and a git call after
+    `COVEN_CHECK_GIT_TIMEOUT` (default 120); a bad value is refused with exit 2.
+    `STANDARD_VERSION` is now 7, so repos run `coven project` again.
+  - The bench, the test support, the OpenCode test harness and the CI install smoke reap what
+    they start too.
+  - The implementer, reviewer, final-reviewer and explorer agents say that every process they
+    start ends before they report, and the PM and manager text says the same of a production
+    step's remote command. The OpenCode copies are rendered again.
+  - Limits are in [docs/known-gaps.md](docs/known-gaps.md#checks-and-platforms).
 - A PM's `git fetch` now prompts (`Bash(git fetch:*)` joins the ask list of its launch profile), so
   pm-permissions checks every plain fetch. A fetch behind a git option or a wrapper
   (`git -C . fetch`) still runs unchecked; see docs/known-gaps.md.
