@@ -191,7 +191,7 @@ await test("a server is spawned with stdin from /dev/null and its own session", 
   }
 });
 
-for (const how of ["exit", "SIGTERM", "SIGINT"]) {
+for (const how of ["exit", "SIGTERM", "SIGINT", "SIGHUP"]) {
   await test(`a harness that ends by ${how} leaves no server group behind`, async () => {
     const world = scratch();
     try {

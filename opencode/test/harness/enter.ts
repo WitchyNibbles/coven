@@ -31,7 +31,8 @@ function enter(argv: readonly string[]): number {
     {
       // stdin from /dev/null; the output stays on the terminal. `unshare` execs node, so the
       // namespace ends with it, and node's TERM handler (harness/process.ts) kills the groups it
-      // started; SIGKILL would skip that handler.
+      // started; SIGKILL would skip that handler. spawnSync sends `killSignal` once and cannot
+      // escalate, so a node that ignored TERM would outlive the timeout: the gap is accepted.
       stdio: ["ignore", "inherit", "inherit"],
       env: { ...process.env, COVEN_E2E: "1" },
       timeout: RUN_TIMEOUT_MS,
