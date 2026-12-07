@@ -6,7 +6,8 @@
   `cat` processes from agents' bash-proving probes filled a machine's process table. Every process
   coven starts now reads stdin from `/dev/null` unless the caller feeds it, runs in its own group,
   has a timeout, and has its whole group killed when the call ends. On a remote host a command
-  runs under `timeout` and starts nothing that keeps running.
+  runs under `timeout` and leaves no process of its own running (no `&`, `nohup` or `setsid`); a
+  service started through systemd or docker is fine.
   - Tests: `tests/reaping.py` makes the test process a child subreaper and sweeps what it adopts.
     `run_reaped` runs a command under it, and `bash_proof` runs generated lines in a real shell.
     From a shell, `python3 tests/reaping.py prove FILE` reads a JSON list of lines and prints a

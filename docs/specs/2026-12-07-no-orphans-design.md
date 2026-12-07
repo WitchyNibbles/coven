@@ -19,7 +19,8 @@ instructions it gives agents, is reaped:
 2. it runs in its own session (so its own process group);
 3. it has a timeout;
 4. when the call ends, by success, failure, timeout or exception, the whole group is killed;
-5. on a remote host, a command runs under `timeout` and starts nothing that keeps running.
+5. on a remote host, a command runs under `timeout` and leaves no process of its own running (no
+   `&`, `nohup` or `setsid`); a service started through systemd or docker is fine.
 
 A long-lived server coven starts on purpose (`opencode serve`) is a group too: its stop kills the
 group, not just the leader.
@@ -73,7 +74,8 @@ Sites that can leave a child, by risk:
   exit, and stop a stage after a timeout (default 3600 s, `COVEN_CHECK_STAGE_TIMEOUT`).
 - **Agents.** The implementer, reviewer, final reviewer and explorer prompts say that every
   process an agent starts ends before it reports. The PM and manager instructions say that a
-  production step's remote command runs under `timeout` and starts nothing that keeps running.
+  production step's remote command runs under `timeout` and leaves no process of its own running;
+  a service started through systemd or docker is fine.
 
 ## Non-goals
 

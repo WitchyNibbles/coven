@@ -349,9 +349,9 @@ def test_an_agent_that_runs_commands_leaves_no_process_behind(name: str) -> None
 def test_the_project_manager_runs_a_remote_command_under_timeout() -> None:
     body = " ".join(split_agent("project-manager")[1].split())
     assert (
-        "A command on a remote host runs under `timeout` and starts nothing that keeps running"
-        in body
-    )
+        "A command on a remote host runs under `timeout` and leaves no process of its own running "
+        "(no `&`, `nohup` or `setsid`); a service started through systemd or docker is fine"
+    ) in body
 
 
 def test_agents_say_nothing_of_the_private_setup() -> None:
