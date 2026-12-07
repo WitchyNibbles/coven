@@ -8,6 +8,7 @@ import { messageOf } from "./join/fields.ts";
 import { inPmTree } from "./pm/asks.ts";
 import { ROLE_ENV } from "./pm/role.ts";
 import type { RoleLookup } from "./pm/role.ts";
+import { killGroup } from "./reaped.ts";
 
 /** The part of a child process the guard uses; `ChildProcess` fits, so a test can stand in for it. */
 export interface GuardChild {
@@ -91,24 +92,6 @@ function verdict(
   }
   const how = code === null ? `signal ${signal}` : `exit ${code}`;
   return cut(`coven ${label}: guard failed (${how}); blocking`);
-}
-
-/**
- * Kills every process of the group that `group` leads. A group that is already empty (ESRCH) is
- * fine, and so is one that holds a process this user may not signal (EPERM): the guard's verdict
- * stands either way, and a throw here would leave its promise unsettled. The leader may be reaped
- * before this runs, so its id could in theory be reused first; Linux hands out ids in sequence, so
- * the risk is negligible.
- */
-function killGroup(group: number): void {
-  try {
-    process.kill(-group, "SIGKILL");
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ESRCH" && code !== "EPERM") {
-      throw error;
-    }
-  }
 }
 
 interface Run {
