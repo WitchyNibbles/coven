@@ -21,6 +21,7 @@ Cases:
 """
 
 import argparse
+import importlib.util
 import json
 import math
 import os
@@ -35,6 +36,26 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+
+
+def _load_run_reaped() -> Callable[..., subprocess.CompletedProcess[str]]:
+    """`run_reaped` of the hooks, loaded by path: this script runs from the repo root and imports
+    nothing of the package. A call gets stdin from /dev/null (or its payload), its own session,
+    a timeout, and its group is killed when it ends."""
+    path = REPO / "hooks" / "hook_support.py"
+    spec = importlib.util.spec_from_file_location("coven_bench_hook_support", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"bench: cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    runner: Callable[..., subprocess.CompletedProcess[str]] = module.run_reaped
+    return runner
+
+
+run_reaped = _load_run_reaped()
+# A hook call takes tens of milliseconds, a git call for a store a few more: both are far under.
+CALL_TIMEOUT = 30.0
+GIT_TIMEOUT = 30.0
 HOOKS_JSON = REPO / "hooks" / "hooks.json"
 PLUGIN_ROOT_VAR = "${CLAUDE_PLUGIN_ROOT}"
 DEFAULT_RUNS = 30
@@ -87,12 +108,14 @@ def payload(tool: str, tool_input: dict[str, str], cwd: Path) -> str:
 
 
 def git(store: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", *GIT_IDENTITY, "-C", str(store), *args],
-        check=True,
-        capture_output=True,
+    argv = ["git", *GIT_IDENTITY, "-C", str(store), *args]
+    done = run_reaped(
+        argv,
+        timeout=GIT_TIMEOUT,
         env={"PATH": os.environ["PATH"], "HOME": str(store.parent)},
     )
+    if done.returncode != 0:
+        raise subprocess.CalledProcessError(done.returncode, argv, done.stdout, done.stderr)
 
 
 def write_config(home: Path, fields: dict[str, str]) -> None:
@@ -156,15 +179,12 @@ def call(case: Case, home: Path) -> float:
     measurement of the path under test."""
     env = {"PATH": os.environ["PATH"], "HOME": str(home)}
     started = time.perf_counter()
-    done = subprocess.run(
-        case.command,
-        input=case.payload,
-        text=True,
-        capture_output=True,
-        env=env,
-        cwd=REPO,
-        check=False,
-    )
+    try:
+        done = run_reaped(
+            case.command, timeout=CALL_TIMEOUT, input=case.payload or None, env=env, cwd=REPO
+        )
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"bench: case {case.label} did not exit in {CALL_TIMEOUT:g} s") from None
     elapsed = (time.perf_counter() - started) * 1000
     if done.returncode != 0:
         raise SystemExit(

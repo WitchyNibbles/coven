@@ -1,10 +1,14 @@
 """support.load_module: the by-path loader the tests share. Everything happens under tmp_path."""
 
+import os
+import stat
 import sys
+import time
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+import support
 from support import load_module
 
 NAME = "coven_test_support_subject"
@@ -96,3 +100,75 @@ def test_the_path_is_back_after_a_module_that_fails_with_restore_path(
 def test_a_file_that_cannot_be_a_module_is_an_import_error(tmp_path: Path) -> None:
     with pytest.raises(ImportError, match="cannot load"):
         load_module(tmp_path / "subject.txt", NAME)
+
+
+# support.npm_ci: the one place the tests run `npm`
+
+FAKE_NPM = """#!/bin/sh
+sleep 30 &
+echo $! > "$NPM_MEMBER"
+readlink /proc/self/fd/0 > "$NPM_STDIN"
+{ending}
+"""
+
+
+def alive(pid: int) -> bool:
+    """Whether `pid` still runs. A zombie is dead: the test session reaps the ones it adopted."""
+    try:
+        state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state not in {b"Z", b"X"}
+
+
+def wait_until_dead(pid: int, seconds: float = 2.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return not alive(pid)
+
+
+def fake_npm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str) -> tuple[Path, Path]:
+    """A first `npm` on PATH that leaves a `sleep 30` and then `ending`; its fixture and target folders."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    script = bin_dir / "npm"
+    script.write_text(FAKE_NPM.format(ending=ending))
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("NPM_MEMBER", str(tmp_path / "member.txt"))
+    monkeypatch.setenv("NPM_STDIN", str(tmp_path / "stdin.txt"))
+    fixture, target = tmp_path / "fixture", tmp_path / "installed"
+    fixture.mkdir()
+    target.mkdir()
+    for name in ("package.json", "package-lock.json"):
+        (fixture / name).write_text("{}")
+    return fixture, target
+
+
+def test_npm_ci_reads_dev_null_and_leaves_no_child_the_install_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture, home = fake_npm(tmp_path, monkeypatch, "exit 0")
+    support.npm_ci(fixture, home)
+    assert (tmp_path / "stdin.txt").read_text().strip() == "/dev/null"
+    assert wait_until_dead(int((tmp_path / "member.txt").read_text()))
+
+
+def test_npm_ci_that_fails_reports_the_end_of_its_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture, home = fake_npm(tmp_path, monkeypatch, "echo broken >&2; exit 1")
+    with pytest.raises(pytest.fail.Exception, match="npm ci failed: broken"):
+        support.npm_ci(fixture, home)
+    assert wait_until_dead(int((tmp_path / "member.txt").read_text()))
+
+
+def test_npm_ci_that_hangs_is_stopped_and_fails_the_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture, home = fake_npm(tmp_path, monkeypatch, "wait")
+    monkeypatch.setattr(support, "NPM_CI_TIMEOUT", 1.0)
+    with pytest.raises(pytest.fail.Exception, match=r"npm ci did not finish in 1 s"):
+        support.npm_ci(fixture, home)
+    assert wait_until_dead(int((tmp_path / "member.txt").read_text()))

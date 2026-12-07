@@ -4,9 +4,11 @@ environment it gives each call and one real run over the shipped hooks, all unde
 import json
 import os
 import re
+import time
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 from support import REPO, load_module
@@ -14,6 +16,23 @@ from support import REPO, load_module
 LABELS = "abcdef"
 # What a shell adds to the environment it starts with: nothing else may be there.
 SHELL_VARIABLES = {"PATH", "HOME", "PWD", "OLDPWD", "SHLVL", "_"}
+
+
+def alive(pid: int) -> bool:
+    """Whether `pid` still runs. A zombie is dead: the test session reaps the ones it adopted."""
+    try:
+        state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state not in {b"Z", b"X"}
+
+
+def wait_until_dead(pid: int, seconds: float = 2.0) -> bool:
+    """KILL is asynchronous: a dead pid shows within a moment, not in the same instant."""
+    deadline = time.monotonic() + seconds
+    while alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return not alive(pid)
 
 
 def load(path: Path, name: str) -> ModuleType:
@@ -196,6 +215,44 @@ def test_a_call_runs_in_the_repo_root_with_the_payload_on_stdin(
 def test_a_call_returns_its_time_in_milliseconds(bench: ModuleType, home: Path) -> None:
     elapsed = bench.call(shell_case(bench, "sleep 0.2"), home)
     assert 200 <= elapsed < 5000
+
+
+def test_a_call_that_hangs_is_stopped_with_the_case_named_and_leaves_nothing(
+    bench: ModuleType, monkeypatch: pytest.MonkeyPatch, home: Path
+) -> None:
+    monkeypatch.setattr(bench, "CALL_TIMEOUT", 1.0)
+    case = shell_case(bench, 'sleep 30 & echo $! > "$HOME/member.txt"; wait')
+    with pytest.raises(SystemExit) as stop:
+        bench.call(case, home)
+    assert str(stop.value) == "bench: case x did not exit in 1 s"
+    member = int((home / "member.txt").read_text())
+    assert wait_until_dead(member)
+
+
+def test_a_call_leaves_no_process_it_started_and_reads_dev_null_without_a_payload(
+    bench: ModuleType, home: Path
+) -> None:
+    script = 'sleep 30 & echo $! > "$HOME/member.txt"; readlink /proc/self/fd/0 > "$HOME/stdin.txt"'
+    case = shell_case(bench, script)
+    bench.call(case, home)
+    assert (home / "stdin.txt").read_text().strip() == "/dev/null"
+    assert wait_until_dead(int((home / "member.txt").read_text()))
+
+
+def test_the_git_calls_that_build_a_store_run_reaped_under_a_timeout(
+    bench: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    timeouts: list[float] = []
+    run = bench.run_reaped
+
+    def spy(argv: Sequence[str], *, timeout: float, **options: Any) -> object:
+        timeouts.append(timeout)
+        return run(argv, timeout=timeout, **options)
+
+    monkeypatch.setattr(bench, "run_reaped", spy)
+    bench.git(tmp_path, "init", "-q")
+    assert len(timeouts) == 1
+    assert 0 < timeouts[0] <= 60
 
 
 def test_a_call_that_fails_stops_the_benchmark_with_the_reason(

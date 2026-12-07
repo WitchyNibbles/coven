@@ -12,6 +12,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+import reaping
 
 REPO = Path(__file__).resolve().parents[1]
 # The skills the spec ships (its "Skills" table); a test keeps this equal to the `skills/` folders.
@@ -170,16 +171,21 @@ def install_once(home: Path, install: Callable[[Path], None]) -> None:
 FIXTURES = REPO / "tests/fixtures"
 
 
+# `npm ci` fetches a fixture's whole tree; ten minutes is far above a slow network, far below a hang.
+NPM_CI_TIMEOUT = 600.0
+
+
 def npm_ci(fixture: Path, home: Path) -> None:
     for file in ("package.json", "package-lock.json"):
         shutil.copy(fixture / file, home / file)
-    done = subprocess.run(
-        ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
-        cwd=home,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        done = reaping.run_reaped(
+            ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+            timeout=NPM_CI_TIMEOUT,
+            cwd=home,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"npm ci did not finish in {NPM_CI_TIMEOUT:g} s")
     if done.returncode != 0:
         pytest.fail(f"npm ci failed: {done.stderr[-2000:]}")
 
