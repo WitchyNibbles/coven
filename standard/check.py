@@ -8,7 +8,6 @@ import importlib.machinery
 import os
 import shlex
 import shutil
-import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -637,14 +636,7 @@ def install(cwd: Path) -> int:
             continue
         line = f"install {check_repo.where(found, project)} ({project.kind}): {' '.join(command)}"
         try:
-            done = subprocess.run(
-                command,
-                cwd=project.root,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            done = check_stages.run_group(command, cwd=project.root, stage="install")
             code, output = done.returncode, done.stdout + done.stderr
         except OSError as error:
             code, output = 127, f"{command[0]}: {error}"

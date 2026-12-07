@@ -6,11 +6,16 @@ when it fails. Copied next to `check.py`, which loads it.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import signal
 import subprocess
+import tempfile
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
 
 # The standard's version: the same in every module of it (check.py refuses a mismatch).
 STANDARD_VERSION = 6
@@ -26,6 +31,13 @@ class Suppression:
     text: str
     cell: int | None = None  # the 1-based notebook cell, for .ipynb files
 
+
+# A stage's tool is stopped after this many seconds; `COVEN_CHECK_STAGE_TIMEOUT` (seconds) replaces it.
+STAGE_TIMEOUT_ENV = "COVEN_CHECK_STAGE_TIMEOUT"
+DEFAULT_STAGE_TIMEOUT = 3600.0
+STAGE_TIMED_OUT = 124  # the exit code `timeout(1)` gives, and the one a stopped tool reports
+# After the KILL the leader is gone within a moment; this only bounds a wait that is stuck.
+REAP_SECONDS = 5.0
 
 # `COVEN_CHECK_RUNNER` replaces `uv run --frozen`; tools then run as `<runner> <module>`.
 RUNNER_ENV = "COVEN_CHECK_RUNNER"
@@ -65,16 +77,97 @@ def _command(tool: str, *args: str, locked: bool = True) -> list[str]:
     return ["uv", "run", "--frozen", tool, *args]
 
 
+def stage_timeout() -> float:
+    """The seconds a stage's tool may run: the environment's positive number, else an hour."""
+    try:
+        seconds = float(os.environ.get(STAGE_TIMEOUT_ENV, ""))
+    except ValueError:
+        return DEFAULT_STAGE_TIMEOUT
+    return seconds if seconds > 0 else DEFAULT_STAGE_TIMEOUT
+
+
+def _kill_group(group: int) -> None:
+    """KILL every process of the group; a group that is already empty is fine."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(group, signal.SIGKILL)
+
+
+def _read_back(file: IO[bytes]) -> str:
+    file.seek(0)
+    return file.read().decode(errors="replace")
+
+
+def run_group(
+    command: Sequence[str],
+    *,
+    cwd: str | os.PathLike[str],
+    stage: str,
+    env: Mapping[str, str] | None = None,
+    input: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run a stage's tool to its end, or to the stage timeout, and leave nothing of it running.
+
+    This is the no-orphans rule for the check, which runs without the `coven` package: stdin is
+    /dev/null (or `input`), the tool leads its own session, it is stopped after `stage_timeout()`,
+    and its whole group is killed when the call ends, however it ends (an interrupt included,
+    which then propagates). The output goes to temp files, not pipes, so a child the tool left
+    running cannot hold the read. A tool that is stopped reports `STAGE_TIMED_OUT` and a last
+    stderr line that names `stage`. Raises OSError when the program cannot start. Output is read
+    as UTF-8 and never fails on a stray byte.
+    """
+    seconds = stage_timeout()
+    with contextlib.ExitStack() as files:
+        out = files.enter_context(tempfile.TemporaryFile())
+        err = files.enter_context(tempfile.TemporaryFile())
+        stdin: int | IO[bytes] = subprocess.DEVNULL
+        if input is not None:
+            stdin = files.enter_context(tempfile.TemporaryFile())
+            stdin.write(input.encode())
+            stdin.flush()
+            stdin.seek(0)
+        process = subprocess.Popen(
+            list(command),
+            cwd=cwd,
+            env=None if env is None else dict(env),
+            stdin=stdin,
+            stdout=out,
+            stderr=err,
+            start_new_session=True,
+        )
+        stopped = False
+        try:
+            try:
+                process.wait(timeout=seconds)
+            except subprocess.TimeoutExpired:
+                stopped = True
+        finally:
+            # The members the tool left running. The leader is reaped before this KILL, so its pid
+            # could be reused first; closing that needs waitid(WNOWAIT), which macOS lacks, and
+            # Linux hands out pids in sequence, so the risk is negligible.
+            _kill_group(process.pid)
+            # A leader that will not die must not hide the error that brought us here.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=REAP_SECONDS)
+        stdout, stderr = _read_back(out), _read_back(err)
+    if stopped:
+        note = f"{stage}: stopped after {seconds:g} s ({STAGE_TIMEOUT_ENV})\n"
+        stderr = f"{stderr}\n{note}" if stderr else note
+        return subprocess.CompletedProcess(list(command), STAGE_TIMED_OUT, stdout, stderr)
+    return subprocess.CompletedProcess(list(command), process.returncode, stdout, stderr)
+
+
 def run_tool(
     root: Path,
     tool: str,
     *args: str,
+    stage: str | None = None,
     extra_env: dict[str, str] | None = None,
     locked: bool = True,
 ) -> tuple[int, str]:
     """Run a tool from the project root; return its exit code and combined output.
 
     `locked` tools come from the project's uv.lock (`uv run --frozen`), others through uvx.
+    `stage` names the stage in a timeout message; it defaults to the tool.
     """
     env = {
         key: value
@@ -83,13 +176,8 @@ def run_tool(
     }
     env.update(extra_env or {})
     try:
-        done = subprocess.run(
-            _command(tool, *args, locked=locked),
-            cwd=root,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
+        done = run_group(
+            _command(tool, *args, locked=locked), cwd=root, env=env, stage=stage or tool
         )
     except OSError as error:
         return 127, f"{tool}: {error}"
@@ -110,6 +198,7 @@ def changed_line_coverage(
         str(report),
         f"--compare-branch={base}",
         f"--fail-under={COVERAGE_FLOOR}",
+        stage="coverage",
         locked=locked,
     )
     if code != 0:
