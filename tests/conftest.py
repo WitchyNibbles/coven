@@ -4,12 +4,13 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
 
 import isolation
 import pytest
+import reaping
 from support import (
     CHECK,
     CORE,
@@ -29,6 +30,22 @@ from support import (
 # that loads one conftest alone (a test file outside tests/, with `-p conftest`) gets it too.
 isolated_home = isolation.isolated_home
 git_isolation = isolation.git_isolation
+
+
+@pytest.fixture(autouse=True, scope="session")
+def no_orphans() -> Iterator[None]:
+    """No process outlives the test run: this one adopts what escapes, and fails if it finds any.
+
+    It is the first session fixture defined, so it is set up first and torn down last, after every
+    server another session fixture kept up. The children that exist when the session starts are
+    not the run's to kill. Each pytest-xdist worker is its own subreaper and checks its own.
+    """
+    reaping.become_subreaper()
+    known = set(reaping.children())
+    yield
+    leaked = reaping.check_session(known)
+    if leaked:
+        pytest.fail(leaked, pytrace=False)
 
 
 @pytest.fixture(autouse=True)
