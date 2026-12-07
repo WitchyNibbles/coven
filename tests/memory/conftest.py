@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import isolation
+import orphans
 import pytest
 from memory_support import Lab
 
@@ -8,6 +9,7 @@ from memory_support import Lab
 # conftest may be loaded alone.
 isolated_home = isolation.isolated_home
 git_isolation = isolation.git_isolation
+no_orphans = orphans.no_orphans
 
 
 @pytest.fixture

@@ -41,10 +41,10 @@ def marked(mark: str) -> list[int]:
             continue
         try:
             environment = (entry / "environ").read_bytes()
-            state = (entry / "stat").read_text().rpartition(")")[2].split()[0]
-        except OSError:
+            state = (entry / "stat").read_bytes().rpartition(b")")[2].split()[0]
+        except (OSError, ValueError, IndexError):
             continue
-        if f"{MARK}={mark}".encode() in environment.split(b"\0") and state != "Z":
+        if f"{MARK}={mark}".encode() in environment.split(b"\0") and state != b"Z":
             found.append(int(entry.name))
     return found
 
@@ -197,6 +197,7 @@ def test_sweep_leaves_a_child_it_was_told_is_known_and_takes_the_rest() -> None:
 @pytest.mark.usefixtures("clean_up")
 def test_sweep_repeats_until_a_grandchild_that_lost_its_parent_is_taken(mark: str) -> None:
     """The first pass takes `sh`; the `sleep` it started is adopted only then."""
+    before = set(reaping.children())
     shell = subprocess.Popen(
         ["sh", "-c", "setsid sleep 30 & exec sleep 30"],
         stdin=subprocess.DEVNULL,
@@ -208,7 +209,7 @@ def test_sweep_repeats_until_a_grandchild_that_lost_its_parent_is_taken(mark: st
         while len(marked(mark)) < 2 and time.monotonic() < deadline:
             time.sleep(0.02)
         assert len(marked(mark)) == 2
-        taken = reaping.sweep()
+        taken = reaping.sweep(known=before)
         assert shell.pid in taken
         assert marked(mark) == []
     finally:
@@ -250,3 +251,125 @@ def test_the_command_line_proves_lines_from_a_file(tmp_path: Path, mark: str) ->
         ("sleep 30 & echo two", 0, "two\n", False),
     ]
     assert marked(mark) == []
+
+
+FRESH = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import reaping
+"""
+
+
+def run_fresh(code: str) -> str:
+    """Run `code` in a fresh `python3 -I` that imports reaping, its stdin a pipe held open.
+
+    That is how a harness starts a probe: stdin never reaches EOF. Returns what it printed.
+    """
+    child = subprocess.Popen(
+        [sys.executable, "-I", "-c", FRESH + code, str(REAPING.parent)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        out, _ = child.communicate(timeout=30)  # the pipe stays open: stdin is not closed
+    finally:
+        reaping.kill_group(child.pid)
+        child.wait(timeout=10)
+        if child.stdin:
+            child.stdin.close()
+    assert child.returncode == 0, out
+    return out
+
+
+def test_the_incident_line_ends_although_the_callers_stdin_stays_open() -> None:
+    """`cat <(cat)` never ends on an inherited open stdin: run_reaped must give it /dev/null."""
+    out = run_fresh(
+        """
+import json
+runs = reaping.bash_proof(["cat <(cat)", "readlink /proc/self/fd/0"], timeout=4.0)
+print(json.dumps([(run.returncode, run.stdout, run.timed_out) for run in runs]))
+"""
+    )
+    assert json.loads(out.splitlines()[-1]) == [[0, "", False], [0, "/dev/null\n", False]]
+
+
+@linux_only
+def test_run_reaped_makes_its_own_process_a_subreaper() -> None:
+    out = run_fresh(
+        """
+import ctypes
+reaping.run_reaped(["true"], timeout=5.0)
+flag = ctypes.c_int(-1)
+ctypes.CDLL(None).prctl(37, ctypes.byref(flag), 0, 0, 0)
+print(flag.value)
+"""
+    )
+    assert out.strip() == "1"
+
+
+@linux_only
+@pytest.mark.usefixtures("clean_up")
+def test_a_process_with_a_name_that_is_not_utf8_does_not_break_the_reaper(mark: str) -> None:
+    code = (
+        "import ctypes, time; ctypes.CDLL(None).prctl(15, b'\\xff\\xfe_x', 0, 0, 0); "
+        "print('named', flush=True); time.sleep(30)"
+    )
+    odd = subprocess.Popen(
+        [sys.executable, "-I", "-c", code],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**os.environ, MARK: mark},
+        start_new_session=True,
+    )
+    try:
+        assert odd.stdout is not None
+        assert odd.stdout.readline() == "named\n"
+        assert b"\xff\xfe_x" in Path(f"/proc/{odd.pid}/stat").read_bytes()
+        assert reaping.children()[odd.pid] in {"S", "R"}
+        assert odd.pid in reaping.adopted()
+        assert odd.pid in marked(mark)
+        done = reaping.run_reaped(["echo", "fine"], timeout=5.0)
+        assert done.stdout == "fine\n"
+        assert reaping.sweep(known={odd.pid}) == []
+    finally:
+        odd.kill()
+        odd.wait(timeout=5)
+        if odd.stdout:
+            odd.stdout.close()
+
+
+class Boom(Exception):
+    pass
+
+
+@pytest.mark.usefixtures("clean_up")
+def test_a_failed_wait_after_the_kill_does_not_hide_the_first_error(
+    monkeypatch: pytest.MonkeyPatch, mark: str
+) -> None:
+    calls: list[float | None] = []
+
+    def failing(self: subprocess.Popen[str], timeout: float | None = None) -> int:
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise Boom  # the error the caller must see
+        raise subprocess.TimeoutExpired("sleep", timeout or 0.0)  # the wait after the kill
+
+    monkeypatch.setattr(subprocess.Popen, "wait", failing)
+    with pytest.raises(Boom):
+        reaping.run_reaped(["sleep", "30"], timeout=5.0, env={**os.environ, MARK: mark})
+    assert len(calls) == 2
+    monkeypatch.undo()
+    assert marked(mark) == []
+
+
+def test_reap_says_when_it_gives_up(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(reaping, "REAP_SECONDS", 0.05)
+    monkeypatch.setattr(os, "waitpid", lambda _pid, _flags: (0, 0))
+    assert reaping.reap(424242) is False
+    assert "424242" in capsys.readouterr().err

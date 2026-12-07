@@ -16,8 +16,9 @@ agent that proves a hole of a guard:
 
     python3 tests/reaping.py prove lines.json    # a JSON list of lines in, a JSON list out
 
-The pytest session check (`check_session`, bound in `tests/conftest.py`) fails a run that ends
-with a process still alive that the run started. This module imports no test framework.
+The pytest session check (`check_session`, bound by `tests/orphans.py` in every conftest) fails a
+run that ends with a process still alive that the run started. This module imports no test
+framework.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 PR_SET_CHILD_SUBREAPER = 36
 # Killing an adopted child hands its own children to us: each round can find new ones.
@@ -63,20 +64,24 @@ def become_subreaper() -> bool:
 
 
 def children() -> dict[int, str]:
-    """Every child of this process, the dead ones not yet waited for included: pid to state."""
+    """Every child of this process, the dead ones not yet waited for included: pid to state.
+
+    /proc is read as bytes: any process may name itself with bytes that are not UTF-8
+    (`prctl(PR_SET_NAME)`), and one odd name must not stop the reaper.
+    """
     found: dict[int, str] = {}
     me = os.getpid()
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
             continue
         try:
-            stat = (entry / "stat").read_text()
-        except OSError:
-            continue  # it ended while we looked
-        # The command is in parentheses and may hold spaces and parentheses: read after the last.
-        state, parent = stat.rpartition(")")[2].split()[:2]
-        if int(parent) == me:
-            found[int(entry.name)] = state
+            stat = (entry / "stat").read_bytes()
+            # The command is in parentheses and may hold anything: read after the last one.
+            state, parent = stat.rpartition(b")")[2].split()[:2]
+            if int(parent) == me:
+                found[int(entry.name)] = state.decode()
+        except (OSError, ValueError):
+            continue  # it ended while we looked, or it is not a process we can read
     return found
 
 
@@ -93,17 +98,22 @@ def command_line(pid: int) -> str:
     return raw.replace(b"\0", b" ").decode(errors="replace").strip()
 
 
-def reap(pid: int) -> None:
-    """Wait for a child that was killed, or is already dead, without hanging on it."""
+def reap(pid: int) -> bool:
+    """Wait for a child that was killed, or is already dead, without hanging on it.
+
+    False, with a line on stderr, when it is still there after `REAP_SECONDS`.
+    """
     deadline = time.monotonic() + REAP_SECONDS
     while time.monotonic() < deadline:
         try:
             done, _ = os.waitpid(pid, os.WNOHANG)
         except ChildProcessError:
-            return  # someone else waited for it
+            return True  # someone else waited for it
         if done:
-            return
+            return True
         time.sleep(0.005)
+    print(f"reaping: gave up waiting for pid {pid} after {REAP_SECONDS} s", file=sys.stderr)
+    return False
 
 
 def sweep(
@@ -165,18 +175,20 @@ def run_reaped(
     timeout raises `subprocess.TimeoutExpired` with the output so far. The output goes to files,
     not pipes: a member that outlives the leader and holds a pipe would keep us waiting for EOF.
     """
+    become_subreaper()
     before = set(children())
-    with (
-        tempfile.TemporaryFile() as out,
-        tempfile.TemporaryFile() as err,
-        tempfile.TemporaryFile() as stdin,
-    ):
-        stdin.write((input or "").encode())
-        stdin.flush()
-        stdin.seek(0)
+    with contextlib.ExitStack() as files:
+        out = files.enter_context(tempfile.TemporaryFile())
+        err = files.enter_context(tempfile.TemporaryFile())
+        stdin: int | IO[bytes] = subprocess.DEVNULL
+        if input is not None:
+            stdin = files.enter_context(tempfile.TemporaryFile())
+            stdin.write(input.encode())
+            stdin.flush()
+            stdin.seek(0)
         proc = subprocess.Popen(
             list(argv),
-            stdin=stdin if input is not None else subprocess.DEVNULL,
+            stdin=stdin,
             stdout=out,
             stderr=err,
             cwd=cwd,
@@ -194,9 +206,11 @@ def run_reaped(
                 ) from None
         finally:
             kill_group(group)
-            if proc.returncode is None:
+            # A leader that will not die must not hide the error that brought us here.
+            with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=REAP_SECONDS)
-            sweep(before)
+            sweep(before)  # takes the leader too when the wait above gave up
+            proc.poll()  # so the Popen knows it is gone
         return subprocess.CompletedProcess(
             list(argv), proc.returncode, read_back(out), read_back(err)
         )
