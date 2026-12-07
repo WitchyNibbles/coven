@@ -235,6 +235,34 @@ def test_the_session_check_is_quiet_when_nothing_is_left() -> None:
     assert reaping.check_session(set(reaping.adopted())) == ""
 
 
+def test_the_session_check_waits_for_a_killed_process_that_is_still_dying(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A SIGKILLed process shows as running for a moment before it is a zombie: not a leak."""
+    states = iter(["S", "S", "R"])
+    dying = 424243
+    kills: list[int] = []
+
+    def children() -> dict[int, str]:
+        return {dying: next(states, "Z")}
+
+    monkeypatch.setattr(reaping, "children", children)
+    monkeypatch.setattr(os, "kill", lambda pid, _signum: kills.append(pid))
+    assert reaping.check_session(frozenset()) == ""
+    assert kills == []
+
+
+def test_the_session_check_gives_up_on_a_process_that_stays_alive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(reaping, "children", lambda: {424244: "S"})
+    monkeypatch.setattr(reaping, "DYING_SECONDS", 0.05)
+    monkeypatch.setattr(os, "kill", lambda _pid, _signum: None)
+    monkeypatch.setattr(reaping, "reap", lambda _pid: True)
+    monkeypatch.setattr(reaping, "MAX_ROUNDS", 1)
+    assert "424244" in reaping.check_session(frozenset())
+
+
 @pytest.mark.usefixtures("clean_up")
 def test_the_command_line_proves_lines_from_a_file(tmp_path: Path, mark: str) -> None:
     lines = tmp_path / "lines.json"

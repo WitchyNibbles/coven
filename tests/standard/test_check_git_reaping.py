@@ -13,6 +13,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from reaping import wait_until_dead
 from support import receipt
 
 # A `git` that records how it was started, leaves a `sleep 30`, and answers the questions the
@@ -28,22 +29,6 @@ esac
 if [ -n "$FAKE_GIT_EXIT" ]; then echo "$FAKE_GIT_SAYS" >&2; exit "$FAKE_GIT_EXIT"; fi
 if [ "$FAKE_GIT_HANG" = all ] || [ "$FAKE_GIT_HANG" = "$1" ]; then wait; fi
 """
-
-
-def alive(pid: int) -> bool:
-    """Whether `pid` still runs. A zombie is dead: the test session reaps the ones it adopted."""
-    try:
-        state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()[0]
-    except (OSError, IndexError):
-        return False
-    return state not in {b"Z", b"X"}
-
-
-def wait_until_dead(pid: int, seconds: float = 2.0) -> bool:
-    deadline = time.monotonic() + seconds
-    while alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.01)
-    return not alive(pid)
 
 
 @pytest.fixture

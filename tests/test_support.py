@@ -4,12 +4,12 @@ import os
 import stat
 import subprocess
 import sys
-import time
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 import support
+from reaping import wait_until_dead
 from support import load_module
 
 NAME = "coven_test_support_subject"
@@ -111,22 +111,6 @@ echo $! > "$NPM_MEMBER"
 readlink /proc/self/fd/0 > "$NPM_STDIN"
 {ending}
 """
-
-
-def alive(pid: int) -> bool:
-    """Whether `pid` still runs. A zombie is dead: the test session reaps the ones it adopted."""
-    try:
-        state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()[0]
-    except (OSError, IndexError):
-        return False
-    return state not in {b"Z", b"X"}
-
-
-def wait_until_dead(pid: int, seconds: float = 2.0) -> bool:
-    deadline = time.monotonic() + seconds
-    while alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.01)
-    return not alive(pid)
 
 
 def fake_npm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str) -> tuple[Path, Path]:

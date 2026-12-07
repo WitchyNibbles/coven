@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from reaping import wait_until_dead
 from support import load_module
 
 from coven import claude_version, proc, project
@@ -37,23 +38,6 @@ QUICK = 3.0
 GRACE = 0.3
 
 type Runner = Callable[..., subprocess.CompletedProcess[Any]]
-
-
-def alive(pid: int) -> bool:
-    """Whether `pid` still runs. A zombie is dead: the test session reaps the ones it adopted."""
-    try:
-        state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()[0]
-    except (OSError, IndexError):
-        return False
-    return state not in {b"Z", b"X"}
-
-
-def wait_until_dead(pid: int, seconds: float = 2.0) -> bool:
-    """KILL is asynchronous: a dead pid shows within a moment, not in the same instant."""
-    deadline = time.monotonic() + seconds
-    while alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.01)
-    return not alive(pid)
 
 
 def first_pid(text: str) -> int:

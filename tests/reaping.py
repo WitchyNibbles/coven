@@ -42,6 +42,8 @@ PR_SET_CHILD_SUBREAPER = 36
 # Killing an adopted child hands its own children to us: each round can find new ones.
 MAX_ROUNDS = 50
 REAP_SECONDS = 5.0
+# A process that was just killed shows as running until the kernel has made it a zombie.
+DYING_SECONDS = 0.2
 
 
 @dataclasses.dataclass(frozen=True)
@@ -140,8 +142,39 @@ def sweep(
     return killed
 
 
+def alive(pid: int) -> bool:
+    """Whether `pid` still runs. A zombie is dead: the test session reaps the ones it adopted."""
+    try:
+        state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state not in {b"Z", b"X"}
+
+
+def wait_until_dead(pid: int, seconds: float = 2.0) -> bool:
+    """KILL is asynchronous: a dead pid shows within a moment, not in the same instant."""
+    deadline = time.monotonic() + seconds
+    while alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return not alive(pid)
+
+
+def let_the_dying_finish(known: set[int] | frozenset[int]) -> None:
+    """Wait up to `DYING_SECONDS` for the children that are not `known` to be dead or zombies."""
+    deadline = time.monotonic() + DYING_SECONDS
+    while time.monotonic() < deadline:
+        if all(state in {"Z", "X"} for pid, state in children().items() if pid not in known):
+            return
+        time.sleep(0.005)
+
+
 def check_session(known: set[int] | frozenset[int]) -> str:
-    """Sweep at the end of a session: empty when nothing was left, else what was killed."""
+    """Sweep at the end of a session: empty when nothing was left, else what was killed.
+
+    A child that a runner has just killed may not be a zombie yet; it is not a leak, so the sweep
+    waits a moment for it first.
+    """
+    let_the_dying_finish(known)
     seen: dict[int, str] = {}
     killed = sweep(known, seen=seen)
     if not killed:

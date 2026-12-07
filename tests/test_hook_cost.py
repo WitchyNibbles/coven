@@ -4,35 +4,18 @@ environment it gives each call and one real run over the shipped hooks, all unde
 import json
 import os
 import re
-import time
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
+from reaping import wait_until_dead
 from support import REPO, load_module
 
 LABELS = "abcdef"
 # What a shell adds to the environment it starts with: nothing else may be there.
 SHELL_VARIABLES = {"PATH", "HOME", "PWD", "OLDPWD", "SHLVL", "_"}
-
-
-def alive(pid: int) -> bool:
-    """Whether `pid` still runs. A zombie is dead: the test session reaps the ones it adopted."""
-    try:
-        state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()[0]
-    except (OSError, IndexError):
-        return False
-    return state not in {b"Z", b"X"}
-
-
-def wait_until_dead(pid: int, seconds: float = 2.0) -> bool:
-    """KILL is asynchronous: a dead pid shows within a moment, not in the same instant."""
-    deadline = time.monotonic() + seconds
-    while alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.01)
-    return not alive(pid)
 
 
 def load(path: Path, name: str) -> ModuleType:

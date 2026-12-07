@@ -15,6 +15,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from reaping import wait_until_dead
 from support import git, receipt
 
 LEAKING_TEST = """\
@@ -27,23 +28,6 @@ def test_leaves_a_child_running():
     Path({pid_file!r}).write_text(str(child.pid))
 """
 SLEEPING_TEST = "import time\n\n\ndef test_hangs():\n    time.sleep(30)\n"
-
-
-def alive(pid: int) -> bool:
-    """Whether `pid` still runs. A zombie is dead: the test session reaps the ones it adopted."""
-    try:
-        state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()[0]
-    except (OSError, IndexError):
-        return False
-    return state not in {b"Z", b"X"}
-
-
-def wait_until_dead(pid: int, seconds: float = 2.0) -> bool:
-    """KILL is asynchronous: a dead pid shows within a moment, not in the same instant."""
-    deadline = time.monotonic() + seconds
-    while alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.01)
-    return not alive(pid)
 
 
 @pytest.fixture
