@@ -10,6 +10,10 @@
 set -eu
 
 SRC=${COVEN_SRC:-/src}
+# Every command that reaches the network runs under `timeout` (which kills its whole group) with
+# stdin from /dev/null, so a stuck fetch ends the job instead of hanging it. A cold GitHub or
+# registry fetch on a slow runner takes a minute or two; ten minutes is far above that.
+NET_TIMEOUT=${COVEN_SMOKE_NET_TIMEOUT:-600}
 
 log() {
     printf 'install-smoke: %s\n' "$*"
@@ -51,9 +55,9 @@ claude plugin marketplace add "$SRC" || fail "claude plugin marketplace add $SRC
 # which may need a login that CI does not have. A fresh Claude Code does not know the official
 # marketplace yet, and superpowers lives there.
 install_plugin() {
-    claude plugin marketplace add anthropics/claude-plugins-official &&
-        claude plugin install superpowers@claude-plugins-official &&
-        claude plugin install coven@coven
+    timeout -k 10 "$NET_TIMEOUT" claude plugin marketplace add anthropics/claude-plugins-official </dev/null &&
+        timeout -k 10 "$NET_TIMEOUT" claude plugin install superpowers@claude-plugins-official </dev/null &&
+        timeout -k 10 "$NET_TIMEOUT" claude plugin install coven@coven </dev/null
 }
 
 mode=installed
@@ -158,7 +162,7 @@ mv pyproject.new pyproject.toml
 grep -qx 'extend = ".coven/ruff.toml"' pyproject.toml || fail "could not point the toy's ruff config at .coven/ruff.toml"
 
 "$coven" project . --check
-uv sync
+timeout -k 10 "$NET_TIMEOUT" uv sync </dev/null
 git add -A
 git commit -q -m "install the standard"
 
