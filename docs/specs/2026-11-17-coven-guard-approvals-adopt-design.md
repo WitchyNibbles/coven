@@ -173,7 +173,7 @@ live approval for each.
   `~/.claude`, the store's parents), so a PM cannot swap a whole folder back in.
 - `$HOME`, `$CLAUDE_CONFIG_DIR`, `$CLAUDE_PLUGIN_ROOT` and `$XDG_CONFIG_HOME`, braced or not, are
   resolved with the hook's value and with their default; either reaching a zone refuses.
-- Changing `COVEN_SESSION_ROLE`, starting `claude` sessions, and `coven approve` (a PM cannot
+- Changing `COVEN_SESSION_ROLE` (reading it is allowed), starting `claude` sessions, and `coven approve` (a PM cannot
   approve its own step).
 - A remote CLI (ssh, scp, rsync, psql, pg_dump, mysql, curl, wget and the like) whose host is not
   written out, since a target pattern could not see it.

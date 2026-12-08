@@ -287,6 +287,33 @@ store and the approvals in it.
 - An inline `coven guard explain <command>` that names a target is refused inside a session, for
   the GM and a PM alike, because the guard reads the Bash line itself. Write the command to a
   file with the Write tool and use `--file`.
+- `prod_guard.decide` takes about 1.65 s on a piped line of 20,000 braces (measured in the fix
+  pass of the previous PR, the OpenCode guard's linear-time fix). The time is linear in the length
+  of the line, with a large constant. Listed as a known gap, not fixed.
+- The role-change rule reads the text of the command: a restricted session may read the session
+  role variable (`printenv NAME`, `$NAME`, `${NAME:-x}`, `${#NAME}`), and setting or unsetting it is
+  refused. It catches a direct or accidental change of the role, not a change through a name built
+  at run time. It cannot see a name built from pieces of text (`X=COVEN_SESSION; unset
+  ${X}_ROLE`, a replacement made from the value, `${NAME/#*/N}AME`, a brace expansion of a partial
+  name, or the names a prefix expands to, `${!COVEN_SESSION_R@}`, also inside an offset's
+  arithmetic) or a script written in one call and run in a later one. None was caught before
+  either, and none is chased. The rule
+  errs on the side of refusing:
+  - A read must expand to the value of the variable or text made from it, never to its name. Allowed:
+    `$NAME`, `${NAME}`, `${#NAME}`, and `${NAME` followed by a default (`:-` `-` `:+` `+` `:?` `?`),
+    a trim (`#` `##` `%` `%%`), a replacement (`/` `//` `/#` `/%`), a case change (`^` `^^` `,` `,,`),
+    an offset (`:1`, `:1:2`) or `@Q` `@E` `@U` `@L` `@u`. Refused: `${!NAME` in every form, `@A` `@K`
+    `@k` `@a` `@P` (`${NAME@A}` expands to `declare -x NAME='pm'`, so `$_` holds the name), any zsh
+    `${(flags)NAME}`, `${=NAME}` and `${~NAME}`.
+  - `printenv NAME` leaves the name in `$_`, and only the shell itself can change its own
+    variables, so the self-check stays allowed only on a line where every other command starts with
+    a literal word that is not a bash or zsh builtin or reserved word (`SHELL_OWN_WORDS`), with no
+    assignment word, function, parenthesis, backtick or `$` outside single quotes. So
+    `printenv NAME; let x=1` and `printenv NAME; ls $HOME` are refused, while
+    `printenv NAME; grep x f | wc -l` and `printenv NAME; awk '{print $1}' f` pass. A zsh
+    module's builtins (`zstat`, `zpty`) are not in the list: they exist only after `zmodload`,
+    which is.
+  - A subscripted name (`${NAME[0]}`) and a mention in single quotes (`echo '$NAME'`) are refused.
 - On Python older than 3.12 the production guard runs in a degraded mode (see the git-push limits
   above): it refuses every Bash and MCP tool call while the guard is on, reads no targets or
   approvals, and so only ever refuses more than the real guard.
