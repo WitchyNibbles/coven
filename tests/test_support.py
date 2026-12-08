@@ -206,3 +206,32 @@ def test_git_helper_that_hangs_is_stopped(tmp_path: Path, monkeypatch: pytest.Mo
     with pytest.raises(subprocess.TimeoutExpired):
         support.git(tmp_path, "fetch")
     assert wait_until_dead(int((tmp_path / "member.txt").read_text()))
+
+
+# support.best_time: the one timer the speed tests share.
+
+
+def fake_clock(monkeypatch: pytest.MonkeyPatch, durations: list[float]) -> None:
+    """Make `support.perf_counter` read a start and an end that are `durations[i]` apart for the
+    i-th call, so a test needs no real time."""
+    readings = iter([reading for d in durations for reading in (0.0, d)])
+    monkeypatch.setattr(support, "perf_counter", lambda: next(readings))
+
+
+def test_best_time_is_the_shortest_of_the_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_clock(monkeypatch, [5.0, 2.0, 9.0])
+    assert support.best_time(lambda: None) == 2.0
+
+
+def test_best_time_calls_the_function_once_for_each_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_clock(monkeypatch, [1.0] * 5)
+    calls: list[int] = []
+    support.best_time(lambda: calls.append(1), runs=5)
+    assert len(calls) == 5
+
+
+def test_best_time_runs_three_times_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_clock(monkeypatch, [1.0] * 3)
+    calls: list[int] = []
+    support.best_time(lambda: calls.append(1))
+    assert len(calls) == 3

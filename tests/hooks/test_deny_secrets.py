@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 import reaping
-from support import load_module
+from support import best_time, load_module
 
 HOOKS = Path(__file__).resolve().parents[2] / "hooks"
 SCRIPT = HOOKS / "deny_secrets.py"
@@ -1536,12 +1536,7 @@ LINE_SHAPES = {
 
 def best_decision_time(line: str, runs: int = 3) -> float:
     payload = {"tool_name": "Bash", "tool_input": {"command": line}}
-    times = []
-    for _ in range(runs):
-        started = time.perf_counter()
-        deny_secrets.blocked(payload)
-        times.append(time.perf_counter() - started)
-    return min(times)
+    return best_time(lambda: deny_secrets.blocked(payload), runs)
 
 
 @pytest.mark.parametrize("shape", LINE_SHAPES)
