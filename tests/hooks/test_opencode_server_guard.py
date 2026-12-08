@@ -2805,6 +2805,7 @@ def test_the_crude_splitter_reads_a_compound_start_through_the_shared_helper(
 LONG_PIPED_LINES = {
     "commands": lambda n: "echo 'opencode db' | " + "a; " * n + "sh; echo ${x}",
     "parens": lambda n: "echo 'opencode db' | " + "(" * n + "sh" + ")" * n + "; echo ${x}",
+    "braces": lambda n: "echo 'opencode db' | " + "{ " * n + "sh; echo ${x}",
     "newlines": lambda n: "echo 'opencode db' |\n" * n + "sh; echo ${x}",
 }
 
@@ -2814,14 +2815,6 @@ def test_a_long_piped_line_the_scanner_gave_up_on_is_decided_fast(world: World, 
     assert_decided_in_linear_time(
         lambda line: world.call("Bash", "command", line), LONG_PIPED_LINES[shape], 20_000
     )
-
-
-def test_a_long_piped_line_of_braces_is_decided_before_the_guards_timeout(world: World) -> None:
-    """A ceiling only, not growth: this shape is quadratic today (`_command_strings` copies the
-    tail of the words for each word: 0.02 s for 2,500 braces, 0.06 for 5,000, 0.24 for 10,000, 0.9
-    for 20,000). Once the guard reads it in linear time, move `braces` into LONG_PIPED_LINES."""
-    line = "echo 'opencode db' | " + "{ " * 20_000 + "sh; echo ${x}"
-    assert best_decision_time(world, line) < GUARD_TIMEOUT_SECONDS
 
 
 # The final review of slice 3a, F3: a shell starter given an explicit shell (`pkexec sh`) starts

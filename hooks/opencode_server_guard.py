@@ -1081,15 +1081,19 @@ def _command_strings(words: Sequence[str]) -> list[str]:
     `flock -c X`, `runuser u -c X`, `busybox sh -c X`, `nix-shell --run X`, `eval X`."""
     found: list[str] = []
     for index, word in enumerate(words):
-        name, rest = _base(word), list(words[index + 1 :])
+        name = _base(word)
+        # The words after this one are cut only for a word that runs a string: a copy of the
+        # tail for every word would make a long line quadratic.
         if name == "eval":
-            found.append(" ".join(rest))
+            found.append(" ".join(words[index + 1 :]))
         elif name in wrapper_commands.COMMAND_STRING_RUNNERS:
-            found.extend(_after_option(rest, _short_c_option))
+            found.extend(_after_option(words[index + 1 :], _short_c_option))
         elif name in LAUNCHER_STRING_OPTIONS:
-            found.extend(_after_option(rest, LAUNCHER_STRING_OPTIONS[name].__contains__))
+            found.extend(
+                _after_option(words[index + 1 :], LAUNCHER_STRING_OPTIONS[name].__contains__)
+            )
         elif name in wrapper_commands.ANYWHERE_WRAPPERS:
-            found.extend(rest)
+            found.extend(words[index + 1 :])
     return found
 
 
