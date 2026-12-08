@@ -76,8 +76,10 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   themselves, nor a copy or unpacking into the session folder itself. Read, Grep and Glob stay
   allowed;
 - change COVEN_SESSION_ROLE: set, unset, export or declare it, or read into it. Reading it is
-  allowed (a `printenv` word, `$NAME`, `${NAME:-x}`), except on a line with `printenv NAME` and a
-  `$` that may expand to that command's last word (`$_`);
+  allowed (a `printenv` word, `$NAME`, `${NAME:-x}`; not a subscripted `${NAME[`). A `printenv NAME`
+  leaves the name in `$_`, so it stays allowed only on a line where every other command is a child
+  process (a program that is not a shell builtin or reserved word, with no assignment, function,
+  parenthesis or `$` outside single quotes);
 - start `claude` (`claude --version` and `claude -v` alone excepted) or run its package;
 - run `coven approve`, `coven setup`, `coven memory adopt|init|sync`, or `coven` with a
   subcommand the guard cannot tell;
@@ -179,14 +181,29 @@ ROLE_READ_PREFIX = frozenset("!#=~^+%)")  # `)` ends a zsh `(flags)` group
 ROLE_READ_OPERATORS = frozenset("-+?#%/^,@~")
 ROLE_FLAGS_REACH = 32  # how far back a zsh `(flags)` group is looked for before the name
 # After a `$` that may stay on a line with `printenv NAME`: the shell's own numbers and marks, and
-# the end of a word. Any other `$` may expand to the name the self-check leaves in `$_`.
+# the end of a word. Any other `$` may expand to the name the self-check leaves in `$_`, or run
+# arithmetic (`$[$_=1]`).
 ROLE_SAFE_AFTER_DOLLAR = frozenset('0123456789?$#!@*- \t\n"') | {""}
-# A `$` in single quotes (a trap, a `sh -c` script) that may read the last word back.
-ROLE_READ_BACK = re.compile(
-    r"\$[^\s$]{0,16}?(?:_|BASH_COMMAND|BASH_EXECUTION_STRING|ZSH_EXECUTION_STRING|ZSH_DEBUG_CMD)\b"
+# The words the shell itself runs, so a command that starts with one can change its variables
+# (`let 'x[$_=1]'`, `printf -v`, `test -v`, `read`, `mapfile -C`). Only a child process cannot.
+# Source: bash 5.2 `compgen -b` and `compgen -k` (builtins and reserved words), and zsh 5.9
+# `${(k)builtins}`, `${(k)reswords}`, `${(k)dis_builtins}` and `${(k)dis_reswords}`, all joined.
+# The builtins of a zsh module (zsh/stat, zsh/zpty...) are not in it: they exist only after a
+# `zmodload`, which is in it.
+SHELL_OWN_WORDS = frozenset(
+    """
+    ! - . : [ [[ ]] alias autoload bg bind bindkey break builtin bye caller case cd chdir command
+    compadd comparguments compcall compctl compdescribe compfiles compgen compgroups complete
+    compopt compquote compset comptags comptry compvalues continue coproc declare dirs disable
+    disown do done echo echotc echoti elif else emulate enable end esac eval exec exit export false
+    fc fg fi float for foreach function functions getln getopts hash help history if in integer jobs
+    kill let limit local log logout mapfile nocorrect noglob popd print printf private pushd pushln
+    pwd r read readarray readonly rehash repeat return sched select set setopt shift shopt source
+    suspend test then time times trap true ttyctl type typeset ulimit umask unalias unfunction
+    unhash unlimit unset unsetopt until vared wait whence where which while zcompile zformat zle
+    zmodload zparseopts zregexparse zstyle { }
+    """.split()
 )
-# Commands that run text in the shell itself: with `printenv NAME` they could run what it left.
-ROLE_TEXT_RUNNERS = frozenset({"eval", "source", ".", "trap"})
 GUARD_FILE = Path(GUARD_FILE_NAME)
 APPROVALS_DIR = "approvals"
 # A hook still running at Claude's hook timeout lets the call through, so the whole check has a
@@ -5599,55 +5616,47 @@ def _bash(call: Call) -> Bash:
     return call.bash
 
 
-def _single_quoted(text: str) -> bytearray:
-    """A mask of `text`: 1 for each character inside single quotes (or `$'...'`, where a backslash
-    escapes the quote), quotes included. Heredoc bodies are read as plain text, so an apostrophe
+PLAIN, SINGLE, DOUBLE = 0, 1, 2
+
+
+def _quote_mask(text: str) -> bytearray:
+    """A mask of `text`: SINGLE for each character inside single quotes (or `$'...'`, where a
+    backslash escapes the quote), DOUBLE inside double quotes, quotes included, else PLAIN. A
+    character after a backslash is PLAIN. Heredoc bodies are read as plain text, so an apostrophe
     in one may flip the mask for what follows: that only turns reads into refusals, never back."""
     mask = bytearray(len(text))
     quote = ""  # the quote that is open: `'`, `$'` or `"`
     at = 0
     while at < len(text):
         char = text[at]
-        if quote == "'" or quote == "$'":
-            mask[at] = 1
+        if quote in ("'", "$'"):
+            mask[at] = SINGLE
             if char == "\\" and quote == "$'":
                 at += 1
                 if at < len(text):
-                    mask[at] = 1
+                    mask[at] = SINGLE
             elif char == "'":
                 quote = ""
         elif char == "\\":
             at += 1
         elif quote == '"':
+            mask[at] = DOUBLE
             quote = "" if char == '"' else quote
         elif char == "'" or (char == "$" and text[at + 1 : at + 2] == "'"):
             quote = "'" if char == "'" else "$'"
-            mask[at : at + len(quote)] = b"\x01" * len(quote)
+            mask[at : at + len(quote)] = bytes([SINGLE]) * len(quote)
             at += len(quote) - 1
         elif char == '"':
             quote = '"'
+            mask[at] = DOUBLE
         at += 1
     return mask
 
 
-def _closes_subscript(text: str, start: int) -> int | None:
-    """Where the `[...]` that opens at `text[start]` ends (past its `]`), None if it does not."""
-    depth = 0
-    for at in range(start, len(text)):
-        depth += (text[at] == "[") - (text[at] == "]")
-        if depth == 0:
-            return at + 1
-    return None
-
-
 def _brace_reads(text: str, name_end: int) -> bool:
-    """Whether what follows the name inside `${...}` only reads it: a subscript, then `}` or an
-    operator that does not assign (`=`, `:=`, zsh `::=`)."""
-    if text[name_end : name_end + 1] == "[":
-        closed = _closes_subscript(text, name_end)
-        if closed is None:
-            return False
-        name_end = closed
+    """Whether what follows the name inside `${...}` only reads it: `}` or an operator that does
+    not assign (`=`, `:=`, zsh `::=`). A subscript (`${X[`) never does: a scalar has no use for
+    one, and the guard does not read the expansions that may stand inside it."""
     char = text[name_end : name_end + 1]
     if char == ":":
         return (
@@ -5656,12 +5665,12 @@ def _brace_reads(text: str, name_end: int) -> bool:
     return char == "}" or char in ROLE_READ_OPERATORS
 
 
-def _role_read_start(text: str, at: int, single: bytearray) -> int | None:
+def _role_read_start(text: str, at: int, quotes: bytearray) -> int | None:
     """Where the parameter expansion that reads the name at `text[at:]` starts (its `$`), None
     when that is not a plain read: the name is in single quotes, its `$` is escaped, it is part
-    of a longer name, or it is assigned (`${X=v}`, `${X:=v}`, `${X::=v}`)."""
+    of a longer name, or it is assigned (`${X=v}`, `${X:=v}`, `${X::=v}`) or subscripted."""
     name_end = at + len(ROLE_VAR)
-    if single[at] or text[name_end : name_end + 1].replace("_", "a").isalnum():
+    if quotes[at] == SINGLE or text[name_end : name_end + 1].replace("_", "a").isalnum():
         return None
     before = at - 1
     braced = text[before : before + 1] != "$"
@@ -5683,66 +5692,75 @@ def _role_read_start(text: str, at: int, single: bytearray) -> int | None:
     return before
 
 
-def _printenv_words(code: str) -> tuple[list[tuple[int, int]], bool]:
+def _printenv_words(commands: Sequence[_SimpleCommand]) -> list[tuple[int, int]]:
     """The span of each word that is the name, among the arguments of a simple command that
-    starts with `printenv`, and whether another command on the line runs text in the shell
-    (`eval`, `source`, `.`, `trap`). Neither when the scanner cannot follow the line."""
-    commands = _shell_words().simple_commands(code)
-    if commands is None:
-        return [], False
-    words = [
+    starts with `printenv`."""
+    return [
         (word.start, word.end)
         for command in commands
         if command.words and command.words[0].value == "printenv"
         for word in command.words[1:]
         if word.value == ROLE_VAR
     ]
-    runs_text = any(c.words and c.words[0].value in ROLE_TEXT_RUNNERS for c in commands)
-    return words, runs_text
 
 
-def _may_read_back(text: str, single: bytearray) -> bool:
-    """Whether `text` holds a `$` or a backtick that may expand to the last word of an earlier
-    command (`$_`, a trap's `$BASH_COMMAND`): then `printenv NAME` could leave the name in it."""
+def _only_child_processes(commands: Sequence[_SimpleCommand]) -> bool:
+    """Whether every simple command starts with a literal word that the shell does not run itself
+    (SHELL_OWN_WORDS) and is no assignment: only the shell can change its own variables, a child
+    process cannot."""
+    for command in commands:
+        if command.words:
+            first = command.words[0]
+            if first.value is None or first.value in SHELL_OWN_WORDS or "=" in first.raw:
+                return False
+    return True
+
+
+def _may_run_in_the_shell(text: str, quotes: bytearray) -> bool:
+    """Whether `text` has, outside single quotes, a parenthesis (a subshell, a function, `((`), a
+    backtick, or a `$` that may expand to the word `printenv NAME` leaves in `$_` or run arithmetic
+    (`$_`, `$((...))`, `$[...]`, `${...}`)."""
     for at, char in enumerate(text):
-        if char == "`":
-            if not single[at]:
-                return True
-        elif char == "$":
-            if single[at]:
-                if ROLE_READ_BACK.match(text, at):
-                    return True
-            elif text[at + 1 : at + 2] not in ROLE_SAFE_AFTER_DOLLAR:
-                return True
+        if quotes[at] == SINGLE:
+            continue
+        if char == "`" or (char in "()" and quotes[at] == PLAIN):
+            return True
+        if char == "$" and text[at + 1 : at + 2] not in ROLE_SAFE_AFTER_DOLLAR:
+            return True
     return False
 
 
 def _role_changes(code: str) -> bool:
     """Whether the code text may set or unset the session role variable. Every place the name
     stands must read it: a word of a `printenv` command, or a parameter expansion without an
-    assignment (`$X`, `${X:-d}`, `${#X}`, `${(U)X}`). A line with a `printenv` self-check and a
-    `$` that may expand to its last word (`$_`) is refused: that word is the name."""
+    assignment or a subscript (`$X`, `${X:-d}`, `${#X}`, `${(U)X}`).
+
+    `printenv NAME` leaves the name in `$_`, so it stays allowed only on a line where nothing but
+    a child process runs: no builtin, reserved word, assignment or function, no parenthesis, and
+    no `$` outside single quotes that is not a read of the name itself. Else a later `let e`,
+    `test -v` or `[[ ]]` may evaluate `$_` in the shell as arithmetic and assign it."""
     spelled = _unquoted(code)  # `unset COVEN_S''ESSION_ROLE`
     total = spelled.count(ROLE_VAR)
     if total == 0:
         return False
-    words, runs_text = _printenv_words(code)
-    single = _single_quoted(code)
+    commands = _shell_words().simple_commands(code)
+    words = [] if commands is None else _printenv_words(commands)
+    quotes = _quote_mask(code)
     reads: list[tuple[int, int]] = []
     at = code.find(ROLE_VAR)
     while at >= 0:
-        start = _role_read_start(code, at, single)
+        start = _role_read_start(code, at, quotes)
         if start is not None and not any(a <= at < b for a, b in words):
             reads.append((start, at + len(ROLE_VAR)))
         at = code.find(ROLE_VAR, at + 1)
     if total != len(reads) + len(words):  # a place that is not a read, or a split spelling
         return True
-    if not words:
+    if not words or commands is None:
         return False
     blanked = list(code)
     for start, end in reads:
         blanked[start:end] = " " * (end - start)
-    return runs_text or _may_read_back("".join(blanked), single)
+    return not _only_child_processes(commands) or _may_run_in_the_shell("".join(blanked), quotes)
 
 
 def _role_variable_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:

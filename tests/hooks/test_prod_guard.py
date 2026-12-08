@@ -2200,7 +2200,6 @@ ROLE_READS = {
     "alternate": f"echo ${{{ROLE}:+set}} ${{{ROLE}+set}} ${{{ROLE}-x}} ${{{ROLE}?}} ${{{ROLE}:?no}}",
     "trim-and-replace": f"echo ${{{ROLE}#p}} ${{{ROLE}%m}} ${{{ROLE}/p/q}} ${{{ROLE}//p/q}}",
     "offset-and-transform": f"echo ${{{ROLE}:1}} ${{{ROLE}:0:1}} ${{{ROLE}@Q}} ${{{ROLE}^^}}",
-    "subscript": f"echo ${{{ROLE}[0]}} ${{{ROLE}[@]}} ${{{ROLE}[1]:-x}}",
     "zsh-flags": f"echo ${{(U){ROLE}}} ${{(f){ROLE}}} ${{(P){ROLE}}} ${{={ROLE}}}",
     "apostrophe-in-double-quotes": f'echo "it\'s ${ROLE}"',
     "single-quotes-in-double-quotes": f"echo \"'${ROLE}'\"",
@@ -2209,15 +2208,18 @@ ROLE_READS = {
     "unquoted-heredoc-body": f"cat <<EOF\nrole: ${ROLE}\nEOF",
     "read-in-an-argument": f"ls /tmp/${ROLE}.log",
     "read-in-a-pipe": f"echo ${ROLE} | wc -c",
-    "printenv-and-read": f'printenv {ROLE} && echo "${ROLE}"',
+    "printenv-and-a-child-read": f'printenv {ROLE} && ls "${ROLE}"',
     "printenv-piped": f"printenv {ROLE} | sh",
     "printenv-piped-both": f"printenv {ROLE} |& sh",
     "printenv-redirected": f"printenv {ROLE} > /tmp/role",
-    "printenv-subshell": f"(printenv {ROLE})",
     "printenv-then-make": f"printenv {ROLE} && make test",
     "printenv-value-after": f"printenv {ROLE} x",
     "printenv-split-spelling": f"printenv {HEAD}''{TAIL}",
     "printenv-flag": f"printenv -0 {ROLE}",
+    "printenv-then-children": f"printenv {ROLE}; grep x f | wc -l",
+    "printenv-then-awk-field": f"printenv {ROLE}; awk '{{print $1}}' f",
+    "printenv-then-awk-name": f"printenv {ROLE}; awk -F: '{{print $NF}}' f",
+    "printenv-then-a-path": f"printenv {ROLE} && ./child --flag",
     "printenv-quoted": f'printenv "{ROLE}"',
     "read-with-a-different-command-after": f"echo ${ROLE}; unset HOME",
 }
@@ -2278,17 +2280,56 @@ ROLE_CHANGES = {
     "printenv-after-an-assignment": f"{ROLE}=x printenv {ROLE}",
     "not-printenv": f"printenv2 {ROLE}",
     "subscript-unterminated": f"echo ${{{ROLE}[0}}",
-    "unknown-operator": f"echo ${{{ROLE}±x}}",
+    "unknown-operator": f"echo ${{{ROLE}\u00b1x}}",
+    # a subscripted name is refused outright: a scalar has no use for one, and the subscript may
+    # hold an expansion with a `]` in it that a bracket count reads wrong
+    "subscript-read": f"echo ${{{ROLE}[0]}}",
+    "subscript-all": f"echo ${{{ROLE}[@]}}",
+    "subscript-nested-assign": f"echo ${{{ROLE}[${{PPID:-]}}]=x}}",
+    "subscript-nested-assign-colon": f"X=5; echo ${{{ROLE}[${{X:-]}}]:=x}}",
 }
-# The self-check is a read, but a later expansion may hold its words (`$_`), so one stays refused.
-READ_BACK_TWINS = {
-    "other-variable": f"printenv {ROLE}; echo $HOME",
-    "command-substitution": f"printenv {ROLE}; echo $(date)",
-    "backtick": f"printenv {ROLE}; echo `date`",
-    "arithmetic-expansion": f"printenv {ROLE}; echo $((1+1))",
-    "braced-other": f"printenv {ROLE}; echo ${{HOME}}",
-    "last-word": f"printenv {ROLE}; unset $_",
-    "last-word-braced": f"printenv {ROLE}; unset ${{_}}",
+# `printenv NAME` leaves the name in `$_`. Next to a command that the shell itself runs (a builtin
+# or a reserved word), an assignment, a function, parentheses or an expansion, that command may
+# turn it into a change of the variable: only a child process cannot change the shell's variables.
+SHELL_TWINS = {
+    "builtin-after-printenv": f'printenv {ROLE} && echo "${ROLE}"',
+    "printf-v-then-let": f"printf -v e 'x[\\x24_=1]'; printenv {ROLE}; let e",
+    "printf-v-then-double-bracket": f"printf -v e 'x[\\x24_=1]'; printenv {ROLE}; [[ e -eq 0 ]]",
+    "printf-v-then-test-v": f"printf -v e 'x[\\x24_=1]'; printenv {ROLE}; test -v 'x[e]'",
+    "mapfile-callback": f"printenv {ROLE}; mapfile -C 'a[$_=1]' -c 1 arr < f",
+    "let": f"printenv {ROLE}; let x=1",
+    "read": f"printenv {ROLE}; read x < f",
+    "declare": f"printenv {ROLE}; declare x=1",
+    "unset-subscript": f"printenv {ROLE}; unset 'a[1]'",
+    "set": f"printenv {ROLE}; set -e",
+    "shopt": f"printenv {ROLE}; shopt -s extglob",
+    "alias": f"printenv {ROLE}; alias ls=pwd",
+    "enable": f"printenv {ROLE}; enable -n test",
+    "eval": f"printenv {ROLE}; eval ls",
+    "source": f"printenv {ROLE}; source ./x.sh",
+    "dot": f"printenv {ROLE}; . ./x.sh",
+    "trap": f"printenv {ROLE}; trap 'ls' EXIT",
+    "quoted-builtin": f"printenv {ROLE}; 'let' x=1",
+    "escaped-builtin": f"printenv {ROLE}; \\let x=1",
+    "reserved-word": f"printenv {ROLE}; time ls",
+    "group": f"printenv {ROLE}; {{ ls; }}",
+    "double-bracket": f"printenv {ROLE}; [[ -n x ]]",
+    "arithmetic-command": f"printenv {ROLE}; (( x = 1 ))",
+    "assignment-first": f"X=1; printenv {ROLE}; ls",
+    "assignment-before-a-command": f"printenv {ROLE}; X=1 ls",
+    "assignment-with-subscript": f"printenv {ROLE}; x[$_]=1 ls",
+    "function": f"f() {{ let e; }}; printenv {ROLE}; f",
+    "subshell": f"(printenv {ROLE})",
+    "unknown-command-word": f"printenv {ROLE}; ls; $CMD",
+    "other-variable": f"printenv {ROLE}; ls $HOME",
+    "command-substitution": f"printenv {ROLE}; ls $(date)",
+    "backtick": f"printenv {ROLE}; ls `date`",
+    "arithmetic-expansion": f"printenv {ROLE}; ls $((1+1))",
+    "legacy-arithmetic": f"printenv {ROLE}; ls $[$_=1]",
+    "braced-other": f"printenv {ROLE}; ls ${{HOME}}",
+    "last-word": f"printenv {ROLE}; ls $_",
+    "last-word-braced": f"printenv {ROLE}; ls ${{_}}",
+    "last-word-in-quotes": f'printenv {ROLE}; ls "$_"',
     "quoted-in-a-trap": f"trap 'unset ${{BASH_COMMAND#* }}' DEBUG; printenv {ROLE}",
 }
 
@@ -2304,8 +2345,8 @@ def test_a_restricted_session_may_read_the_role_variable(
 
 @pytest.mark.parametrize(
     "command",
-    [*ROLE_CHANGES.values(), *READ_BACK_TWINS.values()],
-    ids=[*ROLE_CHANGES, *READ_BACK_TWINS],
+    [*ROLE_CHANGES.values(), *SHELL_TWINS.values()],
+    ids=[*ROLE_CHANGES, *(f"shell-{name}" for name in SHELL_TWINS)],
 )
 @pytest.mark.parametrize("role", ["pm", "gm"])
 def test_a_restricted_session_cannot_set_or_unset_the_role_variable(
@@ -2318,7 +2359,7 @@ def test_a_restricted_session_cannot_set_or_unset_the_role_variable(
 
 @pytest.mark.parametrize(
     "command",
-    [*ROLE_READS.values(), *ROLE_CHANGES.values(), *READ_BACK_TWINS.values()],
+    [*ROLE_READS.values(), *ROLE_CHANGES.values(), *SHELL_TWINS.values()],
 )
 def test_an_unrestricted_session_may_do_either_with_the_role_variable(
     run: Run, store: Path, command: str
