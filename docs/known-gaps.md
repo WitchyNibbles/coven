@@ -292,10 +292,12 @@ store and the approvals in it.
   of the line, with a large constant. Listed as a known gap, not fixed.
 - The role-change rule reads the text of the command: a restricted session may read the session
   role variable (`printenv NAME`, `$NAME`, `${NAME:-x}`, `${#NAME}`), and setting or unsetting it is
-  refused. It catches a direct or accidental change of the role, not a session set on building the
-  name at run time. It cannot see a name built from pieces of text (`X=COVEN_SESSION; unset
-  ${X}_ROLE`, or a replacement made from the value, `${NAME/#*/N}AME`) or a script written in one
-  call and run in a later one. Neither was caught before either, and neither is chased. The rule
+  refused. It catches a direct or accidental change of the role, not a change through a name built
+  at run time. It cannot see a name built from pieces of text (`X=COVEN_SESSION; unset
+  ${X}_ROLE`, a replacement made from the value, `${NAME/#*/N}AME`, a brace expansion of a partial
+  name, or the names a prefix expands to, `${!COVEN_SESSION_R@}`, also inside an offset's
+  arithmetic) or a script written in one call and run in a later one. None was caught before
+  either, and none is chased. The rule
   errs on the side of refusing:
   - A read must expand to the value of the variable or text made from it, never to its name. Allowed:
     `$NAME`, `${NAME}`, `${#NAME}`, and `${NAME` followed by a default (`:-` `-` `:+` `+` `:?` `?`),

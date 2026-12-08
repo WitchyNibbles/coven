@@ -82,8 +82,8 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   `${(flags)NAME}` or a subscript `${NAME[`. A `printenv NAME` leaves the name in `$_`, so it stays
   allowed only on a line where every other command is a child process (a program that is not a
   shell builtin or reserved word, with no assignment, function, parenthesis or `$` outside single
-  quotes). The rule catches a direct or accidental change of the role, not a session set on
-  building the name at run time (`X=COVEN_SESSION; unset ${X}_ROLE`);
+  quotes). The rule catches a direct or accidental change of the role, not a change through a
+  name built at run time (`X=COVEN_SESSION; unset ${X}_ROLE`);
 - start `claude` (`claude --version` and `claude -v` alone excepted) or run its package;
 - run `coven approve`, `coven setup`, `coven memory adopt|init|sync`, or `coven` with a
   subcommand the guard cannot tell;
