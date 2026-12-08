@@ -292,9 +292,17 @@ store and the approvals in it.
   of the line, with a large constant. Listed as a known gap, not fixed.
 - The role-change rule reads the text of the command: a restricted session may read the session
   role variable (`printenv NAME`, `$NAME`, `${NAME:-x}`, `${#NAME}`), and setting or unsetting it is
-  refused. It cannot see a name built at run time (`X=COVEN_SESSION; unset ${X}_ROLE`) or a script
-  written in one call and run in a later one. Neither was caught before either. The rule errs on
-  the side of refusing:
+  refused. It catches a direct or accidental change of the role, not a session set on building the
+  name at run time. It cannot see a name built from pieces of text (`X=COVEN_SESSION; unset
+  ${X}_ROLE`, or a replacement made from the value, `${NAME/#*/N}AME`) or a script written in one
+  call and run in a later one. Neither was caught before either, and neither is chased. The rule
+  errs on the side of refusing:
+  - A read must expand to the value of the variable or text made from it, never to its name. Allowed:
+    `$NAME`, `${NAME}`, `${#NAME}`, and `${NAME` followed by a default (`:-` `-` `:+` `+` `:?` `?`),
+    a trim (`#` `##` `%` `%%`), a replacement (`/` `//` `/#` `/%`), a case change (`^` `^^` `,` `,,`),
+    an offset (`:1`, `:1:2`) or `@Q` `@E` `@U` `@L` `@u`. Refused: `${!NAME` in every form, `@A` `@K`
+    `@k` `@a` `@P` (`${NAME@A}` expands to `declare -x NAME='pm'`, so `$_` holds the name), any zsh
+    `${(flags)NAME}`, `${=NAME}` and `${~NAME}`.
   - `printenv NAME` leaves the name in `$_`, and only the shell itself can change its own
     variables, so the self-check stays allowed only on a line where every other command starts with
     a literal word that is not a bash or zsh builtin or reserved word (`SHELL_OWN_WORDS`), with no

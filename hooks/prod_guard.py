@@ -76,10 +76,14 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   themselves, nor a copy or unpacking into the session folder itself. Read, Grep and Glob stay
   allowed;
 - change COVEN_SESSION_ROLE: set, unset, export or declare it, or read into it. Reading it is
-  allowed (a `printenv` word, `$NAME`, `${NAME:-x}`; not a subscripted `${NAME[`). A `printenv NAME`
-  leaves the name in `$_`, so it stays allowed only on a line where every other command is a child
-  process (a program that is not a shell builtin or reserved word, with no assignment, function,
-  parenthesis or `$` outside single quotes);
+  allowed, but only a read that expands to the value, never to the name: a `printenv` word,
+  `$NAME`, `${NAME}`, `${#NAME}`, `${NAME:-x}` and the other defaults, trims, replacements, case
+  changes, offsets and `@Q` `@E` `@U` `@L` `@u`; not `${!NAME`, `@A` `@K` `@k` `@a` `@P`, a zsh
+  `${(flags)NAME}` or a subscript `${NAME[`. A `printenv NAME` leaves the name in `$_`, so it stays
+  allowed only on a line where every other command is a child process (a program that is not a
+  shell builtin or reserved word, with no assignment, function, parenthesis or `$` outside single
+  quotes). The rule catches a direct or accidental change of the role, not a session set on
+  building the name at run time (`X=COVEN_SESSION; unset ${X}_ROLE`);
 - start `claude` (`claude --version` and `claude -v` alone excepted) or run its package;
 - run `coven approve`, `coven setup`, `coven memory adopt|init|sync`, or `coven` with a
   subcommand the guard cannot tell;
@@ -175,11 +179,14 @@ CHECK_FLAG = "--check"
 NO_APPROVALS_FLAG = "--no-approvals"
 DENY_ONLY_NOTE = "a PM on OpenCode never runs a production step: send it to the GM as a PROD-STEP"
 ROLE_VAR = "COVEN_SESSION_ROLE"
-# What may stand between `${` and the name of a read (`${#X}`, `${!X}`, zsh `${=X}`), and what may
-# follow the name of a read in braces (`${X-d}`, `${X#p}`, `${X@Q}`); `=` and `:=` assign.
-ROLE_READ_PREFIX = frozenset("!#=~^+%)")  # `)` ends a zsh `(flags)` group
-ROLE_READ_OPERATORS = frozenset("-+?#%/^,@~")
-ROLE_FLAGS_REACH = 32  # how far back a zsh `(flags)` group is looked for before the name
+# A read must expand to the value of the variable (or text made from it), never to its name:
+# `${X@A}` is `declare -x X='pm'`, `${!X@}` lists the names with that prefix, and a zsh
+# `${(flags)X}` can do the same. What may follow the name in `${X...}`: the first character of
+# a default (`-` `+` `?`), a trim (`#` `%`), a replacement (`/`) or a case change (`^` `,`); `:` and
+# `@` then need a second character. `=` and `:=` assign, `[` is a subscript, `!` an indirection.
+ROLE_READ_OPERATORS = frozenset("-+?#%/^,")
+ROLE_AFTER_COLON = frozenset("-+?0123456789 $(")  # a default, or the start of an offset
+ROLE_TRANSFORMS = frozenset("QEULu")  # `${X@Q}`: quoted, escapes read, upper, lower, first upper
 # After a `$` that may stay on a line with `printenv NAME`: the shell's own numbers and marks, and
 # the end of a word. Any other `$` may expand to the name the self-check leaves in `$_`, or run
 # arithmetic (`$[$_=1]`).
@@ -5653,32 +5660,38 @@ def _quote_mask(text: str) -> bytearray:
     return mask
 
 
-def _brace_reads(text: str, name_end: int) -> bool:
-    """Whether what follows the name inside `${...}` only reads it: `}` or an operator that does
-    not assign (`=`, `:=`, zsh `::=`). A subscript (`${X[`) never does: a scalar has no use for
-    one, and the guard does not read the expansions that may stand inside it."""
-    char = text[name_end : name_end + 1]
+def _brace_reads(text: str, name_end: int, *, length: bool) -> bool:
+    """Whether what follows the name inside `${...}` expands to the value or text made from it:
+    `}`, or one of the operators in ROLE_READ_OPERATORS, `:` and a default or an offset, `@` and a
+    transform that quotes or changes case. Not an assignment (`=`, `:=`, zsh `::=`), a subscript
+    (`[`: a scalar has no use for one, and an expansion in it may hide a `]`), or a transform that
+    names the variable (`@A`, `@K`, `@a`, `@P`). In `${#X}` the length, nothing else may follow."""
+    char, after = text[name_end : name_end + 1], text[name_end + 1 : name_end + 2]
+    if char == "}":
+        return True
+    if length:
+        return False
     if char == ":":
-        return (
-            text[name_end + 1 : name_end + 2] != "=" and text[name_end + 1 : name_end + 3] != ":="
-        )
-    return char == "}" or char in ROLE_READ_OPERATORS
+        return after in ROLE_AFTER_COLON
+    if char == "@":
+        return after in ROLE_TRANSFORMS and text[name_end + 2 : name_end + 3] == "}"
+    return char in ROLE_READ_OPERATORS
 
 
 def _role_read_start(text: str, at: int, quotes: bytearray) -> int | None:
     """Where the parameter expansion that reads the name at `text[at:]` starts (its `$`), None
     when that is not a plain read: the name is in single quotes, its `$` is escaped, it is part
-    of a longer name, or it is assigned (`${X=v}`, `${X:=v}`, `${X::=v}`) or subscripted."""
+    of a longer name, `${!X`, `${(flags)X` or another prefix stands before it, or what follows it
+    is not a read (`_brace_reads`)."""
     name_end = at + len(ROLE_VAR)
-    if quotes[at] == SINGLE or text[name_end : name_end + 1].replace("_", "a").isalnum():
+    if at == 0 or quotes[at] == SINGLE or text[name_end : name_end + 1].replace("_", "a").isalnum():
         return None
     before = at - 1
-    braced = text[before : before + 1] != "$"
+    braced = text[before] != "$"
+    length = braced and text[before] == "#"  # `${#X}`
+    if length:
+        before -= 1
     if braced:
-        while before >= 0 and text[before] in ROLE_READ_PREFIX:
-            if text[before] == ")":  # zsh `${(flags)NAME}`
-                before = text.rfind("(", max(0, before - ROLE_FLAGS_REACH), before)
-            before -= 1
         if before < 1 or text[before] != "{" or text[before - 1] != "$":
             return None
         before -= 1
@@ -5687,7 +5700,7 @@ def _role_read_start(text: str, at: int, quotes: bytearray) -> int | None:
     while run >= 0 and text[run] == "\\":  # `\$X` is text, `\\$X` is a read
         escaped = not escaped
         run -= 1
-    if before < 0 or escaped or (braced and not _brace_reads(text, name_end)):
+    if escaped or (braced and not _brace_reads(text, name_end, length=length)):
         return None
     return before
 
@@ -5732,8 +5745,10 @@ def _may_run_in_the_shell(text: str, quotes: bytearray) -> bool:
 
 def _role_changes(code: str) -> bool:
     """Whether the code text may set or unset the session role variable. Every place the name
-    stands must read it: a word of a `printenv` command, or a parameter expansion without an
-    assignment or a subscript (`$X`, `${X:-d}`, `${#X}`, `${(U)X}`).
+    stands must read it: a word of a `printenv` command, or a parameter expansion that expands to
+    the value or text made from it (`$X`, `${X:-d}`, `${#X}`, `${X@Q}`; see `_brace_reads`), never
+    to the name (`${X@A}`, `${!X@}`). This catches a direct or accidental change of the role, not a
+    name built at run time.
 
     `printenv NAME` leaves the name in `$_`, so it stays allowed only on a line where nothing but
     a child process runs: no builtin, reserved word, assignment or function, no parenthesis, and
