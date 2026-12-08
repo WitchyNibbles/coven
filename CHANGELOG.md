@@ -37,6 +37,9 @@
     start ends before they report, and the PM and manager text says the same of a production
     step's remote command. The OpenCode copies are rendered again.
   - Limits are in [docs/known-gaps.md](docs/known-gaps.md#checks-and-platforms).
+- The production guard lets a restricted session (a PM or a worker) read the session role variable
+  (`printenv NAME`, `$NAME`, `${NAME:-x}`), so a PM's start check runs; setting or unsetting it
+  (`NAME=x`, `export`, `unset`, `env -u`, `${NAME:=x}`, `read`) is still refused.
 - A PM's `git fetch` now prompts (`Bash(git fetch:*)` joins the ask list of its launch profile), so
   pm-permissions checks every plain fetch. A fetch behind a git option or a wrapper
   (`git -C . fetch`) still runs unchecked; see docs/known-gaps.md.

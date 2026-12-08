@@ -2042,20 +2042,16 @@ def test_pm_may_run_the_role_self_check(run: Run, store: Path, command: str) -> 
         "env -u COVEN_SESSION_ROLE claude -p hi",
         "unset COVEN_SESSION_ROLE; ls",
         "COVEN_SESSION_ROLE= ./run.sh",
-        "echo $COVEN_SESSION_ROLE",
         "printenv COVEN_SESSION_ROLE && unset COVEN_SESSION_ROLE",
         "printenv COVEN_SESSION_ROLE\nunset COVEN_SESSION_ROLE",
-        "printenv COVEN_SESSION_ROLE > /tmp/role",
         "export COVEN_SESSION_ROLE=",
     ],
     ids=[
         "env-u",
         "unset",
         "reassign",
-        "read",
         "self-check-then-unset",
         "self-check-newline-unset",
-        "self-check-redirect",
         "export-empty",
     ],
 )
@@ -2088,7 +2084,6 @@ ROLE_TWINS = [
     f"mapfile {ROLE} < f",
     f"local {ROLE}",
     f"export -n {ROLE}",
-    f"printenv {ROLE} x",
     f"grep {ROLE} f; unset {ROLE}",
     f"{ROLE}= git status",
     f"cat <<'EOF' | sh\nunset {ROLE}\nEOF",
@@ -2098,9 +2093,6 @@ ROLE_TWINS = [
 SELF_CHECK_TWINS = [
     f"echo $(printenv {ROLE})",
     f'x="$(printenv {ROLE})"',
-    f"printenv {ROLE} | sh",
-    f"printenv {ROLE} |& sh",
-    f"printenv {ROLE} > /tmp/r",
     f"env -u {ROLE} ls",
     f"{ROLE}=x ls",
     f"{ROLE}=x printenv {ROLE}",
@@ -2111,7 +2103,6 @@ SELF_CHECK_TWINS = [
     f"for v (\nprintenv {ROLE}\n) unset $v; ./child",
     f"foreach v (printenv {ROLE})\nunset $v\nend\n./child",
     f"a=(printenv {ROLE}); env -u $a[2] make agent",
-    f"(printenv {ROLE})",
     # a later command may read the blanked words back ($_, a trap, the execution string)
     f"printenv {ROLE}; unset $_; ./child",
     f'printenv {ROLE} && env -u "$_" ./child',
@@ -2119,12 +2110,12 @@ SELF_CHECK_TWINS = [
     f"printenv {ROLE}; sh -c 'unset $0; ./child' $_",
     f"printenv {ROLE}; env -u$_ ./child",
     f"printenv {ROLE} & unset $_",
+    f"printenv {ROLE}; unset ${{_}}",
     f"trap 'unset ${{BASH_COMMAND#* }}' DEBUG\nprintenv {ROLE}\n./child",
     f"trap 'unset ${{ZSH_DEBUG_CMD#* }}' DEBUG\nprintenv {ROLE}\n./child",
     f"trap 'env -u ${{BASH_COMMAND#* }} ./child' DEBUG; printenv {ROLE}",
     f'printenv {ROLE}; read a b c <<< "$ZSH_EXECUTION_STRING"; unset $b; ./child',
     f'printenv {ROLE}; read a b c <<< "$BASH_EXECUTION_STRING"; unset $b; ./child',
-    f"printenv {ROLE} && make test",
     # a word left as code that may expand ($_, arithmetic) keeps the whole line as code
     f"git commit --allow-empty -m 'a[$(env -u {ROLE} ./child)]'; echo $[$_]",
     f"git commit --allow-empty -m 'a[$(env -u {ROLE} ./child)]'; echo $(($_))",
@@ -2187,11 +2178,178 @@ def test_quoted_role_variable_as_data_or_self_check_still_passes(
     assert proc.returncode == 0, proc.stderr
 
 
+# A restricted session may read the role; setting or unsetting it is refused. Every occurrence of
+# the name must be a word of a `printenv` command or a parameter expansion that reads it.
+PM_START_CHECK = (
+    f"printenv {ROLE}; grep MemAvailable /proc/meminfo; ps -e --no-headers | wc -l; "
+    "ps -eo pid,ppid,etimes,cmd --no-headers | awk '$2==1' | grep -E 'bash|sh -c|cat /dev/fd' "
+    "| head -5"
+)
+ROLE_READS = {
+    "pm-start-check": PM_START_CHECK,
+    "echo-quoted": f'echo "${ROLE}"',
+    "echo-default": f"echo ${{{ROLE}:-none}}",
+    "test-quoted": f'test "${ROLE}" = pm && echo y',
+    "single-bracket": f'[ "${ROLE}" = gm ]',
+    "double-bracket": f"[[ ${ROLE} == pm ]]",
+    "case": f"case ${ROLE} in pm) echo y;; esac",
+    "printenv-two-names": f"printenv HOME {ROLE}",
+    "length-and-indirect": f"echo ${{#{ROLE}}} ${{!{ROLE}}}",
+    "plain-name": f"echo ${ROLE}",
+    "braced": f"echo ${{{ROLE}}}",
+    "alternate": f"echo ${{{ROLE}:+set}} ${{{ROLE}+set}} ${{{ROLE}-x}} ${{{ROLE}?}} ${{{ROLE}:?no}}",
+    "trim-and-replace": f"echo ${{{ROLE}#p}} ${{{ROLE}%m}} ${{{ROLE}/p/q}} ${{{ROLE}//p/q}}",
+    "offset-and-transform": f"echo ${{{ROLE}:1}} ${{{ROLE}:0:1}} ${{{ROLE}@Q}} ${{{ROLE}^^}}",
+    "subscript": f"echo ${{{ROLE}[0]}} ${{{ROLE}[@]}} ${{{ROLE}[1]:-x}}",
+    "zsh-flags": f"echo ${{(U){ROLE}}} ${{(f){ROLE}}} ${{(P){ROLE}}} ${{={ROLE}}}",
+    "apostrophe-in-double-quotes": f'echo "it\'s ${ROLE}"',
+    "single-quotes-in-double-quotes": f"echo \"'${ROLE}'\"",
+    "escaped-backslash-then-read": f"echo \\\\${ROLE}",
+    "ansi-c-string-then-read": f"echo $'a\\'b' ${ROLE}",
+    "unquoted-heredoc-body": f"cat <<EOF\nrole: ${ROLE}\nEOF",
+    "read-in-an-argument": f"ls /tmp/${ROLE}.log",
+    "read-in-a-pipe": f"echo ${ROLE} | wc -c",
+    "printenv-and-read": f'printenv {ROLE} && echo "${ROLE}"',
+    "printenv-piped": f"printenv {ROLE} | sh",
+    "printenv-piped-both": f"printenv {ROLE} |& sh",
+    "printenv-redirected": f"printenv {ROLE} > /tmp/role",
+    "printenv-subshell": f"(printenv {ROLE})",
+    "printenv-then-make": f"printenv {ROLE} && make test",
+    "printenv-value-after": f"printenv {ROLE} x",
+    "printenv-split-spelling": f"printenv {HEAD}''{TAIL}",
+    "printenv-flag": f"printenv -0 {ROLE}",
+    "printenv-quoted": f'printenv "{ROLE}"',
+    "read-with-a-different-command-after": f"echo ${ROLE}; unset HOME",
+}
+# One refused form per entry; each also has the name in a read-looking place or none at all.
+ROLE_CHANGES = {
+    "assign": f"{ROLE}=x",
+    "assign-before-a-command": f"{ROLE}=x ls",
+    "assign-empty": f"{ROLE}= ls",
+    "append": f"{ROLE}+=x",
+    "export": f"export {ROLE}",
+    "export-value": f"export {ROLE}=x",
+    "export-n": f"export -n {ROLE}",
+    "export-n-value": f"export -n {ROLE}=x",
+    "unset": f"unset {ROLE}",
+    "unset-v": f"unset -v {ROLE}",
+    "declare": f"declare {ROLE}",
+    "declare-value": f"declare {ROLE}=x",
+    "typeset": f"typeset {ROLE}",
+    "local": f"local {ROLE}",
+    "readonly": f"readonly {ROLE}",
+    "declare-nameref": f"declare -n r={ROLE}",
+    "env-u": f"env -u {ROLE} ls",
+    "env-assign": f"env {ROLE}=x ls",
+    "assigning-expansion": f"echo ${{{ROLE}=x}}",
+    "assigning-expansion-colon": f"echo ${{{ROLE}:=x}}",
+    "assigning-expansion-zsh": f"echo ${{{ROLE}::=x}}",
+    "assigning-expansion-subscript": f"echo ${{{ROLE}[0]=x}}",
+    "assigning-expansion-flags": f"echo ${{(A){ROLE}=a b}}",
+    "assigning-expansion-nested": f"echo ${{{ROLE}:-${{{ROLE}:=x}}}}",
+    "read": f"read {ROLE}",
+    "printf-v": f"printf -v {ROLE} x",
+    "mapfile": f"mapfile {ROLE} < f",
+    "readarray": f"readarray {ROLE} < f",
+    "getopts": f"getopts ab {ROLE}",
+    "for": f"for {ROLE} in a b; do :; done",
+    "arithmetic": f"(( {ROLE} = 1 ))",
+    "let": f"let {ROLE}=1",
+    "eval": f'eval "{ROLE}=x"',
+    "bash-c": f"bash -c 'unset {ROLE}'",
+    "split-assign": f"{HEAD}''{TAIL}=x",
+    "split-unset": f"unset {HEAD}''{TAIL}",
+    "split-unset-after-a-read": f'echo "${ROLE}"; unset {HEAD}\\{TAIL}',
+    "bare-mention": f"ls {ROLE}",
+    "bare-mention-piped": f"echo {ROLE} | sh",
+    "single-quoted-expansion": f"echo '${ROLE}'",
+    "single-quoted-braced": f"echo '${{{ROLE}}}'",
+    "ansi-c-text": f"echo $'${ROLE}'",
+    "escaped-dollar": f"echo \\${ROLE}",
+    "escaped-dollar-braced": f"echo \\${{{ROLE}}}",
+    "longer-name": f"echo ${ROLE}_X",
+    "longer-name-braced": f"echo ${{{ROLE}_X}}",
+    "prefixed-name": f"echo $X{ROLE}",
+    "read-then-unset": f'echo "${ROLE}"; unset {ROLE}',
+    "read-then-assign": f"echo ${ROLE} && {ROLE}=x ./child",
+    "printenv-then-unset-in-a-pipe": f"printenv {ROLE} | xargs; unset {ROLE}",
+    "printenv-as-an-argument": f"echo printenv {ROLE} | sh",
+    "printenv-after-a-wrapper": f"env printenv {ROLE}",
+    "printenv-after-an-assignment": f"{ROLE}=x printenv {ROLE}",
+    "not-printenv": f"printenv2 {ROLE}",
+    "subscript-unterminated": f"echo ${{{ROLE}[0}}",
+    "unknown-operator": f"echo ${{{ROLE}±x}}",
+}
+# The self-check is a read, but a later expansion may hold its words (`$_`), so one stays refused.
+READ_BACK_TWINS = {
+    "other-variable": f"printenv {ROLE}; echo $HOME",
+    "command-substitution": f"printenv {ROLE}; echo $(date)",
+    "backtick": f"printenv {ROLE}; echo `date`",
+    "arithmetic-expansion": f"printenv {ROLE}; echo $((1+1))",
+    "braced-other": f"printenv {ROLE}; echo ${{HOME}}",
+    "last-word": f"printenv {ROLE}; unset $_",
+    "last-word-braced": f"printenv {ROLE}; unset ${{_}}",
+    "quoted-in-a-trap": f"trap 'unset ${{BASH_COMMAND#* }}' DEBUG; printenv {ROLE}",
+}
+
+
+@pytest.mark.parametrize("command", ROLE_READS.values(), ids=ROLE_READS.keys())
+@pytest.mark.parametrize("role", ["pm", "worker", "gm"])
+def test_a_restricted_session_may_read_the_role_variable(
+    run: Run, store: Path, command: str, role: str
+) -> None:
+    proc = run(bash(command), role=role)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [*ROLE_CHANGES.values(), *READ_BACK_TWINS.values()],
+    ids=[*ROLE_CHANGES, *READ_BACK_TWINS],
+)
+@pytest.mark.parametrize("role", ["pm", "gm"])
+def test_a_restricted_session_cannot_set_or_unset_the_role_variable(
+    run: Run, store: Path, command: str, role: str
+) -> None:
+    proc = run(bash(command), role=role)
+    assert proc.returncode == 2
+    assert f"coven prod-guard: a '{role}' session cannot change {ROLE}; ask the GM" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [*ROLE_READS.values(), *ROLE_CHANGES.values(), *READ_BACK_TWINS.values()],
+)
+def test_an_unrestricted_session_may_do_either_with_the_role_variable(
+    run: Run, store: Path, command: str
+) -> None:
+    assert run(bash(command)).returncode == 0
+
+
+def test_the_pm_start_check_is_not_refused_by_any_rule(run: Run, store: Path) -> None:
+    proc = run(bash(PM_START_CHECK), role="pm")
+    assert (proc.returncode, proc.stderr) == (0, "")
+
+
+def test_a_read_in_a_commit_message_stays_data(run: Run, store: Path) -> None:
+    command = f"git commit -m 'docs: read ${ROLE} and printenv {ROLE}'"
+    assert run(bash(command), role="pm").returncode == 0
+
+
+def test_the_role_rule_reads_a_long_line_in_linear_time(run: Run, store: Path) -> None:
+    command = "; ".join(f"echo ${ROLE}" for _ in range(2000))
+    started = time.monotonic()
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+    assert time.monotonic() - started < 10
+
+
 def test_self_check_chained_to_claude_is_refused(run: Run, store: Path) -> None:
-    # claude is not inert, so the self-check stays code and the role rule, first, refuses it
+    # the self-check is a read, so the role rule lets it pass; the claude start is refused on its own
     proc = run(bash(f"printenv {ROLE}; claude -p x"), role="pm")
     assert proc.returncode == 2
-    assert f"cannot change {ROLE}" in proc.stderr
+    assert f"cannot change {ROLE}" not in proc.stderr
+    assert CLAUDE_REFUSAL in proc.stderr
 
 
 @pytest.mark.parametrize(

@@ -287,6 +287,16 @@ store and the approvals in it.
 - An inline `coven guard explain <command>` that names a target is refused inside a session, for
   the GM and a PM alike, because the guard reads the Bash line itself. Write the command to a
   file with the Write tool and use `--file`.
+- `prod_guard.decide` takes about 1.65 s on a piped line of 20,000 braces. The time is linear in the
+  length of the line, with a large constant. Listed as a known gap, not fixed.
+- The role-change rule reads the text of the command: a restricted session may read the session
+  role variable (`printenv NAME`, `$NAME`, `${NAME:-x}`, `${#NAME}`), and setting or unsetting it is
+  refused. It cannot see a name built at run time (`X=COVEN_SESSION; unset ${X}_ROLE`), a script
+  written in one call and run in a later one, or a name made by `eval` from text with escapes
+  (`printenv NAME; eval $'unset \x24_'`). None of these was caught before either. The rule errs on
+  the side of refusing: a line with `printenv NAME` that also has a `$` that may expand to the last
+  word of an earlier command (`$_`, `$HOME`, `$(...)`, a backtick), or an `eval`, `source`, `.` or
+  `trap` command, is refused, and so is a mention in single quotes (`echo '$NAME'`).
 - On Python older than 3.12 the production guard runs in a degraded mode (see the git-push limits
   above): it refuses every Bash and MCP tool call while the guard is on, reads no targets or
   approvals, and so only ever refuses more than the real guard.
