@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -90,3 +91,21 @@ def test_key_with_a_git_older_than_2_31(
     assert key_module.project_key(tree) == "old-app"
     assert key_module.project_key(main) == "old-app"
     assert key_module.project_key(main / "src") == "old-app"
+
+
+def test_the_cli_loads_the_key_form_without_touching_sys_path_or_modules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The CLI loads project_key.py by path (for `coven memory` renames): the hooks folder must not
+    join its sys.path, and hook_support must not become a module it imports by name."""
+    from coven.memory import adopt
+
+    monkeypatch.delitem(sys.modules, "hook_support", raising=False)
+    adopt._key_form.cache_clear()
+    path_before = list(sys.path)
+    try:
+        assert adopt._key_form()("My App") == "my-app"
+    finally:
+        adopt._key_form.cache_clear()
+    assert sys.path == path_before
+    assert "hook_support" not in sys.modules

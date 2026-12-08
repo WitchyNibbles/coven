@@ -8,7 +8,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from support import load_module
+import reaping
+from support import best_time, load_module
 
 HOOKS = Path(__file__).resolve().parents[2] / "hooks"
 SCRIPT = HOOKS / "deny_secrets.py"
@@ -1535,12 +1536,7 @@ LINE_SHAPES = {
 
 def best_decision_time(line: str, runs: int = 3) -> float:
     payload = {"tool_name": "Bash", "tool_input": {"command": line}}
-    times = []
-    for _ in range(runs):
-        started = time.perf_counter()
-        deny_secrets.blocked(payload)
-        times.append(time.perf_counter() - started)
-    return min(times)
+    return best_time(lambda: deny_secrets.blocked(payload), runs)
 
 
 @pytest.mark.parametrize("shape", LINE_SHAPES)
@@ -1632,13 +1628,8 @@ def test_the_reading_of_generated_words_is_what_bash_makes_of_them(tmp_path: Pat
     words = [generated_word(chance) for _ in range(WORDS)]
     script = "".join(f"printf '%s\\0' {word}\n" for word in words)
     scratch = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "LC_ALL": "C.UTF-8"}
-    proc = subprocess.run(
-        [str(BASH), "--noprofile", "--norc", "-c", script],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=tmp_path,
-        env=scratch,
+    proc = reaping.run_reaped(
+        [str(BASH), "--noprofile", "--norc", "-c", script], timeout=30.0, cwd=tmp_path, env=scratch
     )
     assert proc.returncode == 0, proc.stderr
     values = proc.stdout.split("\0")[:-1]

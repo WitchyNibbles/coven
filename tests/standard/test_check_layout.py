@@ -15,11 +15,11 @@ from support import CHECK_MODULES, REAL_RUNNER, REPO, commit_all, load_module, r
 
 STANDARD = REPO / "standard"
 # The siblings check.py loads when it starts.
-EAGER_UNDER_TEST = ("check_repo", "check_stages", "check_python")
+EAGER_UNDER_TEST = ("check_stages", "check_repo", "check_python")
 # A module may import only the modules ranked below it.
 RANK = {
-    "check_repo": 0,
-    "check_stages": 1,
+    "check_stages": 0,
+    "check_repo": 1,
     "check_python": 2,
     "check_ts": 2,
     "check_mod": 3,
@@ -59,7 +59,7 @@ def test_a_lone_check_py_says_which_sibling_is_missing(run_check, py_project):
     assert out.returncode == 2
     assert "Traceback" not in out.stderr
     assert receipt(out) == (
-        'CHECK fast exit=2 sha=none dirty=no error=".coven/check_repo.py: '
+        'CHECK fast exit=2 sha=none dirty=no error=".coven/check_stages.py: '
         'cannot be loaded (FileNotFoundError); re-run coven project"'
     )
 

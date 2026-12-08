@@ -572,3 +572,17 @@ def test_known_gaps_names_the_opencode_context_limit_and_the_clone() -> None:
     assert "not an installed wheel" in clone
     assert "`opencode/` and `hooks/` must sit beside `src/`" in clone
     assert "`covenRoot`" in clone
+
+
+def test_the_readme_documents_the_check_stage_timeout() -> None:
+    text = " ".join(readme().split())
+    assert "`COVEN_CHECK_STAGE_TIMEOUT` (seconds)" in text
+    assert "3600 seconds" in text
+    assert "refused with a setup error" in text
+
+
+def test_the_readme_documents_the_check_git_timeout() -> None:
+    text = " ".join(readme().split())
+    assert "`COVEN_CHECK_GIT_TIMEOUT` (seconds)" in text
+    assert "120 seconds" in text
+    assert "refused with a setup error" in text

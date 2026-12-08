@@ -6,6 +6,7 @@ import re
 import subprocess
 from collections.abc import Callable
 
+from coven import proc
 from coven.errors import CovenError
 
 # Cross-session messaging and `claude --bg` need this release.
@@ -25,14 +26,7 @@ type Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 
 
 def run_command(argv: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        argv,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",  # a stray byte must not crash the version check
-        timeout=TIMEOUT,
-        check=False,
-    )
+    return proc.run_reaped(argv, timeout=TIMEOUT)
 
 
 def dotted(version: Version) -> str:

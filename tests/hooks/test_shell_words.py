@@ -1,8 +1,8 @@
 """shell_words: which parts of a Bash command line are only data. `without_data` serves
 deny-secrets; `code_text`, `heredoc_bodies`, `without_patterns` and `simple_commands` serve the
-production guard. The scanner only reads command strings: no test runs one."""
+production guard. The scanner only reads command strings; the one test that runs bash goes
+through `reaping`."""
 
-import subprocess
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -12,6 +12,7 @@ from typing import Any
 import corpus_harness as harness
 import guard_corpus as corpus
 import pytest
+import reaping
 from guard_corpus import N
 from support import load_module
 
@@ -1582,12 +1583,10 @@ def test_the_table_of_bash_braces_is_what_bash_makes_on_this_machine() -> None:
     """The expected words above were read from bash 5.2; read them again, so the table cannot rot.
     A word goes in unquoted as a `for` list, one printed line per word."""
     for word, expected in BASH_BRACES.items():
-        run = subprocess.run(
-            ["bash", "-c", f'for w in {word}; do printf "%s\\n" "$w"; done'],
-            capture_output=True,
-            text=True,
-            check=True,
+        run = reaping.run_reaped(
+            ["bash", "-c", f'for w in {word}; do printf "%s\\n" "$w"; done'], timeout=10.0
         )
+        assert run.returncode == 0, word
         assert run.stdout.splitlines() == expected, word
 
 

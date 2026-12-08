@@ -26,12 +26,15 @@ SKILLS = {"data": [{"id": "opencode", "path": "skill://opencode/SKILL.md"}]}
 # The stand-in for the 2.3.2 binary. `routes` maps a request path to the JSON it answers with,
 # once the basic-auth password matches. `mute` makes it listen to nothing and print nothing;
 # `ignore_term` makes it ignore SIGTERM; `exit_at_once` makes it exit before it listens;
-# `echo_requests` makes it print one line per request, as a server that keeps writing its log.
+# `echo_requests` makes it print one line per request, as a server that keeps writing its log;
+# `member_file` makes it start a `sleep 30` of its own, whose pid it writes to that path;
+# `member_ignores_term` makes that member ignore SIGTERM while the server itself obeys it.
 FAKE_OPENCODE = """#!%(python)s
 import base64
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -66,6 +69,18 @@ def main(argv):
         return 1
     if CONFIG.get("ignore_term"):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if CONFIG.get("member_file"):
+        null = subprocess.DEVNULL
+        deaf = CONFIG.get("member_ignores_term")
+        member = subprocess.Popen(
+            ["sleep", "30"],
+            stdin=null,
+            stdout=null,
+            stderr=null,
+            preexec_fn=(lambda: signal.signal(signal.SIGTERM, signal.SIG_IGN)) if deaf else None,
+        )
+        with open(CONFIG["member_file"], "w") as written:
+            written.write(str(member.pid))
     if CONFIG.get("mute"):
         time.sleep(600)
         return 0

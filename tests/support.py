@@ -9,9 +9,11 @@ import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from time import perf_counter
 from types import ModuleType
 
 import pytest
+import reaping
 
 REPO = Path(__file__).resolve().parents[1]
 # The skills the spec ships (its "Skills" table); a test keeps this equal to the `skills/` folders.
@@ -71,6 +73,20 @@ def load_module(
         if restore_path:
             sys.path[:] = path_before
     return module
+
+
+def best_time(call: Callable[[], object], runs: int = 3) -> float:
+    """The shortest wall-clock time, in seconds, of `runs` calls of `call`.
+
+    The speed tests compare the best time of a small input with that of a large one (growth, not
+    a fixed bound): the best of a few runs drops the ones a busy machine slowed down.
+    """
+    times = []
+    for _ in range(runs):
+        started = perf_counter()
+        call()
+        times.append(perf_counter() - started)
+    return min(times)
 
 
 def receipt(out: subprocess.CompletedProcess[str]) -> str:
@@ -135,8 +151,15 @@ CORE = "def add(a: int, b: int) -> int:\n    return a + b\n"
 TEST_CORE = "from pkg.core import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
 
 
+# Building a test repo takes well under a second; a minute is a call that is stuck.
+GIT_TIMEOUT = 60.0
+
+
 def git(root: Path, *args: str) -> str:
-    done = subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+    argv = ["git", *args]
+    done = reaping.run_reaped(argv, timeout=GIT_TIMEOUT, cwd=root)
+    if done.returncode != 0:
+        raise subprocess.CalledProcessError(done.returncode, argv, done.stdout, done.stderr)
     return done.stdout
 
 
@@ -170,16 +193,21 @@ def install_once(home: Path, install: Callable[[Path], None]) -> None:
 FIXTURES = REPO / "tests/fixtures"
 
 
+# `npm ci` fetches a fixture's whole tree; ten minutes is far above a slow network, far below a hang.
+NPM_CI_TIMEOUT = 600.0
+
+
 def npm_ci(fixture: Path, home: Path) -> None:
     for file in ("package.json", "package-lock.json"):
         shutil.copy(fixture / file, home / file)
-    done = subprocess.run(
-        ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
-        cwd=home,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        done = reaping.run_reaped(
+            ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+            timeout=NPM_CI_TIMEOUT,
+            cwd=home,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"npm ci did not finish in {NPM_CI_TIMEOUT:g} s")
     if done.returncode != 0:
         pytest.fail(f"npm ci failed: {done.stderr[-2000:]}")
 

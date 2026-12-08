@@ -53,6 +53,10 @@ Reuse: does the change duplicate something that exists? Name it.
 Conventions: for Python or TypeScript changes, load the `coven-clean-code` skill and flag clear
 violations.
 
+Every process you start ends before you report: stdin from `/dev/null`, under `timeout`, nothing
+left in the background. To run generated lines in a real shell in coven, use `python3
+tests/reaping.py prove FILE`; in another repo, use its helper when it has one.
+
 Report:
 - Findings ranked by severity, each with path, line, failure scenario, fix.
 - Say what you checked and what you did not.

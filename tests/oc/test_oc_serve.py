@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from doctor_kit import Good
+from reaping import alive, wait_until_dead
 from serve_kit import LAST_CURSOR, Procs, install_fake, start
 
 from coven import cli
@@ -173,7 +174,40 @@ def test_stop_of_a_server_that_dies_while_stopping_succeeds(
 def no_sigkill(pid: int, signum: int) -> None:
     """A kill that never delivers SIGKILL, so a server that ignores SIGTERM does not stop."""
     if signum != signal.SIGKILL:
-        os.kill(pid, signum)
+        os.killpg(pid, signum)
+
+
+def test_stop_ends_the_member_the_server_started_and_one_that_ignores_term(
+    good: Good, procs: Procs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    member_file = tmp_path / "member"
+    install_fake(tmp_path, monkeypatch, ignore_term=True, member_file=str(member_file))
+    info = start(good, procs)
+    member = int(member_file.read_text())
+    try:
+        assert serve.stop(good.layout, grace_s=0.2) is True
+        procs.started[0].wait(timeout=5)
+        assert wait_until_dead(member)
+        assert info.pid == procs.started[0].pid
+    finally:
+        if alive(member):
+            os.kill(member, signal.SIGKILL)
+
+
+def test_stop_ends_a_member_that_ignores_term_after_the_server_obeyed_it(
+    good: Good, procs: Procs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    member_file = tmp_path / "member"
+    install_fake(tmp_path, monkeypatch, member_file=str(member_file), member_ignores_term=True)
+    start(good, procs)
+    member = int(member_file.read_text())
+    try:
+        assert serve.stop(good.layout, grace_s=5.0) is True
+        assert procs.started[0].wait(timeout=5) == -signal.SIGTERM  # the server obeyed TERM
+        assert wait_until_dead(member)
+    finally:
+        if alive(member):
+            os.kill(member, signal.SIGKILL)
 
 
 def test_stop_keeps_the_files_of_a_server_that_does_not_stop(
@@ -592,3 +626,30 @@ def test_a_started_server_shares_its_log_with_the_plugins_writes(
     assert lines.count("coven notice") == 1
     assert lines[-1] == "request /api/session"
     assert lines.index("coven notice") < len(lines) - 1
+
+
+def test_a_term_while_start_waits_ends_the_server_group_and_goes_on_to_the_old_handler(
+    good: Good, procs: Procs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server has its own session: a TERM to coven would not reach it, so start's guard does."""
+    member_file = tmp_path / "member"
+    install_fake(tmp_path, monkeypatch, member_file=str(member_file))
+    seen: list[tuple[bool, bool]] = []
+
+    def old_handler(_signum: int, _frame: object) -> None:
+        member = int(member_file.read_text())
+        seen.append((wait_until_dead(member), wait_until_dead(procs.started[0].pid)))
+
+    def answers(_port: int, _password: str) -> bool:
+        if not seen:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return True
+
+    before = signal.signal(signal.SIGTERM, old_handler)
+    monkeypatch.setattr(serve, "_answers", answers)
+    try:
+        start(good, procs)
+        assert signal.getsignal(signal.SIGTERM) == old_handler
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert seen == [(True, True)]

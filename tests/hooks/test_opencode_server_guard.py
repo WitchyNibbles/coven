@@ -8,17 +8,17 @@ tests write `<...>` markers in commands and paths; `World.fill` swaps in the rea
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
-import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from isolation import require_scratch_home
-from support import load_module
+from support import REPO, best_time, load_module
 
 HOOKS = Path(__file__).resolve().parents[2] / "hooks"
 SCRIPT = HOOKS / "opencode_server_guard.py"
@@ -698,18 +698,55 @@ def test_a_command_nested_too_deeply_is_refused(world: World) -> None:
     assert world.call("Bash", "command", command)
 
 
+def guard_timeout_seconds() -> float:
+    """The guard's own timeout: the plugin kills the guard at `HOOK_TIMEOUTS_MS.serverGuard` (in
+    `opencode/src/guard.ts`) and refuses the call, so a decision must come before that. Read from
+    there, so that the tests follow the plugin's limit."""
+    source = (REPO / "opencode/src/guard.ts").read_text(encoding="utf-8")
+    found = re.search(r"serverGuard:\s*([\d_]+)", source)
+    assert found, "opencode/src/guard.ts no longer sets serverGuard in HOOK_TIMEOUTS_MS"
+    return int(found.group(1).replace("_", "")) / 1000
+
+
+GUARD_TIMEOUT_SECONDS = guard_timeout_seconds()
+
+
+def best_decision_time(world: World, command: str) -> float:
+    return best_time(lambda: world.call("Bash", "command", command))
+
+
+# A line of four times the words takes about four times as long (a quadratic read, sixteen times).
+# The speed tests of a long line assert that growth, not a wall-clock bound, so that a loaded
+# machine does not flake them; the best of a few runs drops a slowed one. `GROWTH` sits between the
+# expected 4 and a quadratic 16. The best time of the large line must also come before the guard's
+# own timeout.
+GROWTH, SLACK_SECONDS = 8, 0.05
+
+
+def assert_decided_in_linear_time(
+    decide: Callable[[str], object], line_of: Callable[[int], str], size: int
+) -> None:
+    """`decide(line_of(size))` takes about four times as long as `decide(line_of(size // 4))`, and
+    comes before the guard's timeout."""
+    small_size = size // 4
+    small_line, large_line = line_of(small_size), line_of(size)
+    small = best_time(lambda: decide(small_line))
+    large = best_time(lambda: decide(large_line))
+    message = f"{small:.2f} s for {small_size} words, {large:.2f} s for {size}"
+    assert large < GROWTH * small + SLACK_SECONDS, message
+    assert large < GUARD_TIMEOUT_SECONDS, message
+
+
 # A wrapper option that takes a value is read once more as a flag (`Argv.loose_readings`), a full
 # check of the command each: the readings are capped, so a long line is decided fast.
 VALUED_OPTIONS = {"sudo": "sudo " + "-u x " * 50, "flock": "flock " + "-w 1 " * 50}
-DECISION_SECONDS = 2.0  # the guard's own timeout is 5 s
 
 
 @pytest.mark.parametrize("wrapper", VALUED_OPTIONS)
 def test_a_line_with_many_valued_options_is_refused_fast(world: World, wrapper: str) -> None:
     line = VALUED_OPTIONS[wrapper] + ("lock " if wrapper == "flock" else "") + "ls"
-    started = time.monotonic()
     refusal = world.call("Bash", "command", line)
-    assert time.monotonic() - started < DECISION_SECONDS
+    assert best_decision_time(world, line) < GUARD_TIMEOUT_SECONDS
     assert refusal
     assert "more than 16 wrapper options that take a value" in refusal
 
@@ -719,9 +756,8 @@ def test_a_line_with_many_valued_options_still_refuses_opencode_fast(
     world: World, wrapper: str
 ) -> None:
     line = VALUED_OPTIONS[wrapper] + ("lock " if wrapper == "flock" else "") + "opencode db"
-    started = time.monotonic()
     assert world.call("Bash", "command", line)
-    assert time.monotonic() - started < DECISION_SECONDS
+    assert best_decision_time(world, line) < GUARD_TIMEOUT_SECONDS
 
 
 def test_a_line_with_the_most_valued_options_is_still_read_and_allowed(world: World) -> None:
@@ -731,9 +767,8 @@ def test_a_line_with_the_most_valued_options_is_still_read_and_allowed(world: Wo
 
 def test_valued_options_are_counted_for_each_command_of_a_line(world: World) -> None:
     line = "; ".join(["sudo " + "-u x " * 16 + "ls"] * 40)
-    started = time.monotonic()
     assert world.call("Bash", "command", line) is None
-    assert time.monotonic() - started < DECISION_SECONDS
+    assert best_decision_time(world, line) < GUARD_TIMEOUT_SECONDS
 
 
 # A glued option cluster is read letter by letter, as the program reads it: in `sudo -nu x sh` the
@@ -2675,12 +2710,13 @@ def test_the_shared_test_is_asked_on_the_words_after_the_shared_walk_too(
 
 
 def test_a_line_of_twenty_thousand_wrapper_words_is_decided_fast(world: World) -> None:
-    line = "echo 'opencode db' | " + "nice -5 " * 20_000 + "cat"
-    started = time.monotonic()
-    refused = world.call("Bash", "command", line)
-    assert time.monotonic() - started < DECISION_SECONDS
+    def line_of(words: int) -> str:
+        return "echo 'opencode db' | " + "nice -5 " * words + "cat"
+
+    refused = world.call("Bash", "command", line_of(20_000))
     assert refused is not None
     assert "more than 16 wrappers" in refused
+    assert_decided_in_linear_time(lambda line: world.call("Bash", "command", line), line_of, 20_000)
 
 
 # The final review of slice 3a: a line with a `${` is read by the crude splitter, not the scanner,
@@ -2766,22 +2802,19 @@ def test_the_crude_splitter_reads_a_compound_start_through_the_shared_helper(
     assert world.call("Bash", "command", command) is None
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        "echo 'opencode db' | " + "a; " * 20_000 + "sh; echo ${x}",
-        "echo 'opencode db' | " + "(" * 20_000 + "sh" + ")" * 20_000 + "; echo ${x}",
-        "echo 'opencode db' | " + "{ " * 20_000 + "sh; echo ${x}",
-        "echo 'opencode db' |\n" * 20_000 + "sh; echo ${x}",
-    ],
-    ids=["commands", "parens", "braces", "newlines"],
-)
-def test_a_long_piped_line_the_scanner_gave_up_on_is_decided_fast(
-    world: World, command: str
-) -> None:
-    started = time.monotonic()
-    world.call("Bash", "command", command)
-    assert time.monotonic() - started < DECISION_SECONDS
+LONG_PIPED_LINES = {
+    "commands": lambda n: "echo 'opencode db' | " + "a; " * n + "sh; echo ${x}",
+    "parens": lambda n: "echo 'opencode db' | " + "(" * n + "sh" + ")" * n + "; echo ${x}",
+    "braces": lambda n: "echo 'opencode db' | " + "{ " * n + "sh; echo ${x}",
+    "newlines": lambda n: "echo 'opencode db' |\n" * n + "sh; echo ${x}",
+}
+
+
+@pytest.mark.parametrize("shape", LONG_PIPED_LINES)
+def test_a_long_piped_line_the_scanner_gave_up_on_is_decided_fast(world: World, shape: str) -> None:
+    assert_decided_in_linear_time(
+        lambda line: world.call("Bash", "command", line), LONG_PIPED_LINES[shape], 20_000
+    )
 
 
 # The final review of slice 3a, F3: a shell starter given an explicit shell (`pkexec sh`) starts
@@ -2915,7 +2948,5 @@ def test_a_control_escape_is_kept_as_written_not_read_as_a_control_character(wor
     "unit", ["$'a\\q' ", "$'\\N{LATIN SMALL LETTER E}' ", "$'\\\n' ", "$'" + "\\x41" * 40 + "' "]
 )
 def test_both_readings_of_a_dollar_quote_string_are_linear_on_a_long_line(unit: str) -> None:
-    text = "cat " + unit * 40_000
-    started = time.monotonic()
-    assert guard._ansi_c_readings(text)
-    assert time.monotonic() - started < 2
+    assert guard._ansi_c_readings("cat " + unit * 40_000)
+    assert_decided_in_linear_time(guard._ansi_c_readings, lambda n: "cat " + unit * n, 40_000)

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import isolation
+import orphans
 import pytest
 from doctor_kit import KEY_NAME, KEY_VALUE, LITELLM_FLAGS, Good
 from fakes import fake_opencode, install_superpowers
@@ -20,6 +21,7 @@ from coven.opencode.profile import layout
 # conftest may be loaded alone.
 isolated_home = isolation.isolated_home
 git_isolation = isolation.git_isolation
+no_orphans = orphans.no_orphans
 
 
 @pytest.fixture(autouse=True)

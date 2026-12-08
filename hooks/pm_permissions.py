@@ -1228,13 +1228,8 @@ def _git(directory: str, *args: str) -> str | None:
     """Stdout of `git -C <directory> ...`; None when git exits 1 (config, rev-parse and
     symbolic-ref say "not found" that way). Unsupported when git is missing, slow or fails."""
     try:
-        proc = subprocess.run(
-            ["git", "-C", directory, *args],
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=GIT_TIMEOUT,
-            check=False,
+        proc: subprocess.CompletedProcess[str] = hook_support.run_reaped(
+            ["git", "-C", directory, *args], timeout=GIT_TIMEOUT
         )
     except subprocess.TimeoutExpired:
         raise Unsupported(f"git timed out after {GIT_TIMEOUT:g} s") from None

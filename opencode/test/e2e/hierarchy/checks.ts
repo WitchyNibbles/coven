@@ -215,8 +215,11 @@ export async function hierarchyChecks(
 }
 
 /** Ends the `sleep` of the busy PMs, which a stopped server can leave behind: its number is the suite's own. */
-function endSleepers(): void {
-  spawnSync("pkill", ["-f", manage.LONG_SLEEP]);
+export function endSleepers(timeoutMs = 10_000): void {
+  spawnSync("pkill", ["-f", manage.LONG_SLEEP], {
+    stdio: "ignore",
+    timeout: timeoutMs,
+  });
 }
 
 /** The hierarchy suite for `main.ts`: a world under `<root>/hierarchy`, the checks, then cleanup. */

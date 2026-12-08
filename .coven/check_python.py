@@ -26,7 +26,7 @@ else:
     check_stages = importlib.import_module("coven_check_stages")
 
 # The standard's version: the same in every module of it (check.py refuses a mismatch).
-STANDARD_VERSION = 6
+STANDARD_VERSION = 7
 
 
 PY_SUPPRESSIONS: tuple[re.Pattern[str], ...] = tuple(
@@ -736,7 +736,7 @@ def _glob_path_problems(root: Path, skipped: set[Path], listing: list[Path]) -> 
 
 
 def _tool_stage(project: check_repo.Project, stage: str, tool: str, *args: str) -> tuple[str, bool]:
-    code, output = check_stages.run_tool(project.root, tool, *args)
+    code, output = check_stages.run_tool(project.root, tool, *args, stage=stage)
     if code == 0:
         return "ok", True
     check_stages.show_tail(stage, output)
@@ -875,7 +875,11 @@ def _tests_stage(
         # First, so that a missing pytest-xdist reports "-n" as the first unrecognized argument.
         args = ["-q", "-n", "auto", *paths, *coverage_args]
     code, output = check_stages.run_tool(
-        root, "pytest", *args, extra_env={"COVERAGE_FILE": str(xml.parent / ".coverage")}
+        root,
+        "pytest",
+        *args,
+        stage="tests",
+        extra_env={"COVERAGE_FILE": str(xml.parent / ".coverage")},
     )
     if code == PYTEST_NOTHING_COLLECTED and mode == "fast":
         return "0", True

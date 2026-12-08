@@ -333,6 +333,27 @@ def test_project_manager_names_the_pipeline_it_runs() -> None:
     assert '"Building software" steps' in body
 
 
+SCRIPT_ROLES = ("explorer", "implementer", "reviewer", "final-reviewer")
+
+
+@pytest.mark.parametrize("name", SCRIPT_ROLES)
+def test_an_agent_that_runs_commands_leaves_no_process_behind(name: str) -> None:
+    """The 2026-12-07 leak came from agents' probes: 24,000 orphans from generated bash lines."""
+    body = " ".join(split_agent(name)[1].split())
+    assert "Every process you start ends before you report" in body
+    assert "stdin from `/dev/null`" in body
+    assert "under `timeout`" in body
+    assert "python3 tests/reaping.py prove FILE" in body
+
+
+def test_the_project_manager_runs_a_remote_command_under_timeout() -> None:
+    body = " ".join(split_agent("project-manager")[1].split())
+    assert (
+        "A command on a remote host runs under `timeout` and leaves no process of its own running "
+        "(no `&`, `nohup` or `setsid`); a service started through systemd or docker is fine"
+    ) in body
+
+
 def test_agents_say_nothing_of_the_private_setup() -> None:
     for name in AGENT_TABLE:
         text = (AGENTS / f"{name}.md").read_text(encoding="utf-8")

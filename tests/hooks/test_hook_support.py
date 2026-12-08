@@ -14,6 +14,9 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+import test_pm_permissions as pm_tests
+import test_proc
+import test_prod_guard as prod_tests
 from support import load_module
 
 from coven import safe_json
@@ -24,6 +27,10 @@ ROLE = "COVEN_SESSION_ROLE"
 SECRET = "/p/" + ".env"
 
 Run = Callable[..., subprocess.CompletedProcess[str]]
+
+# The fake tools of test_proc.py, bound by name as the conftest binds the guards' fixtures.
+tools = test_proc.tools
+open_stdin = test_proc.open_stdin
 
 BROKEN_SUPPORT = {
     "missing": None,
@@ -299,3 +306,116 @@ def test_loads_checks_an_unterminated_string_in_linear_time(support: ModuleType)
     with pytest.raises(json.JSONDecodeError):
         support.loads(line)
     assert time.perf_counter() - started < 1
+
+
+# ---- run_reaped_bytes: the same runner for output that is not text ---------------------------------
+
+
+def test_run_reaped_bytes_returns_what_the_process_wrote_and_reads_what_it_is_given(
+    support: ModuleType,
+) -> None:
+    done = support.run_reaped_bytes(
+        ["sh", "-c", "cat; printf '\\377\\000' >&2"], timeout=5.0, input=b"a\xffb\n"
+    )
+    assert (done.returncode, done.stdout, done.stderr) == (0, b"a\xffb\n", b"\xff\x00")
+
+
+def test_run_reaped_bytes_keeps_the_output_so_far_when_it_times_out(support: ModuleType) -> None:
+    with pytest.raises(subprocess.TimeoutExpired) as raised:
+        support.run_reaped_bytes(["sh", "-c", "printf '\\377'; sleep 30"], timeout=0.5)
+    assert raised.value.output == b"\xff"
+
+
+# ---- the sites: each git call of a hook goes through run_reaped -----------------------------------
+
+
+def call_project_key(tools: Callable[..., test_proc.Leaky], tmp_path: Path) -> test_proc.Leaky:
+    tool = tools("git", str(tmp_path))
+    key = load_module(HOOKS / "project_key.py", "coven_project_key_site")
+    assert key.git_output(tmp_path, ["rev-parse", "--show-toplevel"]) == str(tmp_path)
+    return tool
+
+
+def call_pm_permissions(tools: Callable[..., test_proc.Leaky], tmp_path: Path) -> test_proc.Leaky:
+    tool = tools("git", "main\n")
+    assert pm_tests.pm._git(str(tmp_path), "rev-parse", "--abbrev-ref", "HEAD") == "main"
+    return tool
+
+
+def call_prod_guard(tools: Callable[..., test_proc.Leaky], tmp_path: Path) -> test_proc.Leaky:
+    tool = tools("git", "abc blob 3\n")
+    assert prod_tests.pg._git(tmp_path, "cat-file", "--batch-check") == b"abc blob 3\n"
+    return tool
+
+
+HOOK_SITES = [
+    pytest.param(call_project_key, id="project_key"),
+    pytest.param(call_pm_permissions, id="pm_permissions"),
+    pytest.param(call_prod_guard, id="prod_guard"),
+]
+
+
+@pytest.mark.usefixtures("open_stdin")
+@pytest.mark.parametrize("call", HOOK_SITES)
+def test_a_hook_gives_git_dev_null_and_kills_the_member_it_leaves(
+    call: Callable[[Callable[..., test_proc.Leaky], Path], test_proc.Leaky],
+    tools: Callable[..., test_proc.Leaky],
+    tmp_path: Path,
+) -> None:
+    tool = call(tools, tmp_path)
+    assert tool.stdin == "/dev/null"
+    assert test_proc.wait_until_dead(tool.member)
+
+
+def hanging_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A git that starts a member and does not answer; the member's pid lands in `work/member`."""
+    folder = tmp_path / "tools"
+    folder.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    (folder / "git").write_text(f"#!/bin/sh\nsleep 30 & echo $! > {work}/member\nwait\n")
+    (folder / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    return work
+
+
+def test_pm_permissions_gives_up_on_a_git_that_does_not_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = hanging_git(tmp_path, monkeypatch)
+    monkeypatch.setattr(pm_tests.pm, "GIT_TIMEOUT", 0.5)
+    with pytest.raises(pm_tests.pm.Unsupported, match="git timed out after 0.5 s"):
+        pm_tests.pm._git(str(work), "status")
+    assert test_proc.wait_until_dead(int((work / "member").read_text()))
+
+
+def test_prod_guard_gives_up_on_a_git_that_does_not_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = hanging_git(tmp_path, monkeypatch)
+    monkeypatch.setattr(prod_tests.pg, "GIT_TIMEOUT", 0.5)
+    with pytest.raises(prod_tests.pg.StoreError, match="git timed out after 0.5 s"):
+        prod_tests.pg._git(work, "status")
+    assert test_proc.wait_until_dead(int((work / "member").read_text()))
+
+
+def test_project_key_gives_up_on_a_git_that_does_not_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = hanging_git(tmp_path, monkeypatch)
+    key = load_module(HOOKS / "project_key.py", "coven_project_key_timeout")
+    monkeypatch.setattr(key, "GIT_TIMEOUT", 0.5)
+    assert key.git_output(work, ["status"]) is None
+    assert test_proc.wait_until_dead(int((work / "member").read_text()))
+
+
+def test_project_key_reads_output_that_is_not_utf8_as_no_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "tools"
+    folder.mkdir()
+    (folder / "git").write_text("#!/bin/sh\nprintf 'a\\377b'\n")
+    (folder / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    key = load_module(HOOKS / "project_key.py", "coven_project_key_bytes")
+    assert key.git_output(tmp_path, ["status"]) is None

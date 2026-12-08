@@ -9,6 +9,7 @@ from pathlib import Path
 from types import ModuleType
 
 import isolation
+import orphans
 import pytest
 from support import (
     CHECK,
@@ -29,6 +30,7 @@ from support import (
 # that loads one conftest alone (a test file outside tests/, with `-p conftest`) gets it too.
 isolated_home = isolation.isolated_home
 git_isolation = isolation.git_isolation
+no_orphans = orphans.no_orphans
 
 
 @pytest.fixture(autouse=True)

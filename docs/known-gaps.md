@@ -493,6 +493,20 @@ spliced names, short names, defaults and Grep and Glob braces). What is still op
     fallback again.
   - The plugin structure test also checks the manifests, the hooks file and the agent frontmatter,
     and runs `claude plugin validate` only on a machine that has `claude`.
+- The sweep for processes that leave their group is Linux only (a child subreaper), and it runs on
+  the test side only. The CLI, the hooks and the checks kill the group and do not sweep. Elsewhere
+  the group kill is all there is, and the `no_orphans` fixture cannot see an adopted process.
+- A process that calls `setsid` leaves its group, so the group kill misses it. A test run's sweep
+  still takes it. Coven's own runtime, hooks and checks have no sweep, so a tool that detaches on
+  purpose outlives its call.
+- A parent killed by SIGKILL (the OOM killer, `kill -9`) leaves the groups of its reaped children
+  running: no handler runs, and each child leads its own session, so nothing else reaches it.
+  While a runner waits it handles TERM and HUP (the group is killed, then the parent dies by the
+  signal as before), so `timeout`, a closed terminal and a CI cancel are covered. The runners
+  are the CLI's `proc`, the hooks' `hook_support` and the check's `check_stages`; the memory
+  pre-commit hook and the OpenCode plugin's `reaped.ts` and `guard.ts` do not install handlers
+  (git calls of a few milliseconds each, and a plugin that runs inside OpenCode's own handlers).
+  `coven opencode serve` is guarded only while it starts; once it is up, `serve stop` ends it.
 - Windows is untested. Linux, macOS and WSL 2 are the target platforms.
 - Setup rewrites a settings file as JSON with 2-space indent, so a hand-made layout is not kept; the
   backup beside the file holds the original.

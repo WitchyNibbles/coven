@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Final
 from urllib.parse import urlencode, urlsplit
 
+from coven import proc
 from coven.opencode import runtime
 from coven.opencode.canary import (
     AUTH_VAR,
@@ -23,7 +24,6 @@ from coven.opencode.canary import (
     data_items,
     http_json,
     listening_url,
-    stop_server,
 )
 from coven.opencode.profile import Layout, OpencodeError, Profile
 from coven.settings import write_atomic
@@ -218,16 +218,20 @@ def start(
         binary = runtime.checked_binary(layout, os.environ)
         password = _password(paths)
         env = _server_env(profile, layout, password)
-        process = _spawn(spawn, binary, port or 0, env, layout)
-        log = paths.log
-        try:
-            bound = _wait_for(lambda: _listening_port(log), process, "listened", wait_s, log)
-            _wait_for(lambda: _answers(bound, password), process, "answered", wait_s, log)
-            paths.pid.write_text(f"{process.pid}\n")
-            write_atomic(paths.port, f"{bound}\n".encode(), mode=PORT_MODE, backup=False)
-        except BaseException:
-            stop_server(process, GRACE)
-            raise
+        # The server leads its own session, so a TERM or HUP to coven does not reach it. The guard
+        # covers the start; a server that is up is meant to outlive this call, and `stop` ends it.
+        with proc.signals_end_group() as guard:
+            process = _spawn(spawn, binary, port or 0, env, layout)
+            guard.arm(process.pid)
+            log = paths.log
+            try:
+                bound = _wait_for(lambda: _listening_port(log), process, "listened", wait_s, log)
+                _wait_for(lambda: _answers(bound, password), process, "answered", wait_s, log)
+                paths.pid.write_text(f"{process.pid}\n")
+                write_atomic(paths.port, f"{bound}\n".encode(), mode=PORT_MODE, backup=False)
+            except BaseException:
+                proc.stop_group(process, GRACE)
+                raise
     return ServerInfo(process.pid, bound)
 
 
@@ -297,19 +301,22 @@ def _gone(pid: int, layout: Layout, seconds: float) -> bool:
 
 
 def _terminate(pid: int, layout: Layout, grace_s: float, kill: Kill) -> None:
-    """SIGTERM, then SIGKILL once `grace_s` has passed (Raise ServeError if it still runs)."""
+    """SIGTERM the server's group, then SIGKILL it once `grace_s` has passed (Raise ServeError if
+    it still runs). The server's pid is its group's id: `_spawn` starts it in its own session.
+
+    The SIGKILL also follows a leader that obeyed SIGTERM: a member that ignores it must not stay.
+    """
     try:
         kill(pid, signal.SIGTERM)
-        if _gone(pid, layout, grace_s):
-            return
+        gone = _gone(pid, layout, grace_s)
         kill(pid, signal.SIGKILL)
     except ProcessLookupError:
         return
-    if not _gone(pid, layout, KILL_WAIT):
+    if not gone and not _gone(pid, layout, KILL_WAIT):
         raise ServeError(f"process {pid} did not stop")
 
 
-def stop(layout: Layout, *, grace_s: float = 10.0, kill: Kill = os.kill) -> bool:
+def stop(layout: Layout, *, grace_s: float = 10.0, kill: Kill = os.killpg) -> bool:
     """Stop the running server; True when there was one. Once it is gone, removes the pid and
     port and keeps the password; a server that does not stop keeps them (Raise ServeError)."""
     paths = files(layout)

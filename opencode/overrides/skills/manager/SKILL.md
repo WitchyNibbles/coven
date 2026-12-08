@@ -1,4 +1,4 @@
-<!-- opencode override of skills/manager/SKILL.md sha256:f676a9312a3b211436cf7cafc076d55b2e9dadf4e62629f5f9d1bd499a8404c0 -->
+<!-- opencode override of skills/manager/SKILL.md sha256:27fa6b49f6a3da23efa5e886039143821ade85ff025f5c122f414f793a93bb80 -->
 ---
 name: manager
 description: Act as the user's general manager. Take the projects they hand over, run one background project manager per project, answer its questions from evidence, and bring the user only real questions, production steps and results. Use when the user hands over a project or tasks, asks "what's next?", or asks to manage or continue their projects.
@@ -264,7 +264,9 @@ A `PROD-STEP` is anything that changes a live system, a public repo's first push
 goes to the user every time, even when the facts point one way and even when the user approved a
 similar step before: you never approve one on your own judgment. Show the system, each exact
 command as the PM sent it (a fenced block for a multi-line command) or MCP tool, what each changes,
-and your recommendation.
+and your recommendation. A command on a remote host runs under `timeout` and leaves no process of its own running (no
+`&`, `nohup` or `setsid`); a service started through systemd or docker is fine. A step with a
+command that breaks this goes back to the PM before you show it.
 
 Approvals and the guard-on flow come with M3. Until M3, every production step is run by the GM, in
 this session, after the user's yes. A PM never runs one: coven's deny-only production guard refuses

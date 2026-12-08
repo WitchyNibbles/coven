@@ -1,7 +1,5 @@
-import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { promisify } from "node:util";
 
 import type { PermissionRule } from "../context.ts";
 import type { ToolDefinition } from "../join/context.ts";
@@ -11,6 +9,7 @@ import {
   nonEmptyString,
   show,
 } from "../join/fields.ts";
+import { runReaped } from "../reaped.ts";
 import { LINE_LIMIT, isValidCode } from "./code.ts";
 import { findPm } from "./find.ts";
 import { pmRules } from "./rules.ts";
@@ -18,7 +17,6 @@ import { withInFlight } from "./state.ts";
 import { ToolError, asToolError, requireGm } from "./tools.ts";
 import type { ToolDeps } from "./tools.ts";
 
-const run = promisify(execFile);
 const GIT_TIMEOUT_MS = 5000;
 
 export interface LaunchDeps extends ToolDeps {
@@ -92,12 +90,12 @@ const NOT_A_CHECKOUT = /not a git repository|must be run in a work tree/;
  * The top folder git reports for `dir`, or undefined when `dir` is not in a work tree. A git
  * that fails any other way (cannot start, timed out, broke) throws: that is not an answer.
  */
-async function gitTop(dir: string): Promise<string | undefined> {
+export async function gitTop(dir: string): Promise<string | undefined> {
   try {
-    const { stdout } = await run(
+    const { stdout } = await runReaped(
       "git",
       ["-C", dir, "rev-parse", "--show-toplevel"],
-      { env: gitEnv(), timeout: GIT_TIMEOUT_MS },
+      { env: gitEnv(), timeoutMs: GIT_TIMEOUT_MS },
     );
     return stdout.trim();
   } catch (error) {

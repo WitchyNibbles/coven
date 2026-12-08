@@ -1,6 +1,10 @@
 import copy
 import json
+import os
+import shutil
+import stat
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -385,3 +389,53 @@ def test_setup_allows_a_symlink_that_stays_inside_the_repo(bare_repo: Path):
     (bare_repo / ".coven").symlink_to("tools", target_is_directory=True)
     assert ".coven/check.py" in setup(bare_repo).written
     assert (bare_repo / "tools/check.py").is_file()
+
+
+@pytest.fixture
+def git_that_hangs(bare_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The repo, with a first `git` on PATH that never answers `ls-files` (the rest is real git)."""
+    real = shutil.which("git")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "git"
+    fake.write_text(f'#!/bin/sh\n[ "$1" = ls-files ] && sleep 30\nexec {real} "$@"\n')
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("COVEN_CHECK_GIT_TIMEOUT", "1")
+    return bare_repo
+
+
+@pytest.mark.parametrize("action", [drift, setup])
+def test_a_git_that_hangs_is_a_project_error_not_a_traceback(
+    git_that_hangs: Path, action: Callable[[Path], object]
+):
+    with pytest.raises(
+        ProjectError, match=r"git ls-files: stopped after 1 s \(COVEN_CHECK_GIT_TIMEOUT\)"
+    ):
+        action(git_that_hangs)
+
+
+def test_the_cli_reports_a_hung_git_in_one_line(
+    git_that_hangs: Path, capsys: pytest.CaptureFixture[str]
+):
+    assert cli.main(["project", str(git_that_hangs), "--check"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("coven: git ls-files: stopped after 1 s (COVEN_CHECK_GIT_TIMEOUT)")
+    assert "Traceback" not in err
+
+
+@pytest.mark.parametrize("action", [drift, setup])
+def test_a_bad_git_timeout_is_a_project_error(
+    bare_repo: Path, monkeypatch: pytest.MonkeyPatch, action: Callable[[Path], object]
+):
+    monkeypatch.setenv("COVEN_CHECK_GIT_TIMEOUT", "soon")
+    with pytest.raises(ProjectError, match="COVEN_CHECK_GIT_TIMEOUT=soon is not a positive number"):
+        action(bare_repo)
+
+
+@pytest.mark.parametrize("action", [drift, setup])
+def test_a_bad_stage_timeout_does_not_stop_a_command_that_runs_no_stage(
+    bare_repo: Path, monkeypatch: pytest.MonkeyPatch, action: Callable[[Path], object]
+):
+    monkeypatch.setenv("COVEN_CHECK_STAGE_TIMEOUT", "soon")
+    action(bare_repo)

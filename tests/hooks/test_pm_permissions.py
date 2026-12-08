@@ -874,7 +874,7 @@ def test_an_internal_error_in_a_pm_session_is_refused(repo, monkeypatch):
     def boom(*_args, **_kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(subprocess, "run", boom)
+    monkeypatch.setattr(pm.hook_support, "run_reaped", boom)
     code, out = ask(request("git push origin feature", repo))
     assert code == 0
     decision = json.loads(out)["hookSpecificOutput"]["decision"]
@@ -887,7 +887,7 @@ def test_a_missing_git_is_refused(repo, monkeypatch):
     def no_git(*_args, **_kwargs):
         raise FileNotFoundError("git")
 
-    monkeypatch.setattr(subprocess, "run", no_git)
+    monkeypatch.setattr(pm.hook_support, "run_reaped", no_git)
     denied("git push origin feature", repo)
 
 
@@ -895,7 +895,7 @@ def test_a_git_call_past_its_timeout_is_refused(repo, monkeypatch):
     def slow(args, **_kwargs):
         raise subprocess.TimeoutExpired(args, 3)
 
-    monkeypatch.setattr(subprocess, "run", slow)
+    monkeypatch.setattr(pm.hook_support, "run_reaped", slow)
     denied("git push origin feature", repo)
 
 
@@ -934,14 +934,14 @@ def test_a_git_variable_that_cannot_change_where_a_push_goes_is_allowed(repo, mo
 
 def test_the_hooks_git_calls_see_the_environment_the_push_would(repo, monkeypatch):
     seen = []
-    real = subprocess.run
+    real = pm.hook_support.run_reaped
 
     def spy(args, **kwargs):
         seen.append(kwargs.get("env"))
         return real(args, **kwargs)
 
     monkeypatch.setenv("GIT_EDITOR", "true")
-    monkeypatch.setattr(subprocess, "run", spy)
+    monkeypatch.setattr(pm.hook_support, "run_reaped", spy)
     assert verdict("git push origin feature", repo) == {"behavior": "allow"}
     assert seen
     assert all(env is None or env.get("GIT_EDITOR") == "true" for env in seen)
@@ -955,7 +955,7 @@ def test_a_check_running_past_the_deadline_is_refused(repo, monkeypatch):
         raise AssertionError("the deadline did not interrupt the check")
 
     monkeypatch.setattr(pm, "DEADLINE", 0.2)
-    monkeypatch.setattr(subprocess, "run", hang)
+    monkeypatch.setattr(pm.hook_support, "run_reaped", hang)
     before = signal.getsignal(signal.SIGALRM)
     code, out = ask(request("git push origin feature", repo))
     assert code == 0
@@ -2914,20 +2914,20 @@ def test_repo_asks_git_with_its_timeout_and_a_hang_refuses(repo, monkeypatch):
         assert kwargs["timeout"] == pm.GIT_TIMEOUT
         raise subprocess.TimeoutExpired("git", kwargs["timeout"])
 
-    monkeypatch.setattr(pm.subprocess, "run", hang)
+    monkeypatch.setattr(pm.hook_support, "run_reaped", hang)
     assert_refused("gh pr create --fill --repo Owner/Name", repo)
 
 
 def test_repo_never_runs_gh_or_the_network(repo, monkeypatch):
     set_origin(repo, "https://github.com/Owner/Name.git")
-    real_run = subprocess.run
+    real_run = pm.hook_support.run_reaped
     seen = []
 
     def watch(args, *rest, **kwargs):
         seen.append(list(args))
         return real_run(args, *rest, **kwargs)
 
-    monkeypatch.setattr(pm.subprocess, "run", watch)
+    monkeypatch.setattr(pm.hook_support, "run_reaped", watch)
     assert_allowed("gh pr create --fill --repo Owner/Name", repo)
     assert seen
     assert {call[0] for call in seen} == {"git"}
@@ -2938,7 +2938,7 @@ def test_a_command_without_repo_does_not_ask_git_about_origin(repo, monkeypatch)
     def fail(*_args, **_kwargs):
         raise AssertionError("git was run")
 
-    monkeypatch.setattr(pm.subprocess, "run", fail)
+    monkeypatch.setattr(pm.hook_support, "run_reaped", fail)
     assert_allowed('gh pr create --title "Add login" --fill', repo)
 
 
@@ -4892,14 +4892,14 @@ def test_a_fetch_in_a_directory_that_is_not_a_repo_is_refused(repo, tmp_path):
 
 
 def test_a_fetch_never_runs_git_fetch_or_the_network(repo, monkeypatch):
-    real_run = subprocess.run
+    real_run = pm.hook_support.run_reaped
     seen = []
 
     def watch(args, *rest, **kwargs):
         seen.append(list(args))
         return real_run(args, *rest, **kwargs)
 
-    monkeypatch.setattr(pm.subprocess, "run", watch)
+    monkeypatch.setattr(pm.hook_support, "run_reaped", watch)
     assert_allowed("git fetch origin main", repo)
     assert seen
     assert {call[0] for call in seen} == {"git"}
@@ -4912,7 +4912,7 @@ def test_a_fetch_asks_git_with_its_timeout_and_a_hang_refuses(repo, monkeypatch)
         assert kwargs["timeout"] == pm.GIT_TIMEOUT
         raise subprocess.TimeoutExpired("git", kwargs["timeout"])
 
-    monkeypatch.setattr(pm.subprocess, "run", hang)
+    monkeypatch.setattr(pm.hook_support, "run_reaped", hang)
     assert_refused("git fetch origin", repo)
 
 
@@ -5303,14 +5303,14 @@ def test_a_variable_in_the_hook_environment_that_moves_git_or_gh_refuses_a_patch
 
 
 def test_a_patch_never_runs_gh_or_the_network(github_repo, monkeypatch):
-    real_run = subprocess.run
+    real_run = pm.hook_support.run_reaped
     seen = []
 
     def watch(args, *rest, **kwargs):
         seen.append(list(args))
         return real_run(args, *rest, **kwargs)
 
-    monkeypatch.setattr(pm.subprocess, "run", watch)
+    monkeypatch.setattr(pm.hook_support, "run_reaped", watch)
     assert_allowed(f"{API_BASE} -F body=@body.md", github_repo)
     assert seen
     assert {call[0] for call in seen} == {"git"}
@@ -5322,7 +5322,7 @@ def test_a_patch_asks_git_with_its_timeout_and_a_hang_refuses(github_repo, monke
         assert kwargs["timeout"] == pm.GIT_TIMEOUT
         raise subprocess.TimeoutExpired("git", kwargs["timeout"])
 
-    monkeypatch.setattr(pm.subprocess, "run", hang)
+    monkeypatch.setattr(pm.hook_support, "run_reaped", hang)
     assert_refused(f"{API_BASE} -F body=@body.md", github_repo)
 
 

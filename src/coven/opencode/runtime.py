@@ -9,6 +9,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
+from coven import proc
 from coven.errors import warn
 from coven.opencode.profile import (
     OPENCODE_KEY_ENV,
@@ -45,15 +46,8 @@ def probe(
 ) -> subprocess.CompletedProcess[str]:
     """Run `binary args` with a short timeout; OpencodeError when it cannot run."""
     try:
-        return subprocess.run(
-            [str(binary), *args],
-            env=dict(env),
-            capture_output=True,
-            text=True,
-            timeout=VERSION_TIMEOUT,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as error:
+        return proc.run_reaped([str(binary), *args], timeout=VERSION_TIMEOUT, env=env)
+    except (OSError, subprocess.SubprocessError) as error:
         raise OpencodeError(f"cannot run {binary} {' '.join(args)}: {error}") from error
 
 

@@ -8,9 +8,12 @@ import { messageOf } from "./join/fields.ts";
 import { inPmTree } from "./pm/asks.ts";
 import { ROLE_ENV } from "./pm/role.ts";
 import type { RoleLookup } from "./pm/role.ts";
+import { killGroup } from "./reaped.ts";
 
 /** The part of a child process the guard uses; `ChildProcess` fits, so a test can stand in for it. */
 export interface GuardChild {
+  /** The process id, which is also the id of the group the child leads; none when it did not start. */
+  readonly pid?: number | undefined;
   readonly stdin: {
     end(data: string): unknown;
     on(event: "error", listener: () => void): unknown;
@@ -20,6 +23,7 @@ export interface GuardChild {
     on(event: "data", listener: (chunk: string) => void): unknown;
   };
   on(event: "error", listener: (error: Error) => void): unknown;
+  on(event: "exit", listener: () => void): unknown;
   on(
     event: "close",
     listener: (code: number | null, signal: string | null) => void,
@@ -48,9 +52,13 @@ const MAX_MESSAGE = 2000;
 /** Stderr kept for the message; more than the message can show. */
 const MAX_STDERR = 100_000;
 
-/** The server's own environment goes to the child, plus `env`; no shell string is ever built. */
+/**
+ * The server's own environment goes to the child, plus `env`; no shell string is ever built. The
+ * child leads a group of its own (`detached`), so that `runChild` can kill what it started in turn.
+ */
 const spawnShell: SpawnFn = (command, args, env) =>
   spawn(command, args, {
+    detached: true,
     stdio: ["pipe", "ignore", "pipe"],
     ...(env === undefined ? {} : { env: { ...process.env, ...env } }),
   });
@@ -116,6 +124,11 @@ function runChild(run: Run): Promise<void> {
       }
       over = true;
       clearTimeout(timer);
+      // However the guard ended, nothing it started stays: `fail-closed.sh` does not `exec` its
+      // python3, and a hook may leave a member of its own.
+      if (child.pid !== undefined) {
+        killGroup(child.pid);
+      }
       if (outcome === undefined) {
         resolve();
       } else {
@@ -123,7 +136,9 @@ function runChild(run: Run): Promise<void> {
       }
     };
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
+      if (child.pid === undefined) {
+        child.kill("SIGKILL");
+      }
       finish(
         cut(`coven ${label}: guard timed out after ${timeoutMs} ms; blocking`),
       );
@@ -138,6 +153,13 @@ function runChild(run: Run): Promise<void> {
     child.stdin.on("error", () => undefined);
     child.on("error", (error) => {
       finish(startFailure(label, error));
+    });
+    // A member that outlives the leader and keeps stderr open would hold `close` back until the
+    // timeout; the leader's exit is the verdict, so the group goes with it.
+    child.on("exit", () => {
+      if (child.pid !== undefined) {
+        killGroup(child.pid);
+      }
     });
     child.on("close", (code, signal) => {
       finish(verdict(label, code, signal, stderr));

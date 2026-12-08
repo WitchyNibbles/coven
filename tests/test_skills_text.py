@@ -420,6 +420,22 @@ def test_explain_goes_through_a_file_written_with_the_write_tool() -> None:
         assert "written with the write tool, never from bash" in flat
 
 
+def test_a_production_steps_remote_command_runs_under_timeout_and_leaves_no_process_of_its_own() -> (
+    None
+):
+    rule = (
+        "a command on a remote host runs under `timeout` and leaves no process of its own running "
+        "(no `&`, `nohup` or `setsid`); a service started through systemd or docker is fine"
+    )
+    for text in (body("manager"), PM.read_text(encoding="utf-8")):
+        assert rule in " ".join(text.split()).lower()
+
+
+def test_the_manager_sends_back_a_step_whose_remote_command_breaks_the_rule() -> None:
+    flat = " ".join(body("manager").split())
+    assert "A step with a command that breaks this goes back to the PM before you show it." in flat
+
+
 def test_a_pm_does_not_explain_a_refused_edit_of_a_protected_path() -> None:
     pm = " ".join(PM.read_text(encoding="utf-8").split())
     assert "do not explain it" in pm

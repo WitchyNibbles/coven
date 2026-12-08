@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 from isolation import SCRATCH_HOME, require_scratch_home
-from support import load_module
+from support import best_time, load_module
 
 from coven import cli, paths
 
@@ -3134,12 +3134,7 @@ LINE_SHAPES = {
 
 
 def best_decision_time(line: str, runs: int = 3) -> float:
-    times = []
-    for _ in range(runs):
-        started = time.perf_counter()
-        pg._starts_claude(line)
-        times.append(time.perf_counter() - started)
-    return min(times)
+    return best_time(lambda: pg._starts_claude(line), runs)
 
 
 @pytest.mark.parametrize("shape", LINE_SHAPES)
