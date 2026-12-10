@@ -77,9 +77,9 @@ def test_a_child_the_tool_leaves_running_is_killed(
     started.append(member)
     # Wall-clock, bounded by the member's own sleep, not by how fast the machine runs: a call that
     # waits for the member (a read it holds open, or a wait for the group to empty) takes the
-    # whole MEMBER_SLEEP, so half of it separates that from a call that reads and goes. CPU time
-    # cannot tell: the call is asleep either way.
-    assert time.monotonic() - began < MEMBER_SLEEP / 2
+    # whole MEMBER_SLEEP, as each broken path does, so that sleep is the bound. CPU time cannot
+    # tell: the call is asleep either way.
+    assert time.monotonic() - began < MEMBER_SLEEP
     assert wait_until_dead(member)
 
 
