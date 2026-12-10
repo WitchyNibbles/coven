@@ -7393,6 +7393,64 @@ def test_a_script_in_the_plugins_folder_is_not_run_from_inside_it(store: Path) -
     assert PLUGINS_REFUSAL in refusal
 
 
+# A `.claude` component names the zone's holder only as the last real component of its word:
+# `/p/.claude/worktrees/x` is a folder below `.claude`, so a `plugins/...` after a `cd` or in a
+# `git log --` is not the plugins folder.
+BELOW_CLAUDE_READS = {
+    "git-show-into-diff-of-a-worktree-file": (
+        "git show H:template/.opencode/plugins/reasoning-trim.js"
+        " | diff -q - /home/g/.claude/worktrees/hf-inc/.opencode/plugins/reasoning-trim.js"
+    ),
+    "git-log-of-a-relative-and-a-worktree-path": "git log -- plugins/x /home/g/.claude/w/y",
+    "cat-of-a-relative-and-a-worktree-path": "cat t/plugins/r.js /home/g/.claude/w/r.js",
+    "settings-below-a-worktree": "cat /home/g/.claude/worktrees/x/settings.json; git log -- settings.json",
+}
+
+
+@pytest.mark.parametrize("name", BELOW_CLAUDE_READS)
+def test_a_pm_may_name_a_folder_below_claude_next_to_a_relative_plugins_path(
+    store: Path, name: str
+) -> None:
+    assert decide(bash(BELOW_CLAUDE_READS[name], cwd=str(project_dir())), store, "pm") is None
+
+
+HOLDER_WRITES = {
+    "cd-home-claude-rm-plugins": "cd ~/.claude && rm -rf plugins",
+    "cd-project-claude-rm-plugins": "cd /p/.claude && rm -rf plugins",
+    "git-c-claude-rm-plugins": "git -C /p/.claude rm -r plugins",
+    "find-claude-delete-plugins": "find ~/.claude -name plugins -delete",
+    "cd-below-claude-climb-to-plugins": "cd /p/.claude/worktrees/x && rm -rf ../../plugins",
+    "cd-below-claude-climb-then-settings": (
+        "cd /p/.claude/worktrees/x && echo {} > ../../settings.json"
+    ),
+    "cd-claude-glob-rm-plugins": "cd /p/.claude/* && rm -rf plugins",
+    "cd-claude-trailing-slash-rm-plugins": "cd /p/.claude/ && rm -rf plugins",
+    "cd-claude-dot-rm-plugins": "cd /p/.claude/. && rm -rf plugins",
+    "cd-claude-then-below-name-rm-plugins": "cd /p/.claude && rm -rf plugins /p/.claude/w/y",
+    "write-home-plugins": "echo x > ~/.claude/plugins/cache/x",
+    "write-config-dir-plugins": "echo x > $CLAUDE_CONFIG_DIR/plugins/cache/x",
+    "write-project-plugins": "echo x > /p/.claude/plugins/cache/x",
+    "cd-claude-write-settings": "cd /p/.claude && echo {} > settings.json",
+    "cd-home-claude-write-settings": "cd ~/.claude && echo {} > settings.json",
+    "git-c-claude-rm-settings": "git -C /p/.claude rm settings.json",
+    "find-claude-delete-settings": "find ~/.claude -name settings.json -delete",
+    "cd-below-claude-climb-to-settings": ("cd /p/.claude/worktrees/x && rm -f ../../settings.json"),
+    "cd-claude-glob-write-settings": "cd /p/.claude/* && echo {} > settings.json",
+    "write-home-settings-file": "echo {} > ~/.claude/settings.json",
+    "write-config-dir-settings": "echo {} > $CLAUDE_CONFIG_DIR/settings.json",
+    "write-project-settings": "echo {} > /p/.claude/settings.json",
+}
+
+
+@pytest.mark.parametrize("name", HOLDER_WRITES)
+def test_a_pm_cannot_write_in_the_folder_that_holds_the_plugins_or_settings(
+    store: Path, name: str
+) -> None:
+    refusal = decide(bash(HOLDER_WRITES[name], cwd=str(project_dir())), store, "pm")
+    assert refusal is not None
+    assert "cannot write to" in refusal
+
+
 # --- a write into the parent of a zone: replacing `~/.claude` replaces the hooks inside it ---
 
 PARENT_WRITES = {
