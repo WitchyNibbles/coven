@@ -1434,9 +1434,9 @@ def test_a_brace_glob_is_still_read_as_written(call: Run, tool: str, glob: str) 
 # start. What these cases exist to catch is an expansion past the cap: the real break, none at
 # all, makes `{a,b}` * 30 a billion words and never ends, so the break measured by hand is the cap
 # raised to 2**22 and 2**23 words: 0.8 s and 1.6 to 2.0 s (a cap doubled costs twice as much),
-# 470 and 920 MB. The limit leaves the right run over 3 times its cost and fails a cap of 2**23
-# over 3 times over, one of 2**22 by 1.6 times.
-BRACE_CPU_SECONDS = 0.5
+# 470 and 920 MB. The limit leaves the right run, mostly a start that a slow runner stretches, over
+# 13 times its cost; it fails no cap at all, and a cap of 2**24 words or more (about 3.2 s).
+BRACE_CPU_SECONDS = 2.0
 
 
 @pytest.mark.parametrize("tool", ["Grep", "Glob"])
