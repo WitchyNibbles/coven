@@ -3,9 +3,9 @@ manage (3.12 and 3.13 raise RecursionError on deep input; 3.14 decodes as deep a
 allows, so the same input is an error or a value depending on `ulimit -s`)."""
 
 import json
-import time
 
 import pytest
+from support import cpu_seconds
 
 from coven import safe_json
 
@@ -71,16 +71,28 @@ def test_other_errors_are_the_decoders():
         safe_json.loads("[1,")
 
 
+# The speed tests bound CPU time, not wall-clock: a loaded CI runner stretches the wall time of a
+# right check past a bound that a slow one would still miss.
+# A 2.4 MB line costs about 0.07 s of CPU on a developer machine; the check that cuts the line
+# again after every match (quadratic in the line) costs about 6 s. The limit leaves the right
+# check 14 times its cost and fails the quadratic one 6 times over.
+MULTI_MEGABYTE_CPU_SECONDS = 1.0
+# The cut-off line costs about 0.004 s; a string pattern that fails at the cut-off string and is
+# tried again at every later quote (a mandatory closing quote) costs about 13 s. The limit leaves
+# the right check 250 times its cost and fails the quadratic one 13 times over.
+UNTERMINATED_STRING_CPU_SECONDS = 1.0
+
+
 def test_a_multi_megabyte_line_is_checked_quickly():
     line = json.dumps({"text": "[{" * 500_000, "rows": [{"n": i} for i in range(100_000)]})
-    started = time.perf_counter()
+    before = cpu_seconds()
     safe_json.loads(line)
-    assert time.perf_counter() - started < 2
+    assert cpu_seconds() - before < MULTI_MEGABYTE_CPU_SECONDS
 
 
 def test_an_unterminated_string_is_checked_in_linear_time():
     line = '{"text": "' + '\\"' * 30_000  # a line cut off mid-string
-    started = time.perf_counter()
+    before = cpu_seconds()
     with pytest.raises(json.JSONDecodeError):
         safe_json.loads(line)
-    assert time.perf_counter() - started < 1
+    assert cpu_seconds() - before < UNTERMINATED_STRING_CPU_SECONDS
