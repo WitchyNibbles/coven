@@ -8,14 +8,13 @@ import io
 import itertools
 import json
 import sys
-import time
 from pathlib import Path
 from types import ModuleType
 from typing import NamedTuple
 
 import corpus_harness as harness
 import pytest
-from support import load_module
+from support import cpu_seconds, load_module
 
 table = harness.TABLES["wrapper_commands"]
 opencode = harness.TABLES["opencode_server_guard"]
@@ -1016,6 +1015,16 @@ def test_the_test_reads_each_word_once(words: list[str]) -> None:
     assert isinstance(table.runs_stdin_as_commands(words), bool)
 
 
+# CPU time, not wall-clock: a loaded CI runner stretches the wall time of a right read past a bound
+# that a slow one would still miss. The right read stops at the depth cap and costs under 0.001 s
+# of CPU on a developer machine. The read this test exists to catch walks the whole chain and
+# copies the words at each hop (what `Tail` avoids): about 0.8 s for the chroot chains and 2.1 s
+# for pkexec-unshare (the busybox, env and nice chains raise RecursionError first, after 0.15 to
+# 0.2 s). The limit leaves the right read over 100 times its cost and fails the slow ones 7 times
+# over or more.
+CHAIN_CPU_SECONDS = 0.1
+
+
 @pytest.mark.parametrize(
     ("words", "reads"),
     [
@@ -1031,10 +1040,21 @@ def test_the_test_reads_each_word_once(words: list[str]) -> None:
 def test_a_chain_of_starters_is_read_in_linear_time_and_never_raises(
     words: list[str], reads: bool
 ) -> None:
-    started = time.monotonic()
+    before = cpu_seconds()
     result = table.runs_stdin_as_commands(words)
-    assert time.monotonic() - started < 2
+    assert cpu_seconds() - before < CHAIN_CPU_SECONDS
     assert result is reads
+
+
+# CPU time, not wall-clock: a loaded CI runner stretches the wall time of a right read past a bound
+# that a slow one would still miss. The right read costs under 0.001 s of CPU on a developer
+# machine. The read this test exists to catch backtracks: make's glued file pattern with a path
+# that may not hold a newline fails at the word's last character and gives back one character
+# at a time, about 0.4 s on the make-ffff word (4 times as long each time the word doubles). The
+# limit leaves the right read over 100 times its cost and fails that read 4 times over. The su
+# and script words are not read at all (those two run a shell whatever their options), so they
+# only guard that none ever is.
+LONG_WORD_CPU_SECONDS = 0.1
 
 
 @pytest.mark.parametrize(
@@ -1050,9 +1070,9 @@ def test_a_chain_of_starters_is_read_in_linear_time_and_never_raises(
 )
 def test_a_long_word_is_read_in_linear_time(words: list[str], reads: bool) -> None:
     """A backtracking pattern takes four times as long each time the word doubles."""
-    started = time.monotonic()
+    before = cpu_seconds()
     result = table.runs_stdin_as_commands(words)
-    assert time.monotonic() - started < 0.5
+    assert cpu_seconds() - before < LONG_WORD_CPU_SECONDS
     assert result is reads
 
 
@@ -1109,22 +1129,34 @@ def test_a_shell_nested_in_command_strings_reads_stdin_at_any_depth(depth: int) 
     assert table.runs_stdin_as_commands(_nested(depth, "exec sh")) is True
 
 
+# CPU time, not wall-clock: a loaded CI runner stretches the wall time of a right read past a bound
+# that a slow one would still miss. The right read of a command string costs 0.2 to 0.3 s of CPU
+# on a developer machine (most of it the scanner's). The reads these cases exist to catch are
+# quadratic: a copy of the words after each wrapper (what `Tail` avoids) costs about 2.9 s for sudo
+# and env, 5.2 s for xargs-sudo and 5.3 to 5.9 s for nice and xargs; a look over the commands
+# before each one costs 4.6 s for semicolons. The limit leaves the right read 3 times its cost or
+# more, and fails the slow ones about 3 times over or more. The nice and xargs strings
+# are 40,000 words and the xargs-sudo one 15,000 groups, where they were 20,000 and 10,000: at
+# those the copies cost only 1 s and the limit would have left them under 3 times over.
+STRING_CPU_SECONDS = 1.0
+
+
 @pytest.mark.parametrize(
     "words",
     [
-        ["sh", "-c", "nice " * 20_000 + "ls"],
+        ["sh", "-c", "nice " * 40_000 + "ls"],
         ["sh", "-c", "sudo -n " * 20_000 + "ls"],
         ["sh", "-c", "env A=1 " * 20_000 + "ls"],
         ["sh", "-c", "; ".join(["ls"] * 20_000)],
-        ["sh", "-c", "xargs " * 20_000 + "ls"],
-        ["sh", "-c", "xargs sudo -n " * 10_000 + "ls"],
+        ["sh", "-c", "xargs " * 40_000 + "ls"],
+        ["sh", "-c", "xargs sudo -n " * 15_000 + "ls"],
     ],
     ids=["nice", "sudo", "env", "semicolons", "xargs", "xargs-sudo"],
 )
 def test_a_long_command_string_is_read_in_linear_time(words: list[str]) -> None:
-    started = time.monotonic()
+    before = cpu_seconds()
     assert table.runs_stdin_as_commands(words) is False
-    assert time.monotonic() - started < 2
+    assert cpu_seconds() - before < STRING_CPU_SECONDS
 
 
 @pytest.fixture
