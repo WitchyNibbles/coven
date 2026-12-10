@@ -387,7 +387,8 @@ CLAUDE_WORD = re.compile(r"(?<![\w.-])claude(?![\w.-])")
 # a PR body, a search pattern), so that `--body "... https://claude.com/claude-code"` passes.
 CLAUDE_PACKAGE = "claude-code"
 # A local file named like the package, with a source or text extension (`claude-code-guard.js`), is
-# no package: it is blanked before the check, so that `cat apps/claude-code-guard.js` passes. The
+# no package: in a command of plain reads only (`_plain_reads_only`) it is blanked before the
+# check, so that `cat apps/claude-code-guard.js` passes. The
 # name must start there: `my-claude-code-x.js` and the tarball
 # (`anthropic-ai-claude-code-<version>.tgz`) are no such file. The scope
 # (`@anthropic-ai/claude-code-guard.js`) and the platform packages
@@ -397,10 +398,9 @@ CLAUDE_CODE_FILE = re.compile(
     rf"(?<![\w.-])(?<!@anthropic-ai/){CLAUDE_PACKAGE}[-_][\w.-]*"
     r"\.(?:js|mjs|cjs|ts|mts|cts|py|md|txt|json|log)(?![\w./-])"
 )
-# A text that can transform or route words (an expansion or substitution, a brace list, a pipe, a
-# redirection, xargs) could rebuild the package name from a file name, as `f=claude-code-x.js; npx
-# @anthropic-ai/${f%.js}` does. Such a text gets no file-name blanking: the plain name test judges it.
-WORD_REBUILDERS = re.compile(r"[$`|<>{]|\bxargs\b")
+# Substitution, process substitution and redirection: a text holding one may feed a file name to a
+# command, so it gets no file-name blanking (`_plain_reads_only`).
+WORD_FEEDERS = frozenset("$`<>")
 # The plain version queries start no session: the start-claude rule skips them, and only them.
 CLAUDE_VERSION_QUERIES = (("claude", "--version"), ("claude", "-v"))
 LINE_CONTINUATION = "\\\n"
@@ -5807,10 +5807,28 @@ def _role_variable_rule(call: Call, _store: Path, role: str, _now: datetime) -> 
     return None
 
 
+def _plain_reads_only(command: str) -> bool:
+    """Whether every simple command of `command` is a reader (READ_COMMANDS) named plainly as its
+    first word (no quote, path, wrapper or assignment before it), with no `$`, backtick, `<` or `>`
+    in the text. An allowlist, not a list of dangerous characters: an interpreter's `-c` string,
+    a sed `e` or `w` flag and parallel's replacement string rebuild a name from a file name
+    without any special character. Pipes between readers only print."""
+    if WORD_FEEDERS.intersection(command):
+        return False
+    commands = _scanned_commands(command)
+    if commands is None:
+        return False
+    return all(
+        each.words[0].raw == each.words[0].value and each.words[0].value in READ_COMMANDS
+        for each in commands
+        if each.words
+    )
+
+
 def _claude_code_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
     command = _bash(call).command
     code = _without_data(command)
-    if not WORD_REBUILDERS.search(command):
+    if _plain_reads_only(command):
         code = CLAUDE_CODE_FILE.sub(" ", code)
     if CLAUDE_PACKAGE in code:
         return Refused(

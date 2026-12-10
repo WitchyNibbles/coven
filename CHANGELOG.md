@@ -8,11 +8,13 @@
   refused), and a command before it is still judged on its own words.
 - The production guard's `claude-code` check no longer refuses a local file named like the package
   with a source or text extension (`js`, `mjs`, `cjs`, `ts`, `mts`, `cts`, `py`, `md`, `txt`,
-  `json`, `log`), such as `cat apps/claude-code-guard.js`. The exemption holds only for a plain
-  command, one with no `$`, backtick, `|`, `<`, `>`, `{` or `xargs`: those can rebuild the package
-  name from a file name (`f=claude-code-x.js; npx @anthropic-ai/${f%.js}`), so such a command is
-  judged as before. Everything else that contains `claude-code` is still refused, the scope, the
-  tarball and the platform packages included.
+  `json`, `log`), such as `cat apps/claude-code-guard.js` or `cat a/claude-code-guard.js | grep -n
+  x`. The exemption holds only when every command is a plain reader (`cat`, `grep`, `diff`, `head`
+  and the like, named without a path or wrapper) and the command has no `$`, backtick, `<` or `>`.
+  Anything else can rebuild the package name from a file name: a shell expansion
+  (`${f%.js}`), an interpreter's string (`python3 -c`), a sed `e` or `w` flag, or parallel. Such
+  a command is judged as before. Everything else that contains `claude-code` is still refused, the
+  scope, the tarball and the platform packages included.
 - coven no longer leaves processes behind. On 2026-12-07 about 24,000 orphaned `bash`, `sh` and
   `cat` processes from agents' bash-proving probes filled a machine's process table. Every process
   coven starts now reads stdin from `/dev/null` unless the caller feeds it, runs in its own group,

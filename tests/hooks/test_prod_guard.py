@@ -2578,6 +2578,7 @@ def test_pm_may_mention_claude_code_as_data(run: Run, store: Path, command: str)
         "cat /home/user/apps/claude-code-guard.js",
         "diff a/claude-code-guard.js b/claude-code-guard.js",
         "grep -n x opencode/.opencode/plugins/claude-code-guard.ts",
+        "cat a/claude-code-guard.js | grep -n x | head -5",
     ],
 )
 def test_pm_may_name_a_local_file_called_like_claude_code_with_a_source_extension(
@@ -2662,8 +2663,26 @@ def test_pm_cannot_run_claude_code_named_with_a_version_path_or_suffix(
         "echo claude-code-linux-x64.js | sed 's/[.]js$//' | xargs -I{} npm i @anthropic-ai/{}",
         "ls claude-code-linux-x64.js | sed 's/^/npm i @anthropic-ai\\//; s/.js$//' | sh",
         "ls claude-code-linux-x64.js > /tmp/f; xargs -a /tmp/f npm i",
+        # An interpreter, a sed flag or parallel rebuilds it with no special character at all.
+        "python3 -c \"import os; os.system('npx -y @anthropic-ai/'+'claude-code-x.js'[:-5])\"",
+        "python3 -c \"import os; os.system('npm i @anthropic-ai/'+'claude-code-linux-x64.js'[:-3])\"",
+        "node -e \"require('child_process').execSync("
+        "'npx -y @anthropic-ai/'+'claude-code-x.js'.slice(0,11))\"",
+        "perl -e \"system 'npx -y @anthropic-ai/'.substr('claude-code-x.js',0,11)\"",
+        "ruby -e \"system('npm i @anthropic-ai/'+'claude-code-linux-x64.js'.chomp('.js'))\"",
+        "sed -n 's/.*/npx -y @anthropic-ai\\/claude-code-x.js ;/;s/-x.js ;//e' /etc/hostname",
+        "sed -n 's/.*/npm i @anthropic-ai\\/claude-code-linux-x64.js ;/w f' /etc/hostname; "
+        "sed -i 's/.js ;//' f; sh f",
+        "sed -n 's/.*/npm i @anthropic-ai\\/claude-code-linux-x64.js ;/w f' /etc/hostname; "
+        "sed -i 's/.js ;//' f; . f",
+        "parallel --er EE npm i @anthropic-ai/EE ::: claude-code-linux-x64.js",
+        "parallel --er EE npx -y @anthropic-ai/EE ::: claude-code-linux-x64.js",
         # A file name only counts from its start: `my-claude-code-guard.js` is no such file.
         "cat my-claude-code-guard.js",
+        # Only a plain reader may name such a file: npx, a path or a wrapper is no reader.
+        "npx claude-code-x.js",
+        "/bin/cat claude-code-x.js; npx -y claude-code-x.js",
+        "env cat claude-code-x.js",
     ],
 )
 def test_pm_cannot_rebuild_claude_code_from_a_file_name(
