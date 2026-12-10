@@ -3,7 +3,6 @@ deny-secrets; `code_text`, `heredoc_bodies`, `without_patterns` and `simple_comm
 production guard. The scanner only reads command strings; the one test that runs bash goes
 through `reaping`."""
 
-import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
@@ -14,7 +13,7 @@ import guard_corpus as corpus
 import pytest
 import reaping
 from guard_corpus import N
-from support import load_module
+from support import cpu_seconds, load_module
 
 SCRIPT = Path(__file__).resolve().parents[2] / "hooks" / "shell_words.py"
 
@@ -916,6 +915,20 @@ def test_a_quoted_or_escaped_close_word_closes_nothing(command):
     assert "sh" in _piped_names(command)
 
 
+# CPU time, not wall-clock: a loaded CI runner stretches the wall time of a right read past a bound
+# that a slow one would still miss. The right read costs 0.1 s of CPU on a developer machine
+# (0.2 s for the 20,000 commands). The reads these tests exist to catch are quadratic: about 4.5 s
+# when each word finds the start of its command from all its words (words, braces, ifs), and
+# about 4.2 s when each separator looks over all the commands before it (commands). The limit
+# leaves the right read 5 times its cost and fails the quadratic ones 4 times over.
+LINEAR_READ_CPU_SECONDS = 1.0
+# The right read costs 0.1 s of CPU (0.14 s at most). The quadratic ones: about 9 s when each
+# newline walks back over the newlines before it, and about 4 s when each separator looks over
+# all the commands before it. The limit leaves the right read 7 times its cost and fails the
+# quadratic ones 4 times over or more.
+NEWLINE_READ_CPU_SECONDS = 1.0
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -927,9 +940,9 @@ def test_a_quoted_or_escaped_close_word_closes_nothing(command):
     ids=["words", "braces", "ifs", "commands"],
 )
 def test_a_long_piped_command_is_read_in_linear_time(command):
-    started = time.monotonic()
+    before = cpu_seconds()
     assert module.simple_commands(command) is not None
-    assert time.monotonic() - started < 2
+    assert cpu_seconds() - before < LINEAR_READ_CPU_SECONDS
 
 
 @pytest.mark.parametrize(
@@ -943,9 +956,9 @@ def test_a_long_piped_command_is_read_in_linear_time(command):
     ids=["newlines", "comments", "spaced-comments", "newlines-then-brace"],
 )
 def test_a_long_run_of_newlines_and_comments_after_a_pipe_is_read_in_linear_time(command):
-    started = time.monotonic()
+    before = cpu_seconds()
     assert "sh" in _piped_names(command)
-    assert time.monotonic() - started < 2
+    assert cpu_seconds() - before < NEWLINE_READ_CPU_SECONDS
 
 
 def test_a_command_after_a_nested_close_inside_a_fed_compound_stays_fed_to_the_outer_close():
