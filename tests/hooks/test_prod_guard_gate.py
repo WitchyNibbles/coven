@@ -222,6 +222,11 @@ def test_a_config_read_that_hangs_ends_in_a_refusal_before_the_hook_timeout(
 ) -> None:
     make_config_a_fifo()
     env = {**os.environ, **({} if role is None else {ROLE: role})}
+    # Wall-clock, bounded by the requirement: the refusal must come before Claude Code's own hook
+    # timeout, or the call goes through. The right run waits out two timers, GATE_DEADLINE (2 s)
+    # and then the guard's DEADLINE (20 s), 22 s plus the interpreter's start; the shortest wait a
+    # broken run sits through is HOOK_TIMEOUT itself (a guard deadline of 29 s ends at 31 s; no
+    # gate deadline never ends), 8 s over the right one. CPU time cannot tell: both wait asleep.
     started = time.monotonic()
     done = subprocess.run(
         [sys.executable, "-I", str(GATE)],
@@ -234,7 +239,7 @@ def test_a_config_read_that_hangs_ends_in_a_refusal_before_the_hook_timeout(
     )
     assert done.returncode == 2, done.stderr
     assert "took too long" in done.stderr
-    assert time.monotonic() - started < HOOK_TIMEOUT - 5
+    assert time.monotonic() - started < HOOK_TIMEOUT
 
 
 @pytest.fixture
@@ -278,6 +283,10 @@ def test_the_guard_starts_with_no_timer_and_the_old_handler(
     assert seen == [(0.0, 0.0), alarm_state]
 
 
+# How long the check that hangs, in the test below, sleeps.
+HANG_SECONDS = 30
+
+
 def test_a_check_past_the_gate_deadline_hands_over_with_the_timer_cleared(
     monkeypatch: pytest.MonkeyPatch, alarm_state: object
 ) -> None:
@@ -293,13 +302,20 @@ def test_a_check_past_the_gate_deadline_hands_over_with_the_timer_cleared(
             return 7
 
     def hangs() -> bool:
-        time.sleep(30)
+        time.sleep(HANG_SECONDS)
         return True
 
     monkeypatch.setattr(gate, "GATE_DEADLINE", 0.05)
     monkeypatch.setattr(guard_config, "guard_is_off", hangs)
     monkeypatch.setitem(sys.modules, "prod_guard", Guard)
+    # Wall-clock, bounded by the hang this test sets up: the check sleeps HANG_SECONDS, so a gate
+    # whose deadline does not cut it short waits that long, and one whose deadline is long enough
+    # to be no use (past half of it) at least half. The right gate hands over after 0.05 s. CPU
+    # time cannot tell: both wait asleep. The time is read before the exit code because a gate
+    # that never cuts the sleep short returns 0 after it, and the code line would fail first.
     started = time.monotonic()
-    assert gate.main() == 7
-    assert time.monotonic() - started < 10
+    code = gate.main()
+    elapsed = time.monotonic() - started
+    assert elapsed < HANG_SECONDS / 2
+    assert code == 7
     assert seen == [(0.0, 0.0), alarm_state]
