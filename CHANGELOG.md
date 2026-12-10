@@ -5,10 +5,6 @@
 - The production guard no longer refuses a command for a longer name that merely contains
   `claude-code`, such as `cat apps/claude-code-guard.js` or `echo claude-code-guard`. The package
   itself (`@anthropic-ai/claude-code`, `claude-code@1`, `claude-code/cli.js`) is still refused.
-- The production guard no longer refuses a read-only command that names a folder below `.claude`
-  (a worktree at `~/.claude/worktrees/x`) next to a relative `plugins/...` or `settings.json` path,
-  such as `git log -- plugins/x /home/g/.claude/w/y`. A `cd` into `.claude` itself, or a `..` that
-  can climb back to it, is still refused.
 - coven no longer leaves processes behind. On 2026-12-07 about 24,000 orphaned `bash`, `sh` and
   `cat` processes from agents' bash-proving probes filled a machine's process table. Every process
   coven starts now reads stdin from `/dev/null` unless the caller feeds it, runs in its own group,

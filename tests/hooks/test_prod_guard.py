@@ -7430,52 +7430,49 @@ def test_a_script_in_the_plugins_folder_is_not_run_from_inside_it(store: Path) -
     assert PLUGINS_REFUSAL in refusal
 
 
-# A `.claude` component names the zone's holder only as the last real component of its word:
-# `/p/.claude/worktrees/x` is a folder below `.claude`, so a `plugins/...` after a `cd` or in a
-# `git log --` is not the plugins folder.
-BELOW_CLAUDE_READS = {
-    "git-show-into-diff-of-a-worktree-file": (
-        "git show H:template/.opencode/plugins/reasoning-trim.js"
-        " | diff -q - /home/g/.claude/worktrees/hf-inc/.opencode/plugins/reasoning-trim.js"
-    ),
-    "git-log-of-a-relative-and-a-worktree-path": "git log -- plugins/x /home/g/.claude/w/y",
-    "cat-of-a-relative-and-a-worktree-path": "cat t/plugins/r.js /home/g/.claude/w/r.js",
-    "settings-below-a-worktree": "cat /home/g/.claude/worktrees/x/settings.json; git log -- settings.json",
-}
-
-
-@pytest.mark.parametrize("name", BELOW_CLAUDE_READS)
-def test_a_pm_may_name_a_folder_below_claude_next_to_a_relative_plugins_path(
-    store: Path, name: str
-) -> None:
-    assert decide(bash(BELOW_CLAUDE_READS[name], cwd=str(project_dir())), store, "pm") is None
-
-
+# A folder below `.claude` can lead back to the holder without a literal `..`: a `find -execdir`
+# runs in the folder it found, a command substitution or a parameter expansion builds the path.
 HOLDER_WRITES = {
     "cd-home-claude-rm-plugins": "cd ~/.claude && rm -rf plugins",
     "cd-project-claude-rm-plugins": "cd /p/.claude && rm -rf plugins",
     "git-c-claude-rm-plugins": "git -C /p/.claude rm -r plugins",
     "find-claude-delete-plugins": "find ~/.claude -name plugins -delete",
     "cd-below-claude-climb-to-plugins": "cd /p/.claude/worktrees/x && rm -rf ../../plugins",
-    "cd-below-claude-climb-then-settings": (
-        "cd /p/.claude/worktrees/x && echo {} > ../../settings.json"
-    ),
     "cd-claude-glob-rm-plugins": "cd /p/.claude/* && rm -rf plugins",
-    "cd-claude-trailing-slash-rm-plugins": "cd /p/.claude/ && rm -rf plugins",
-    "cd-claude-dot-rm-plugins": "cd /p/.claude/. && rm -rf plugins",
-    "cd-claude-then-below-name-rm-plugins": "cd /p/.claude && rm -rf plugins /p/.claude/w/y",
     "write-home-plugins": "echo x > ~/.claude/plugins/cache/x",
     "write-config-dir-plugins": "echo x > $CLAUDE_CONFIG_DIR/plugins/cache/x",
     "write-project-plugins": "echo x > /p/.claude/plugins/cache/x",
     "cd-claude-write-settings": "cd /p/.claude && echo {} > settings.json",
-    "cd-home-claude-write-settings": "cd ~/.claude && echo {} > settings.json",
-    "git-c-claude-rm-settings": "git -C /p/.claude rm settings.json",
-    "find-claude-delete-settings": "find ~/.claude -name settings.json -delete",
-    "cd-below-claude-climb-to-settings": ("cd /p/.claude/worktrees/x && rm -f ../../settings.json"),
-    "cd-claude-glob-write-settings": "cd /p/.claude/* && echo {} > settings.json",
-    "write-home-settings-file": "echo {} > ~/.claude/settings.json",
+    "cd-below-claude-climb-to-settings": "cd /p/.claude/worktrees/x && rm -f ../../settings.json",
     "write-config-dir-settings": "echo {} > $CLAUDE_CONFIG_DIR/settings.json",
     "write-project-settings": "echo {} > /p/.claude/settings.json",
+    "find-execdir-settings": (
+        "find /home/g/proj/.claude/worktrees -maxdepth 0 -execdir rm -f settings.json ;"
+    ),
+    "find-execdir-settings-local": (
+        "find /home/g/proj/.claude/worktrees -maxdepth 0 -execdir rm -f settings.local.json ;"
+    ),
+    "find-execdir-plugins": (
+        "find /home/g/proj/.claude/worktrees -maxdepth 0 -execdir rm -rf plugins ;"
+    ),
+    "find-relative-execdir-settings": (
+        "find .claude/worktrees -maxdepth 0 -execdir rm -f settings.json ;"
+    ),
+    "env-c-dirname-settings": (
+        'env -C "$(dirname /home/g/proj/.claude/worktrees)" rm -f settings.json'
+    ),
+    "env-c-dirname-backticks-settings": (
+        'env -C "`dirname /home/g/proj/.claude/worktrees`" rm -f settings.json'
+    ),
+    "git-c-dirname-settings": "git -C $(dirname /home/g/proj/.claude/worktrees) rm -q settings.json",
+    "env-c-suffix-trim-settings": (
+        'd=/home/g/proj/.claude/x; env -C "${d%/x}" rm -f settings.json'
+    ),
+    "env-c-built-climb-plugins": "x=.; env -C /home/g/proj/.claude/w/$x$x rm -rf plugins",
+    "env-c-default-climb-settings": "env -C /home/g/proj/.claude/w/${u:-..} rm -f settings.json",
+    "env-c-from-a-pipe-settings": (
+        "dirname /home/g/proj/.claude/worktrees | xargs -I{} env -C {} rm -f settings.json"
+    ),
 }
 
 

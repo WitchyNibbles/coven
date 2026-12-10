@@ -31,9 +31,7 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   Write, Edit, MultiEdit and NotebookEdit under any of them, any MCP input that names one, and any
   Bash command that runs in one or whose text reaches it, by name, by a path that resolves into it
   (`~`, `$HOME`, symlinks), by a glob that can match it, or, after a `cd`, `env -C`, `git -C` or
-  `find` in its holding folder, by its plain name (a `.claude` followed by a plain name in its
-  word, `~/.claude/worktrees/x`, is a folder below it, not the holder, unless a `..` can climb
-  back). A glob character in quotes or after a backslash
+  `find` in its holding folder, by its plain name. A glob character in quotes or after a backslash
   is literal (`ls '.*'`, `grep -E "[0-9]*"`), but only on a line of plain data commands
   (GLOB_LITERAL_COMMANDS, `find` without actions, a `sed` whose script, read command by command in
   each way a sed may, runs and writes nothing) with no unquoted `$`; a heredoc body copied by `cat`
@@ -2532,7 +2530,6 @@ class _Zone(NamedTuple):
     own: tuple[_Own, ...] = ()  # those folders, for one call (`_with_own`)
     # Files whose siblings `<file>.<anything>` (a backup: `~/.claude.json.backup`) are in it too.
     siblings: tuple[Path, ...] = ()
-    holder_ends_word: bool = False  # a parent in a word holds it only when no plain name follows
 
 
 def _store_zone(store: Path) -> _Zone:
@@ -2581,7 +2578,6 @@ def _settings_zone() -> _Zone:
         (),
         (CLAUDE_FOLDER, *(folder.name for folder in folders)),
         tuple((CLAUDE_FOLDER, name) for name in SETTINGS_FILES),
-        holder_ends_word=True,
     )
 
 
@@ -2598,7 +2594,6 @@ def _plugins_zone() -> _Zone:
         PLUGIN_ENTRIES,
         (CLAUDE_FOLDER, *(folder.name for folder in folders)),
         writes_only=True,
-        holder_ends_word=True,
     )
 
 
@@ -2917,36 +2912,13 @@ def _part_names_zone(
 
 
 def _names_parent(words: Iterable[str], zone: _Zone) -> bool:
-    """Whether some word of the text can name a folder that holds the zone (`~/.config`).
-
-    For a zone with `holder_ends_word` (Claude Code's settings and plugins) a plain component that
-    matches a parent names the holder only when no plain name follows it in its word:
-    `/p/.claude/worktrees/x` is a folder below `.claude`, so a relative `plugins/x` next to it is
-    not the plugins folder. What follows may be empty, `.`, or hold a glob character or a `$`. A
-    component with a glob character keeps the reading at any depth, and so does a text with a word
-    that climbs (`..`, or a glob that can match it): a climb can lead back to the holder
-    (`cd ~/.claude/worktrees/x && rm -rf ../../plugins`)."""
-    split = [[part for part in word.split("/") if part] for word in words]
-    any_depth = not zone.holder_ends_word or any(
-        part == ".." or _climbs(part) for parts in split for part in parts
-    )
+    """Whether some word of the text can name a folder that holds the zone (`~/.config`)."""
     return any(
         fnmatch.fnmatchcase(parent, part)
-        and (
-            any_depth
-            or bool(GLOB_CHARS.intersection(part))
-            or not _names_follow(parts[index + 1 :])
-        )
-        for parts in split
-        for index, part in enumerate(parts)
+        for word in words
+        for part in word.split("/")
+        if part
         for parent in zone.parents
-    )
-
-
-def _names_follow(parts: Sequence[str]) -> bool:
-    """Whether a plain name is among these components: no glob character, no `$`, not `.`."""
-    return any(
-        part != "." and not GLOB_CHARS.intersection(part) and "$" not in part for part in parts
     )
 
 
