@@ -1,53 +1,93 @@
 # Guard: two false positives on Claude Code's plugins folder and the claude-code rule
 
 Two read-only Bash calls from PM sessions were refused by `hooks/prod_guard.py`. Both reproduce
-with `bin/coven guard explain --file F` on origin/main (f1d014c).
+with `bin/coven guard explain --file F` on origin/main (f1d014c). This plan describes what
+shipped.
 
-## Task 1: a `.claude` component deep in a path does not name the plugins folder's holder
+## Task 1: a read at the end of a pipeline is a read whatever feeds it
 
-Refused for a PM today ("cannot write to Claude Code's plugins folder"):
+Refused for a PM ("cannot write to Claude Code's plugins folder"):
 
 ```
-git show H:template/.opencode/plugins/reasoning-trim.js | diff -q - /home/g/.claude/worktrees/hf-inc/.opencode/plugins/reasoning-trim.js
-git log -- plugins/x /home/g/.claude/w/y
+git show H:template/.opencode/plugins/reasoning-trim.js | diff -q - /home/user/.claude/worktrees/hf-inc/.opencode/plugins/reasoning-trim.js
 ```
 
-Allowed today: the same `git show` piped into a diff of `/tmp/x.js`, and `diff` alone.
+Allowed: the same `git show` piped into a diff of `/tmp/x.js`, and `diff` alone.
 
-Cause: `_expanded_text_reaches` sets `cwd_moves` when `_names_parent` finds a component matching
-a zone parent (`.claude`, the CLAUDE_CONFIG_DIR basename) in any word, at any depth. Then
-`_relative_glob_names_zone` (also using `_names_parent`) counts any relative word with a
-`plugins` component. `/home/g/.claude/worktrees/hf-inc` names a folder below `.claude`, not the
-holder: from there `plugins/x` is `.claude/worktrees/hf-inc/plugins/x`, not the zone.
+Cause: `diff` is a reader, so its operand `/home/user/.claude/worktrees/hf-inc/...` would be
+blanked as a read. `_filters` blanks a read in a pipeline only when every other command of the
+pipeline only prints, and `git show` does not. The operand then stayed in the text, its `.claude`
+component counted as the folder that holds the plugins folder, and the relative
+`.opencode/plugins/...` word of `git show` was read as a path in the plugins folder.
 
-Fix (in `_names_parent`): a component that matches a parent names the holder only when no plain
-literal component follows it in that word (the word ends there, or what follows has a glob
-character or a `$`; `.` and empty parts are skipped). Except: when any word of the text has a
-`..` component, keep today's reading (any depth), since a climb can lead back to the holder
-(`cd ~/.claude/worktrees/x && rm -rf ../../plugins`). The settings zone shares `_names_parent`
-and gets the same narrowing; a `settings.json` under `.claude/worktrees/x/` is not a settings
-file of the `.claude` folder.
+Fix, in `_filters`: only the commands after the reader get its output, so only they must print
+(`_prints_only`). A command before the reader feeds its stdin, and is judged on its own words,
+which stay unblanked unless it is a read itself. The order is read from each command's `start`.
+No command in READ_COMMANDS acts on what it reads from stdin, and a `sed` counts as a reader
+only when it prints and writes nothing.
 
-A symlink below `.claude` that leads to the holder is no different from one in `/tmp`: the
-textual check never followed those.
+Tests (PM): allowed, `git show H:t/plugins/r.js | diff -q - /home/user/.claude/worktrees/x/r.js`
+and `git show H:t/x.js | diff - /home/user/.claude/plugins/p/x.js`. Refused, `diff
+~/.claude/plugins/a b | xargs rm`, `cat ~/.claude/plugins/x | sh`, `rm -rf
+~/.claude/plugins/x | cat ~/.claude/plugins/y`, `git show H:x | tee ~/.claude/plugins/y` and `echo
+x | tee ~/.claude/plugins/y | cat ~/.claude/plugins/z`.
 
-Must stay refused (PM): `cd ~/.claude && rm -rf plugins`, `cd /p/.claude && rm -rf plugins`,
-`git -C /p/.claude rm -r plugins`, `find ~/.claude -name plugins -delete`,
-`cd /p/.claude/worktrees/x && rm -rf ../../plugins`, `cd /p/.claude/* && rm -rf plugins`,
-writes to `~/.claude/plugins/...`, `$CLAUDE_CONFIG_DIR/plugins/...`, `/p/.claude/plugins/...`,
-and the same shapes for `settings.json`.
+### Tried and reverted: narrowing `_names_parent`
 
-Must pass (PM): the two commands above, `cat t/plugins/r.js /home/g/.claude/w/r.js` (already).
+The first version of this task narrowed `_names_parent`: a component that matches a holder
+(`.claude`) named it only when no plain name followed it in its word, so
+`/home/user/.claude/worktrees/x` was a folder below `.claude`, not the holder. It was reverted
+(`b7ceb4e`) because a path below `.claude` can climb back to the holder without a literal `..`,
+and main refused these while the narrowed version allowed them:
 
-## Task 2: `claude-code` counts only as a whole name
+- `find <path below .claude> -maxdepth 0 -execdir rm -f settings.json ;` (also
+  `settings.local.json` and `rm -rf plugins`), and the relative form
+- `env -C "$(dirname <path below .claude>)" rm -f settings.json`, the backtick form, and
+  `git -C $(dirname <path below .claude>) rm -q settings.json`
+- `d=<path>/x; env -C "${d%/x}" rm -f settings.json`
+- `x=.; env -C <path below .claude>/$x$x rm -rf plugins`
+- `env -C <path below .claude>/${u:-..} rm -f settings.json`
+- `dirname <path below .claude> | xargs -I{} env -C {} rm -f settings.json`
 
-Refused today ("cannot run claude-code"): `cat /home/g/apps/claude-code-guard.js`,
-`echo claude-code-guard`.
+The textual check cannot tell where such a word ends up, so the holder keeps its any-depth
+reading. `HOLDER_WRITES` in `tests/hooks/test_prod_guard.py` keeps all of these, and the shapes
+that were already refused (`cd ~/.claude && rm -rf plugins`, `git -C /p/.claude rm -r plugins`,
+`cd /p/.claude/worktrees/x && rm -rf ../../plugins`, writes to `~/.claude/plugins/...` and
+`$CLAUDE_CONFIG_DIR/plugins/...`, and the same for `settings.json`), as PM-refused tests.
+
+### Still refused: git is no reader
+
+`git log -- plugins/x /home/user/.claude/w/y` stays refused, and so does the whole original
+chained command (`git -C <path below .claude> status && git show H:... | diff -q - <path>`):
+`git` is not in READ_COMMANDS, so its words stay as written and the `.claude` word still names
+the holder next to a relative `plugins/...` word. `cat t/plugins/r.js /home/user/.claude/w/r.js`
+is allowed (a reader holds both words).
+
+## Task 2: a local file named like the package is no package
+
+Refused today ("cannot run claude-code"): `cat /home/user/apps/claude-code-guard.js`.
 
 Cause: `_claude_code_rule` tests `CLAUDE_PACKAGE in _without_data(command)`, a substring.
 
-Fix: match `claude-code` with no name character (`[\w-]`) right before it, and not followed by a
-letter or `_`, nor by `-` and a letter or `_`. So `@anthropic-ai/claude-code`,
-`claude-code@1`, `claude-code/cli.js`, `claude-code-2.0.0.tgz` and `claude-code.js` still count;
-`claude-code-guard.js`, `claude-codex`, `my-claude-code` do not. Every case of
-`test_pm_cannot_run_claude_code` stays refused.
+Fix: before the substring test, blank each occurrence that is a local file name with a source or
+text extension (`CLAUDE_CODE_FILE`): `claude-code`, then `-` or `_`, then name characters, then
+one of `js mjs cjs ts mts cts py md txt json log`, with no name character, `.`, `/` or `-` after
+it, and not right after `@anthropic-ai/` or `anthropic-ai-`. The blank is a space, so the two
+halves around a file name cannot join into a new occurrence.
+
+A first version matched `claude-code` only as a whole name (no letter or `_` after it, nor `-`
+and a letter). It let through Claude Code's platform packages (`@anthropic-ai/claude-code-linux-x64`
+and the other `linux`, `darwin` and `win32` ones, which hold the native binary), `pip install
+claude-code-sdk` and `@anthropic-ai/claude-code_x`, which main refused, so the name check was
+dropped for the substring test with this exemption.
+
+Still refused, as on main: the scope (`@anthropic-ai/claude-code`, `@anthropic-ai/claude-code-guard.js`),
+`claude-code@1`, `claude-code/cli.js`, `claude-code-2.0.0.tgz`, `claude-code-guard.js.tgz`, the
+tarball `anthropic-ai-claude-code-<version>.tgz` (also the platform ones), every platform
+package in `npm i`, `yarn add`, `pnpm dlx` and `bunx` forms, a `find` over their folder, and the
+names that only start or end like it (`claude-code-guard`, `claude-codex`, `my-claude-code`,
+`claude-code_x`, `my-claude-code/x.js`: a folder, not a file).
+
+Tests (PM): allowed, `cat /home/user/apps/claude-code-guard.js`, `diff a/claude-code-guard.js
+b/claude-code-guard.js` and `grep -n x opencode/.opencode/plugins/claude-code-guard.ts`. Refused,
+all of the above.

@@ -386,13 +386,15 @@ CLAUDE_WORD = re.compile(r"(?<![\w.-])claude(?![\w.-])")
 # `npx @anthropic-ai/claude-code`. Searched in the command without its data parts (a commit message,
 # a PR body, a search pattern), so that `--body "... https://claude.com/claude-code"` passes.
 CLAUDE_PACKAGE = "claude-code"
-# Only as a whole name: no name character before it, no letter or `_` after it, and no `-` then a
-# letter or `_`. `claude-code@1`, `claude-code/cli.js`, `claude-code-2.0.0.tgz` and `claude-code.js`
-# count; `claude-code-guard.js`, `claude-codex` and `my-claude-code` do not. An `anthropic-ai-`
-# in front is part of the name (`npm pack` writes `anthropic-ai-claude-code-<version>.tgz`), with
-# the same check before it.
-CLAUDE_PACKAGE_NAME = re.compile(
-    rf"(?<![\w-])(?:anthropic-ai-)?{CLAUDE_PACKAGE}(?![A-Za-z_])(?!-[A-Za-z_])"
+# A local file named like the package, with a source or text extension (`claude-code-guard.js`), is
+# no package: it is blanked before the check, so that `cat apps/claude-code-guard.js` passes. The
+# scope (`@anthropic-ai/claude-code-guard.js`), the tarball
+# (`anthropic-ai-claude-code-<version>.tgz`) and the platform packages
+# (`@anthropic-ai/claude-code-linux-x64`, which hold the native binary) stay refused. The blank is
+# a space, so the two halves around a file name never join into a name.
+CLAUDE_CODE_FILE = re.compile(
+    rf"(?<!@anthropic-ai/)(?<!anthropic-ai-){CLAUDE_PACKAGE}[-_][\w.-]*"
+    r"\.(?:js|mjs|cjs|ts|mts|cts|py|md|txt|json|log)(?![\w./-])"
 )
 # The plain version queries start no session: the start-claude rule skips them, and only them.
 CLAUDE_VERSION_QUERIES = (("claude", "--version"), ("claude", "-v"))
@@ -5801,7 +5803,7 @@ def _role_variable_rule(call: Call, _store: Path, role: str, _now: datetime) -> 
 
 
 def _claude_code_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
-    if CLAUDE_PACKAGE_NAME.search(_without_data(_bash(call).command)):
+    if CLAUDE_PACKAGE in CLAUDE_CODE_FILE.sub(" ", _without_data(_bash(call).command)):
         return Refused(
             f"{PREFIX} a '{role}' session cannot run {CLAUDE_PACKAGE}; ask the GM", "installer"
         )

@@ -3,14 +3,13 @@
 ## Unreleased
 
 - The production guard now counts a read at the end of a pipeline as a read whatever feeds it, so
-  `git show H:t/plugins/r.js | diff -q - /home/g/.claude/worktrees/x/r.js` is no longer refused.
+  `git show H:t/plugins/r.js | diff -q - /home/user/.claude/worktrees/x/r.js` is no longer refused.
   The commands after a read in a pipeline must still only print (`| xargs rm` and `| sh` are
   refused), and a command before it is still judged on its own words.
-- The production guard's `claude-code` check now matches the name, not any text that contains it:
-  `cat apps/claude-code-guard.js`, `echo claude-code-guard`, `claude-codex` and `my-claude-code`
-  are no longer refused. `@anthropic-ai/claude-code`, `claude-code@1`, `claude-code/cli.js`,
-  `claude-code-2.0.0.tgz` and `anthropic-ai-claude-code-2.0.0.tgz` (what `npm pack` writes) are
-  still refused.
+- The production guard's `claude-code` check no longer refuses a local file named like the package
+  with a source or text extension (`js`, `mjs`, `cjs`, `ts`, `mts`, `cts`, `py`, `md`, `txt`,
+  `json`, `log`), such as `cat apps/claude-code-guard.js`. Everything else that contains
+  `claude-code` is still refused, the scope, the tarball and the platform packages included.
 - coven no longer leaves processes behind. On 2026-12-07 about 24,000 orphaned `bash`, `sh` and
   `cat` processes from agents' bash-proving probes filled a machine's process table. Every process
   coven starts now reads stdin from `/dev/null` unless the caller feeds it, runs in its own group,

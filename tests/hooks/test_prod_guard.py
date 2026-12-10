@@ -2575,19 +2575,36 @@ def test_pm_may_mention_claude_code_as_data(run: Run, store: Path, command: str)
 @pytest.mark.parametrize(
     "command",
     [
-        "cat /home/g/apps/claude-code-guard.js",
-        "echo claude-code-guard",
-        "ls claude-codex",
-        "cat my-claude-code",
-        "cat /home/g/apps/my-claude-code/x.js",
-        "echo claude-code_x",
+        "cat /home/user/apps/claude-code-guard.js",
+        "diff a/claude-code-guard.js b/claude-code-guard.js",
+        "grep -n x opencode/.opencode/plugins/claude-code-guard.ts",
     ],
 )
-def test_pm_may_name_a_file_that_only_starts_or_ends_like_claude_code(
+def test_pm_may_name_a_local_file_called_like_claude_code_with_a_source_extension(
     run: Run, store: Path, command: str
 ) -> None:
     proc = run(bash(command), role="pm")
     assert proc.returncode == 0, proc.stderr
+
+
+PLATFORM_PACKAGES = [
+    f"claude-code-{system}{libc}"
+    for system in (
+        "linux-x64",
+        "linux-arm64",
+        "darwin-x64",
+        "darwin-arm64",
+        "win32-x64",
+        "win32-arm64",
+    )
+    for libc in ("", "-musl")
+    if not system.startswith(("darwin", "win32")) or not libc
+]
+PLATFORM_INSTALLS = [
+    f"{tool} @anthropic-ai/{name}"
+    for name in PLATFORM_PACKAGES
+    for tool in ("npm i", "yarn add", "pnpm dlx", "bunx")
+]
 
 
 @pytest.mark.parametrize(
@@ -2603,6 +2620,22 @@ def test_pm_may_name_a_file_that_only_starts_or_ends_like_claude_code(
         "tar xzf anthropic-ai-claude-code-2.0.0.tgz && node package/cli.js -p hi",
         "npm i -g ./anthropic-ai-claude-code-2.0.0.tgz",
         "npm i -g /tmp/vendor/anthropic-ai-claude-code-2.0.0.tgz",
+        "npm i -g ./anthropic-ai-claude-code-linux-x64-2.1.337.tgz",
+        # The platform packages hold the native binary; a file name is no package.
+        "npm i @anthropic-ai/claude-code-linux-x64 && "
+        "node_modules/@anthropic-ai/claude-code-linux-x64/c* -p hi",
+        "find node_modules/@anthropic-ai/claude-code-linux-x64 -type f -perm -u+x -exec {} -p hi \\;",
+        "npm i @anthropic-ai/claude-code-guard.js",
+        "npx claude-code-guard.js.tgz",
+        "pip install claude-code-sdk",
+        "npx @anthropic-ai/claude-code_x",
+        # Main refused a name that only starts or ends like it; so does this.
+        "echo claude-code-guard",
+        "ls claude-codex",
+        "cat my-claude-code",
+        "cat /home/user/apps/my-claude-code/x.js",
+        "echo claude-code_x",
+        *PLATFORM_INSTALLS,
     ],
 )
 def test_pm_cannot_run_claude_code_named_with_a_version_path_or_suffix(
@@ -7298,10 +7331,10 @@ def plugin_reads() -> dict[str, str]:
         "cat": "cat ~/.claude/plugins/installed_plugins.json",
         # What feeds a read at the end of a pipeline only supplies its input.
         "read-at-the-end-of-a-pipeline-after-git": (
-            "git show H:t/plugins/r.js | diff -q - /home/g/.claude/worktrees/x/r.js"
+            "git show H:t/plugins/r.js | diff -q - /home/user/.claude/worktrees/x/r.js"
         ),
         "read-of-a-plugin-file-after-git": (
-            "git show H:t/x.js | diff - /home/g/.claude/plugins/p/x.js"
+            "git show H:t/x.js | diff - /home/user/.claude/plugins/p/x.js"
         ),
         "ls-into-head": "ls ~/.claude/plugins/marketplaces 2>/dev/null | head",
         "grep-into-head": "grep -n '^#' ~/.claude/plugins/marketplaces/x/DESIGN.md | head -40",
@@ -7464,33 +7497,50 @@ HOLDER_WRITES = {
     "write-config-dir-settings": "echo {} > $CLAUDE_CONFIG_DIR/settings.json",
     "write-project-settings": "echo {} > /p/.claude/settings.json",
     "find-execdir-settings": (
-        "find /home/g/proj/.claude/worktrees -maxdepth 0 -execdir rm -f settings.json ;"
+        "find /home/user/proj/.claude/worktrees -maxdepth 0 -execdir rm -f settings.json ;"
     ),
     "find-execdir-settings-local": (
-        "find /home/g/proj/.claude/worktrees -maxdepth 0 -execdir rm -f settings.local.json ;"
+        "find /home/user/proj/.claude/worktrees -maxdepth 0 -execdir rm -f settings.local.json ;"
     ),
     "find-execdir-plugins": (
-        "find /home/g/proj/.claude/worktrees -maxdepth 0 -execdir rm -rf plugins ;"
+        "find /home/user/proj/.claude/worktrees -maxdepth 0 -execdir rm -rf plugins ;"
     ),
     "find-relative-execdir-settings": (
         "find .claude/worktrees -maxdepth 0 -execdir rm -f settings.json ;"
     ),
     "env-c-dirname-settings": (
-        'env -C "$(dirname /home/g/proj/.claude/worktrees)" rm -f settings.json'
+        'env -C "$(dirname /home/user/proj/.claude/worktrees)" rm -f settings.json'
     ),
     "env-c-dirname-backticks-settings": (
-        'env -C "`dirname /home/g/proj/.claude/worktrees`" rm -f settings.json'
+        'env -C "`dirname /home/user/proj/.claude/worktrees`" rm -f settings.json'
     ),
-    "git-c-dirname-settings": "git -C $(dirname /home/g/proj/.claude/worktrees) rm -q settings.json",
+    "git-c-dirname-settings": "git -C $(dirname /home/user/proj/.claude/worktrees) rm -q settings.json",
     "env-c-suffix-trim-settings": (
-        'd=/home/g/proj/.claude/x; env -C "${d%/x}" rm -f settings.json'
+        'd=/home/user/proj/.claude/x; env -C "${d%/x}" rm -f settings.json'
     ),
-    "env-c-built-climb-plugins": "x=.; env -C /home/g/proj/.claude/w/$x$x rm -rf plugins",
-    "env-c-default-climb-settings": "env -C /home/g/proj/.claude/w/${u:-..} rm -f settings.json",
+    "env-c-built-climb-plugins": "x=.; env -C /home/user/proj/.claude/w/$x$x rm -rf plugins",
+    "env-c-default-climb-settings": "env -C /home/user/proj/.claude/w/${u:-..} rm -f settings.json",
     "env-c-from-a-pipe-settings": (
-        "dirname /home/g/proj/.claude/worktrees | xargs -I{} env -C {} rm -f settings.json"
+        "dirname /home/user/proj/.claude/worktrees | xargs -I{} env -C {} rm -f settings.json"
     ),
 }
+
+
+GIT_IS_NO_READER = {
+    "git-log-with-a-relative-and-a-worktree-path": "git log -- plugins/x /home/user/.claude/w/y",
+    "git-c-status-then-a-pipeline-read": (
+        "git -C /home/user/.claude/worktrees/x status"
+        " && git show H:t/plugins/r.js | diff -q - /home/user/.claude/worktrees/x/r.js"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", GIT_IS_NO_READER)
+def test_a_pm_cannot_name_a_folder_below_claude_in_a_git_command_next_to_a_plugins_path(
+    store: Path, name: str
+) -> None:
+    """git is no reader: its words stay as written, so a `.claude` word can move the folder."""
+    assert decide(bash(GIT_IS_NO_READER[name], cwd=str(project_dir())), store, "pm") is not None
 
 
 @pytest.mark.parametrize("name", HOLDER_WRITES)
