@@ -1,6 +1,7 @@
 """Constants and helpers shared by the tests; fixtures live in the conftest files."""
 
 import fcntl
+import gc
 import importlib.util
 import os
 import resource
@@ -9,6 +10,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
 from types import ModuleType
@@ -98,6 +100,33 @@ def cpu_seconds() -> float:
     """
     usages = (resource.getrusage(who) for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
     return sum(usage.ru_utime + usage.ru_stime for usage in usages)
+
+
+@dataclass
+class CpuClock:
+    """The CPU seconds a `cpu_clock()` block spent; read it after the block."""
+
+    seconds: float = 0.0
+
+
+@contextmanager
+def cpu_clock() -> Iterator[CpuClock]:
+    """Record in `clock.seconds` the CPU time spent in the block, with the cycle collector paused.
+
+    A collection pass costs what the whole heap holds (0.17 s in a full test worker), not what the
+    call under test does: its pauses would land in the bound of whichever test they interrupt.
+    The collector is put back as it was, enabled or not, when the block ends.
+    """
+    clock = CpuClock()
+    was_enabled = gc.isenabled()
+    gc.disable()
+    before = cpu_seconds()
+    try:
+        yield clock
+    finally:
+        clock.seconds = cpu_seconds() - before
+        if was_enabled:
+            gc.enable()
 
 
 def receipt(out: subprocess.CompletedProcess[str]) -> str:
