@@ -204,9 +204,32 @@ def test_an_off_guard_never_looks_for_prod_guard(monkeypatch: pytest.MonkeyPatch
 
 # --- a config read that hangs must not outlast the gate's own deadline ---
 
-# The hooks.json timeout is 30 s and a timed-out hook lets the call through: the gate's own
-# deadline (2 s) plus the guard's (20 s) must stay under it.
-HOOK_TIMEOUT = 30.0
+HOOKS_JSON = HOOKS / "hooks.json"
+# A hook that Claude Code's own timer ends lets the call through. The gate's deadline and the
+# guard's must end the run this far before that timer, which starts before the interpreter does
+# and has to see the refusal written.
+HOOK_TIMEOUT_MARGIN = 5.0
+
+
+def read_hook_timeout() -> float:
+    """The timeout hooks.json gives the gate's hook: what Claude Code waits before it gives up."""
+    entries = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    timeouts = [
+        hook["timeout"]
+        for entry in entries
+        for hook in entry["hooks"]
+        if GATE.name in hook["command"]
+    ]
+    assert len(timeouts) == 1, "hooks.json runs the gate once"
+    return float(timeouts[0])
+
+
+HOOK_TIMEOUT = read_hook_timeout()
+
+
+def test_the_gate_deadline_and_the_guard_deadline_end_a_run_before_the_hook_timeout() -> None:
+    gate, guard = load_gate(), load_module(GUARD, "coven_test_gate_guard")
+    assert gate.GATE_DEADLINE + guard.DEADLINE <= HOOK_TIMEOUT - HOOK_TIMEOUT_MARGIN
 
 
 def make_config_a_fifo() -> None:
@@ -225,8 +248,10 @@ def test_a_config_read_that_hangs_ends_in_a_refusal_before_the_hook_timeout(
     # Wall-clock, bounded by the requirement: the refusal must come before Claude Code's own hook
     # timeout, or the call goes through. The right run waits out two timers, GATE_DEADLINE (2 s)
     # and then the guard's DEADLINE (20 s), 22 s plus the interpreter's start; the shortest wait a
-    # broken run sits through is HOOK_TIMEOUT itself (a guard deadline of 29 s ends at 31 s; no
-    # gate deadline never ends), 8 s over the right one. CPU time cannot tell: both wait asleep.
+    # broken run sits through is HOOK_TIMEOUT itself (a guard deadline of 29 s ends at 31 s), 8 s
+    # over the right one, and a gate with no deadline waits for ever. CPU time cannot tell: both
+    # wait asleep. The test above holds the margin of the two deadlines under the timeout, which no
+    # load can move.
     started = time.monotonic()
     done = subprocess.run(
         [sys.executable, "-I", str(GATE)],
