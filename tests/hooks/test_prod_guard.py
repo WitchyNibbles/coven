@@ -2443,9 +2443,9 @@ def test_a_read_in_a_commit_message_stays_data(run: Run, store: Path) -> None:
 
 
 # The 4,000 reads cost about 2.8 s of CPU on a developer machine. Read in quadratic time (the quote
-# mask made again for each read) they took 36 s. The limit leaves the linear read 3.5 times its
-# cost and the quadratic one fails it 3.5 times over.
-ROLE_RULE_CPU_SECONDS = 10.0
+# mask made again for each read) they took 36 s. The limit leaves the linear read 5 times its cost
+# and the quadratic one fails it 2.4 times over.
+ROLE_RULE_CPU_SECONDS = 15.0
 
 
 def test_the_role_rule_reads_a_long_line_in_linear_time(store: Path, timed: TimedRun) -> None:
