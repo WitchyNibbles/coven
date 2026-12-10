@@ -43,7 +43,8 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   and their scripts run (READ_COMMANDS, `find` without actions, a printing `sed` and its operands by
   a folder variable bound at the start of the line, `bash` or python with a script, a program by its
   path, `~/...` included, a lone `S=<dir>` used only there, a pipe into PIPE_FILTERS or a sed that
-  only prints); any other use of it counts as a write. For the user folder only
+  only prints, and a read at the end of a pipeline whatever feeds it); any other use of it counts
+  as a write. For the user folder only
   (CLAUDE_FOLDER_READERS, `_Zone.copy_reads`, `_Zone.cd_reads`, `_Zone.loop_reads`,
   `_Zone.shell_reads`): `rg` without `--pre` or `--hostname-bin`, `jq`, `echo`, `printf`, `sleep`,
   `sort` (not `-o`), `uniq`, `cut`, `tr`, `column`, `[` and `test` read too; the sources of `cp -a
@@ -385,6 +386,21 @@ CLAUDE_WORD = re.compile(r"(?<![\w.-])claude(?![\w.-])")
 # `npx @anthropic-ai/claude-code`. Searched in the command without its data parts (a commit message,
 # a PR body, a search pattern), so that `--body "... https://claude.com/claude-code"` passes.
 CLAUDE_PACKAGE = "claude-code"
+# A local file named like the package, with a source or text extension (`claude-code-guard.js`), is
+# no package: in a command of plain reads only (`_plain_reads_only`) it is blanked before the
+# check, so that `cat apps/claude-code-guard.js` passes. The
+# name must start there: `my-claude-code-x.js` and the tarball
+# (`anthropic-ai-claude-code-<version>.tgz`) are no such file. The scope
+# (`@anthropic-ai/claude-code-guard.js`) and the platform packages
+# (`@anthropic-ai/claude-code-linux-x64`, which hold the native binary) stay refused. The blank is
+# a space, so the two halves around a file name never join into a name.
+CLAUDE_CODE_FILE = re.compile(
+    rf"(?<![\w.-])(?<!@anthropic-ai/){CLAUDE_PACKAGE}[-_][\w.-]*"
+    r"\.(?:js|mjs|cjs|ts|mts|cts|py|md|txt|json|log)(?![\w./-])"
+)
+# Substitution, process substitution and redirection: a text holding one may feed a file name to a
+# command, so it gets no file-name blanking (`_plain_reads_only`).
+WORD_FEEDERS = frozenset("$`<>")
 # The plain version queries start no session: the start-claude rule skips them, and only them.
 CLAUDE_VERSION_QUERIES = (("claude", "--version"), ("claude", "-v"))
 LINE_CONTINUATION = "\\\n"
@@ -4261,9 +4277,13 @@ def _pipelines(commands: Sequence[_SimpleCommand]) -> Iterator[list[_SimpleComma
 
 
 def _filters(run: Sequence[_SimpleCommand], reader: _SimpleCommand, zone: _Zone) -> bool:
-    """Whether every other command of a pipeline only prints what it reads (`_prints_only`), so
-    no path the reader prints is acted on (`| xargs rm`, `| sh`, `| sed 's/^/rm /e'`)."""
-    return all(command is reader or _prints_only(command.words, zone) for command in run)
+    """Whether every command of a pipeline after the reader only prints what it reads
+    (`_prints_only`), so no path the reader prints is acted on (`| xargs rm`, `| sh`,
+    `| sed 's/^/rm /e'`). A command before the reader only feeds its input: it is judged on its
+    own words, which stay unblanked unless it is a read itself."""
+    return all(
+        command.start <= reader.start or _prints_only(command.words, zone) for command in run
+    )
 
 
 def _prints_only(words: Sequence[_ShellWord], zone: _Zone) -> bool:
@@ -5105,8 +5125,8 @@ def _command_spans(
     commands: Sequence[_SimpleCommand], zone: _Zone, cwd: str, *, feeding: bool
 ) -> list[tuple[int, int]]:
     """The spans of the commands of a text that only read (`_blankable`), for a zone with
-    `shell_reads`, each in a pipeline only when the rest of it only prints (`_filters`), in a run
-    whose reads may be blanked (`_read_runs`)."""
+    `shell_reads`, each in a pipeline only when the commands after it only print (`_filters`), in
+    a run whose reads may be blanked (`_read_runs`)."""
     return [
         (each.start, each.end)
         for run in _read_runs(commands, zone, feeding=feeding)
@@ -5120,8 +5140,9 @@ def _command_spans(
 def _read_spans(command: str, zone: _Zone, cwd: str) -> list[tuple[int, int]]:
     """The spans of a Bash command, as written, that only read or run a file (`_command_reads`,
     given the zone's `readers`), for a zone a session may read: blanked, they leave what writes.
-    A read in a pipeline counts only when the rest of it only prints (`_filters`). Then a lone
-    assignment whose name is only used in those spans (`S=<dir>; bash $S/scripts/x`).
+    A read in a pipeline counts only when the commands after it only print (`_filters`); what feeds
+    it does not matter. Then a lone assignment whose name is only used in those spans
+    (`S=<dir>; bash $S/scripts/x`).
 
     None when the scanner cannot follow the command (shell_words.simple_commands), when the shell
     may hand a read's words to a later command (WORDS_HANDED_ON: `$_`, a trap's
@@ -5786,8 +5807,30 @@ def _role_variable_rule(call: Call, _store: Path, role: str, _now: datetime) -> 
     return None
 
 
+def _plain_reads_only(command: str) -> bool:
+    """Whether every simple command of `command` is a reader (READ_COMMANDS) named plainly as its
+    first word (no quote, path, wrapper or assignment before it), with no `$`, backtick, `<` or `>`
+    in the text. An allowlist, not a list of dangerous characters: an interpreter's `-c` string,
+    a sed `e` or `w` flag and parallel's replacement string rebuild a name from a file name
+    without any special character. Pipes between readers only print."""
+    if WORD_FEEDERS.intersection(command):
+        return False
+    commands = _scanned_commands(command)
+    if commands is None:
+        return False
+    return all(
+        each.words[0].raw == each.words[0].value and each.words[0].value in READ_COMMANDS
+        for each in commands
+        if each.words
+    )
+
+
 def _claude_code_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
-    if CLAUDE_PACKAGE in _without_data(_bash(call).command):
+    command = _bash(call).command
+    code = _without_data(command)
+    if _plain_reads_only(command):
+        code = CLAUDE_CODE_FILE.sub(" ", code)
+    if CLAUDE_PACKAGE in code:
         return Refused(
             f"{PREFIX} a '{role}' session cannot run {CLAUDE_PACKAGE}; ask the GM", "installer"
         )

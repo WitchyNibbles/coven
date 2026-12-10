@@ -2575,6 +2575,127 @@ def test_pm_may_mention_claude_code_as_data(run: Run, store: Path, command: str)
 @pytest.mark.parametrize(
     "command",
     [
+        "cat /home/user/apps/claude-code-guard.js",
+        "diff a/claude-code-guard.js b/claude-code-guard.js",
+        "grep -n x opencode/.opencode/plugins/claude-code-guard.ts",
+        "cat a/claude-code-guard.js | grep -n x | head -5",
+    ],
+)
+def test_pm_may_name_a_local_file_called_like_claude_code_with_a_source_extension(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+PLATFORM_PACKAGES = [
+    f"claude-code-{system}{libc}"
+    for system in (
+        "linux-x64",
+        "linux-arm64",
+        "darwin-x64",
+        "darwin-arm64",
+        "win32-x64",
+        "win32-arm64",
+    )
+    for libc in ("", "-musl")
+    if not system.startswith(("darwin", "win32")) or not libc
+]
+PLATFORM_INSTALLS = [
+    f"{tool} @anthropic-ai/{name}"
+    for name in PLATFORM_PACKAGES
+    for tool in ("npm i", "yarn add", "pnpm dlx", "bunx")
+]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npx claude-code@1",
+        "node claude-code/cli.js",
+        "npx ./claude-code-2.0.0.tgz",
+        "node claude-code.js",
+        "npx @anthropic-ai/claude-code@latest -p hi",
+        "npx claude-code",
+        # `npm pack @anthropic-ai/claude-code` writes this file name.
+        "tar xzf anthropic-ai-claude-code-2.0.0.tgz && node package/cli.js -p hi",
+        "npm i -g ./anthropic-ai-claude-code-2.0.0.tgz",
+        "npm i -g /tmp/vendor/anthropic-ai-claude-code-2.0.0.tgz",
+        "npm i -g ./anthropic-ai-claude-code-linux-x64-2.1.337.tgz",
+        # The platform packages hold the native binary; a file name is no package.
+        "npm i @anthropic-ai/claude-code-linux-x64 && "
+        "node_modules/@anthropic-ai/claude-code-linux-x64/c* -p hi",
+        "find node_modules/@anthropic-ai/claude-code-linux-x64 -type f -perm -u+x -exec {} -p hi \\;",
+        "npm i @anthropic-ai/claude-code-guard.js",
+        "npx claude-code-guard.js.tgz",
+        "pip install claude-code-sdk",
+        "npx @anthropic-ai/claude-code_x",
+        # Main refused a name that only starts or ends like it; so does this.
+        "echo claude-code-guard",
+        "ls claude-codex",
+        "cat my-claude-code",
+        "cat /home/user/apps/my-claude-code/x.js",
+        "echo claude-code_x",
+        *PLATFORM_INSTALLS,
+    ],
+)
+def test_pm_cannot_run_claude_code_named_with_a_version_path_or_suffix(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "coven prod-guard: a 'pm' session cannot run claude-code; ask the GM" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The shell can cut the package name back out of a file name.
+        "f=claude-code-linux-x64.js; npm i @anthropic-ai/${f%.js}",
+        "f=claude-code-linux-x64.js; npm i @anthropic-ai/${f%.js} && "
+        "node_modules/@anthropic-ai/${f%.js}/c* -p hi",
+        "f=claude-code-x.js; npx @anthropic-ai/${f:0:11} -p hi",
+        "f=claude-code_.js; npx @anthropic-ai/${f%_.js} -p hi",
+        "npx @anthropic-ai/$(basename claude-code-linux-x64.js .js)",
+        "npx @anthropic-ai/`basename claude-code-linux-x64.js .js`",
+        "npx @anthropic-ai/{claude-code-linux-x64.js,}",
+        # A pipe, a redirection or xargs can carry the file name into an installer.
+        "echo claude-code-linux-x64.js | sed 's/[.]js$//' | xargs -I{} npm i @anthropic-ai/{}",
+        "ls claude-code-linux-x64.js | sed 's/^/npm i @anthropic-ai\\//; s/.js$//' | sh",
+        "ls claude-code-linux-x64.js > /tmp/f; xargs -a /tmp/f npm i",
+        # An interpreter, a sed flag or parallel rebuilds it with no special character at all.
+        "python3 -c \"import os; os.system('npx -y @anthropic-ai/'+'claude-code-x.js'[:-5])\"",
+        "python3 -c \"import os; os.system('npm i @anthropic-ai/'+'claude-code-linux-x64.js'[:-3])\"",
+        "node -e \"require('child_process').execSync("
+        "'npx -y @anthropic-ai/'+'claude-code-x.js'.slice(0,11))\"",
+        "perl -e \"system 'npx -y @anthropic-ai/'.substr('claude-code-x.js',0,11)\"",
+        "ruby -e \"system('npm i @anthropic-ai/'+'claude-code-linux-x64.js'.chomp('.js'))\"",
+        "sed -n 's/.*/npx -y @anthropic-ai\\/claude-code-x.js ;/;s/-x.js ;//e' /etc/hostname",
+        "sed -n 's/.*/npm i @anthropic-ai\\/claude-code-linux-x64.js ;/w f' /etc/hostname; "
+        "sed -i 's/.js ;//' f; sh f",
+        "sed -n 's/.*/npm i @anthropic-ai\\/claude-code-linux-x64.js ;/w f' /etc/hostname; "
+        "sed -i 's/.js ;//' f; . f",
+        "parallel --er EE npm i @anthropic-ai/EE ::: claude-code-linux-x64.js",
+        "parallel --er EE npx -y @anthropic-ai/EE ::: claude-code-linux-x64.js",
+        # A file name only counts from its start: `my-claude-code-guard.js` is no such file.
+        "cat my-claude-code-guard.js",
+        # Only a plain reader may name such a file: npx, a path or a wrapper is no reader.
+        "npx claude-code-x.js",
+        "/bin/cat claude-code-x.js; npx -y claude-code-x.js",
+        "env cat claude-code-x.js",
+    ],
+)
+def test_pm_cannot_rebuild_claude_code_from_a_file_name(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "coven prod-guard: a 'pm' session cannot run claude-code; ask the GM" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "echo claude",
         "git commit -m 'claude: fix'",
         "ls claude-notes",
@@ -7255,6 +7376,13 @@ def plugin_reads() -> dict[str, str]:
         "plugin-root-script": "bash $CLAUDE_PLUGIN_ROOT/bin/x",
         "sed-print": f"sed -n 60,200p {SDD}/task-reviewer-prompt.md",
         "cat": "cat ~/.claude/plugins/installed_plugins.json",
+        # What feeds a read at the end of a pipeline only supplies its input.
+        "read-at-the-end-of-a-pipeline-after-git": (
+            "git show H:t/plugins/r.js | diff -q - /home/user/.claude/worktrees/x/r.js"
+        ),
+        "read-of-a-plugin-file-after-git": (
+            "git show H:t/x.js | diff - /home/user/.claude/plugins/p/x.js"
+        ),
         "ls-into-head": "ls ~/.claude/plugins/marketplaces 2>/dev/null | head",
         "grep-into-head": "grep -n '^#' ~/.claude/plugins/marketplaces/x/DESIGN.md | head -40",
         "find": "find ~/.claude/plugins -name '*.md' -path '*impeccable*'",
@@ -7369,6 +7497,12 @@ PLUGIN_WRITES = {
     "sed-filter-writes-each-line": f"find {SDD} | sed 'W /tmp/list'",
     "sed-filter-in-place": f"cat {SDD}/a | sed -i 1d {SDD}/b",
     "pipeline-after-a-read": f"ls {SDD} | head; find {SDD} | xargs rm",
+    "diff-into-xargs": "diff ~/.claude/plugins/a b | xargs rm",
+    "cat-into-a-shell": "cat ~/.claude/plugins/x | sh",
+    # A command before a read in a pipeline is still judged on its own words.
+    "write-then-a-read": "rm -rf ~/.claude/plugins/x | cat ~/.claude/plugins/y",
+    "git-into-tee-into-a-plugin-file": "git show H:x | tee ~/.claude/plugins/y",
+    "echo-into-tee-then-a-read": "echo x | tee ~/.claude/plugins/y | cat ~/.claude/plugins/z",
     # A program run under the home folder is run, its arguments are not read.
     "program-under-home-given-a-path": f"~/bin/tool --rm {SDD}",
     # A read in a group or subshell whose output a pipe acts on.
@@ -7391,6 +7525,78 @@ def test_a_script_in_the_plugins_folder_is_not_run_from_inside_it(store: Path) -
     refusal = decide(bash("bash scripts/run", cwd=str(folder)), store, "pm")
     assert refusal is not None
     assert PLUGINS_REFUSAL in refusal
+
+
+# A folder below `.claude` can lead back to the holder without a literal `..`: a `find -execdir`
+# runs in the folder it found, a command substitution or a parameter expansion builds the path.
+HOLDER_WRITES = {
+    "cd-home-claude-rm-plugins": "cd ~/.claude && rm -rf plugins",
+    "cd-project-claude-rm-plugins": "cd /p/.claude && rm -rf plugins",
+    "git-c-claude-rm-plugins": "git -C /p/.claude rm -r plugins",
+    "find-claude-delete-plugins": "find ~/.claude -name plugins -delete",
+    "cd-below-claude-climb-to-plugins": "cd /p/.claude/worktrees/x && rm -rf ../../plugins",
+    "cd-claude-glob-rm-plugins": "cd /p/.claude/* && rm -rf plugins",
+    "write-home-plugins": "echo x > ~/.claude/plugins/cache/x",
+    "write-config-dir-plugins": "echo x > $CLAUDE_CONFIG_DIR/plugins/cache/x",
+    "write-project-plugins": "echo x > /p/.claude/plugins/cache/x",
+    "cd-claude-write-settings": "cd /p/.claude && echo {} > settings.json",
+    "cd-below-claude-climb-to-settings": "cd /p/.claude/worktrees/x && rm -f ../../settings.json",
+    "write-config-dir-settings": "echo {} > $CLAUDE_CONFIG_DIR/settings.json",
+    "write-project-settings": "echo {} > /p/.claude/settings.json",
+    "find-execdir-settings": (
+        "find /home/user/proj/.claude/worktrees -maxdepth 0 -execdir rm -f settings.json ;"
+    ),
+    "find-execdir-settings-local": (
+        "find /home/user/proj/.claude/worktrees -maxdepth 0 -execdir rm -f settings.local.json ;"
+    ),
+    "find-execdir-plugins": (
+        "find /home/user/proj/.claude/worktrees -maxdepth 0 -execdir rm -rf plugins ;"
+    ),
+    "find-relative-execdir-settings": (
+        "find .claude/worktrees -maxdepth 0 -execdir rm -f settings.json ;"
+    ),
+    "env-c-dirname-settings": (
+        'env -C "$(dirname /home/user/proj/.claude/worktrees)" rm -f settings.json'
+    ),
+    "env-c-dirname-backticks-settings": (
+        'env -C "`dirname /home/user/proj/.claude/worktrees`" rm -f settings.json'
+    ),
+    "git-c-dirname-settings": "git -C $(dirname /home/user/proj/.claude/worktrees) rm -q settings.json",
+    "env-c-suffix-trim-settings": (
+        'd=/home/user/proj/.claude/x; env -C "${d%/x}" rm -f settings.json'
+    ),
+    "env-c-built-climb-plugins": "x=.; env -C /home/user/proj/.claude/w/$x$x rm -rf plugins",
+    "env-c-default-climb-settings": "env -C /home/user/proj/.claude/w/${u:-..} rm -f settings.json",
+    "env-c-from-a-pipe-settings": (
+        "dirname /home/user/proj/.claude/worktrees | xargs -I{} env -C {} rm -f settings.json"
+    ),
+}
+
+
+GIT_IS_NO_READER = {
+    "git-log-with-a-relative-and-a-worktree-path": "git log -- plugins/x /home/user/.claude/w/y",
+    "git-c-status-then-a-pipeline-read": (
+        "git -C /home/user/.claude/worktrees/x status"
+        " && git show H:t/plugins/r.js | diff -q - /home/user/.claude/worktrees/x/r.js"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", GIT_IS_NO_READER)
+def test_a_pm_cannot_name_a_folder_below_claude_in_a_git_command_next_to_a_plugins_path(
+    store: Path, name: str
+) -> None:
+    """git is no reader: its words stay as written, so a `.claude` word can move the folder."""
+    assert decide(bash(GIT_IS_NO_READER[name], cwd=str(project_dir())), store, "pm") is not None
+
+
+@pytest.mark.parametrize("name", HOLDER_WRITES)
+def test_a_pm_cannot_write_in_the_folder_that_holds_the_plugins_or_settings(
+    store: Path, name: str
+) -> None:
+    refusal = decide(bash(HOLDER_WRITES[name], cwd=str(project_dir())), store, "pm")
+    assert refusal is not None
+    assert "cannot write to" in refusal
 
 
 # --- a write into the parent of a zone: replacing `~/.claude` replaces the hooks inside it ---
