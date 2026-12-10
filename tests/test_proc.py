@@ -33,8 +33,11 @@ RUNNERS = [
     pytest.param(proc.run_reaped, id="coven.proc"),
     pytest.param(hook_support.run_reaped, id="hook_support"),
 ]
-# What a test that expects "well before the 30 s of a stray sleep" allows.
-QUICK = 3.0
+# How long each runner's own wait for a killed leader may take.
+REAP_SECONDS = {
+    proc.run_reaped: proc.REAP_SECONDS,
+    hook_support.run_reaped: hook_support.REAP_SECONDS,
+}
 GRACE = 0.3
 
 type Runner = Callable[..., subprocess.CompletedProcess[Any]]
@@ -90,9 +93,13 @@ def test_it_passes_the_folder_and_the_environment(run: Runner, tmp_path: Path) -
 def test_a_background_member_that_holds_the_output_does_not_stall_the_read(
     run: Runner, started: list[int]
 ) -> None:
+    # Wall-clock, bounded by the hangs this test sets up: a read that waits for the member stalls
+    # until the run's own timeout, or the member's 30 s sleep if the timeout does not fire, so
+    # either takes at least `timeout`. CPU time cannot tell: both wait asleep.
+    timeout = 10.0
     began = time.monotonic()
-    done = run(["sh", "-c", "sleep 30 & echo hi"], timeout=10.0)
-    assert time.monotonic() - began < QUICK
+    done = run(["sh", "-c", "sleep 30 & echo hi"], timeout=timeout)
+    assert time.monotonic() - began < timeout
     assert done.stdout == "hi\n"
 
 
@@ -106,10 +113,15 @@ def test_a_member_that_outlives_its_leader_is_killed(run: Runner, started: list[
 
 @pytest.mark.parametrize("run", RUNNERS)
 def test_a_timeout_raises_after_it_killed_the_group(run: Runner, started: list[int]) -> None:
+    # Wall-clock, bounded by the hangs this test sets up: a call that waits for the member takes
+    # its 30 s sleep, and one whose group kill fails waits out the runner's REAP_SECONDS for the
+    # leader, so either takes at least timeout + REAP_SECONDS. CPU time cannot tell: both wait
+    # asleep.
+    timeout = 1.0
     began = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired) as raised:
-        run(["sh", "-c", "sleep 30 & echo $!; wait"], timeout=1.0)
-    assert time.monotonic() - began < 2.0 + 1.0
+        run(["sh", "-c", "sleep 30 & echo $!; wait"], timeout=timeout)
+    assert time.monotonic() - began < timeout + REAP_SECONDS[run]
     member = first_pid(raised.value.output)
     started.append(member)
     assert wait_until_dead(member)
@@ -193,9 +205,12 @@ def test_stop_group_ends_a_leader_that_ignores_term_and_its_child(
     server_script: Callable[[str], Server],
 ) -> None:
     server = server_script('trap "" TERM; sleep 30 & echo $!; while :; do sleep 1; done')
+    # Wall-clock, bounded by the hang this test sets up: the leader ignores TERM, so a stop that
+    # does not KILL the group after the grace waits out proc.REAP_SECONDS for it, and takes at
+    # least GRACE + REAP_SECONDS. CPU time cannot tell: it waits asleep.
     began = time.monotonic()
     code = proc.stop_group(server.process, GRACE)
-    assert time.monotonic() - began < QUICK
+    assert time.monotonic() - began < GRACE + proc.REAP_SECONDS
     assert code == -9
     assert wait_until_dead(server.member)
 
@@ -216,9 +231,13 @@ def test_stop_group_returns_at_once_for_a_server_that_stops_on_term(
     server_script: Callable[[str], Server],
 ) -> None:
     server = server_script("sleep 30 & echo $!; wait")
+    # Wall-clock, bounded by the hang this test sets up: the server stops on TERM, so a stop that
+    # sleeps out the grace instead of waiting on the leader takes at least `grace`. CPU time
+    # cannot tell: it waits asleep.
+    grace = 5.0
     began = time.monotonic()
-    proc.stop_group(server.process, 5.0)
-    assert time.monotonic() - began < QUICK
+    proc.stop_group(server.process, grace)
+    assert time.monotonic() - began < grace
     assert wait_until_dead(server.member)
 
 
