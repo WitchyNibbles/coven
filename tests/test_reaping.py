@@ -143,15 +143,20 @@ def test_run_reaped_kills_a_member_that_outlives_its_leader(mark: str) -> None:
 
 
 @pytest.mark.usefixtures("clean_up")
-def test_a_timeout_kills_a_grandchild_within_a_second_of_the_limit(mark: str) -> None:
+def test_a_timeout_kills_a_grandchild_without_waiting_for_it(mark: str) -> None:
+    # Wall-clock, bounded by the hangs this test sets up, not by how fast the machine runs: a
+    # call that waits for the grandchild takes its 30 s sleep, and one whose group kill fails
+    # waits out the REAP_SECONDS grace, so either takes at least timeout + REAP_SECONDS. CPU time
+    # cannot tell: both wait asleep (30 s of wall time measured 0.01 s of CPU).
+    timeout = 1.0
     started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired) as raised:
         reaping.run_reaped(
             ["bash", "-c", "echo up; sleep 30 & wait"],
-            timeout=1.0,
+            timeout=timeout,
             env={**os.environ, MARK: mark},
         )
-    assert time.monotonic() - started < 2.0
+    assert time.monotonic() - started < timeout + reaping.REAP_SECONDS
     assert raised.value.output == "up\n"
     assert marked(mark) == []
 
