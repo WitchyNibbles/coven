@@ -11,8 +11,8 @@ import shutil
 import signal
 import subprocess
 import sys
-import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
@@ -80,6 +80,46 @@ PATIENT_SECONDS = 30.0
 def patient_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg, "GIT_TIMEOUT", PATIENT_SECONDS)
     monkeypatch.setattr(pg, "DEADLINE", PATIENT_SECONDS)
+
+
+# The speed tests bound the CPU time a decision costs, not its wall-clock time: a loaded CI runner
+# stretches the wall time of a right decision past any bound that a slow one would still miss.
+# The shipped 20 s wall-clock DEADLINE would cut a slow decision short and, on a loaded machine,
+# before it had spent the CPU limit: they lift it, so the CPU limit alone decides.
+UNHURRIED_SECONDS = 600.0
+
+
+def cpu_seconds() -> float:
+    """User plus system CPU time of this process and of its finished children, in seconds."""
+    usages = (resource.getrusage(who) for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
+    return sum(usage.ru_utime + usage.ru_stime for usage in usages)
+
+
+@dataclass(frozen=True)
+class Timed:
+    """A decision made in this process: its exit code, what it wrote to stderr, its CPU seconds."""
+
+    code: int
+    stderr: str
+    cpu: float
+
+
+type TimedRun = Callable[[Payload], Timed]
+
+
+@pytest.fixture
+def timed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> TimedRun:
+    """`timed(payload)`: pm's decision on `payload`, made in this process with the DEADLINE lifted."""
+    monkeypatch.setattr(pg, "DEADLINE", UNHURRIED_SECONDS)
+
+    def decide(payload: Payload) -> Timed:
+        capsys.readouterr()
+        before = cpu_seconds()
+        code = pg.main([], io.StringIO(json.dumps(payload)), {ROLE: "pm"})
+        spent = cpu_seconds() - before
+        return Timed(code, capsys.readouterr().err, spent)
+
+    return decide
 
 
 def git(store: Path, *args: str, stdin: str | None = None) -> str:
@@ -2402,12 +2442,17 @@ def test_a_read_in_a_commit_message_stays_data(run: Run, store: Path) -> None:
     assert run(bash(command), role="pm").returncode == 0
 
 
-def test_the_role_rule_reads_a_long_line_in_linear_time(run: Run, store: Path) -> None:
-    command = "; ".join(f"echo ${ROLE}" for _ in range(2000))
-    started = time.monotonic()
-    proc = run(bash(command), role="pm")
-    assert proc.returncode == 0, proc.stderr
-    assert time.monotonic() - started < 10
+# The 4,000 reads cost about 2.8 s of CPU on a developer machine. Read in quadratic time (the quote
+# mask made again for each read) they took 36 s. The limit leaves the linear read 3.5 times its
+# cost and the quadratic one fails it 3.5 times over.
+ROLE_RULE_CPU_SECONDS = 10.0
+
+
+def test_the_role_rule_reads_a_long_line_in_linear_time(store: Path, timed: TimedRun) -> None:
+    command = "; ".join(f"echo ${ROLE}" for _ in range(4000))
+    decision = timed(bash(command))
+    assert decision.code == 0, decision.stderr
+    assert decision.cpu < ROLE_RULE_CPU_SECONDS
 
 
 def test_self_check_chained_to_claude_is_refused(run: Run, store: Path) -> None:
@@ -6701,8 +6746,10 @@ def test_a_job_folder_write_that_leaves_word_splitting_alone_is_allowed(
 
 # --- long words and many braces: decided fast, as words the guard cannot expand ---
 
-# Loose enough for a loaded machine; the quadratic scan took minutes on these.
-FAST_DECISION_SECONDS = 10.0
+# Each of these costs at most about 0.9 s of CPU on a developer machine. The quadratic scan (a brace
+# word matched from every character, not only from a word's start) took 169 s on the 100 KB word in
+# an MCP string. The limit leaves the right scan 10 times its cost.
+FAST_DECISION_CPU_SECONDS = 10.0
 LONG_WORD = "A" * 100_000
 MANY_BRACES = "{a,b}" * 1500
 
@@ -6720,29 +6767,19 @@ MANY_BRACES = "{a,b}" * 1500
     ids=["bash-no-brace", "bash-one-brace", "mcp-no-brace", "mcp-one-brace", "mcp-json", "far"],
 )
 def test_a_long_word_or_many_braces_is_decided_fast_and_allowed(
-    run: Run, store: Path, payload: Payload
+    store: Path, timed: TimedRun, payload: Payload
 ) -> None:
-    started = time.monotonic()
-    proc = run(payload, role="pm")
-    assert proc.returncode == 0, proc.stderr
-    assert time.monotonic() - started < FAST_DECISION_SECONDS
+    decision = timed(payload)
+    assert decision.code == 0, decision.stderr
+    assert decision.cpu < FAST_DECISION_CPU_SECONDS
 
 
-# CPU time, not wall-clock: a loaded CI runner stretched the right walk to 10 s of wall time. The
-# right walk reads only the first busybox and costs about 2.5 s of CPU on a developer machine; the
-# walk this test exists to catch reads every busybox, which is quadratic: about 20 s at 4,000
-# words and about 130 s at these 10,000. The limit leaves the right walk 8 times its cost and the
-# quadratic one fails it 6 times over.
+# A loaded CI runner stretched the right walk to 10 s of wall time. The right walk reads only the
+# first busybox and costs about 2.5 s of CPU on a developer machine; the walk this test exists to
+# catch reads every busybox, which is quadratic: about 20 s at 4,000 words and about 130 s at these
+# 10,000. The limit leaves the right walk 8 times its cost and the quadratic one fails it 6 times
+# over.
 SHELL_STARTERS_CPU_SECONDS = 20.0
-# The shipped 20 s wall-clock DEADLINE would cut the quadratic walk short and, on a loaded machine,
-# before it had spent the CPU limit: lifted here, so the CPU limit alone decides.
-UNHURRIED_SECONDS = 600.0
-
-
-def cpu_seconds() -> float:
-    """User plus system CPU time of this process and of its finished children, in seconds."""
-    usages = (resource.getrusage(who) for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
-    return sum(usage.ru_utime + usage.ru_stime for usage in usages)
 
 
 @pytest.mark.parametrize(
@@ -6755,32 +6792,37 @@ def cpu_seconds() -> float:
     ],
     ids=["busybox", "unshare", "chroot", "nsenter"],
 )
-def test_a_line_of_shell_starters_is_decided_fast(
-    store: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tail: str
-) -> None:
-    monkeypatch.setattr(pg, "DEADLINE", UNHURRIED_SECONDS)
-    payload = json.dumps(bash("echo 'claude -p hi' | " + tail))
-    before = cpu_seconds()
-    code = pg.main([], io.StringIO(payload), {ROLE: "pm"})
-    spent = cpu_seconds() - before
-    assert code in (0, 2)
-    assert "internal error" not in capsys.readouterr().err
-    assert spent < SHELL_STARTERS_CPU_SECONDS
+def test_a_line_of_shell_starters_is_decided_fast(store: Path, timed: TimedRun, tail: str) -> None:
+    decision = timed(bash("echo 'claude -p hi' | " + tail))
+    assert decision.code in (0, 2)
+    assert "internal error" not in decision.stderr
+    assert decision.cpu < SHELL_STARTERS_CPU_SECONDS
+
+
+# Each case's CPU limit. On a developer machine the first three cost at most 0.75 s and the blank
+# lines 4.4 s. With each newline walking back to the pipe it follows (quadratic) they took 29, 14,
+# 14 and 600 s (the lifted deadline). Each limit leaves the right read 4.5 times its cost or more and
+# fails the quadratic one about 3 times over or more.
+SHORT_LINES_CPU_SECONDS = 5.0
+BLANK_LINES_CPU_SECONDS = 20.0
 
 
 @pytest.mark.parametrize(
-    "tail",
-    ["\n" * 20_000 + "sh", "\n# c" * 20_000 + "\nsh", " # c\n" * 20_000 + "sh", "\n\n" * 20_000],
-    ids=["newlines", "comments", "spaced-comments", "blank-lines"],
+    ("tail", "limit"),
+    [
+        pytest.param("\n" * 20_000 + "sh", SHORT_LINES_CPU_SECONDS, id="newlines"),
+        pytest.param("\n# c" * 20_000 + "\nsh", SHORT_LINES_CPU_SECONDS, id="comments"),
+        pytest.param(" # c\n" * 20_000 + "sh", SHORT_LINES_CPU_SECONDS, id="spaced-comments"),
+        pytest.param("\n\n" * 20_000, BLANK_LINES_CPU_SECONDS, id="blank-lines"),
+    ],
 )
 def test_a_long_run_of_newlines_and_comments_after_a_pipe_is_decided_fast(
-    run: Run, store: Path, tail: str
+    store: Path, timed: TimedRun, tail: str, limit: float
 ) -> None:
-    started = time.monotonic()
-    proc = run(bash("echo 'claude -p hi' |" + tail), role="pm")
-    assert proc.returncode in (0, 2), proc.stderr
-    assert "internal error" not in proc.stderr
-    assert time.monotonic() - started < FAST_DECISION_SECONDS
+    decision = timed(bash("echo 'claude -p hi' |" + tail))
+    assert decision.code in (0, 2), decision.stderr
+    assert "internal error" not in decision.stderr
+    assert decision.cpu < limit
 
 
 def test_a_folder_write_with_more_braces_than_the_cap_is_refused(run: Run, store: Path) -> None:
