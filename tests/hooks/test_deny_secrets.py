@@ -3,13 +3,12 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 import reaping
-from support import best_time, load_module
+from support import best_time, cpu_seconds, load_module
 
 HOOKS = Path(__file__).resolve().parents[2] / "hooks"
 SCRIPT = HOOKS / "deny_secrets.py"
@@ -1427,24 +1426,37 @@ def test_a_brace_glob_is_still_read_as_written(call: Run, tool: str, glob: str) 
     assert search(call, tool, glob).returncode == 2
 
 
+# CPU time of the hook's whole run, interpreter start included, not wall-clock: a loaded CI runner
+# stretches the wall time of a right run past a bound that a slow one would still miss. The hook
+# neither sets a deadline of its own nor is run under one, so a slow run is not cut short. The
+# right run (the cap of `shell_words.BRACE_MEMBERS` words refuses the braces before they are
+# expanded) costs 0.07 to 0.15 s of CPU on a developer machine, nearly all of it the interpreter's
+# start. What these cases exist to catch is an expansion past the cap: the real break, none at
+# all, makes `{a,b}` * 30 a billion words and never ends, so the break measured by hand is the cap
+# raised to 2**22 and 2**23 words: 0.8 s and 1.6 to 2.0 s (a cap doubled costs twice as much),
+# 470 and 920 MB. The limit leaves the right run over 3 times its cost and fails a cap of 2**23
+# over 3 times over, one of 2**22 by 1.6 times.
+BRACE_CPU_SECONDS = 0.5
+
+
 @pytest.mark.parametrize("tool", ["Grep", "Glob"])
 @pytest.mark.parametrize("glob", ["f{1..100}", "{a,b}" * 7, "{a,b}" * 30, "f{1..$N}", "{a,b}" * 65])
 def test_a_brace_glob_that_cannot_be_expanded_is_blocked_naming_braces(
     call: Run, tool: str, glob: str
 ) -> None:
-    started = time.perf_counter()
+    before = cpu_seconds()
     proc = search(call, tool, glob)
     assert proc.returncode == 2
     assert "brace" in proc.stderr
-    assert time.perf_counter() - started < 5
+    assert cpu_seconds() - before < BRACE_CPU_SECONDS
 
 
 def test_thirty_braces_deep_in_a_command_is_blocked_at_once(bash: Run) -> None:
-    started = time.perf_counter()
+    before = cpu_seconds()
     proc = bash("cat " + "{a,b}" * 30)
     assert proc.returncode == 2
     assert "brace" in proc.stderr
-    assert time.perf_counter() - started < 5
+    assert cpu_seconds() - before < BRACE_CPU_SECONDS
 
 
 @pytest.mark.parametrize(
