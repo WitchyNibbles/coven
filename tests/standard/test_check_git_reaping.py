@@ -59,7 +59,10 @@ def test_git_reads_dev_null_and_leaves_no_member(check_repo: ModuleType, fake_gi
 
 
 def test_git_that_hangs_is_stopped_with_an_error_naming_it(
-    check_repo: ModuleType, fake_git: Path, monkeypatch: pytest.MonkeyPatch
+    check_repo: ModuleType,
+    check_stages: ModuleType,
+    fake_git: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setenv("FAKE_GIT_HANG", "all")
     monkeypatch.setenv("COVEN_CHECK_GIT_TIMEOUT", "1")
@@ -67,7 +70,11 @@ def test_git_that_hangs_is_stopped_with_an_error_naming_it(
     with pytest.raises(check_repo.GitStopped) as stopped:
         check_repo.git(fake_git, "status", "--porcelain")
     assert str(stopped.value) == "git status: stopped after 1 s (COVEN_CHECK_GIT_TIMEOUT)"
-    assert time.monotonic() - began < 1.0 + 2.0
+    # Wall-clock, bounded by the waits a broken call sits through, not by how fast the machine
+    # runs: a call that waits for the fake git's member takes its 30 s sleep, and one whose group
+    # kill fails waits out REAP_SECONDS for the leader after the 1 s timeout. Either takes at
+    # least timeout + REAP_SECONDS. CPU time cannot tell: the call is asleep.
+    assert time.monotonic() - began < 1.0 + check_stages.REAP_SECONDS
     assert wait_until_dead(int((fake_git / "member").read_text()))
 
 
