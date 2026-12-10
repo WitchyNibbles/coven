@@ -3,6 +3,7 @@
 import fcntl
 import importlib.util
 import os
+import resource
 import shutil
 import subprocess
 import sys
@@ -87,6 +88,16 @@ def best_time(call: Callable[[], object], runs: int = 3) -> float:
         call()
         times.append(perf_counter() - started)
     return min(times)
+
+
+def cpu_seconds() -> float:
+    """User plus system CPU time of this process and of its finished children, in seconds.
+
+    The speed tests bound the CPU a call costs, not its wall-clock time: a loaded CI runner
+    stretches the wall time of a right call past any bound that a slow one would still miss.
+    """
+    usages = (resource.getrusage(who) for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
+    return sum(usage.ru_utime + usage.ru_stime for usage in usages)
 
 
 def receipt(out: subprocess.CompletedProcess[str]) -> str:

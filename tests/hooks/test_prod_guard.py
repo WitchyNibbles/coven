@@ -6,7 +6,6 @@ import argparse
 import io
 import json
 import os
-import resource
 import shutil
 import signal
 import subprocess
@@ -20,7 +19,7 @@ from typing import Any
 
 import pytest
 from isolation import SCRATCH_HOME, require_scratch_home
-from support import best_time, load_module
+from support import best_time, cpu_seconds, load_module
 
 from coven import cli, paths
 
@@ -87,12 +86,6 @@ def patient_guard(monkeypatch: pytest.MonkeyPatch) -> None:
 # The shipped 20 s wall-clock DEADLINE would cut a slow decision short and, on a loaded machine,
 # before it had spent the CPU limit: they lift it, so the CPU limit alone decides.
 UNHURRIED_SECONDS = 600.0
-
-
-def cpu_seconds() -> float:
-    """User plus system CPU time of this process and of its finished children, in seconds."""
-    usages = (resource.getrusage(who) for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
-    return sum(usage.ru_utime + usage.ru_stime for usage in usages)
 
 
 @dataclass(frozen=True)
