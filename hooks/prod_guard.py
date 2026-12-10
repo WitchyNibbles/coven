@@ -388,8 +388,12 @@ CLAUDE_WORD = re.compile(r"(?<![\w.-])claude(?![\w.-])")
 CLAUDE_PACKAGE = "claude-code"
 # Only as a whole name: no name character before it, no letter or `_` after it, and no `-` then a
 # letter or `_`. `claude-code@1`, `claude-code/cli.js`, `claude-code-2.0.0.tgz` and `claude-code.js`
-# count; `claude-code-guard.js`, `claude-codex` and `my-claude-code` do not.
-CLAUDE_PACKAGE_NAME = re.compile(rf"(?<![\w-]){CLAUDE_PACKAGE}(?![A-Za-z_])(?!-[A-Za-z_])")
+# count; `claude-code-guard.js`, `claude-codex` and `my-claude-code` do not. An `anthropic-ai-`
+# in front is part of the name (`npm pack` writes `anthropic-ai-claude-code-<version>.tgz`), with
+# the same check before it.
+CLAUDE_PACKAGE_NAME = re.compile(
+    rf"(?<![\w-])(?:anthropic-ai-)?{CLAUDE_PACKAGE}(?![A-Za-z_])(?!-[A-Za-z_])"
+)
 # The plain version queries start no session: the start-claude rule skips them, and only them.
 CLAUDE_VERSION_QUERIES = (("claude", "--version"), ("claude", "-v"))
 LINE_CONTINUATION = "\\\n"

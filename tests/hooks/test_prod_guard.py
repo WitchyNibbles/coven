@@ -2599,6 +2599,10 @@ def test_pm_may_name_a_file_that_only_starts_or_ends_like_claude_code(
         "node claude-code.js",
         "npx @anthropic-ai/claude-code@latest -p hi",
         "npx claude-code",
+        # `npm pack @anthropic-ai/claude-code` writes this file name.
+        "tar xzf anthropic-ai-claude-code-2.0.0.tgz && node package/cli.js -p hi",
+        "npm i -g ./anthropic-ai-claude-code-2.0.0.tgz",
+        "npm i -g /tmp/vendor/anthropic-ai-claude-code-2.0.0.tgz",
     ],
 )
 def test_pm_cannot_run_claude_code_named_with_a_version_path_or_suffix(
