@@ -2649,6 +2649,34 @@ def test_pm_cannot_run_claude_code_named_with_a_version_path_or_suffix(
 @pytest.mark.parametrize(
     "command",
     [
+        # The shell can cut the package name back out of a file name.
+        "f=claude-code-linux-x64.js; npm i @anthropic-ai/${f%.js}",
+        "f=claude-code-linux-x64.js; npm i @anthropic-ai/${f%.js} && "
+        "node_modules/@anthropic-ai/${f%.js}/c* -p hi",
+        "f=claude-code-x.js; npx @anthropic-ai/${f:0:11} -p hi",
+        "f=claude-code_.js; npx @anthropic-ai/${f%_.js} -p hi",
+        "npx @anthropic-ai/$(basename claude-code-linux-x64.js .js)",
+        "npx @anthropic-ai/`basename claude-code-linux-x64.js .js`",
+        "npx @anthropic-ai/{claude-code-linux-x64.js,}",
+        # A pipe, a redirection or xargs can carry the file name into an installer.
+        "echo claude-code-linux-x64.js | sed 's/[.]js$//' | xargs -I{} npm i @anthropic-ai/{}",
+        "ls claude-code-linux-x64.js | sed 's/^/npm i @anthropic-ai\\//; s/.js$//' | sh",
+        "ls claude-code-linux-x64.js > /tmp/f; xargs -a /tmp/f npm i",
+        # A file name only counts from its start: `my-claude-code-guard.js` is no such file.
+        "cat my-claude-code-guard.js",
+    ],
+)
+def test_pm_cannot_rebuild_claude_code_from_a_file_name(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "coven prod-guard: a 'pm' session cannot run claude-code; ask the GM" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "echo claude",
         "git commit -m 'claude: fix'",
         "ls claude-notes",

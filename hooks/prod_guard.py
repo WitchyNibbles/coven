@@ -388,14 +388,19 @@ CLAUDE_WORD = re.compile(r"(?<![\w.-])claude(?![\w.-])")
 CLAUDE_PACKAGE = "claude-code"
 # A local file named like the package, with a source or text extension (`claude-code-guard.js`), is
 # no package: it is blanked before the check, so that `cat apps/claude-code-guard.js` passes. The
-# scope (`@anthropic-ai/claude-code-guard.js`), the tarball
-# (`anthropic-ai-claude-code-<version>.tgz`) and the platform packages
+# name must start there: `my-claude-code-x.js` and the tarball
+# (`anthropic-ai-claude-code-<version>.tgz`) are no such file. The scope
+# (`@anthropic-ai/claude-code-guard.js`) and the platform packages
 # (`@anthropic-ai/claude-code-linux-x64`, which hold the native binary) stay refused. The blank is
 # a space, so the two halves around a file name never join into a name.
 CLAUDE_CODE_FILE = re.compile(
-    rf"(?<!@anthropic-ai/)(?<!anthropic-ai-){CLAUDE_PACKAGE}[-_][\w.-]*"
+    rf"(?<![\w.-])(?<!@anthropic-ai/){CLAUDE_PACKAGE}[-_][\w.-]*"
     r"\.(?:js|mjs|cjs|ts|mts|cts|py|md|txt|json|log)(?![\w./-])"
 )
+# A text that can transform or route words (an expansion or substitution, a brace list, a pipe, a
+# redirection, xargs) could rebuild the package name from a file name, as `f=claude-code-x.js; npx
+# @anthropic-ai/${f%.js}` does. Such a text gets no file-name blanking: the plain name test judges it.
+WORD_REBUILDERS = re.compile(r"[$`|<>{]|\bxargs\b")
 # The plain version queries start no session: the start-claude rule skips them, and only them.
 CLAUDE_VERSION_QUERIES = (("claude", "--version"), ("claude", "-v"))
 LINE_CONTINUATION = "\\\n"
@@ -5803,7 +5808,11 @@ def _role_variable_rule(call: Call, _store: Path, role: str, _now: datetime) -> 
 
 
 def _claude_code_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
-    if CLAUDE_PACKAGE in CLAUDE_CODE_FILE.sub(" ", _without_data(_bash(call).command)):
+    command = _bash(call).command
+    code = _without_data(command)
+    if not WORD_REBUILDERS.search(command):
+        code = CLAUDE_CODE_FILE.sub(" ", code)
+    if CLAUDE_PACKAGE in code:
         return Refused(
             f"{PREFIX} a '{role}' session cannot run {CLAUDE_PACKAGE}; ask the GM", "installer"
         )

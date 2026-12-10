@@ -72,8 +72,16 @@ Cause: `_claude_code_rule` tests `CLAUDE_PACKAGE in _without_data(command)`, a s
 Fix: before the substring test, blank each occurrence that is a local file name with a source or
 text extension (`CLAUDE_CODE_FILE`): `claude-code`, then `-` or `_`, then name characters, then
 one of `js mjs cjs ts mts cts py md txt json log`, with no name character, `.`, `/` or `-` after
-it, and not right after `@anthropic-ai/` or `anthropic-ai-`. The blank is a space, so the two
-halves around a file name cannot join into a new occurrence.
+it, and no name character (`\w`, `.`, `-`) or `@anthropic-ai/` right before it. The blank is a
+space, so the two halves around a file name cannot join into a new occurrence.
+
+The exemption holds only for a plain text: one with none of `$`, a backtick, `|`, `<`, `>`, `{`
+and no `xargs` word (`WORD_REBUILDERS`). Such a text can transform or route words, so the shell
+could rebuild the package name from a file name: `f=claude-code-linux-x64.js; npm i
+@anthropic-ai/${f%.js}`, `npx @anthropic-ai/$(basename claude-code-linux-x64.js .js)`, or
+`echo claude-code-linux-x64.js | sed 's/[.]js$//' | xargs -I{} npm i @anthropic-ai/{}`. A review
+found that the first version of the exemption let these through where main refused them. A text
+with any of them gets main's plain substring test.
 
 A first version matched `claude-code` only as a whole name (no letter or `_` after it, nor `-`
 and a letter). It let through Claude Code's platform packages (`@anthropic-ai/claude-code-linux-x64`
@@ -86,8 +94,10 @@ Still refused, as on main: the scope (`@anthropic-ai/claude-code`, `@anthropic-a
 tarball `anthropic-ai-claude-code-<version>.tgz` (also the platform ones), every platform
 package in `npm i`, `yarn add`, `pnpm dlx` and `bunx` forms, a `find` over their folder, and the
 names that only start or end like it (`claude-code-guard`, `claude-codex`, `my-claude-code`,
-`claude-code_x`, `my-claude-code/x.js`: a folder, not a file).
+`claude-code_x`, `my-claude-code/x.js`: a folder, not a file, `my-claude-code-guard.js`: the name
+does not start there), and every rebuild from a file name through an expansion, a substitution,
+a brace list, a pipe, a redirection or `xargs`.
 
 Tests (PM): allowed, `cat /home/user/apps/claude-code-guard.js`, `diff a/claude-code-guard.js
 b/claude-code-guard.js` and `grep -n x opencode/.opencode/plugins/claude-code-guard.ts`. Refused,
-all of the above.
+all of the above (`test_pm_cannot_rebuild_claude_code_from_a_file_name` holds the rebuilds).
