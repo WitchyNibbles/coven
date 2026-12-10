@@ -107,11 +107,15 @@ def test_the_probe_lines_run_in_real_bash_and_say_what_they_print(mark: str) -> 
 
 @pytest.mark.usefixtures("clean_up")
 def test_a_line_that_never_ends_times_out_and_is_reported(mark: str) -> None:
+    # Wall-clock, bounded by the hangs this test sets up: a call that waits for the line takes its
+    # 30 s sleep, and one whose group kill fails waits out the REAP_SECONDS grace, so either takes
+    # at least timeout + REAP_SECONDS. CPU time cannot tell: both wait asleep.
+    timeout = 1.0
     started = time.monotonic()
     runs = reaping.bash_proof(
-        ["echo before; sleep 30"], timeout=1.0, env={**os.environ, MARK: mark}
+        ["echo before; sleep 30"], timeout=timeout, env={**os.environ, MARK: mark}
     )
-    assert time.monotonic() - started < 3.0
+    assert time.monotonic() - started < timeout + reaping.REAP_SECONDS
     assert runs[0].timed_out is True
     assert runs[0].returncode is None
     assert runs[0].stdout == "before\n"
