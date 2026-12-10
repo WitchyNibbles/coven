@@ -2575,6 +2575,43 @@ def test_pm_may_mention_claude_code_as_data(run: Run, store: Path, command: str)
 @pytest.mark.parametrize(
     "command",
     [
+        "cat /home/g/apps/claude-code-guard.js",
+        "echo claude-code-guard",
+        "ls claude-codex",
+        "cat my-claude-code",
+        "cat /home/g/apps/my-claude-code/x.js",
+        "echo claude-code_x",
+    ],
+)
+def test_pm_may_name_a_file_that_only_starts_or_ends_like_claude_code(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npx claude-code@1",
+        "node claude-code/cli.js",
+        "npx ./claude-code-2.0.0.tgz",
+        "node claude-code.js",
+        "npx @anthropic-ai/claude-code@latest -p hi",
+        "npx claude-code",
+    ],
+)
+def test_pm_cannot_run_claude_code_named_with_a_version_path_or_suffix(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "coven prod-guard: a 'pm' session cannot run claude-code; ask the GM" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "echo claude",
         "git commit -m 'claude: fix'",
         "ls claude-notes",

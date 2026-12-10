@@ -387,6 +387,10 @@ CLAUDE_WORD = re.compile(r"(?<![\w.-])claude(?![\w.-])")
 # `npx @anthropic-ai/claude-code`. Searched in the command without its data parts (a commit message,
 # a PR body, a search pattern), so that `--body "... https://claude.com/claude-code"` passes.
 CLAUDE_PACKAGE = "claude-code"
+# Only as a whole name: no name character before it, no letter or `_` after it, and no `-` then a
+# letter or `_`. `claude-code@1`, `claude-code/cli.js`, `claude-code-2.0.0.tgz` and `claude-code.js`
+# count; `claude-code-guard.js`, `claude-codex` and `my-claude-code` do not.
+CLAUDE_PACKAGE_NAME = re.compile(rf"(?<![\w-]){CLAUDE_PACKAGE}(?![A-Za-z_])(?!-[A-Za-z_])")
 # The plain version queries start no session: the start-claude rule skips them, and only them.
 CLAUDE_VERSION_QUERIES = (("claude", "--version"), ("claude", "-v"))
 LINE_CONTINUATION = "\\\n"
@@ -5815,7 +5819,7 @@ def _role_variable_rule(call: Call, _store: Path, role: str, _now: datetime) -> 
 
 
 def _claude_code_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
-    if CLAUDE_PACKAGE in _without_data(_bash(call).command):
+    if CLAUDE_PACKAGE_NAME.search(_without_data(_bash(call).command)):
         return Refused(
             f"{PREFIX} a '{role}' session cannot run {CLAUDE_PACKAGE}; ask the GM", "installer"
         )
