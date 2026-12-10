@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The production guard now counts a read at the end of a pipeline as a read whatever feeds it, so
+  `git show H:t/plugins/r.js | diff -q - /home/g/.claude/worktrees/x/r.js` is no longer refused.
+  The commands after a read in a pipeline must still only print (`| xargs rm` and `| sh` are
+  refused), and a command before it is still judged on its own words.
 - The production guard no longer refuses a command for a longer name that merely contains
   `claude-code`, such as `cat apps/claude-code-guard.js` or `echo claude-code-guard`. The package
   itself (`@anthropic-ai/claude-code`, `claude-code@1`, `claude-code/cli.js`) is still refused.

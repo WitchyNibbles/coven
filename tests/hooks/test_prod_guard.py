@@ -7292,6 +7292,13 @@ def plugin_reads() -> dict[str, str]:
         "plugin-root-script": "bash $CLAUDE_PLUGIN_ROOT/bin/x",
         "sed-print": f"sed -n 60,200p {SDD}/task-reviewer-prompt.md",
         "cat": "cat ~/.claude/plugins/installed_plugins.json",
+        # What feeds a read at the end of a pipeline only supplies its input.
+        "read-at-the-end-of-a-pipeline-after-git": (
+            "git show H:t/plugins/r.js | diff -q - /home/g/.claude/worktrees/x/r.js"
+        ),
+        "read-of-a-plugin-file-after-git": (
+            "git show H:t/x.js | diff - /home/g/.claude/plugins/p/x.js"
+        ),
         "ls-into-head": "ls ~/.claude/plugins/marketplaces 2>/dev/null | head",
         "grep-into-head": "grep -n '^#' ~/.claude/plugins/marketplaces/x/DESIGN.md | head -40",
         "find": "find ~/.claude/plugins -name '*.md' -path '*impeccable*'",
@@ -7406,6 +7413,12 @@ PLUGIN_WRITES = {
     "sed-filter-writes-each-line": f"find {SDD} | sed 'W /tmp/list'",
     "sed-filter-in-place": f"cat {SDD}/a | sed -i 1d {SDD}/b",
     "pipeline-after-a-read": f"ls {SDD} | head; find {SDD} | xargs rm",
+    "diff-into-xargs": "diff ~/.claude/plugins/a b | xargs rm",
+    "cat-into-a-shell": "cat ~/.claude/plugins/x | sh",
+    # A command before a read in a pipeline is still judged on its own words.
+    "write-then-a-read": "rm -rf ~/.claude/plugins/x | cat ~/.claude/plugins/y",
+    "git-into-tee-into-a-plugin-file": "git show H:x | tee ~/.claude/plugins/y",
+    "echo-into-tee-then-a-read": "echo x | tee ~/.claude/plugins/y | cat ~/.claude/plugins/z",
     # A program run under the home folder is run, its arguments are not read.
     "program-under-home-given-a-path": f"~/bin/tool --rm {SDD}",
     # A read in a group or subshell whose output a pipe acts on.

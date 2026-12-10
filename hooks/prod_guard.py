@@ -43,7 +43,8 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   and their scripts run (READ_COMMANDS, `find` without actions, a printing `sed` and its operands by
   a folder variable bound at the start of the line, `bash` or python with a script, a program by its
   path, `~/...` included, a lone `S=<dir>` used only there, a pipe into PIPE_FILTERS or a sed that
-  only prints); any other use of it counts as a write. For the user folder only
+  only prints, and a read at the end of a pipeline whatever feeds it); any other use of it counts
+  as a write. For the user folder only
   (CLAUDE_FOLDER_READERS, `_Zone.copy_reads`, `_Zone.cd_reads`, `_Zone.loop_reads`,
   `_Zone.shell_reads`): `rg` without `--pre` or `--hostname-bin`, `jq`, `echo`, `printf`, `sleep`,
   `sort` (not `-o`), `uniq`, `cut`, `tr`, `column`, `[` and `test` read too; the sources of `cp -a
@@ -4265,9 +4266,13 @@ def _pipelines(commands: Sequence[_SimpleCommand]) -> Iterator[list[_SimpleComma
 
 
 def _filters(run: Sequence[_SimpleCommand], reader: _SimpleCommand, zone: _Zone) -> bool:
-    """Whether every other command of a pipeline only prints what it reads (`_prints_only`), so
-    no path the reader prints is acted on (`| xargs rm`, `| sh`, `| sed 's/^/rm /e'`)."""
-    return all(command is reader or _prints_only(command.words, zone) for command in run)
+    """Whether every command of a pipeline after the reader only prints what it reads
+    (`_prints_only`), so no path the reader prints is acted on (`| xargs rm`, `| sh`,
+    `| sed 's/^/rm /e'`). A command before the reader only feeds its input: it is judged on its
+    own words, which stay unblanked unless it is a read itself."""
+    return all(
+        command.start <= reader.start or _prints_only(command.words, zone) for command in run
+    )
 
 
 def _prints_only(words: Sequence[_ShellWord], zone: _Zone) -> bool:
@@ -5109,8 +5114,8 @@ def _command_spans(
     commands: Sequence[_SimpleCommand], zone: _Zone, cwd: str, *, feeding: bool
 ) -> list[tuple[int, int]]:
     """The spans of the commands of a text that only read (`_blankable`), for a zone with
-    `shell_reads`, each in a pipeline only when the rest of it only prints (`_filters`), in a run
-    whose reads may be blanked (`_read_runs`)."""
+    `shell_reads`, each in a pipeline only when the commands after it only print (`_filters`), in
+    a run whose reads may be blanked (`_read_runs`)."""
     return [
         (each.start, each.end)
         for run in _read_runs(commands, zone, feeding=feeding)
@@ -5124,8 +5129,9 @@ def _command_spans(
 def _read_spans(command: str, zone: _Zone, cwd: str) -> list[tuple[int, int]]:
     """The spans of a Bash command, as written, that only read or run a file (`_command_reads`,
     given the zone's `readers`), for a zone a session may read: blanked, they leave what writes.
-    A read in a pipeline counts only when the rest of it only prints (`_filters`). Then a lone
-    assignment whose name is only used in those spans (`S=<dir>; bash $S/scripts/x`).
+    A read in a pipeline counts only when the commands after it only print (`_filters`); what feeds
+    it does not matter. Then a lone assignment whose name is only used in those spans
+    (`S=<dir>; bash $S/scripts/x`).
 
     None when the scanner cannot follow the command (shell_words.simple_commands), when the shell
     may hand a read's words to a later command (WORDS_HANDED_ON: `$_`, a trap's
