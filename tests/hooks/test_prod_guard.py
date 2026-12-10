@@ -6,6 +6,7 @@ import argparse
 import io
 import json
 import os
+import resource
 import shutil
 import signal
 import subprocess
@@ -6727,6 +6728,23 @@ def test_a_long_word_or_many_braces_is_decided_fast_and_allowed(
     assert time.monotonic() - started < FAST_DECISION_SECONDS
 
 
+# CPU time, not wall-clock: a loaded CI runner stretched the right walk to 10 s of wall time. The
+# right walk reads only the first busybox and costs about 2.5 s of CPU on a developer machine; the
+# walk this test exists to catch reads every busybox, which is quadratic: about 20 s at 4,000
+# words and about 130 s at these 10,000. The limit leaves the right walk 8 times its cost and the
+# quadratic one fails it 6 times over.
+SHELL_STARTERS_CPU_SECONDS = 20.0
+# The shipped 20 s wall-clock DEADLINE would cut the quadratic walk short and, on a loaded machine,
+# before it had spent the CPU limit: lifted here, so the CPU limit alone decides.
+UNHURRIED_SECONDS = 600.0
+
+
+def cpu_seconds() -> float:
+    """User plus system CPU time of this process and of its finished children, in seconds."""
+    usages = (resource.getrusage(who) for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
+    return sum(usage.ru_utime + usage.ru_stime for usage in usages)
+
+
 @pytest.mark.parametrize(
     "tail",
     [
@@ -6737,12 +6755,17 @@ def test_a_long_word_or_many_braces_is_decided_fast_and_allowed(
     ],
     ids=["busybox", "unshare", "chroot", "nsenter"],
 )
-def test_a_line_of_shell_starters_is_decided_fast(run: Run, store: Path, tail: str) -> None:
-    started = time.monotonic()
-    proc = run(bash("echo 'claude -p hi' | " + tail), role="pm")
-    assert proc.returncode in (0, 2), proc.stderr
-    assert "internal error" not in proc.stderr
-    assert time.monotonic() - started < FAST_DECISION_SECONDS
+def test_a_line_of_shell_starters_is_decided_fast(
+    store: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tail: str
+) -> None:
+    monkeypatch.setattr(pg, "DEADLINE", UNHURRIED_SECONDS)
+    payload = json.dumps(bash("echo 'claude -p hi' | " + tail))
+    before = cpu_seconds()
+    code = pg.main([], io.StringIO(payload), {ROLE: "pm"})
+    spent = cpu_seconds() - before
+    assert code in (0, 2)
+    assert "internal error" not in capsys.readouterr().err
+    assert spent < SHELL_STARTERS_CPU_SECONDS
 
 
 @pytest.mark.parametrize(
