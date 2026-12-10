@@ -1,16 +1,18 @@
 """support.load_module: the by-path loader the tests share. Everything happens under tmp_path."""
 
+import gc
 import os
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 import support
 from reaping import wait_until_dead
-from support import load_module
+from support import cpu_clock, load_module
 
 NAME = "coven_test_support_subject"
 
@@ -235,3 +237,39 @@ def test_best_time_runs_three_times_by_default(monkeypatch: pytest.MonkeyPatch) 
     calls: list[int] = []
     support.best_time(lambda: calls.append(1))
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_cpu_clock_pauses_the_collector_in_the_block_and_restores_it_after(
+    enabled: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gc, "isenabled", lambda: enabled)  # what the block saw before it
+    states: list[bool] = []
+    monkeypatch.setattr(gc, "enable", lambda: states.append(True))
+    monkeypatch.setattr(gc, "disable", lambda: states.append(False))
+    with cpu_clock():
+        pass
+    assert states == ([False, True] if enabled else [False])
+
+
+def test_cpu_clock_restores_the_collector_when_the_block_raises() -> None:
+    def fail_inside() -> None:
+        with cpu_clock():
+            raise RuntimeError("the block fails")
+
+    assert gc.isenabled()
+    with pytest.raises(RuntimeError):
+        fail_inside()
+    assert gc.isenabled()
+
+
+def test_cpu_clock_reads_the_cpu_seconds_the_block_spent() -> None:
+    with cpu_clock() as clock:
+        sum(range(2_000_000))
+    assert 0 < clock.seconds < 60
+
+
+def test_cpu_clock_does_not_count_sleeping() -> None:
+    with cpu_clock() as clock:
+        time.sleep(0.3)
+    assert clock.seconds < 0.15

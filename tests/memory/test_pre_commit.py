@@ -425,11 +425,17 @@ def test_a_git_that_does_not_answer_times_out_and_leaves_nothing(
     assert test_proc.wait_until_dead(int((tmp_path / "member").read_text()))
 
 
+# How long the member the fake git starts sleeps, holding git's stdout open.
+MEMBER_SLEEP_SECONDS = 30
+
+
 def fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> Path:
     """A `git` that runs `script`, first on PATH; its member's pid lands in `tmp_path/member`."""
     folder = tmp_path / "tools"
     folder.mkdir()
-    (folder / "git").write_text(f"#!/bin/sh\nsleep 30 & echo $! > {tmp_path}/member\n{script}\n")
+    (folder / "git").write_text(
+        f"#!/bin/sh\nsleep {MEMBER_SLEEP_SECONDS} & echo $! > {tmp_path}/member\n{script}\n"
+    )
     (folder / "git").chmod(0o755)
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
     return tmp_path / "member"
@@ -440,9 +446,13 @@ def test_a_member_that_holds_the_output_does_not_stall_the_read(
 ) -> None:
     # the member keeps git's stdout open: a pipe read would wait for it, the temp file does not
     member = fake_git(tmp_path, monkeypatch, "echo hi")
+    # Wall-clock, bounded by the hang this test sets up: git exits at once, so a read that waits
+    # for the member to close the output (a pipe read to EOF) stalls until the member's sleep ends,
+    # or until the hook's own GIT_TIMEOUT if that is shorter. Either takes at least this long. CPU
+    # time cannot tell: it waits asleep.
     began = time.monotonic()
     assert hook.git("status") == b"hi\n"
-    assert time.monotonic() - began < test_proc.QUICK
+    assert time.monotonic() - began < min(MEMBER_SLEEP_SECONDS, hook.GIT_TIMEOUT)
     assert test_proc.wait_until_dead(int(member.read_text()))
 
 

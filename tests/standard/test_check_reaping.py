@@ -27,7 +27,11 @@ def test_leaves_a_child_running():
     child = subprocess.Popen(["sleep", "30"])
     Path({pid_file!r}).write_text(str(child.pid))
 """
-SLEEPING_TEST = "import time\n\n\ndef test_hangs():\n    time.sleep(30)\n"
+# How long the member a tool leaves behind, and the test that hangs, would run if nothing stopped
+# them. The bounds below are built from these, so each says what the broken call waits for.
+MEMBER_SLEEP = 30
+HANG_SECONDS = 30
+SLEEPING_TEST = f"import time\n\n\ndef test_hangs():\n    time.sleep({HANG_SECONDS})\n"
 
 
 @pytest.fixture
@@ -66,10 +70,16 @@ def test_a_child_the_tool_leaves_running_is_killed(
     check_stages: ModuleType, tmp_path: Path, started: list[int]
 ):
     began = time.monotonic()
-    done = check_stages.run_group(["sh", "-c", "sleep 30 & echo $!"], cwd=tmp_path, stage="tests")
+    done = check_stages.run_group(
+        ["sh", "-c", f"sleep {MEMBER_SLEEP} & echo $!"], cwd=tmp_path, stage="tests"
+    )
     member = int(done.stdout)
     started.append(member)
-    assert time.monotonic() - began < 3.0  # a child that holds the output does not stall the read
+    # Wall-clock, bounded by the member's own sleep, not by how fast the machine runs: a call that
+    # waits for the member (a read it holds open, or a wait for the group to empty) takes the
+    # whole MEMBER_SLEEP, as each broken path does, so that sleep is the bound. CPU time cannot
+    # tell: the call is asleep either way.
+    assert time.monotonic() - began < MEMBER_SLEEP
     assert wait_until_dead(member)
 
 
@@ -79,11 +89,15 @@ def test_a_stage_over_the_timeout_is_stopped_with_a_message_naming_it(
     monkeypatch.setenv("COVEN_CHECK_STAGE_TIMEOUT", "1")
     began = time.monotonic()
     done = check_stages.run_group(
-        ["sh", "-c", "sleep 30 & echo $!; wait"], cwd=tmp_path, stage="types"
+        ["sh", "-c", f"sleep {MEMBER_SLEEP} & echo $!; wait"], cwd=tmp_path, stage="types"
     )
     member = int(done.stdout.split()[0])
     started.append(member)
-    assert time.monotonic() - began < 1.0 + 2.0
+    # Wall-clock, bounded by the waits a broken call sits through, not by how fast the machine
+    # runs: a call that waits for the member takes its MEMBER_SLEEP, and one whose group kill fails
+    # waits out REAP_SECONDS for the leader after the 1 s timeout. Either takes at least
+    # timeout + REAP_SECONDS. CPU time cannot tell: the call is asleep.
+    assert time.monotonic() - began < 1.0 + check_stages.REAP_SECONDS
     assert done.returncode == check_stages.STAGE_TIMED_OUT
     assert "types: stopped after 1 s (COVEN_CHECK_STAGE_TIMEOUT)" in done.stderr
     assert wait_until_dead(member)
@@ -151,7 +165,11 @@ def test_a_hung_tests_stage_is_stopped_and_named(run_check, py_project: Path):
     out = run_check(
         py_project, "fast", "tests/test_hang.py", env={"COVEN_CHECK_STAGE_TIMEOUT": "2"}
     )
-    assert time.monotonic() - began < 25
+    # Wall-clock, bounded by the hang, not by how fast the machine runs: a stage that is not
+    # stopped (no timeout) runs to the end of the test's HANG_SECONDS sleep, and the check's own
+    # startup comes on top, so it always takes longer than that. The right run is the 2 s timeout
+    # plus that startup, a tenth of the bound. CPU time cannot tell: the call is asleep.
+    assert time.monotonic() - began < HANG_SECONDS
     assert "tests: stopped after 2 s (COVEN_CHECK_STAGE_TIMEOUT)" in out.stdout
     assert out.returncode == 1
     assert " tests=fail " in receipt(out)

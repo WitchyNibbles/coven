@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 import pytest
-from support import load_module
+from support import cpu_clock, load_module
 
 SCRIPT = Path(__file__).resolve().parents[2] / "hooks" / "pm_permissions.py"
 ROLE = "COVEN_SESSION_ROLE"
@@ -4359,12 +4359,27 @@ def test_a_case_after_a_prefix_in_a_substitution_is_guarded(repo, command):
     assert_guarded(command, repo)
 
 
+# CPU time, not wall-clock: a loaded CI runner stretches the wall time of a right read past a bound
+# that a slow one would still miss. The check runs in this process, outside the hook's own
+# deadline, so a slow read is not cut short. The right read costs 0.03 s of CPU on a developer
+# machine for `{`, `!` and `if`, 0.04 for `time`, 0.06 for `coproc a` and 0.07 for `time -p` (0.09
+# at most in a full run, with the cycle collector paused by `cpu_clock`). The
+# reads this test exists to catch are quadratic, measured at 10,000 prefixes: the scanner walking
+# back over every earlier prefix instead of deciding each index once costs 11 s for `time`, 36 s
+# for `time -p` and 33 s for `coproc a` (the other three never walk back); the group reader going
+# over every earlier word of the command at each `{` or `if` costs about 25 s for those two (a
+# `!` opens no group, and no read of it was found that is slow). The limit leaves the right read
+# 11 times its dearest cost and fails the slow ones 11 times over or more.
+PREFIXES_CPU_SECONDS = 1.0
+
+
 @pytest.mark.parametrize("prefix", ["time ", "time -p ", "coproc a ", "{ ", "! ", "if "])
 def test_a_long_run_of_prefixes_is_read_in_one_pass(prefix):
     command = prefix * 10_000 + "git status"
-    start = time.monotonic()
-    assert not pm._is_guarded(command)
-    assert time.monotonic() - start < 2  # one pass takes well under a second
+    with cpu_clock() as clock:
+        guarded = pm._is_guarded(command)
+    assert not guarded
+    assert clock.seconds < PREFIXES_CPU_SECONDS
 
 
 # A `{` after `function NAME`, `coproc NAME` or `time` opens a group, and a closer ends only the

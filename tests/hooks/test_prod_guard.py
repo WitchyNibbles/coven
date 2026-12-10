@@ -6,7 +6,6 @@ import argparse
 import io
 import json
 import os
-import resource
 import shutil
 import signal
 import subprocess
@@ -20,7 +19,7 @@ from typing import Any
 
 import pytest
 from isolation import SCRATCH_HOME, require_scratch_home
-from support import best_time, load_module
+from support import best_time, cpu_clock, load_module
 
 from coven import cli, paths
 
@@ -89,12 +88,6 @@ def patient_guard(monkeypatch: pytest.MonkeyPatch) -> None:
 UNHURRIED_SECONDS = 600.0
 
 
-def cpu_seconds() -> float:
-    """User plus system CPU time of this process and of its finished children, in seconds."""
-    usages = (resource.getrusage(who) for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
-    return sum(usage.ru_utime + usage.ru_stime for usage in usages)
-
-
 @dataclass(frozen=True)
 class Timed:
     """A decision made in this process: its exit code, what it wrote to stderr, its CPU seconds."""
@@ -114,10 +107,9 @@ def timed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -
 
     def decide(payload: Payload) -> Timed:
         capsys.readouterr()
-        before = cpu_seconds()
-        code = pg.main([], io.StringIO(json.dumps(payload)), {ROLE: "pm"})
-        spent = cpu_seconds() - before
-        return Timed(code, capsys.readouterr().err, spent)
+        with cpu_clock() as clock:
+            code = pg.main([], io.StringIO(json.dumps(payload)), {ROLE: "pm"})
+        return Timed(code, capsys.readouterr().err, clock.seconds)
 
     return decide
 
@@ -2442,7 +2434,8 @@ def test_a_read_in_a_commit_message_stays_data(run: Run, store: Path) -> None:
     assert run(bash(command), role="pm").returncode == 0
 
 
-# The 4,000 reads cost about 2.8 s of CPU on a developer machine. Read in quadratic time (the quote
+# The 4,000 reads cost about 2.9 s of CPU on a developer machine, with the cycle collector paused
+# (`cpu_clock`, in the `timed` fixture). Read in quadratic time (the quote
 # mask made again for each read) they took 36 s. The limit leaves the linear read 5 times its cost
 # and the quadratic one fails it 2.4 times over.
 ROLE_RULE_CPU_SECONDS = 15.0
@@ -6867,7 +6860,7 @@ def test_a_job_folder_write_that_leaves_word_splitting_alone_is_allowed(
 
 # --- long words and many braces: decided fast, as words the guard cannot expand ---
 
-# Each of these costs at most about 0.9 s of CPU on a developer machine. The quadratic scan (a brace
+# Each of these costs at most about 1.0 s of CPU on a developer machine. The quadratic scan (a brace
 # word matched from every character, not only from a word's start) took 169 s on the 100 KB word in
 # an MCP string. The limit leaves the right scan 10 times its cost.
 FAST_DECISION_CPU_SECONDS = 10.0
@@ -6896,9 +6889,9 @@ def test_a_long_word_or_many_braces_is_decided_fast_and_allowed(
 
 
 # A loaded CI runner stretched the right walk to 10 s of wall time. The right walk reads only the
-# first busybox and costs about 2.5 s of CPU on a developer machine; the walk this test exists to
+# first busybox and costs about 3.2 s of CPU on a developer machine; the walk this test exists to
 # catch reads every busybox, which is quadratic: about 20 s at 4,000 words and about 130 s at these
-# 10,000. The limit leaves the right walk 8 times its cost and the quadratic one fails it 6 times
+# 10,000. The limit leaves the right walk 6 times its cost and the quadratic one fails it 6 times
 # over.
 SHELL_STARTERS_CPU_SECONDS = 20.0
 
@@ -6920,9 +6913,9 @@ def test_a_line_of_shell_starters_is_decided_fast(store: Path, timed: TimedRun, 
     assert decision.cpu < SHELL_STARTERS_CPU_SECONDS
 
 
-# Each case's CPU limit. On a developer machine the first three cost at most 0.75 s and the blank
-# lines 4.4 s. With each newline walking back to the pipe it follows (quadratic) they took 29, 14,
-# 14 and 600 s (the lifted deadline). Each limit leaves the right read 4.5 times its cost or more and
+# Each case's CPU limit. On a developer machine the first three cost at most 0.5 s and the blank
+# lines 2.7 s. With each newline walking back to the pipe it follows (quadratic) they took 29, 14,
+# 14 and 600 s (the lifted deadline). Each limit leaves the right read 7 times its cost or more and
 # fails the quadratic one about 3 times over or more.
 SHORT_LINES_CPU_SECONDS = 5.0
 BLANK_LINES_CPU_SECONDS = 20.0

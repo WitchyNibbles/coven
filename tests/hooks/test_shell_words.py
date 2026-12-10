@@ -3,7 +3,6 @@ deny-secrets; `code_text`, `heredoc_bodies`, `without_patterns` and `simple_comm
 production guard. The scanner only reads command strings; the one test that runs bash goes
 through `reaping`."""
 
-import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
@@ -14,7 +13,7 @@ import guard_corpus as corpus
 import pytest
 import reaping
 from guard_corpus import N
-from support import load_module
+from support import cpu_clock, load_module
 
 SCRIPT = Path(__file__).resolve().parents[2] / "hooks" / "shell_words.py"
 
@@ -916,36 +915,55 @@ def test_a_quoted_or_escaped_close_word_closes_nothing(command):
     assert "sh" in _piped_names(command)
 
 
+# CPU time, not wall-clock, with the cycle collector paused (`cpu_clock`): a loaded CI runner
+# stretches the wall time of a right read past a bound that a slow one would still miss, and a
+# collection pass costs what the worker's heap holds, not what the read does. At 50,000 words the
+# right read costs 0.1 to 0.2 s of CPU on a developer machine, 0.4 s at most (the commands). The
+# reads these tests exist to catch are quadratic: about 10 s when each word finds the start of its
+# command from all its words (words, braces, ifs), and about 10 s when each separator looks over
+# all the commands before it (commands). The limit is near the geometric mean of the dearest right
+# read and the cheapest slow one: it leaves the right read 5 times its cost or more and fails the
+# quadratic ones over 4 times over. The reads are as long as that spread needs: a slow read grows
+# with the square of the length and the right one with the length.
+LINEAR_READ_CPU_SECONDS = 2.2
+# At 50,000 lines the right read costs 0.2 s of CPU at most. The quadratic one: about 9 s when each
+# separator, each newline included, looks over all the commands before it. The limit leaves the
+# right read 7 times its cost and fails the quadratic one 6 times over.
+NEWLINE_READ_CPU_SECONDS = 1.5
+
+
 @pytest.mark.parametrize(
     "command",
     [
-        "echo x | " + "a " * 20_000,
-        "echo x | " + "{ " * 20_000 + "sh",
-        "echo x | " + "if " * 20_000 + "sh",
-        "echo x | (" + "a; " * 20_000 + "sh)",
+        "echo x | " + "a " * 50_000,
+        "echo x | " + "{ " * 50_000 + "sh",
+        "echo x | " + "if " * 50_000 + "sh",
+        "echo x | (" + "a; " * 50_000 + "sh)",
     ],
     ids=["words", "braces", "ifs", "commands"],
 )
 def test_a_long_piped_command_is_read_in_linear_time(command):
-    started = time.monotonic()
-    assert module.simple_commands(command) is not None
-    assert time.monotonic() - started < 2
+    with cpu_clock() as clock:
+        commands = module.simple_commands(command)
+    assert commands is not None
+    assert clock.seconds < LINEAR_READ_CPU_SECONDS
 
 
 @pytest.mark.parametrize(
     "command",
     [
-        "echo x |" + "\n" * 20_000 + "sh",
-        "echo x |" + "\n# c" * 20_000 + "\nsh",
-        "echo x |" + " # c\n" * 20_000 + "sh",
-        "echo x |" + "\n" * 20_000 + "{ sh; }",
+        "echo x |" + "\n" * 50_000 + "sh",
+        "echo x |" + "\n# c" * 50_000 + "\nsh",
+        "echo x |" + " # c\n" * 50_000 + "sh",
+        "echo x |" + "\n" * 50_000 + "{ sh; }",
     ],
     ids=["newlines", "comments", "spaced-comments", "newlines-then-brace"],
 )
 def test_a_long_run_of_newlines_and_comments_after_a_pipe_is_read_in_linear_time(command):
-    started = time.monotonic()
-    assert "sh" in _piped_names(command)
-    assert time.monotonic() - started < 2
+    with cpu_clock() as clock:
+        names = _piped_names(command)
+    assert "sh" in names
+    assert clock.seconds < NEWLINE_READ_CPU_SECONDS
 
 
 def test_a_command_after_a_nested_close_inside_a_fed_compound_stays_fed_to_the_outer_close():

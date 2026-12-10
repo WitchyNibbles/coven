@@ -12,6 +12,7 @@ import pytest
 from fakes import Serve, fake_opencode
 from reaping import wait_until_dead
 
+from coven import proc
 from coven.opencode import canary
 from coven.opencode.canary import Fetch, ServerOptions, ServerView, http_json, read_server
 from coven.opencode.profile import OpencodeError
@@ -88,7 +89,11 @@ def test_read_server_returns_the_view_and_kills_a_server_that_ignores_term(
     fetch = Fetches()
     began = time.monotonic()
     view = start(tmp_path, "ignore-term", fetch, start_timeout=10.0, grace=0.2)
-    assert time.monotonic() - began < 3
+    # Wall-clock, bounded by the wait a broken stop sits through, not by how fast the machine
+    # runs: the server ignores TERM, so a stop that leaves out the KILL, or waits for the server
+    # to obey TERM, waits out REAP_SECONDS (after the grace) for a process that never exits. The
+    # right stop is the 0.2 s grace and a KILL. CPU time cannot tell: the call is asleep.
+    assert time.monotonic() - began < proc.REAP_SECONDS
     assert view == ServerView(PLUGINS, SKILLS, OPERATIONS)
     assert [(method, url) for method, url, _ in fetch.calls] == [
         ("POST", f"{LISTENING_URL}/api/location/reload"),

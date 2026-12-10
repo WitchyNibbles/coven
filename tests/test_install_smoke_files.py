@@ -156,12 +156,19 @@ def test_run_sh_fallback_raises_a_warning_annotation_and_can_be_made_fatal() -> 
     assert "COVEN_SMOKE_REQUIRE_INSTALL" in text
 
 
+# How long the fake claude's hung command sits before it gives up and fails, as a stuck call does.
+HANG_SECONDS = 30
+# What a run with the fake claude is allowed: an unstopped hang, then the failure that ends it.
+RUN_LIMIT = HANG_SECONDS + 20.0
+
+
 def fake_claude(directory: Path, failing: str, hanging: str = "") -> Path:
     """A `claude` that validates and reports its version, fails `failing` commands and hangs in
-    `hanging` ones (a `sleep 30`, as a stuck network call would)."""
+    `hanging` ones: it sleeps HANG_SECONDS and then fails, so a run that does not stop the hang
+    still ends at the failed install and never goes on to the script's network steps."""
     directory.mkdir()
     script = directory / "claude"
-    hang = f"  {hanging}) sleep 30 ;;\n" if hanging else ""
+    hang = f"  {hanging}) sleep {HANG_SECONDS}; exit 1 ;;\n" if hanging else ""
     script.write_text(
         "#!/bin/sh\n"
         f'case "$1 $2 $3" in\n  "--version "*) echo "{pinned_version()} (Claude Code)" ;;\n'
@@ -187,7 +194,7 @@ def run_with_fake_claude(
         "TMPDIR": str(tmp_path),
         **extra,
     }
-    return reaping.run_reaped(["sh", str(RUN_SH)], timeout=20.0, env=env, cwd=tmp_path)
+    return reaping.run_reaped(["sh", str(RUN_SH)], timeout=RUN_LIMIT, env=env, cwd=tmp_path)
 
 
 def test_run_sh_stops_when_adding_the_checkout_as_a_marketplace_fails(tmp_path: Path) -> None:
@@ -240,7 +247,11 @@ def test_run_sh_stops_a_hung_install_and_leaves_nothing(tmp_path: Path) -> None:
         COVEN_SMOKE_REQUIRE_INSTALL="1",
         COVEN_SMOKE_NET_TIMEOUT="1",
     )
-    assert time.monotonic() - began < 15
+    # Wall-clock, bounded by the hang the install would sit through, not by how fast the machine
+    # runs: without the `timeout` wrapper (or with one that does not stop the fake) the install
+    # sleeps HANG_SECONDS before it fails, and its exit code and message are those of a stopped
+    # one, so only the time tells. CPU time cannot: the call is asleep.
+    assert time.monotonic() - began < HANG_SECONDS
     assert done.returncode != 0
     assert "COVEN_SMOKE_REQUIRE_INSTALL" in done.stderr
 
