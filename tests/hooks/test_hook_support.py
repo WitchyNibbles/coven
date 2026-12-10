@@ -16,7 +16,7 @@ import pytest
 import test_pm_permissions as pm_tests
 import test_proc
 import test_prod_guard as prod_tests
-from support import cpu_seconds, load_module
+from support import cpu_clock, load_module
 
 from coven import safe_json
 
@@ -300,19 +300,19 @@ def test_loads_and_coven_safe_json_agree(support: ModuleType) -> None:
 
 
 # CPU time, not wall-clock: a loaded CI runner stretches the wall time of a right check past a bound
-# that a slow one would still miss. The cut-off line costs about 0.004 s of CPU on a developer
-# machine; a string pattern that fails at the cut-off string and is tried again at every later
-# quote (a mandatory closing quote) costs about 13 s. The limit leaves the right check 250 times
-# its cost and fails the quadratic one 13 times over.
+# that a slow one would still miss. The cut-off line costs about 0.002 s of CPU on a developer
+# machine, with the cycle collector paused (`cpu_clock`); a string pattern that fails at the
+# cut-off string and is tried again at every later quote (a mandatory closing quote) costs about
+# 13 s. The limit leaves the right check 500 times its cost and fails the quadratic one 13 times
+# over.
 UNTERMINATED_STRING_CPU_SECONDS = 1.0
 
 
 def test_loads_checks_an_unterminated_string_in_linear_time(support: ModuleType) -> None:
     line = '{"text": "' + '\\"' * 30_000  # input cut off mid-string
-    before = cpu_seconds()
-    with pytest.raises(json.JSONDecodeError):
+    with cpu_clock() as clock, pytest.raises(json.JSONDecodeError):
         support.loads(line)
-    assert cpu_seconds() - before < UNTERMINATED_STRING_CPU_SECONDS
+    assert clock.seconds < UNTERMINATED_STRING_CPU_SECONDS
 
 
 # ---- run_reaped_bytes: the same runner for output that is not text ---------------------------------

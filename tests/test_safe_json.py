@@ -5,7 +5,7 @@ allows, so the same input is an error or a value depending on `ulimit -s`)."""
 import json
 
 import pytest
-from support import cpu_seconds
+from support import cpu_clock
 
 from coven import safe_json
 
@@ -73,26 +73,26 @@ def test_other_errors_are_the_decoders():
 
 # The speed tests bound CPU time, not wall-clock: a loaded CI runner stretches the wall time of a
 # right check past a bound that a slow one would still miss.
-# A 2.4 MB line costs about 0.07 s of CPU on a developer machine; the check that cuts the line
-# again after every match (quadratic in the line) costs about 6 s. The limit leaves the right
-# check 14 times its cost and fails the quadratic one 6 times over.
+# A 2.4 MB line costs about 0.1 s of CPU on a developer machine, with the cycle collector paused
+# (`cpu_clock`); the check that cuts the line again after every match (quadratic in the line)
+# costs about 6 s. The limit leaves the right check 9 times its cost and fails the quadratic one
+# 6 times over.
 MULTI_MEGABYTE_CPU_SECONDS = 1.0
-# The cut-off line costs about 0.004 s; a string pattern that fails at the cut-off string and is
+# The cut-off line costs about 0.002 s; a string pattern that fails at the cut-off string and is
 # tried again at every later quote (a mandatory closing quote) costs about 13 s. The limit leaves
-# the right check 250 times its cost and fails the quadratic one 13 times over.
+# the right check 500 times its cost and fails the quadratic one 13 times over.
 UNTERMINATED_STRING_CPU_SECONDS = 1.0
 
 
 def test_a_multi_megabyte_line_is_checked_quickly():
     line = json.dumps({"text": "[{" * 500_000, "rows": [{"n": i} for i in range(100_000)]})
-    before = cpu_seconds()
-    safe_json.loads(line)
-    assert cpu_seconds() - before < MULTI_MEGABYTE_CPU_SECONDS
+    with cpu_clock() as clock:
+        safe_json.loads(line)
+    assert clock.seconds < MULTI_MEGABYTE_CPU_SECONDS
 
 
 def test_an_unterminated_string_is_checked_in_linear_time():
     line = '{"text": "' + '\\"' * 30_000  # a line cut off mid-string
-    before = cpu_seconds()
-    with pytest.raises(json.JSONDecodeError):
+    with cpu_clock() as clock, pytest.raises(json.JSONDecodeError):
         safe_json.loads(line)
-    assert cpu_seconds() - before < UNTERMINATED_STRING_CPU_SECONDS
+    assert clock.seconds < UNTERMINATED_STRING_CPU_SECONDS
