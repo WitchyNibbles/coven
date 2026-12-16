@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- The production guard no longer takes the `.claude` in a project's worktree path
+  (`<repo>/.claude/worktrees/x`) for the folder that holds Claude Code's plugins when the command
+  only moves there: `cd <repo>/.claude/worktrees/x && git add t/.opencode/plugins/a.js` and
+  `git -C <repo>/.claude/worktrees/x diff a b -- t/plugins/a.js` are allowed. The path must be
+  absolute and literal, with no `..` or glob, and its `<repo>/.claude` must be none of Claude
+  Code's user folders (symlinks resolved); it counts only as the one operand of `cd` or `pushd`, or
+  the `-C` value of a git command. Nothing is exempt unless the session's folder is clear of the
+  plugins folder, every `cd`, `pushd` and `popd` of the text has one literal operand (no `cd -`, no
+  `popd`, no `$X`), no `cd` can lead to the user folder, and no word left can name `plugins`
+  once the reads and the plain commands (some git subcommands, python with a script, `cp`, `mv`,
+  `rm`, `mkdir`, `touch`, a line-editing `sed`) are set aside. `env -C`, `xargs`, `find -execdir`,
+  `python3 -c`, a shell string, an assignment and a heredoc keep the old reading, as does the
+  user folder's own `~/.claude/worktrees/x`.
 - The production guard no longer refuses a PM running a plugin's script because a harmless git
   query stands beside it: `bash "$S" docs/plans/a.md "$(git merge-base main HEAD)" HEAD` is
   allowed. Only `$(git merge-base ARGS)` and `$(git rev-parse ARGS)` with plain arguments count

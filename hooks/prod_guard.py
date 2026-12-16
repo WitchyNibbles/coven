@@ -60,7 +60,17 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   (GIT_QUERY) writes nothing and may print nothing, so it is masked (`_without_git_queries`) only
   where losing it changes no word the checks read: as a whole word after the script a shell,
   python or node runs or after a program run by its path, or as the whole value of a lone
-  assignment. Anywhere else (an argument of `cp`, part of a path) it stays as written. The
+  assignment. Anywhere else (an argument of `cp`, part of a path) it stays as written. For the
+  plugins folder only (`_Zone.project_worktrees`), a project's worktree path
+  (`<dir>/.claude/worktrees/<name>`, absolute, literal, no `..`, whose `<dir>/.claude` is none of
+  Claude Code's user folders) is blanked as well where it is the one operand of a `cd` or `pushd`
+  or the `-C` value of a plain git command (`_worktree_spans`): that `.claude` is the project's,
+  not the folder that holds the plugins. It holds only when the session's folder is clear of the
+  zone, every `cd`, `pushd` and `popd` word of the text is a scanned command with one literal
+  operand, no place a `cd` can lead to is the user folder, and no relative word left, once the
+  reads and the plain commands (a few git subcommands, python with a script, `cp`, `mv`, `rm`,
+  `mkdir`, `touch`, a line-editing `sed`) are blanked, can name the plugins folder (`env -C`,
+  `xargs`, `find -execdir`, `python3 -c` and a shell string keep the old reading). The
   commands that are left when the reads are blanked (`_read_spans`) are
   checked for a way to the folder, a name bound to a path in the folder by a lone assignment
   included (`F=~/.claude/x; cat $F`). A heredoc fed to `cat > FILE` or `tee FILE`, FILE outside the
@@ -297,6 +307,30 @@ GIT_QUERY = re.compile(
     r"(?<!\\)\$\(git (?:merge-base|rev-parse)"
     r"(?: (?:--short(?:=\d+)?|--verify|-q|[A-Za-z0-9][\w./@^~-]*))+\)"
 )
+# A project's worktree path (`_worktree_spans`): absolute, literal, `<dir>/.claude/worktrees/<name>`
+# and what is below it; group 1 is the `<dir>/.claude` that is checked not to be Claude Code's own.
+WORKTREE_PATH = re.compile(r"((?:/[\w.+-]+)*/\.claude)/worktrees/[\w.+-]+(?:/[\w.+-]+)*/?")
+# The git commands a worktree path may stand before (`git -C <path> ...`), and the ones that only
+# change files in the folder they run in: they run no command the text spells out (`rebase --exec`,
+# `submodule foreach`, `bisect run`, `-c alias.x=!...` are not here).
+WORKTREE_GIT_COMMANDS = frozenset(
+    {
+        *("add", "diff", "show", "log", "status", "commit", "rm", "mv", "checkout", "restore"),
+        *("ls-files", "blame", "stash", "reset", "switch"),
+    }
+)
+WORKTREE_FILE_COMMANDS = frozenset({"cp", "mv", "rm", "mkdir", "touch"})
+# A sed that only edits or prints lines of the files it names: one script of its own, no `w`, `e`
+# or `r` command or flag.
+WORKTREE_SED_OPTIONS = frozenset({"-i", "-n", "-E", "-r", "-s"})
+WORKTREE_SED_SCRIPT = re.compile(
+    r"(?:(?:\d+|\$)(?:,(?:\d+|\$))?!?)?(?:[dp]|s/[^/\\\n]*/[^/\\\n]*/[gip\d]*)"
+)
+# Words that make a `cd` run more than once, or when the text says: a loop, a function.
+REPEATING_WORDS = frozenset({"for", "while", "until", "select", "function", "coproc"})
+FUNCTION_DEFINITION = re.compile(r"\w\s*\(\s*\)")
+MOST_WORKTREE_MOVES = 16  # more `cd`s than this are not followed
+MOST_WORKTREE_PLACES = 256  # nor are more folders than this that they can lead to
 # A script operand that expands, but only to one path: `~/x`, `$S/x`, `"$CLAUDE_PLUGIN_ROOT/x"`.
 SCRIPT_PATH = re.compile(r'(?P<q>"?)(?:~|\$[A-Za-z_]\w*)(?:/[\w./@+:,%=-]*)?(?P=q)')
 # Ways the shell hands a command's words to a later one: the last argument, a trap's command.
@@ -2554,6 +2588,8 @@ class _Zone(NamedTuple):
     own: tuple[_Own, ...] = ()  # those folders, for one call (`_with_own`)
     # Files whose siblings `<file>.<anything>` (a backup: `~/.claude.json.backup`) are in it too.
     siblings: tuple[Path, ...] = ()
+    # A project's worktree path in a `cd` or `git -C` only moves there (`_worktree_spans`).
+    project_worktrees: bool = False
 
 
 def _store_zone(store: Path) -> _Zone:
@@ -2618,6 +2654,7 @@ def _plugins_zone() -> _Zone:
         PLUGIN_ENTRIES,
         (CLAUDE_FOLDER, *(folder.name for folder in folders)),
         writes_only=True,
+        project_worktrees=True,
     )
 
 
@@ -5260,6 +5297,192 @@ def _read_spans(command: str, zone: _Zone, cwd: str) -> list[tuple[int, int]]:
     return spans + _read_assignments(lone, scanned, spans)
 
 
+def _worktree_spans(
+    command: str, zone: _Zone, cwd: str, spans: Sequence[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    """The spans of the project worktree paths (`_project_worktree`) a Bash text only moves into:
+    the one operand of a `cd` or `pushd`, or the one `-C` value of a plain git command
+    (`_plain_command`). Blanked with the reads, they leave no `.claude` that names the folder
+    holding the plugins: `cd <repo>/.claude/worktrees/x && git add t/plugins/a.js`.
+
+    None at all (the old reading stands) unless every one of these holds: the session's folder is
+    clear of the zone; the scanner follows the text and the shell hands none of its words on
+    (WORDS_HANDED_ON, CDPATH); every `cd`, `pushd` and `popd` word of the text is the command word
+    of a scanned command with one literal operand (`_move_operands`) and the places the moves can
+    lead to, from the session's folder, are none that is or holds the folder (`_stays_off`); and
+    once the reads (`spans`) and the plain commands are blanked, no word left can name the
+    folder: a command that is not plain (`env -C`, `xargs`, `find -execdir`, `python3 -c`, a shell
+    string, an assignment, a heredoc) may cut a path or run elsewhere."""
+    start = os.path.realpath(cwd)
+    if (
+        not zone.project_worktrees
+        or not _clear_folder(start, zone)
+        or WORDS_HANDED_ON.search(command)
+        or "CDPATH" in command
+    ):
+        return []
+    commands = _scanned_commands(command)
+    moves = None if commands is None else _move_operands(command, commands, zone)
+    if commands is None or moves is None or not _stays_off(moves, cwd, zone):
+        return []
+    plain = [each for each in commands if _plain_command(each, zone)]
+    folders = [_git_parts(_proper_words(each.words)) for each in plain]
+    found = [
+        word
+        for word in [*moves, *(parts[0] for parts in folders if parts is not None and parts[0])]
+        if _project_worktree(word.value, zone)
+    ]
+    if not found:
+        return []
+    blanks = [*spans, *((each.start, each.end) for each in plain)]
+    if any(_may_be_plugins(word, zone) for word in _words_of(_blank(command, blanks))):
+        return []
+    return [(word.start, word.end) for word in found]
+
+
+def _project_worktree(value: str | None, zone: _Zone) -> bool:
+    """Whether a literal word is a project's worktree path: `<dir>/.claude/worktrees/<name>` and
+    below, absolute, no `..`, whose `<dir>/.claude` is none of Claude Code's user folders and which
+    itself is clear of the zone (`_clear_folder`), symlinks resolved."""
+    found = None if value is None else WORKTREE_PATH.fullmatch(value)
+    if value is None or found is None or UP_PATH.search(value):
+        return False
+    user_folders = {os.path.realpath(folder) for folder in _claude_folders()}
+    return os.path.realpath(found[1]) not in user_folders and _clear_folder(
+        os.path.realpath(value), zone
+    )
+
+
+def _may_be_plugins(word: str, zone: _Zone) -> bool:
+    """Whether a component of a word can be the zone's folder (`plugins`, `plug*`, `*`)."""
+    return any(_matches_any(zone.globs, part) for part in word.split("/") if part)
+
+
+def _move_operands(
+    command: str, commands: Sequence[_SimpleCommand], zone: _Zone
+) -> list[_ShellWord] | None:
+    """The operands of the `cd` and `pushd` commands of a text, in order; None unless every `cd`,
+    `pushd` and `popd` word of it (`_words_of`: one in a quote, a heredoc or a `$(...)` counts) is
+    the command word of a scanned command with exactly one literal operand that does not start
+    with `-` and holds no glob character, and that operand is a project worktree path or relative
+    (`..` too: `cd ..`, where a text with a loop or a function is not followed)."""
+    named = [word for word in _words_of(command) if word in CHANGE_DIR or word == "popd"]
+    words = [_proper_words(each.words) for each in commands]
+    moves = [line for line in words if line and line[0].value in {*CHANGE_DIR, "popd"}]
+    operands = [line[1] for line in moves if len(line) == 2]
+    if len(named) != len(moves) or len(operands) != len(moves) or len(moves) > MOST_WORKTREE_MOVES:
+        return None
+    if any(line[0].value == "popd" for line in moves):
+        return None
+    for word in operands:
+        value = word.value
+        if value is None or word.substitutions or not value or value.startswith("-"):
+            return None
+        if GLOB_CHARS.intersection(value):
+            return None
+        if value.startswith("/") and not _project_worktree(value, zone):
+            return None
+    if any(UP_PATH.search(word.value or "") for word in operands) and (
+        REPEATING_WORDS.intersection(_words_of(command)) or FUNCTION_DEFINITION.search(command)
+    ):
+        return None
+    return operands
+
+
+def _stays_off(moves: Sequence[_ShellWord], cwd: str, zone: _Zone) -> bool:
+    """Whether the folders the `cd`s of a text can leave a command in are none of Claude Code's
+    user folders or inside the zone. A `cd` may fail or not run (`a && b`, `a || b`, a subshell),
+    so each one is taken as a way to the next place or none, in both the session's folder as
+    written and as resolved (`cd ..` goes up the written path)."""
+    places = {os.path.abspath(cwd), os.path.realpath(cwd)}
+    for word in moves:
+        value = word.value or ""
+        reached = {os.path.normpath(os.path.join(place, value)) for place in places}
+        places |= reached | {os.path.realpath(place) for place in reached}
+        if len(places) > MOST_WORKTREE_PLACES:
+            return False
+    user_folders = {os.path.realpath(folder) for folder in _claude_folders()}
+    return not any(
+        os.path.realpath(place) in user_folders or _in_zone(os.path.realpath(place), zone)
+        for place in places
+    )
+
+
+def _plain_command(each: _SimpleCommand, zone: _Zone) -> bool:
+    """Whether a simple command runs in the folder it is given and moves nowhere else: fully
+    literal (every word and redirection target has a value, no heredoc), its name written plainly,
+    no word with both a `..` and a component that can be the zone's folder, and one of: a plain git
+    command (`_git_command`), python with a script, a file command (WORKTREE_FILE_COMMANDS), or a sed
+    that only edits or prints lines (`_plain_sed`)."""
+    words = _proper_words(each.words)
+    targets = [*each.write_paths, *each.redirect_inputs, *each.input_files, *each.argument_writes]
+    values = [word.value for word in words]
+    if not words or each.heredocs or None in targets or None in values:
+        return False
+    texts = [text for text in (*values, *targets) if text is not None]
+    if any(word.substitutions for word in words) or words[0].raw != values[0]:
+        return False
+    if any(UP_PATH.search(text) and _may_be_plugins(text, zone) for text in texts):
+        return False
+    name = values[0] or ""
+    if name == "git":
+        return _git_command(words, zone)
+    if PYTHON_NAME.fullmatch(name):
+        return _script_word(name, words[1:]) is not None
+    if name == "sed":
+        return _plain_sed(words[1:])
+    return name in WORKTREE_FILE_COMMANDS
+
+
+def _git_command(words: Sequence[_ShellWord], zone: _Zone) -> bool:
+    """Whether a git command has only `-C <folder>` (once) and `--no-pager` before a subcommand of
+    WORKTREE_GIT_COMMANDS, and its folder, if any, is a project worktree path or a relative one
+    with no `..`, no glob and no leading `-`."""
+    parts = _git_parts(words)
+    if parts is None or parts[1] not in WORKTREE_GIT_COMMANDS:
+        return False
+    folder = parts[0]
+    if folder is None:
+        return True
+    value = folder.value or ""
+    relative = bool(value) and not value.startswith(("/", "-")) and not UP_PATH.search(value)
+    return _project_worktree(value, zone) or (relative and not GLOB_CHARS.intersection(value))
+
+
+def _git_parts(words: Sequence[_ShellWord]) -> tuple[_ShellWord | None, str | None] | None:
+    """The `-C` word (None when there is none) and the subcommand of a git command whose options
+    before the subcommand are only `-C <word>`, once, and `--no-pager`; None for any other
+    command or option."""
+    if not words or words[0].value != "git":
+        return None
+    args = list(words[1:])
+    folder = None
+    while args and args[0].value in ("-C", "--no-pager"):
+        if args[0].value == "-C":
+            if folder is not None or len(args) < 2:
+                return None
+            folder, args = args[1], args[2:]
+        else:
+            args = args[1:]
+    return folder, args[0].value if args else None
+
+
+def _plain_sed(args: Sequence[_ShellWord]) -> bool:
+    """Whether a sed has only WORKTREE_SED_OPTIONS, then one script of WORKTREE_SED_SCRIPT, then
+    files that do not start with `-`."""
+    values = [word.value or "" for word in args]
+    at = 0
+    while at < len(values) and values[at].startswith("-"):
+        if values[at] not in WORKTREE_SED_OPTIONS:
+            return False
+        at += 1
+    return (
+        at < len(values)
+        and WORKTREE_SED_SCRIPT.fullmatch(values[at]) is not None
+        and not any(value.startswith("-") for value in values[at + 1 :])
+    )
+
+
 def _read_assignments(
     lone: Sequence[_ShellWord], command: str, spans: Sequence[tuple[int, int]]
 ) -> list[tuple[int, int]]:
@@ -5531,6 +5754,7 @@ def _bash_touches(call: Call, zone: _Zone, *, follow_cds: bool = False) -> bool:
         if zone.shell_reads and _interpreter_names_zone(bash.command, zone):
             return True
         spans = _read_spans(bash.command, zone, call.cwd)
+        spans += _worktree_spans(bash.command, zone, call.cwd, spans)
         code, glob_code = _blank(code, spans), _blank(glob_code, spans)
     if zone.writes_inside and _odd_job_mention(code):
         return True  # CLAUDE_JOB_DIR used otherwise than as written out: where it goes is unknown

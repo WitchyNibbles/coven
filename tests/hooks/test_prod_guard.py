@@ -7717,9 +7717,10 @@ HOLDER_WRITES = {
 
 GIT_IS_NO_READER = {
     "git-log-with-a-relative-and-a-worktree-path": "git log -- plugins/x /home/user/.claude/w/y",
+    # The user folder's own worktrees are in the zone: only a project's are exempt (below).
     "git-c-status-then-a-pipeline-read": (
-        "git -C /home/user/.claude/worktrees/x status"
-        " && git show H:t/plugins/r.js | diff -q - /home/user/.claude/worktrees/x/r.js"
+        "git -C ~/.claude/worktrees/x status"
+        " && git show H:t/plugins/r.js | diff -q - ~/.claude/worktrees/x/r.js"
     ),
 }
 
@@ -7730,6 +7731,105 @@ def test_a_pm_cannot_name_a_folder_below_claude_in_a_git_command_next_to_a_plugi
 ) -> None:
     """git is no reader: its words stay as written, so a `.claude` word can move the folder."""
     assert decide(bash(GIT_IS_NO_READER[name], cwd=str(project_dir())), store, "pm") is not None
+
+
+# A project's worktree path (`<repo>/.claude/worktrees/<name>`) in a `cd` or `git -C` only moves
+# there: its `.claude` is the project's, not the folder that holds Claude Code's plugins.
+W = "/home/user/proj/.claude/worktrees/x"
+WORKTREE_MOVES = {
+    "cd-then-plain-commands": (
+        f"cd {W}/opencode && npm ci 2>&1 | tail -5; cd .. && git status --short;"
+        " python3 .coven/check.py fast plugins/aquelarre/hooks/register.test.tsx 2>&1 | tail -15"
+    ),
+    "cd-then-git-add": f"cd {W} && git add t/.opencode/plugins/a.js && git status --short",
+    "cd-then-git-diff": f"cd {W}; git diff a b -- t/.opencode/plugins/lib/a.js | head -60",
+    "git-c-diff": f"git -C {W} diff a b -- t/.opencode/plugins/a.js",
+    "cd-then-sed": f"cd {W} && sed -i '54,92d' t/.opencode/plugins/a.js",
+    "cd-then-mv": f"cd {W} && mv t/plugins/a.js /tmp/a.js",
+    # In the worktree, `plugins` is the project's own folder.
+    "cd-then-rm-its-plugins": f"cd {W} && rm -rf plugins",
+    "git-c-rm-its-plugins": f"git -C {W} rm -r plugins",
+    "git-c-status-then-a-pipeline-read": (
+        f"git -C {W} status && git show H:t/plugins/r.js | diff -q - {W}/r.js"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", WORKTREE_MOVES)
+def test_a_pm_may_move_into_a_projects_worktree_and_change_its_plugins_named_files(
+    store: Path, name: str
+) -> None:
+    assert decide(bash(WORKTREE_MOVES[name], cwd=str(project_dir())), store, "pm") is None
+
+
+# What a worktree path in a `cd` or `git -C` must not hide: a word the shell may cut or build a
+# path from, a command that is not plain, a `cd` the scanner cannot follow, a way up.
+WORKTREE_REFUSALS = {
+    "env-c-from-dirname": (
+        f"cd {W} && env -C ~/$(basename $(dirname $(dirname $(pwd)))) rm -rf plugins"
+    ),
+    "env-c-trimmed-variable": (
+        f"p={W}; q=${{p#/home/user/proj/}}; env -C ~/${{q%/worktrees/x}} rm -rf plugins"
+    ),
+    "xargs-env-c-after-sed": (
+        f"echo {W} | sed 's#proj/##;s#/worktrees.*##' | xargs -I{{}} env -C {{}} rm -rf plugins"
+    ),
+    "xargs-env-c-after-dirname": f"dirname {W} | xargs dirname | xargs -I{{}} env -C {{}} rm -rf plugins",
+    "env-c-from-cut": f"env -C $(echo {W} | cut -d/ -f1-3,5) rm -rf plugins",
+    "python-string": (
+        f"python3 -c \"import os;os.chdir('{W}'.replace('proj/','')[:-12]);os.system('rm -rf plugins')\""
+    ),
+    "find-execdir": f"cd {W} && find ~ -maxdepth 2 -name skills -execdir rm -rf plugins ;",
+    "cd-to-a-built-folder": f"cd {W} && x=$(pwd | cut -d/ -f1-3,5); cd $x; rm -rf plugins",
+    "git-c-a-built-folder": f"cd {W} && x=$(pwd | cut -d/ -f1-3,5); git -C $x rm -rf plugins",
+    "cd-back": f"cd {W} && cd - && rm -rf plugins",
+    "cd-into-the-user-folder": f"cd {W} && cd ~/.claude && rm -rf plugins",
+    "climb-in-the-word": f"cd {W} && rm -rf ../../plugins",
+    "climb-in-the-cd": f"cd {W}; cd ../../../../.claude; rm -rf plugins",
+    "git-alias": f"cd {W} && git -c alias.z='!rm -rf plugins' z",
+    "git-submodule-foreach": f"cd {W} && git submodule foreach rm -rf plugins",
+    "git-rebase-exec": f"cd {W} && git rebase --exec 'rm -rf plugins' main",
+    "users-own-worktree": "cd ~/.claude/worktrees/x && rm -rf plugins",
+    "git-c-users-own-worktree": "git -C ~/.claude/worktrees/x rm -rf plugins",
+    "git-c-then-pipeline-read-in-the-users-worktree": (
+        "git -C ~/.claude/worktrees/x status && git show H:t/plugins/r.js | diff -q - ~/.claude/worktrees/x/r.js"
+    ),
+    "rm-glob-after-a-worktree-cd": f"cd {W} && rm -rf plug*",
+    "redirect-to-plugins-after-a-worktree-cd": f"cd {W} && echo x > plugins/a.js",
+    "cd-with-two-operands": f"cd {W} ~/.claude && rm -rf plugins",
+    "cd-with-a-variable": f"cd {W} && cd $X && rm -rf plugins",
+    "cd-with-an-option": f"cd {W} && cd -P .. && rm -rf plugins",
+    "cd-in-a-quoted-string": f"cd {W} && sh -c 'cd ~/.claude; rm -rf plugins'",
+    "popd": f"pushd {W} && popd && rm -rf plugins",
+    "git-c-twice": f"git -C {W} -C ~/.claude rm -rf plugins",
+    "git-c-with-an-option-run": f"git -C {W} --exec-path=/tmp status && rm -rf ~/.claude/plugins",
+    "write-to-plugins-by-path": f"cd {W} && rm -rf ~/.claude/plugins",
+    "worktree-name-is-a-climb": f"cd {W}/../../../.claude && rm -rf plugins",
+    "worktree-name-is-a-glob": "cd /home/user/proj/.claude/worktrees/* && rm -rf plugins",
+    "worktree-of-the-claude-folder-itself-by-config-dir": (
+        "cd $CLAUDE_CONFIG_DIR/worktrees/x && rm -rf plugins"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", WORKTREE_REFUSALS)
+def test_a_worktree_path_does_not_allow_a_write_to_the_plugins_folder(
+    store: Path, name: str
+) -> None:
+    refusal = decide(bash(WORKTREE_REFUSALS[name], cwd=str(project_dir())), store, "pm")
+    assert refusal is not None
+    assert "cannot write to" in refusal
+
+
+def test_a_symlink_named_claude_to_the_user_folder_is_not_a_projects_worktree(store: Path) -> None:
+    claude_dir().mkdir(parents=True, exist_ok=True)
+    holder = home() / "linked"
+    holder.mkdir()
+    (holder / ".claude").symlink_to(claude_dir())
+    command = f"cd {holder}/.claude/worktrees/x && rm -rf plugins"
+    refusal = decide(bash(command, cwd=str(project_dir())), store, "pm")
+    assert refusal is not None
+    assert "cannot write to" in refusal
 
 
 @pytest.mark.parametrize("name", HOLDER_WRITES)
