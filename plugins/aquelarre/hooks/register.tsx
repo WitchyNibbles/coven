@@ -922,7 +922,10 @@ function messageHead({ Text, t }: Parts, kind: string, refs: readonly string[], 
   ]
 }
 
-/** What a card's message line says. An empty `kind` is a line that did not parse: `text` is then the line as written. */
+/**
+ * What a card's message line says. An empty `kind` is a line that did not parse (`text` is then the line as
+ * written) or a PM with no message: its `text` is then "no messages yet", or its state when it is unknown.
+ */
 type MessageData = { kind: string; refs: readonly string[]; text: string; isUndelivered: boolean; others: number }
 
 /** A message line as a card shows it: parsed into its parts, or as written when it does not parse. */
@@ -1246,8 +1249,8 @@ function messageText(witch: Witch, t: Text): string {
   const more = data.others > 0 ? t.more(data.others) : ''
   const compose = (text: string) => [label && text ? `${label}: ${text}` : label || text, more].filter(Boolean).join(' ')
   const whole = compose(data.text)
-  if (whole.length <= REPLY_PART_WIDTH) return whole
-  return compose(cut(data.text, REPLY_PART_WIDTH - (compose('x').length - 1)))
+  const excess = whole.length - REPLY_PART_WIDTH
+  return excess <= 0 ? whole : compose(cut(data.text, data.text.length - excess))
 }
 
 /** What a live PM is doing: its current step when it works or is paused, else the message its card shows. */

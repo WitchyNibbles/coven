@@ -4495,7 +4495,14 @@ test('the cut keeps the not-delivered mark and the count of others, and shortens
   expect(lines.map(line => line.split(' · ').slice(3).join(' · ').length)).toEqual([100, 100])
 })
 
-test('an age that is empty is left out with its separator', async ($, on) => {
+test('a message shorter than what the cut must remove is dropped whole, the count of others stays', async ($, on) => {
+  const kind = 'K'.repeat(95)
+  stage(on, { stdout: status(pm({ name: 'many', state: 'blocked', age: '2m', lines: [waitsOn(`${kind}, DONE many/2 since ?`)] })) })
+
+  expect(listed(await replyLines($))).toEqual([`- ◆ many · waits on the GM · 2m · ${kind} +1 more`])
+})
+
+test('an age that is empty is left out with its separator',async ($, on) => {
   stage(on, {
     stdout: status(
       pm({ name: 'coven', state: 'working', age: '', lines: [lastOut('00:14 DONE coven/3: shipped')] }),
