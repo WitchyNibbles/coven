@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- The production guard no longer refuses a command that only reads the session role variable when
+  `cd` or `pwd` stands beside `printenv COVEN_SESSION_ROLE`
+  (`printenv COVEN_SESSION_ROLE; cd /x && git worktree list | head -30`), or when the variable's
+  name is only a grep pattern (`grep -n "rolePane\|COVEN_SESSION_ROLE" a.tsx | head -30`). `cd` and
+  `pwd` evaluate nothing and set no variable but PWD and OLDPWD; `echo`, `test`, `[`, `printf` and
+  every other shell word still count as the shell running a command that may evaluate `$_`. A
+  pattern counts only in a `grep`, `egrep` or `fgrep` named plainly (no path, quote or assignment
+  before it), on a line with no shell word but `cd` and `pwd`, no parenthesis, backtick or `$`
+  outside quotes that is not a read of the name, and only while it reaches the terminal: the grep
+  and every command after it in its pipeline must be a reader or filter that writes no file but
+  `/dev/null` (`| sh`, `| xargs`, `| tee`, `sort -o`, `uniq - OUT`, `sort --compress-program`,
+  `> file`, `$(...)` and `<(...)` keep the old refusal). A redefined `cd` or `grep` (a function, an
+  alias) has a parenthesis, `alias` or `function` and gets no exemption.
 - The production guard no longer takes the `.claude` in a project's worktree path
   (`<repo>/.claude/worktrees/x`) for the folder that holds Claude Code's plugins when the command
   only moves there: `cd <repo>/.claude/worktrees/x && git add t/.opencode/plugins/a.js` and

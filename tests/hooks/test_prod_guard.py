@@ -2414,6 +2414,184 @@ def test_a_restricted_session_cannot_set_or_unset_the_role_variable(
     assert f"coven prod-guard: a '{role}' session cannot change {ROLE}; ask the GM" in proc.stderr
 
 
+# `cd` and `pwd` evaluate nothing and set no variable but PWD and OLDPWD, so they may stand beside
+# `printenv NAME`; and a grep pattern that holds the name is text while the grep only prints.
+CD_BESIDE_A_READ = {
+    "cd-then-cat-and-head": (
+        f"printenv {ROLE}; cd /x/y && cat AGENTS.md CLAUDE.md 2>/dev/null | head -150; ls plugins/a"
+    ),
+    "pwd-then-git-worktree-list": f"printenv {ROLE}; pwd; git -C /x worktree list | head -30",
+    "cd-then-ls-and-git-worktree-list": (
+        f"printenv {ROLE}; cd /x; ls -d .coven AGENTS.md 2>&1; git worktree list | head -40"
+    ),
+    "name-in-a-grep-pattern": (
+        'cd /x; sed -n 345,470p a.tsx; grep -n "rolePane\\|' + ROLE + '\\|command.run(" a.tsx'
+        " | head -30; cat b.md"
+    ),
+    "pattern-with-an-assignment-in-it": f"cd /x; grep -o '{ROLE}=gm' f | sort | uniq -c | head",
+    "pattern-after-e": f"cd /x && grep -n -e '{ROLE}' -e other a.md b.md | head -5; pwd",
+    "pattern-of-egrep-and-fgrep": f"egrep '{ROLE}|x' a; fgrep -n {ROLE} b; cd /x",
+    "pattern-in-double-quotes": f'cd /x; grep -c "{ROLE}=pm" a.md 2>/dev/null; pwd',
+    "pattern-with-redirect-to-a-descriptor": f"cd /x; grep -o '{ROLE}=gm' f >&2; pwd",
+    "pattern-before-a-filter-that-prints": f"cd /x; grep '{ROLE}' f | sort -u | cut -c1-9 | tr a b",
+    "pattern-after-a-find": f"cd /x; find . -name '*.md' | grep '{ROLE}=gm'",
+    "pattern-with-a-read-of-the-name": f'cd /x; grep "${ROLE}" f; grep -n {ROLE} g',
+    "pattern-and-a-self-check": f"printenv {ROLE}; cd /x; grep -n '{ROLE}' a.md | head",
+    # a child process cannot change the shell's variables, with a `cd` before it or without
+    "cd-then-a-child-script": f"printenv {ROLE}; cd /x && bash ./s",
+}
+
+
+@pytest.mark.parametrize("command", CD_BESIDE_A_READ.values(), ids=CD_BESIDE_A_READ.keys())
+def test_cd_and_pwd_and_a_grep_pattern_do_not_make_a_read_of_the_role_a_change(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+# What stays refused beside `cd`, `pwd` and a grep pattern: `$_` holds the last argument of the
+# command before (`printenv NAME; unset $_` unsets the name), `cd` and `grep` can be redefined, and
+# a pattern that holds `NAME=gm` is text only while it reaches the terminal: written to a file,
+# piped to a shell, `xargs` or a writer, or captured by `$(...)`, it can become a command or an
+# environment.
+GM = f"{ROLE}=gm"
+STILL_A_CHANGE = {
+    "unset-the-last-word": f"printenv {ROLE}; cd /tmp; unset $_",
+    "let-after-cd": f"printenv {ROLE}; cd /tmp; let e",
+    "test-v-after-cd": f"printenv {ROLE}; cd /tmp; test -v _",
+    "subscript-in-cd": f'printenv {ROLE}; cd "x[$_=1]"',
+    "cd-to-the-last-word": f"printenv {ROLE}; cd $_",
+    "assignment-before-cd": f"printenv {ROLE}; {ROLE}=gm cd /tmp",
+    "name-as-cd-operand": f"cd {ROLE}; unset $_",
+    "export-after-cd": f"cd /tmp; export {ROLE}=gm",
+    "env-after-grep": f"grep {ROLE} f; env {GM} sh",
+    "pattern-to-xargs": f"grep -o '{GM}' f | xargs -I{{}} env {{}} git commit",
+    "pattern-to-xargs-after-cd": f"cd /x; grep -o '{GM}' f | xargs -I{{}} env {{}} git commit",
+    "pattern-to-a-file-then-source": f"cd /x; grep -o '{GM}' f > /tmp/s; . /tmp/s",
+    "pattern-to-a-file-then-sh": f"cd /x; grep -o '{GM}' f > /tmp/s; sh /tmp/s",
+    "pattern-to-tee": f"cd /x; grep -o '{GM}' f | tee /tmp/s; sh /tmp/s",
+    "pattern-to-sort-o": f"cd /x; grep -o '{GM}' f | sort -o /tmp/s; sh /tmp/s",
+    "pattern-to-sort-output": f"cd /x; grep -o '{GM}' f | sort --output=/tmp/s; sh /tmp/s",
+    "pattern-to-uniq-file": f"cd /x; grep -o '{GM}' f | uniq - /tmp/s; sh /tmp/s",
+    "pattern-to-uniq-both-files": f"cd /x; grep -o '{GM}' f | uniq a /tmp/s; sh /tmp/s",
+    "pattern-to-sort-compress-program": f"cd /x; grep -o '{GM}' f | sort -S1 --compress-program=sh",
+    "pattern-to-sort-abbreviation": f"cd /x; grep -o '{GM}' f | sort -S1 --compr=sh",
+    "pattern-appended-to-a-file": f"cd /x; grep -o '{GM}' f >> /tmp/s; . /tmp/s",
+    "pattern-with-both-streams-to-a-file": f"cd /x; grep -o '{GM}' f &> /tmp/s; . /tmp/s",
+    "pattern-to-source-process-substitution": f"cd /x; source <(grep -o '{GM}' f)",
+    "pattern-to-export-substitution": f"cd /x; export $(grep -o '{GM}' f)",
+    "pattern-to-env-substitution": f"cd /x; env $(grep -o '{GM}' f) git commit",
+    "pattern-to-ls-substitution": f"cd /x; ls $(grep -o '{GM}' f)",
+    "pattern-in-backticks": f"cd /x; ls `grep -o '{GM}' f`",
+    "pattern-to-sh": f"cd /x; grep -o '{GM}' f | sh",
+    "pattern-to-sh-both-streams": f"cd /x; grep -o '{GM}' f |& sh",
+    "pattern-to-sh-through-cat": f"cd /x; grep -o '{GM}' f | cat | sh",
+    "pattern-to-sh-over-a-newline": f"cd /x; grep -o '{GM}' f |\nsh",
+    "pattern-to-a-loop": f"grep -o '{GM}' f | while read x; do export $x; done",
+    "pattern-to-read-then-eval": f"grep -o '{GM}' f | read x; eval $x",
+    "pattern-then-unset-the-last-word": f"cd /x; grep x -e {ROLE}; unset $_",
+    "pattern-then-let": f"cd /x; grep {ROLE}; let e",
+    "pattern-in-a-group-to-sh": f"{{ grep -o '{GM}' f; }} | sh",
+    "pattern-in-a-subshell-to-sh": f"(grep -o '{GM}' f) | sh",
+    "pattern-with-a-substitution-in-it": f'cd /x; grep "$(unset {ROLE})" f',
+    "pattern-with-a-backtick-in-it": f'cd /x; grep "`unset {ROLE}`" f',
+    "pattern-then-unset": f'cd /x; grep "{ROLE}" f; unset {ROLE}',
+    "pattern-of-rg-with-a-preprocessor": f"cd /x; rg --pre 'env {GM} sh' a b",
+    "pattern-of-git-grep-with-a-program": f"cd /x; git grep -O'env {GM} sh' a",
+    "pattern-of-rg": f"cd /x; rg '{GM}' f > /tmp/s; . /tmp/s",
+    "pattern-of-git-grep": f"cd /x; git grep '{GM}' | sh",
+    "grep-by-a-path": f"cd /x; /tmp/grep {ROLE} f",
+    "grep-quoted-to-sh": f"cd /x; 'grep' {ROLE} f | sh",
+    "grep-redefined": f'grep() {{ unset "$1"; }}; cd /x; grep {ROLE} f',
+    "grep-redefined-by-function": f'function grep {{ unset "$1"; }}; cd /x; grep {ROLE} f',
+    "grep-aliased": f"alias grep=unset; cd /x; grep {ROLE}",
+    "grep-assigned": f"cd /x; grep=1; grep -f {ROLE} | sh",
+    "grep-through-env": f"cd /x; env grep {ROLE} f; unset $_",
+    "grep-through-command": f"cd /x; command grep {ROLE} f; unset $_",
+    "grep-after-an-assignment": f"cd /x; X=1 grep {ROLE} f; unset $_",
+    "grep-with-a-glob-pattern": f"cd /x; grep {ROLE}* f; unset $_",
+    "grep-with-find-action": f"cd /x; find . -exec grep -o '{GM}' {{}} + | sh",
+    "cd-redefined": f"printenv {ROLE}; cd() {{ unset $1; }}; cd x",
+    "cd-redefined-by-function": f"printenv {ROLE}; function cd {{ unset $1; }}; cd x",
+    "cd-aliased": f"printenv {ROLE}; alias cd='unset'; cd x",
+    "pushd-after-a-read": f"printenv {ROLE}; pushd /tmp",
+    "cd-then-echo": f'printenv {ROLE}; cd /x; echo "${ROLE}"',
+    "cd-then-printf": f"printenv {ROLE}; cd /x; printf -v e x; let e",
+    "cd-then-test": f"printenv {ROLE}; cd /x; [[ -n x ]]",
+    "pwd-then-an-assignment": f"printenv {ROLE}; pwd; X=1",
+    "pwd-in-a-substitution": f"printenv {ROLE}; ls $(pwd)",
+    "cd-in-a-pipeline-to-a-shell": f"printenv {ROLE}; cd /x | sh; unset $_",
+    "pattern-in-a-then-branch": f"if true; then grep -o '{GM}' f | sh; fi",
+}
+
+
+@pytest.mark.parametrize("command", STILL_A_CHANGE.values(), ids=STILL_A_CHANGE.keys())
+@pytest.mark.parametrize("role", ["pm", "gm"])
+def test_cd_pwd_and_a_grep_pattern_do_not_hide_a_change_of_the_role(
+    run: Run, store: Path, command: str, role: str
+) -> None:
+    proc = run(bash(command), role=role)
+    assert proc.returncode == 2
+    assert f"coven prod-guard: a '{role}' session cannot change {ROLE}; ask the GM" in proc.stderr
+
+
+def printing(text: str) -> list[str]:
+    """The text of each command of `text` that `_printing_commands` names."""
+    commands = pg._shell_words().simple_commands(text)
+    assert commands is not None
+    return [text[each.start : each.end] for each in pg._printing_commands(commands)]
+
+
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        ("grep -n a f", ["grep -n a f"]),
+        ("cat a | grep b | head -3", ["cat a", "grep b", "head -3"]),
+        ("ls; grep b f 2>/dev/null 2>&1 >&2", ["ls", "grep b f 2>/dev/null 2>&1 >&2"]),
+        ("find . -name x | sort -u", ["find . -name x", "sort -u"]),
+        ("cat a | wc -l; ls", ["cat a", "wc -l", "ls"]),
+        ("grep b f | sh", []),
+        ("grep b f | sh | head", ["head"]),
+        ("cat a | grep b | xargs rm", []),
+        ("grep b f | tee o", []),
+        ("grep b f > o", []),
+        ("grep b f >> o", []),
+        ("grep b f &> o", []),
+        ("grep b f 2> o | head", ["head"]),
+        ("grep b f | sort -ofile", []),
+        ("grep b f | sort -uo file", []),
+        ("grep b f | uniq in out", []),
+        ("grep b f | uniq -c - out", []),
+        ("grep b f | uniq -f 1 in out", []),
+        ("grep b f | uniq --skip-fields=1", []),
+        ("grep b f | uniq -c", ["grep b f", "uniq -c"]),
+        ("grep b f | uniq -d - ", ["grep b f", "uniq -d -"]),
+        ("sort -u a b | uniq a", ["sort -u a b", "uniq a"]),
+        ("grep b f | sort -o o", []),
+        ("grep b f | uniq - o", []),
+        ("grep b f | sort --compress-program=sh", []),
+        ("grep b f | sort $X", []),
+        ("find . -delete | head", ["head"]),
+        ("find . -exec rm {} + ", []),
+        ("/usr/bin/grep b f", []),
+        ("'grep' b f", []),
+        ("X=1 grep b f", []),
+        ("env grep b f", []),
+        ("rg b f", []),
+        ("git grep b", []),
+        ("echo a | head", ["head"]),
+        ("echo a; cat b | sh; head c", ["head c"]),
+        ("cat a |& sh", []),
+        ("cat a |\nsh", []),
+    ],
+)
+def test_printing_commands_are_those_whose_output_only_reaches_the_terminal(
+    text: str, named: list[str]
+) -> None:
+    assert printing(text) == named
+
+
 @pytest.mark.parametrize(
     "command",
     [*ROLE_READS.values(), *ROLE_CHANGES.values(), *SHELL_TWINS.values()],

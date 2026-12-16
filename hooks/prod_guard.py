@@ -101,8 +101,14 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   `${(flags)NAME}` or a subscript `${NAME[`. A `printenv NAME` leaves the name in `$_`, so it stays
   allowed only on a line where every other command is a child process (a program that is not a
   shell builtin or reserved word, with no assignment, function, parenthesis or `$` outside single
-  quotes). The rule catches a direct or accidental change of the role, not a change through a
-  name built at run time (`X=COVEN_SESSION; unset ${X}_ROLE`);
+  quotes) or a `cd` or `pwd`, which evaluate nothing and set no variable but PWD and OLDPWD (not
+  `echo`, `test`, `printf` or any other shell word). The name as a grep pattern (`grep -n 'NAME'
+  f`) is text, under the same conditions, but only while the grep and every command after it in
+  its pipeline only print (`_printing_commands`): the pattern `NAME=gm` written to a file, piped
+  to a shell, `xargs` or a writer (`tee`, `sort -o`, `uniq - OUT`), or captured by `$(...)` may
+  become a command or an environment, and so stays refused. The rule catches a direct or
+  accidental change of the role, not a change through a name built at run time
+  (`X=COVEN_SESSION; unset ${X}_ROLE`);
 - start `claude` (`claude --version` and `claude -v` alone excepted) or run its package;
 - run `coven approve`, `coven setup`, `coven memory adopt|init|sync`, or `coven` with a
   subcommand the guard cannot tell;
@@ -155,6 +161,7 @@ store's state, and the user's own terminal outside Claude Code is never guarded.
 approvals, the restricted refusal and a verdict), so the two cannot disagree.
 """
 
+import bisect
 import fnmatch
 import functools
 import importlib
@@ -210,6 +217,10 @@ ROLE_TRANSFORMS = frozenset("QEULu")  # `${X@Q}`: quoted, escapes read, upper, l
 # the end of a word. Any other `$` may expand to the name the self-check leaves in `$_`, or run
 # arithmetic (`$[$_=1]`).
 ROLE_SAFE_AFTER_DOLLAR = frozenset('0123456789?$#!@*- \t\n"') | {""}
+# The two shell words that evaluate nothing and set no variable but PWD and OLDPWD, so they may
+# stand beside `printenv NAME` like a child process (`_only_child_processes`). Not `echo`, `test`,
+# `[`, `printf`, `pushd` or any other: those evaluate their words or set variables.
+INERT_BUILTINS = frozenset({"cd", "pwd"})
 # The words the shell itself runs, so a command that starts with one can change its variables
 # (`let 'x[$_=1]'`, `printf -v`, `test -v`, `read`, `mapfile -C`). Only a child process cannot.
 # Source: bash 5.2 `compgen -b` and `compgen -k` (builtins and reserved words), and zsh 5.9
@@ -301,6 +312,7 @@ SCRIPT_RUNNERS = {
 PYTHON_SCRIPT_OPTIONS = frozenset("IBEsSuO")
 SED_PRINT_OPTIONS = frozenset("nErsuz")  # sed options that change neither files nor the script
 SED_PRINT_SCRIPT = re.compile(r"[\d,;pq=]+")  # line numbers and print or quit only: no w or e
+UNIQ_FLAGS = frozenset("cdDiuz")  # the short options of `uniq` that take no value
 FIND_ACTION_PREFIXES = ("-exec", "-ok", "-delete", "-fprint", "-fls")  # find writes or runs
 BRACE_OR_GLOB = frozenset("{*?[")  # unquoted, a word may expand to other words
 # A git query prints one commit id or nothing, and writes nothing (`_without_git_queries`): exactly
@@ -4339,6 +4351,58 @@ def _filters(run: Sequence[_SimpleCommand], reader: _SimpleCommand, zone: _Zone)
     )
 
 
+def _prints_to_the_terminal(each: _SimpleCommand) -> bool:
+    """Whether one simple command, taken alone, is named plainly (no quote, backslash or path in
+    its name, no assignment before it), is a command of READ_COMMANDS or PIPE_FILTERS or a `find`
+    without actions (`_find_acts`), and writes no file but `/dev/null` (a descriptor like `>&2` is
+    no file). A `sort` may run a program by a long option (`--compress-program`, or an
+    abbreviation of it), so it has none and no word that may expand to one."""
+    words = each.words
+    if not words or each.writes:
+        return False
+    name = words[0]
+    if name.value is None or name.value != name.raw:
+        return False
+    if name.value == "find":
+        return not _find_acts(words[1:])
+    if name.value == "sort" and (
+        _may_expand(words[1:]) or any((word.value or "").startswith("--") for word in words[1:])
+    ):
+        return False
+    if name.value == "uniq" and not _uniq_reads_one_file(words[1:]):
+        return False
+    return name.value in READ_COMMANDS or name.value in PIPE_FILTERS
+
+
+def _uniq_reads_one_file(args: Sequence[_ShellWord]) -> bool:
+    """Whether a `uniq` has only the options that take no value (UNIQ_FLAGS, or a count `-1`) and
+    at most one operand, which `-` makes standard input: its second operand is a file it writes."""
+    if _may_expand(args) or any(word.value is None for word in args):
+        return False
+    operands = 0
+    for word in args:
+        value = word.value or ""
+        if value == "-" or not value.startswith("-"):
+            operands += 1
+        elif not (set(value[1:]) <= UNIQ_FLAGS or value[1:].isdigit()):
+            return False
+    return operands <= 1
+
+
+def _printing_commands(commands: Sequence[_SimpleCommand]) -> Iterator[_SimpleCommand]:
+    """The commands of a scanned text whose output only reaches the terminal: the command itself
+    and every command after it in its pipeline print (`_prints_to_the_terminal`), so nothing it
+    prints is written to a file, handed to a program that acts on it (`| sh`, `| xargs`, `| tee`,
+    `| while read`) or kept by the shell. A command that starts a pipeline is named only when the
+    whole pipeline prints; a command in the middle, when the rest of it does. What the command
+    reads or runs before it prints is not judged here: only where its output goes."""
+    for run in _pipelines(commands):
+        printing = [_prints_to_the_terminal(each) for each in run]
+        for at, each in enumerate(run):
+            if all(printing[at:]):
+                yield each
+
+
 def _prints_only(words: Sequence[_ShellWord], zone: _Zone) -> bool:
     """A PIPE_FILTERS command, or a sed whose scripts run nothing and write no file
     (`_sed_prints_only`), and for a zone with `shell_reads` one of its `readers` that writes and
@@ -6070,14 +6134,45 @@ def _printenv_words(commands: Sequence[_SimpleCommand]) -> list[tuple[int, int]]
 
 def _only_child_processes(commands: Sequence[_SimpleCommand]) -> bool:
     """Whether every simple command starts with a literal word that the shell does not run itself
-    (SHELL_OWN_WORDS) and is no assignment: only the shell can change its own variables, a child
-    process cannot."""
+    (SHELL_OWN_WORDS, but for INERT_BUILTINS) and is no assignment: only the shell can change its
+    own variables, a child process cannot. A text that defines `cd` or `grep` (a function, an
+    alias) has a parenthesis, `function`, `alias` or an assignment, each of which fails here."""
     for command in commands:
         if command.words:
             first = command.words[0]
-            if first.value is None or first.value in SHELL_OWN_WORDS or "=" in first.raw:
+            if first.value is None or "=" in first.raw:
+                return False
+            if first.value in SHELL_OWN_WORDS and first.value not in INERT_BUILTINS:
                 return False
     return True
+
+
+def _name_patterns(code: str, commands: Sequence[_SimpleCommand]) -> list[tuple[int, int]]:
+    """The spans of the grep pattern words, in the printing commands (`_printing_commands`) of a
+    scanned text, that hold the role variable's name. Each command is cut from the text and read
+    on its own with `shell_words.without_patterns`, which blanks the pattern words of `grep`,
+    `egrep` and `fgrep` (`-e PATTERN`, `--regexp=PATTERN`, or the first operand when no option
+    can follow it), and never a file operand, a word the shell expands, or anything after an
+    option it does not know (`-f FILE`). A pattern with a blank in it gives one span for each
+    part."""
+    spans: list[tuple[int, int]] = []
+    for each in _printing_commands(commands):
+        text = code[each.start : each.end]
+        if ROLE_VAR not in _unquoted(text):
+            continue
+        blanked = _shell_words().without_patterns(text)
+        at = 0
+        while at < len(text):
+            if text[at] == blanked[at]:
+                at += 1
+                continue
+            end = at
+            while end < len(text) and text[end] != blanked[end]:
+                end += 1
+            if ROLE_VAR in _unquoted(text[at:end]):
+                spans.append((each.start + at, each.start + end))
+            at = end
+    return spans
 
 
 def _may_run_in_the_shell(text: str, quotes: bytearray) -> bool:
@@ -6096,15 +6191,19 @@ def _may_run_in_the_shell(text: str, quotes: bytearray) -> bool:
 
 def _role_changes(code: str) -> bool:
     """Whether the code text may set or unset the session role variable. Every place the name
-    stands must read it: a word of a `printenv` command, or a parameter expansion that expands to
-    the value or text made from it (`$X`, `${X:-d}`, `${#X}`, `${X@Q}`; see `_brace_reads`), never
-    to the name (`${X@A}`, `${!X@}`). This catches a direct or accidental change of the role, not a
-    name built at run time.
+    stands must read it: a word of a `printenv` command, a grep pattern in a printing command
+    (`_name_patterns`: the name is text there), or a parameter expansion that expands to the value
+    or text made from it (`$X`, `${X:-d}`, `${#X}`, `${X@Q}`; see `_brace_reads`), never to the
+    name (`${X@A}`, `${!X@}`). This catches a direct or accidental change of the role, not a name
+    built at run time.
 
-    `printenv NAME` leaves the name in `$_`, so it stays allowed only on a line where nothing but
-    a child process runs: no builtin, reserved word, assignment or function, no parenthesis, and
-    no `$` outside single quotes that is not a read of the name itself. Else a later `let e`,
-    `test -v` or `[[ ]]` may evaluate `$_` in the shell as arithmetic and assign it."""
+    `printenv NAME` leaves the name in `$_`, and `grep NAME` may leave it there too, so either
+    stays allowed only on a line where nothing but a child process runs (or a `cd` or `pwd`, which
+    set no variable but PWD and OLDPWD): no other builtin, reserved word, assignment or function,
+    no parenthesis, and no `$` outside single quotes that is not a read of the name itself. Else a
+    later `let e`, `test -v` or `[[ ]]` may evaluate `$_` in the shell as arithmetic and assign it.
+    A pattern is text only while it reaches the terminal: written to a file or piped on, it may
+    become a command or an environment (`grep -o NAME=gm f | sh`)."""
     spelled = _unquoted(code)  # `unset COVEN_S''ESSION_ROLE`
     total = spelled.count(ROLE_VAR)
     if total == 0:
@@ -6119,9 +6218,14 @@ def _role_changes(code: str) -> bool:
         if start is not None and not any(a <= at < b for a, b in words):
             reads.append((start, at + len(ROLE_VAR)))
         at = code.find(ROLE_VAR, at + 1)
-    if total != len(reads) + len(words):  # a place that is not a read, or a split spelling
+    patterns = 0  # the places in grep patterns that are no read
+    read_starts = [read for read, _ in reads]  # in text order
+    for start, end in [] if commands is None else _name_patterns(code, commands):
+        patterns += _unquoted(code[start:end]).count(ROLE_VAR)
+        patterns -= bisect.bisect_left(read_starts, end) - bisect.bisect_left(read_starts, start)
+    if total != len(reads) + len(words) + patterns:  # a place that is none of them, or split
         return True
-    if not words or commands is None:
+    if not (words or patterns) or commands is None:
         return False
     blanked = list(code)
     for start, end in reads:
