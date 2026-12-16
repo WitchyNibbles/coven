@@ -2685,7 +2685,7 @@ test('a finished toast joins every ref of a DONE message', { options: { language
   expect(toasts.map(toast => toast.text)).toEqual(['✓ coven terminó  DONE #7 other/8 shipped'])
 })
 
-test('a PM blocked with nothing it waits on raises a toast without a message',{ options: { language: 'es' } }, async ($, on) => {
+test('a PM blocked with nothing it waits on raises a toast without a message', { options: { language: 'es' } }, async ($, on) => {
   const toasts = await toastsAfter($, on, status(pm({ name: 'coven', state: 'working' })), status(pm({ name: 'coven', state: 'blocked' })))
 
   expect(toasts).toEqual([{ text: '◆ coven espera al GM', timeoutMs: 8000 }])
@@ -4502,7 +4502,7 @@ test('a message shorter than what the cut must remove is dropped whole, the coun
   expect(listed(await replyLines($))).toEqual([`- ◆ many · waits on the GM · 2m · ${kind} +1 more`])
 })
 
-test('an age that is empty is left out with its separator',async ($, on) => {
+test('an age that is empty is left out with its separator', async ($, on) => {
   stage(on, {
     stdout: status(
       pm({ name: 'coven', state: 'working', age: '', lines: [lastOut('00:14 DONE coven/3: shipped')] }),
