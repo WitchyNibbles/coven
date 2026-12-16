@@ -2517,7 +2517,7 @@ def _host_problem(command: str, depth: int = 0) -> _HostProblem | None:
     found = _stdin_problem(command) or _fed_connect_problem(command)
     if found:
         return found
-    commands = _shell_words().simple_commands(command, substitutions=True)
+    commands = _shell_words().simple_commands(command)
     if commands is None:
         return _unfollowed_problem(command)
     return _line_problem(command, [command.words for command in commands], depth)
@@ -5572,7 +5572,7 @@ def _literal_loops(command: str) -> dict[str, list[str]]:
     value splits (`_changes_word_splitting`). The scanner reads no `${...}`; a LONE_BRACKET is
     read as `\\[`."""
     command = LONE_BRACKET.sub(r"\\[", command)
-    commands = _shell_words().simple_commands(command, substitutions=True)
+    commands = _shell_words().simple_commands(command)
     if (
         commands is None
         or "<<" in command
