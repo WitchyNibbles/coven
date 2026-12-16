@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The production guard no longer refuses a command that only looks for or reads a local file named
+  like the Claude Code package: `find ~/.claude /tmp -name "claude-code.d.ts" 2>/dev/null | head`,
+  `cat types/claude-code.d.ts`, `test -f claude-code.js`. The name may now go on with a dot
+  (`claude-code.d.ts`, `claude-code.js`) and is set aside only in the words of a command that
+  prints: a reader, a filter, or a `find` with no action, whose own output and the rest of its
+  pipeline only reach the terminal or `/dev/null`. Other commands on the line are judged on their
+  own words and may stand there only when each is a child process, `cd`, `pwd`, `test` or `[`; a
+  `$`, backtick, `<` or unquoted parenthesis anywhere in the text, a `>` to a file, a pipe into a
+  shell, `xargs` or a writer, or a word the shell expands keeps the old refusal, as do running or
+  installing the package, the scoped and platform package names and the tarball. An internal fix
+  rides along: the grep patterns of a command with a heredoc are no longer cut for the role check,
+  since its span covers later commands (the refusals do not change).
 - The production guard no longer refuses a command that only reads the session role variable when
   `cd` or `pwd` stands beside `printenv COVEN_SESSION_ROLE`
   (`printenv COVEN_SESSION_ROLE; cd /x && git worktree list | head -30`), or when the variable's

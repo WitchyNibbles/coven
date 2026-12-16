@@ -112,7 +112,14 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   become a command or an environment, and so stays refused. The rule catches a direct or
   accidental change of the role, not a change through a name built at run time
   (`X=COVEN_SESSION; unset ${X}_ROLE`);
-- start `claude` (`claude --version` and `claude -v` alone excepted) or run its package;
+- start `claude` (`claude --version` and `claude -v` alone excepted) or run its package. A local
+  file named like the package (`claude-code.d.ts`, `claude-code-guard.js`: it must start the name
+  and end in a source or text extension, and not follow `@anthropic-ai/`) is only text in a word of
+  a command that prints (`_printing_commands`: a reader, a filter, a `find` with no action, whose
+  output and its pipeline's reach only the terminal or `/dev/null`) on a line with no `$`, backtick,
+  `<` or unquoted parenthesis, where every other command is a child process, `cd`, `pwd`, `test` or
+  `[` (`_file_name_words`); written to a file, piped to a shell, `xargs` or a writer, or captured,
+  it may become a command, so it stays refused;
 - run `coven approve`, `coven setup`, `coven memory adopt|init|sync`, or `coven` with a
   subcommand the guard cannot tell;
 - run a remote CLI (ssh, scp, rsync, psql, curl and the like) whose host is not written out in the
@@ -451,21 +458,25 @@ CLAUDE_WORD = re.compile(r"(?<![\w.-])claude(?![\w.-])")
 # `npx @anthropic-ai/claude-code`. Searched in the command without its data parts (a commit message,
 # a PR body, a search pattern), so that `--body "... https://claude.com/claude-code"` passes.
 CLAUDE_PACKAGE = "claude-code"
-# A local file named like the package, with a source or text extension (`claude-code-guard.js`), is
-# no package: in a command of plain reads only (`_plain_reads_only`) it is blanked before the
-# check, so that `cat apps/claude-code-guard.js` passes. The
-# name must start there: `my-claude-code-x.js` and the tarball
+# A local file named like the package, with a source or text extension (`claude-code-guard.js`,
+# `claude-code.d.ts`), is no package: in a word of a printing command (`_file_name_words`) it is
+# blanked before the check, so that `cat apps/claude-code-guard.js` and `find . -name
+# claude-code.d.ts` pass. The name must start there: `my-claude-code-x.js` and the tarball
 # (`anthropic-ai-claude-code-<version>.tgz`) are no such file. The scope
 # (`@anthropic-ai/claude-code-guard.js`) and the platform packages
 # (`@anthropic-ai/claude-code-linux-x64`, which hold the native binary) stay refused. The blank is
 # a space, so the two halves around a file name never join into a name.
 CLAUDE_CODE_FILE = re.compile(
-    rf"(?<![\w.-])(?<!@anthropic-ai/){CLAUDE_PACKAGE}[-_][\w.-]*"
+    rf"(?<![\w.-])(?<!@anthropic-ai/){CLAUDE_PACKAGE}(?:[-_.][\w.-]*)?"
     r"\.(?:js|mjs|cjs|ts|mts|cts|py|md|txt|json|log)(?![\w./-])"
 )
-# Substitution, process substitution and redirection: a text holding one may feed a file name to a
-# command, so it gets no file-name blanking (`_plain_reads_only`).
-WORD_FEEDERS = frozenset("$`<>")
+# Substitution, process substitution and input redirection: a text holding one may feed a file name
+# to a command, so it gets no file-name blanking (`_file_name_words`). A `>` is judged by where it
+# goes (`_printing_commands`).
+WORD_FEEDERS = frozenset("$`<")
+# What may stand beside a search for a file name: a child process, `cd`, `pwd`, and `test` or `[`,
+# which only test the file (`_only_child_processes`).
+FILE_SEARCH_BUILTINS = INERT_BUILTINS | {"test", "["}
 # The plain version queries start no session: the start-claude rule skips them, and only them.
 CLAUDE_VERSION_QUERIES = (("claude", "--version"), ("claude", "-v"))
 LINE_CONTINUATION = "\\\n"
@@ -6188,9 +6199,11 @@ def _printenv_words(commands: Sequence[_SimpleCommand]) -> list[tuple[int, int]]
     ]
 
 
-def _only_child_processes(commands: Sequence[_SimpleCommand]) -> bool:
+def _only_child_processes(
+    commands: Sequence[_SimpleCommand], inert: frozenset[str] = INERT_BUILTINS
+) -> bool:
     """Whether every simple command starts with a literal word that the shell does not run itself
-    (SHELL_OWN_WORDS, but for INERT_BUILTINS) and is no assignment: only the shell can change its
+    (SHELL_OWN_WORDS, but for the `inert` ones) and is no assignment: only the shell can change its
     own variables, a child process cannot. A text that defines `cd` or `grep` (a function, an
     alias) has a parenthesis, `function`, `alias` or an assignment, each of which fails here."""
     for command in commands:
@@ -6198,7 +6211,7 @@ def _only_child_processes(commands: Sequence[_SimpleCommand]) -> bool:
             first = command.words[0]
             if first.value is None or "=" in first.raw:
                 return False
-            if first.value in SHELL_OWN_WORDS and first.value not in INERT_BUILTINS:
+            if first.value in SHELL_OWN_WORDS and first.value not in inert:
                 return False
     return True
 
@@ -6298,29 +6311,45 @@ def _role_variable_rule(call: Call, _store: Path, role: str, _now: datetime) -> 
     return None
 
 
-def _plain_reads_only(command: str) -> bool:
-    """Whether every simple command of `command` is a reader (READ_COMMANDS) named plainly as its
-    first word (no quote, path, wrapper or assignment before it), with no `$`, backtick, `<` or `>`
-    in the text. An allowlist, not a list of dangerous characters: an interpreter's `-c` string,
-    a sed `e` or `w` flag and parallel's replacement string rebuild a name from a file name
-    without any special character. Pipes between readers only print."""
+def _names_a_file(word: _ShellWord) -> bool:
+    """Whether a word's value is a literal that holds the package's name only as local files
+    (CLAUDE_CODE_FILE): once they are blanked none is left. Read as the scanner gives it, quotes
+    and backslashes dropped, so none hides what the program is given."""
+    value = word.value
+    if value is None:
+        return False
+    rest = CLAUDE_CODE_FILE.sub(" ", value)
+    return rest != value and CLAUDE_PACKAGE not in rest
+
+
+def _file_name_words(command: str) -> list[tuple[int, int]]:
+    """The spans of the words that name a local file called like the package, among the arguments
+    of the printing commands (`_printing_commands`) of `command`: a name that only reaches the
+    terminal is text. An allowlist, not a list of dangerous characters: an interpreter's `-c`
+    string, a sed `e` or `w` flag and parallel's replacement string rebuild a name from a file name
+    without any special character, and a pipe, a file or a substitution carries it to them. So
+    there are none: no `$`, backtick or `<`, no unquoted parenthesis, no `>` but to `/dev/null` or
+    a descriptor, and every other command of the text is a child process, `cd`, `pwd`, `test` or
+    `[` (FILE_SEARCH_BUILTINS), judged on its own words."""
     if WORD_FEEDERS.intersection(command):
-        return False
+        return []
+    quotes = _quote_mask(command)
+    if any(char in "()" and quotes[at] == PLAIN for at, char in enumerate(command)):
+        return []
     commands = _scanned_commands(command)
-    if commands is None:
-        return False
-    return all(
-        each.words[0].raw == each.words[0].value and each.words[0].value in READ_COMMANDS
-        for each in commands
-        if each.words
-    )
+    if commands is None or not _only_child_processes(commands, FILE_SEARCH_BUILTINS):
+        return []
+    return [
+        (word.start, word.end)
+        for each in _printing_commands(commands)
+        for word in each.words[1:]
+        if _names_a_file(word)
+    ]
 
 
 def _claude_code_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
     command = _bash(call).command
-    code = _without_data(command)
-    if _plain_reads_only(command):
-        code = CLAUDE_CODE_FILE.sub(" ", code)
+    code = _blank(_without_data(command), _file_name_words(command))
     if CLAUDE_PACKAGE in code:
         return Refused(
             f"{PREFIX} a '{role}' session cannot run {CLAUDE_PACKAGE}; ask the GM", "installer"

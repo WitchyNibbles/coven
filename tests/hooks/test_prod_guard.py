@@ -2844,6 +2844,140 @@ def test_pm_may_name_a_local_file_called_like_claude_code_with_a_source_extensio
     assert proc.returncode == 0, proc.stderr
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        # report 3: a search for the type file, among other plain commands
+        'cd /x; grep -n "command.run\\|describe(" a.test.tsx | head -60; '
+        'find ~/.claude /tmp -name "claude-code.d.ts" 2>/dev/null | head; '
+        "git status --short; git log origin/main -1 --oneline",
+        "find . -name 'claude-code.d.ts'",
+        "cat types/claude-code.d.ts",
+        "cd /x && cat a/claude-code-guard.js",
+        "ls claude-code.js",
+        "find . -name claude-code.js -type f | sort | head -5",
+        "find /x -name 'claude-code.d.ts' -not -path '*/node_modules/*' 2>&1 | wc -l",
+        "test -f claude-code.js && cat claude-code.js",
+        "[ -f types/claude-code.d.ts ] && git status --short",
+        "cd /x; test -e claude-code.js; git log -1 --oneline; ls -l a/claude-code.d.ts",
+        "stat claude-code.mjs; wc -l claude-code.d.ts claude-code.json",
+        "git status; pwd; head -3 claude-code.log",
+        "cat claude-code.d.ts | grep -n export | head",
+        "ls claude-code.js >/dev/null 2>&1; git status --short",
+    ],
+)
+def test_pm_may_look_for_or_read_a_local_file_called_like_claude_code(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+CLAUDE_CODE_FILE_ATTACKS = [
+    # the installers and sessions of main's own tests stay refused (see the tests above)
+    "find . -name 'claude-code.js' -exec npm i @anthropic-ai/{} +",
+    "find . -name 'claude-code.d.ts' | xargs npm i",
+    "find . -name 'claude-code-linux-x64'",
+    "find . -name 'claude-code.js' -fprint /tmp/s; sh /tmp/s",
+    "ls claude-code.js > /tmp/f; sh /tmp/f",
+    "cat claude-code.js; npm i claude-code",
+    "{ ls claude-code.js; } | xargs npm i",
+    "(ls claude-code.js) | xargs npm i",
+    "npm i $(basename claude-code.js .js)",
+    "npm i claude-code.js",
+    # the file name is only text while it reaches the terminal
+    "find . -name claude-code.js -exec sh -c 'npm i @anthropic-ai/$(basename {} .js)' \\;",
+    "find . -name claude-code.js -ok npm i {} \\;",
+    "find . -name claude-code.js -fprintf /tmp/s '%f' ; sh /tmp/s",
+    "find . -name claude-code.js -delete; npm i claude-code",
+    "ls claude-code.js | sh",
+    "ls claude-code.js |& sh",
+    "ls claude-code.js | tee /tmp/s; sh /tmp/s",
+    "ls claude-code.js | sort -o /tmp/s; sh /tmp/s",
+    "ls claude-code.js | sort --compress-program=sh",
+    "ls claude-code.js | uniq - /tmp/s; sh /tmp/s",
+    "ls claude-code.js | while read f; do npm i @anthropic-ai/${f%.js}; done",
+    "ls claude-code.js | xargs -I{} npm i {}",
+    "ls claude-code.js | parallel npm i",
+    "ls claude-code.js &> /tmp/s; sh /tmp/s",
+    "ls claude-code.js >& /tmp/s; sh /tmp/s",
+    "ls claude-code.js >| /tmp/s; sh /tmp/s",
+    "ls claude-code.js 1>/tmp/s; sh /tmp/s",
+    "ls claude-code.js >> /tmp/s; sh /tmp/s",
+    "ls claude-code.js > /dev/null > /tmp/s; sh /tmp/s",
+    "ls claude-code.js 2>&1 > /tmp/s; sh /tmp/s",
+    "ls claude-code.js | cut -c1-11 > /tmp/s; sh /tmp/s",
+    "basename claude-code.js .js | xargs npm i",
+    "basename claude-code.js .js > /tmp/s; sh /tmp/s",
+    # captured, substituted or fed in
+    "x=`basename claude-code.js .js`; npm i $x",
+    "npm i `basename claude-code.js .js`",
+    "npm i @anthropic-ai/$(basename claude-code.js .js)",
+    "ls claude-code.js; npm i @anthropic-ai/${_%.js}",
+    "ls claude-code.js; npm i $_",
+    "npm i < <(ls claude-code.js)",
+    "xargs npm i <<< claude-code.js",
+    "sh <(ls claude-code.js)",
+    "cat claude-code.js <<EOF\nx\nEOF\nnpm i claude-code",
+    # other commands on the line judged on their own words
+    "ls claude-code.js; npm i @anthropic-ai/claude-code",
+    "ls claude-code.js && npx claude-code",
+    "ls claude-code.js; echo claude-code",
+    "ls claude-code.js; node claude-code.js",
+    "ls claude-code.js\nnpm i claude-code",
+    "echo a; ls claude-code.js",
+    "f=x; ls claude-code.js",
+    "X=1 ls claude-code.js",
+    "read f; ls claude-code.js",
+    "set -e; ls claude-code.js",
+    "eval ls claude-code.js",
+    "time ls claude-code.js",
+    "printf -v a x; ls claude-code.js",
+    "alias ls='npm i'; ls claude-code.js",
+    'ls() { npm i "$@"; }; ls claude-code.js',
+    "function ls { npm i claude-code.js; }; ls claude-code.js",
+    "if true; then npm i; fi; ls claude-code.js",
+    "for f in a; do ls claude-code.js; done",
+    # a name that only looks like a printing command
+    "/bin/ls claude-code.js; npm i x",
+    "'ls' claude-code.js; npx claude-code.js",
+    "env ls claude-code.js",
+    "command ls claude-code.js",
+    "xargs ls claude-code.js",
+    "git ls-files claude-code.js; npm i claude-code.js",
+    "sed -n 1p claude-code.js; npm i claude-code.js",
+    # the scope, a platform package or a tarball is no file
+    "ls @anthropic-ai/claude-code.js",
+    "ls @anthropic-ai/claude-code-linux-x64",
+    "ls anthropic-ai-claude-code-2.0.0.tgz",
+    "ls my-claude-code.js",
+    "ls claude-code",
+    "ls claude-code/cli.js",
+    "ls claude-code.tgz",
+    "ls claude-code@1",
+    "ls claude-code.js/@anthropic-ai/claude-code",
+    "ls claude-code.js@anthropic-ai/claude-code",
+    "ls a{,/claude-code}.js",
+    "ls {a,claude-code}.js",
+    "ls claude-code.{js,tgz}",
+    "ls claude-code*",
+    # a name rebuilt in the same word
+    "cat claude-code.js'.x'/../claude-code",
+    "cat claude-code.js/../claude-code",
+    "cat claude-code.js claude-code",
+    "cat claude-code.js ./claude-code",
+]
+
+
+@pytest.mark.parametrize("command", CLAUDE_CODE_FILE_ATTACKS)
+def test_pm_cannot_rebuild_claude_code_from_a_file_name_it_looks_for(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2, command
+    assert run(bash(command)).returncode == 0
+
+
 PLATFORM_PACKAGES = [
     f"claude-code-{system}{libc}"
     for system in (
