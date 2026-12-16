@@ -2978,6 +2978,30 @@ def test_pm_cannot_rebuild_claude_code_from_a_file_name_it_looks_for(
     assert run(bash(command)).returncode == 0
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        'npx "@anthropic-ai/claude"-code',
+        "npx @anthropic-ai/claude'-code'",
+        'npx @anthropic-ai/claude"-code"',
+        "npx @anthropic-ai/claude\\-code",
+        "npx @anthropic-ai/cl\\aude-code",
+        "npx @anthropic-ai/'claude-code'",
+        "npx @anthropic-ai/claude-\\\ncode",
+        'ls claude-code.js && test -f x && npx "@anthropic-ai/claude"-code',
+        "ls claude-code.js; npx @anthropic-ai/claude'-code'",
+        "ls claude-code.js; npx @anthropic-ai/cl\\aude-code",
+        "bash -c 'npx \"@anthropic-ai/claude\"-code'",
+    ],
+)
+def test_pm_cannot_run_claude_code_written_across_quotes_or_backslashes(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "coven prod-guard: a 'pm' session cannot run claude-code; ask the GM" in proc.stderr
+
+
 PLATFORM_PACKAGES = [
     f"claude-code-{system}{libc}"
     for system in (

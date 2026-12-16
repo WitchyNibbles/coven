@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The production guard's package rule now also reads the code text with its quotes and backslashes
+  dropped, as the shell joins them: `npx @anthropic-ai/claude"-code"` and `npx "@anthropic-ai/claude"-code`
+  are refused like `npx @anthropic-ai/claude-code`, alone or beside a search for a local file named like the
+  package (the name of which is set aside only as text).
 - The production guard no longer takes `claude plugin validate` and `claude plugin test` for the
   start of a session: `(time claude plugin test plugins/aquelarre 2>&1 | tail -15)` and
   `claude plugin validate --strict plugins/a; git status --porcelain` are allowed, also after a

@@ -6372,9 +6372,12 @@ def _file_name_words(command: str) -> list[tuple[int, int]]:
 
 
 def _claude_code_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
+    """The package's name in the code text, as written or with its quotes and backslashes dropped
+    (`npx @anthropic-ai/claude"-code"`): the shell joins the pieces, and a file name set aside
+    (`_file_name_words`) must not hide a package written that way beside it."""
     command = _bash(call).command
     code = _blank(_without_data(command), _file_name_words(command))
-    if CLAUDE_PACKAGE in code:
+    if CLAUDE_PACKAGE in code or CLAUDE_PACKAGE in _unquoted(code):
         return Refused(
             f"{PREFIX} a '{role}' session cannot run {CLAUDE_PACKAGE}; ask the GM", "installer"
         )
