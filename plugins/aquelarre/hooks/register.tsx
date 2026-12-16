@@ -473,10 +473,7 @@ type Entry = { text: string; isUrgent: boolean }
 
 /** A message line as plain text, the way a card prints it: `QUESTION #6 which logo?`. */
 function plainMessage(line: string, own: string): string {
-  const message = parseMessage(line)
-  if (!message) return line
-  const refs = message.refs.map(ref => shortRef(ref, own)).join(' ')
-  return [message.kind, refs, message.text].filter(Boolean).join(' ')
+  return messageWords(lineData(line, false), own)
 }
 
 /** `head`, then two spaces and `message` cut to its width, when there is one; `suffix` follows the cut message. */
@@ -486,10 +483,7 @@ function entryText(head: string, message: string, suffix = ''): string {
 
 /** The message a toast for a PM that waits carries: what its card shows, as plain text. */
 function awaitedMessage(witch: Witch, t: Text): string {
-  if (witch.asks.length === 0) return ''
-  const item = awaitedItem(witch)
-  if (!item) return plainMessage(witch.lastOut, witch.name)
-  return [item.ask.kind, item.ask.ref && shortRef(item.ask.ref, witch.name), t.awaitingReply].filter(Boolean).join(' ')
+  return witch.asks.length === 0 ? '' : messageWords(messageData(witch, t), witch.name)
 }
 
 const isDeadState = (witch: Witch) => classify(witch) === 'problem' && !LIVE_STATES.has(witch.state)
@@ -832,15 +826,20 @@ function gapBetween(usedWidth: number, columns: number): string {
   return ' '.repeat(Math.max(1, columns - usedWidth))
 }
 
-/** Words and counts per group when they fit `columns`, else glyph and count only: the cards carry the words. */
-function summaryLine({ Text, t }: Parts, live: readonly Live[], columns: number) {
-  if (live.length === 0) return <Text color="inactive">{t.nobody}</Text>
-  const present = URGENCY.flatMap(group => {
+/** The groups that have a live PM, each as glyph and count (`short`) and as glyph, count and word (`long`). */
+function summaryEntries(live: readonly Live[], t: Text) {
+  return URGENCY.flatMap(group => {
     const count = live.filter(one => one.group === group).length
     if (count === 0) return []
     const { glyph, color } = GROUPS[group]
     return [{ color, short: `${glyph} ${count}`, long: `${glyph} ${plural(count, t.summary[group])}` }]
   })
+}
+
+/** Words and counts per group when they fit `columns`, else glyph and count only: the cards carry the words. */
+function summaryLine({ Text, t }: Parts, live: readonly Live[], columns: number) {
+  if (live.length === 0) return <Text color="inactive">{t.nobody}</Text>
+  const present = summaryEntries(live, t)
   const isWide = present.map(({ long }) => long).join(SUMMARY_JOINER).length <= columns
   return (
     <Text wrap="truncate-end">
@@ -923,14 +922,16 @@ function messageHead({ Text, t }: Parts, kind: string, refs: readonly string[], 
   ]
 }
 
+/**
+ * What a card's message line says. An empty `kind` is a line that did not parse (`text` is then the line as
+ * written) or a PM with no message: its `text` is then "no messages yet", or its state when it is unknown.
+ */
+type MessageData = { kind: string; refs: readonly string[]; text: string; isUndelivered: boolean; others: number }
+
 /** A message line as a card shows it: parsed into its parts, or as written when it does not parse. */
-function printed(parts: Parts, line: string, own: string, isUndelivered: boolean) {
-  const { Text, t } = parts
+function lineData(line: string, isUndelivered: boolean): MessageData {
   const message = parseMessage(line)
-  if (message) {
-    return [...messageHead(parts, message.kind, message.refs, own, isUndelivered), <Text color="inactive">{message.text}</Text>]
-  }
-  return [isUndelivered && <Text color="error">{`${t.notDelivered}  `}</Text>, <Text color="inactive">{line}</Text>]
+  return { kind: message?.kind ?? '', refs: message?.refs ?? [], text: message?.text ?? line, isUndelivered, others: 0 }
 }
 
 /**
@@ -946,24 +947,40 @@ function awaitedItem(witch: Witch): { ask: Ask; others: number } | undefined {
 }
 
 /**
- * The message a card shows. A card that waits on the GM (a dead one too) shows its last message out
+ * What a card's message says. A card that waits on the GM (a dead one too) shows its last message out
  * when that is the first thing it waits on, else the awaited item itself. Any other card shows its
  * last out, else its last in. The not-delivered flag belongs to the last out, so only that line carries it.
  */
+function messageData(witch: Witch, t: Text): MessageData {
+  const item = awaitedItem(witch)
+  if (item) return { kind: item.ask.kind, refs: [item.ask.ref], text: t.awaitingReply, isUndelivered: false, others: item.others }
+  if (witch.lastOut) return lineData(witch.lastOut, witch.isUndelivered)
+  if (witch.lastIn) return lineData(witch.lastIn, false)
+  const fallback = t.stateWords[witch.state] === undefined ? witch.state : t.noMessages
+  return { kind: '', refs: [], text: fallback, isUndelivered: false, others: 0 }
+}
+
+/** The kind and the refs of a message as words, a ref of the PM's own project short: `QUESTION #6`. */
+function messageLabel({ kind, refs }: MessageData, own: string): string {
+  return [kind, ...refs.map(ref => shortRef(ref, own))].filter(Boolean).join(' ')
+}
+
+/** A message as plain words, without its mark or its others: `QUESTION #6 which logo?`. */
+function messageWords(data: MessageData, own: string): string {
+  return [messageLabel(data, own), data.text].filter(Boolean).join(' ')
+}
+
+/** The message a card shows, drawn from its data. */
 function messageBody(parts: Parts, { witch }: Live) {
   const { Text, t } = parts
-  const item = awaitedItem(witch)
-  if (item) {
-    return [
-      ...messageHead(parts, item.ask.kind, [item.ask.ref], witch.name, false),
-      <Text color="inactive">{t.awaitingReply}</Text>,
-      item.others > 0 && <Text color="inactive">{` ${t.more(item.others)}`}</Text>,
-    ]
-  }
-  if (witch.lastOut) return printed(parts, witch.lastOut, witch.name, witch.isUndelivered)
-  if (witch.lastIn) return printed(parts, witch.lastIn, witch.name, false)
-  const fallback = t.stateWords[witch.state] === undefined ? witch.state : t.noMessages
-  return [<Text color="inactive">{fallback}</Text>]
+  const data = messageData(witch, t)
+  const text = <Text color="inactive">{data.text}</Text>
+  if (data.kind === '') return [data.isUndelivered && <Text color="error">{`${t.notDelivered}  `}</Text>, text]
+  return [
+    ...messageHead(parts, data.kind, data.refs, witch.name, data.isUndelivered),
+    text,
+    data.others > 0 && <Text color="inactive">{` ${t.more(data.others)}`}</Text>,
+  ]
 }
 
 function detailLine(parts: Parts, one: Live) {
@@ -1221,6 +1238,51 @@ function bandView({ Text, t }: Parts, state: Circle, columns: number) {
   )
 }
 
+const REPLY_JOINER = ' · '
+/** The width of what a PM's line says last, so that one long message does not fill the transcript. */
+const REPLY_PART_WIDTH = 100
+
+/** A card's message as plain text: `KIND refs · not delivered: text +N more`. A cut shortens the text, never the mark or the count. */
+function messageText(witch: Witch, t: Text): string {
+  const data = messageData(witch, t)
+  const label = [messageLabel(data, witch.name), data.isUndelivered && t.notDelivered].filter(Boolean).join(REPLY_JOINER)
+  const more = data.others > 0 ? t.more(data.others) : ''
+  const compose = (text: string) => [label && text ? `${label}: ${text}` : label || text, more].filter(Boolean).join(' ')
+  const whole = compose(data.text)
+  const excess = whole.length - REPLY_PART_WIDTH
+  return excess <= 0 ? whole : compose(cut(data.text, data.text.length - excess))
+}
+
+/** What a live PM is doing: its current step when it works or is paused, else the message its card shows. */
+function doing(one: Live, t: Text): string {
+  const step = one.group === 'working' || one.group === 'idle' ? currentSubject(one.witch) : ''
+  return step ? cut(step, REPLY_PART_WIDTH) : messageText(one.witch, t)
+}
+
+/** `- ✦ coven · working · 3m · Write the failing test`; a part that is empty is left out. */
+function replyLine(one: Live, t: Text): string {
+  const parts = [`${GROUPS[one.group].glyph} ${one.witch.name}`, stateWord(one, t), rightEdge(one, t), doing(one, t)]
+  return `- ${parts.filter(Boolean).join(REPLY_JOINER)}`
+}
+
+/** The pane's list as text: the read's state, the summary with the time of the read, one line per live PM, the resting counts. */
+function replyText({ witches, checkedAt, error }: Circle, t: Text): string {
+  const live = liveByUrgency(witches)
+  const resting = restingLine(witches, t)
+  const lines: string[] = []
+  if (error) lines.push(`✕ ${t.paneFailed}: ${error}`)
+  if (checkedAt === '' && !error) lines.push(t.reading)
+  if (checkedAt !== '') {
+    const counts = summaryEntries(live, t).map(({ long }) => long).join(SUMMARY_JOINER)
+    const summary = counts || (witches.length > 0 ? t.nobody : t.noPms)
+    lines.push(`${summary}${REPLY_JOINER}↻ ${checkedAt}`)
+    if (witches.length === 0) lines.push(t.noPmsHint)
+  }
+  if (live.length > 0) lines.push('', ...live.map(one => replyLine(one, t)))
+  if (resting) lines.push('', resting)
+  return lines.join('\n')
+}
+
 export const register: Register = (on, options) => {
   const settings = settingsFrom(options)
   const { t } = settings
@@ -1242,8 +1304,10 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'aquelarre' }, async $ => {
     // Open first: the pane says it is reading at once instead of after the whole read.
     const opened = await $.ui.open({ id: PANE, title: TITLE, backgroundColor: 'transparent', columns: PANE_COLUMNS })
-    if (!(await isRoleSession($))) await readCircle($, settings, true)
-    return { text: opened.isPlaced ? t.opened : t.noSurface }
+    const first = opened.isPlaced ? t.opened : `${t.noSurface}${opened.reason ? ` (${opened.reason})` : ''}`
+    if (await isRoleSession($)) return { text: `${first}\n${t.rolePane}` }
+    await readCircle($, settings, true)
+    return { text: `${first}\n${replyText(await read($, circle), t)}` }
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {

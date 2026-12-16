@@ -73,6 +73,8 @@ type Stage = {
   toasts: { text: string; timeoutMs: number | undefined }[]
   /** What each `$.ui.open` asked of the pane's look and size. */
   opens: { backgroundColor: unknown; columns: unknown }[]
+  /** What `$.ui.open` answers: the pane is placed unless a test says the surface does not place panes. */
+  placement: { isPlaced: true } | { isPlaced: false; reason: string }
   /** When set, `$.ui.panes()` rejects with it. */
   panesError: string
   /** How long the next `$.ui.panes()` answers late, in ms of the mock clock; it is spent by that one call. */
@@ -143,6 +145,7 @@ function stage(on: On, options: StageOptions = {}): Stage {
     panes: new Map(),
     toasts: [],
     opens: [],
+    placement: { isPlaced: true },
     panesError: '',
     panesLag: 0,
     files: { ...options.files },
@@ -206,8 +209,8 @@ function stage(on: On, options: StageOptions = {}): Stage {
   on('command.register', () => ({ value: { command: 'aquelarre' } }))
   on('ui.open', (_, e) => {
     world.opens.push({ backgroundColor: e.backgroundColor, columns: e.columns })
-    world.panes.set(e.id, SEATED)
-    return { value: { isPlaced: true } }
+    world.panes.set(e.id, { ...SEATED, isPlaced: world.placement.isPlaced })
+    return { value: world.placement }
   })
   on('ui.close', (_, e) => {
     world.panes.delete(e.id)
@@ -2644,6 +2647,44 @@ test('a toast for a PM that waits on an item it did not send says it awaits a re
   expect(toasts).toEqual([{ text: '◆ coven espera al GM  QUESTION #6 esperando respuesta', timeoutMs: 8000 }])
 })
 
+const WORKING_COVEN = status(pm({ name: 'coven', state: 'working' }))
+
+test('a toast for an awaited item with no ref names it as written', { options: { language: 'es' } }, async ($, on) => {
+  const odd = pm({ name: 'coven', state: 'blocked', lines: [waitsOn('odd item')] })
+  const toasts = await toastsAfter($, on, WORKING_COVEN, status(odd))
+
+  expect(toasts.map(toast => toast.text)).toEqual(['◆ coven espera al GM  odd item esperando respuesta'])
+})
+
+test('a toast keeps the whole ref of another project and leaves out the other items', { options: { language: 'es' } }, async ($, on) => {
+  const foreign = pm({ name: 'coven', state: 'blocked', lines: [waitsOn('QUESTION other/2 since 00:14, DONE coven/3 since 00:15')] })
+  const toasts = await toastsAfter($, on, WORKING_COVEN, status(foreign))
+
+  expect(toasts.map(toast => toast.text)).toEqual(['◆ coven espera al GM  QUESTION other/2 esperando respuesta'])
+})
+
+test('a toast for the last message that is the first item leaves out the other items', { options: { language: 'es' } }, async ($, on) => {
+  const own = pm({
+    name: 'coven',
+    state: 'blocked',
+    lines: [lastOut('00:14 QUESTION coven/6: which logo?'), waitsOn('QUESTION coven/6 since 00:14, DONE coven/7 since 00:15')],
+  })
+  const toasts = await toastsAfter($, on, WORKING_COVEN, status(own))
+
+  expect(toasts.map(toast => toast.text)).toEqual(['◆ coven espera al GM  QUESTION #6 which logo?'])
+})
+
+test('a finished toast joins every ref of a DONE message', { options: { language: 'es' } }, async ($, on) => {
+  const toasts = await toastsAfter(
+    $,
+    on,
+    status(pm({ name: 'coven', state: 'working' })),
+    status(pm({ name: 'coven', state: 'done', lines: [lastOut('00:20 DONE coven/7 and other/8: shipped')] })),
+  )
+
+  expect(toasts.map(toast => toast.text)).toEqual(['✓ coven terminó  DONE #7 other/8 shipped'])
+})
+
 test('a PM blocked with nothing it waits on raises a toast without a message', { options: { language: 'es' } }, async ($, on) => {
   const toasts = await toastsAfter($, on, status(pm({ name: 'coven', state: 'working' })), status(pm({ name: 'coven', state: 'blocked' })))
 
@@ -4300,4 +4341,257 @@ test('with toasts off the band still shows', { options: { toasts: false } }, asy
 
   expect(await band.find({ type: 'Text', text: /☾/ })).toBeDefined()
   await band.unmount()
+})
+
+/** The text `/aquelarre` answers with, line by line. */
+async function askLines($: Engine): Promise<string[]> {
+  const answer = await $.command.run({ command: 'aquelarre', ...RUN })
+  return (answer.text ?? '').split('\n')
+}
+
+/** The reply once the session has started and its first read is done. */
+async function replyLines($: Engine): Promise<string[]> {
+  await start($)
+  await staged?.clock.settle()
+  return askLines($)
+}
+
+/** The lines of the PM list in a reply. */
+const listed = (reply: string[]) => reply.filter(line => line.startsWith('- '))
+
+test('the reply is the first line, the summary with its time, one line per live PM and the resting counts', async ($, on) => {
+  stage(on, { stdout: MIXED })
+
+  expect(await replyLines($)).toEqual([
+    'The aquelarre is open.',
+    '◆ 1 waits ⋆ ✕ 1 problem ⋆ ✦ 1 working ⋆ ○ 1 paused · ↻ 12:00:05',
+    '',
+    '- ◆ tower · waits on the GM · since 09:00 · QUESTION #2: waiting for an answer',
+    '- ✕ magic · process dead · 2h · BLOCKED #1: no repo access',
+    '- ✦ coven · working · 3m · DONE #3: Python 3.14 CI fix is PR #4',
+    '- ○ sleepy · paused · 14m · DONE #2: hooks moved',
+    '',
+    '⋆ 3 done · 1 stopped',
+  ])
+})
+
+test('the reply is in Spanish with language es', { options: { language: 'es' } }, async ($, on) => {
+  stage(on, { stdout: MIXED })
+
+  expect(await replyLines($)).toEqual([
+    'El aquelarre está abierto.',
+    '◆ 1 espera ⋆ ✕ 1 problema ⋆ ✦ 1 trabajando ⋆ ○ 1 en pausa · ↻ 12:00:05',
+    '',
+    '- ◆ tower · espera al GM · desde 09:00 · QUESTION #2: esperando respuesta',
+    '- ✕ magic · proceso muerto · 2h · BLOCKED #1: no repo access',
+    '- ✦ coven · trabajando · 3m · DONE #3: Python 3.14 CI fix is PR #4',
+    '- ○ sleepy · en pausa · 14m · DONE #2: hooks moved',
+    '',
+    '⋆ 3 terminadas · 1 parada',
+  ])
+})
+
+test('a working or paused PM with a current step gives the step, any other PM gives its message', async ($, on) => {
+  const folder = (id: string) => `${HOME}/.claude/tasks/${id}-0000`
+  stage(on, {
+    stdout: status(
+      pm({ name: 'coven', state: 'working', id: 'aaaa1111', lines: [lastOut('00:14 DONE coven/3: shipped')] }),
+      pm({ name: 'sleepy', state: 'idle', age: '14m', id: 'bbbb2222', lines: [lastOut('23:57 DONE sleepy/2: hooks moved')] }),
+      pm({ name: 'magic', state: 'stale', age: '2h', id: 'cccc3333', lines: [lastOut('00:10 BLOCKED magic/1: no repo access')] }),
+      pm({ name: 'tower', state: 'blocked', age: '10m', id: 'dddd4444', lines: [waitsOn('QUESTION tower/2 since 09:00')] }),
+      pm({ name: 'plain', state: 'working', age: '1m', id: 'eeee5555', lines: [lastOut('00:15 DONE plain/1: only a message')] }),
+    ),
+    files: {
+      ...plan([done('Spec'), current('Write the failing test'), next('Review')], folder('aaaa1111')),
+      ...plan([current('Wait for the review')], folder('bbbb2222')),
+      ...plan([current('Fix the access')], folder('cccc3333')),
+      ...plan([current('Answer the question')], folder('dddd4444')),
+    },
+  })
+
+  expect(listed(await replyLines($))).toEqual([
+    '- ◆ tower · waits on the GM · since 09:00 · QUESTION #2: waiting for an answer',
+    '- ✕ magic · process dead · 2h · BLOCKED #1: no repo access',
+    '- ✦ plain · working · 1m · DONE #1: only a message',
+    '- ✦ coven · working · 3m · Write the failing test',
+    '- ○ sleepy · paused · 14m · Wait for the review',
+  ])
+})
+
+test('a waiting PM gives the message of its first ask and how many others wait behind it', async ($, on) => {
+  stage(on, {
+    stdout: status(
+      pm({
+        name: 'tower',
+        state: 'blocked',
+        age: '10m',
+        lines: [waitsOn('QUESTION tower/2 since 09:00, DONE tower/3 since ?'), lastOut('08:00 DONE tower/1: older')],
+      }),
+      pm({
+        name: 'coven',
+        state: 'blocked',
+        age: '4m',
+        lines: [waitsOn('QUESTION coven/4 since 09:05'), lastOut('09:05 QUESTION coven/4: where should a plan come from?')],
+      }),
+    ),
+  })
+
+  expect(listed(await replyLines($))).toEqual([
+    '- ◆ coven · waits on the GM · since 09:05 · QUESTION #4: where should a plan come from?',
+    '- ◆ tower · waits on the GM · since 09:00 · QUESTION #2: waiting for an answer +1 more',
+  ])
+})
+
+test('an undelivered last message carries the not-delivered mark', async ($, on) => {
+  stage(on, {
+    stdout: status(
+      pm({ name: 'coven', state: 'working', lines: ['last out: 00:14 DONE coven/3: shipped   [NOT DELIVERED: no inbox]'] }),
+      pm({ name: 'loose', state: 'working', age: '1m', lines: ['last out: some words   [NOT DELIVERED: no inbox]'] }),
+    ),
+  })
+
+  expect(listed(await replyLines($))).toEqual([
+    '- ✕ loose · working · 1m · not delivered: some words',
+    '- ✕ coven · working · 3m · DONE #3 · not delivered: shipped',
+  ])
+})
+
+test('a PM without a message says so, and an unknown state is shown as it came', async ($, on) => {
+  stage(on, { stdout: status(pm({ name: 'quiet', state: 'idle' }), pm({ name: 'odd', state: 'weird', age: '1m' })) })
+
+  expect(listed(await replyLines($))).toEqual(['- ✕ odd · no data · 1m · weird', '- ○ quiet · paused · 3m · no messages yet'])
+})
+
+test('the last part of a line is cut to 100 characters', async ($, on) => {
+  stage(on, {
+    stdout: status(
+      pm({ name: 'long', state: 'working', age: '1m', lines: [lastOut(`00:14 DONE long/3: ${'x'.repeat(200)}`)] }),
+      pm({ name: 'step', state: 'working', age: '2m', id: 'ffff6666', lines: [] }),
+    ),
+    files: plan([current('s'.repeat(150))], `${HOME}/.claude/tasks/ffff6666-0000`),
+  })
+
+  expect(listed(await replyLines($))).toEqual([
+    `- ✦ long · working · 1m · DONE #3: ${'x'.repeat(90)}…`,
+    `- ✦ step · working · 2m · ${'s'.repeat(99)}…`,
+  ])
+})
+
+test('the cut keeps the not-delivered mark and the count of others, and shortens the message instead', async ($, on) => {
+  const kind = 'K'.repeat(80)
+  stage(on, {
+    stdout: status(
+      pm({ name: 'long', state: 'working', age: '1m', lines: [`last out: 00:14 DONE long/3: ${'x'.repeat(200)}   [NOT DELIVERED: no inbox]`] }),
+      pm({ name: 'many', state: 'blocked', age: '2m', lines: [waitsOn(`${kind}, DONE many/2 since ?`)] }),
+    ),
+  })
+
+  const lines = listed(await replyLines($))
+
+  expect(lines).toEqual([
+    `- ◆ many · waits on the GM · 2m · ${kind}: waiting f… +1 more`,
+    `- ✕ long · working · 1m · DONE #3 · not delivered: ${'x'.repeat(74)}…`,
+  ])
+  expect(lines.map(line => line.split(' · ').slice(3).join(' · ').length)).toEqual([100, 100])
+})
+
+test('a message shorter than what the cut must remove is dropped whole, the count of others stays', async ($, on) => {
+  const kind = 'K'.repeat(95)
+  stage(on, { stdout: status(pm({ name: 'many', state: 'blocked', age: '2m', lines: [waitsOn(`${kind}, DONE many/2 since ?`)] })) })
+
+  expect(listed(await replyLines($))).toEqual([`- ◆ many · waits on the GM · 2m · ${kind} +1 more`])
+})
+
+test('an age that is empty is left out with its separator', async ($, on) => {
+  stage(on, {
+    stdout: status(
+      pm({ name: 'coven', state: 'working', age: '', lines: [lastOut('00:14 DONE coven/3: shipped')] }),
+      pm({ name: 'tower', state: 'blocked', age: '', lines: [waitsOn('QUESTION tower/2 since ?')] }),
+    ),
+  })
+
+  expect(listed(await replyLines($))).toEqual([
+    '- ◆ tower · waits on the GM · QUESTION #2: waiting for an answer',
+    '- ✦ coven · working · DONE #3: shipped',
+  ])
+})
+
+test('with no PMs the reply says so and gives the hint', async ($, on) => {
+  stage(on, { stdout: '' })
+
+  expect(await replyLines($)).toEqual([
+    'The aquelarre is open.',
+    'No PMs this week. · ↻ 12:00:05',
+    'They show up here when one is launched from the GM.',
+  ])
+})
+
+test('with only resting PMs the reply says no one is working, then the counts', { options: { language: 'es' } }, async ($, on) => {
+  stage(on, { stdout: status(pm({ name: 'old', state: 'done', age: '2d' }), pm({ name: 'napper', state: 'stopped', age: '5d' })) })
+
+  expect(await replyLines($)).toEqual([
+    'El aquelarre está abierto.',
+    'Nadie trabajando ahora. · ↻ 12:00:05',
+    '',
+    '⋆ 1 terminada · 1 parada',
+  ])
+})
+
+test('while the first read is still on its way the reply says it is reading', async ($, on) => {
+  const world = stage(on, { stdout: MIXED })
+  const release = world.hold()
+
+  expect(await replyLines($)).toEqual(['The aquelarre is open.', 'Reading the PMs…'])
+  release()
+})
+
+test('a failed first read gives the error and no list', async ($, on) => {
+  const world = stage(on)
+  world.reply = { exitCode: 1, stdout: '', stderr: 'boom\nsecond line' }
+
+  expect(await replyLines($)).toEqual(['The aquelarre is open.', "✕ Couldn't read the PMs: boom"])
+})
+
+test('a failed read after a good one gives the error, then the last known list with its time', async ($, on) => {
+  const world = stage(on, { stdout: MIXED })
+  await start($)
+  await world.clock.settle()
+  world.reply = { exitCode: 1, stdout: '', stderr: 'boom' }
+  await world.clock.advance(READ_MS)
+
+  const reply = await askLines($)
+
+  expect(reply.slice(0, 3)).toEqual([
+    'The aquelarre is open.',
+    "✕ Couldn't read the PMs: boom",
+    '◆ 1 waits ⋆ ✕ 1 problem ⋆ ✦ 1 working ⋆ ○ 1 paused · ↻ 12:00:05',
+  ])
+  expect(listed(reply)).toHaveLength(4)
+})
+
+test('a role session gets the role sentence and nothing is read', { options: { language: 'es' } }, async ($, on) => {
+  const world = stage(on, { stdout: MIXED, role: 'pm' })
+
+  expect(await replyLines($)).toEqual(['El aquelarre está abierto.', 'Este panel solo lee PMs en la sesión del GM.'])
+  expectNothingTouched(world)
+})
+
+test('when no surface places the pane the first line carries the reason and the list still follows', async ($, on) => {
+  const world = stage(on, { stdout: MIXED })
+  world.placement = { isPlaced: false, reason: 'no surface places panes' }
+
+  const reply = await replyLines($)
+
+  expect(reply.slice(0, 2)).toEqual([
+    'There is no surface for the pane right now. (no surface places panes)',
+    '◆ 1 waits ⋆ ✕ 1 problem ⋆ ✦ 1 working ⋆ ○ 1 paused · ↻ 12:00:05',
+  ])
+  expect(listed(reply)).toHaveLength(4)
+})
+
+test('when no surface places the pane and gives no reason there are no parentheses', async ($, on) => {
+  const world = stage(on, { stdout: MIXED })
+  world.placement = { isPlaced: false, reason: '' }
+
+  expect((await replyLines($))[0]).toBe('There is no surface for the pane right now.')
 })
