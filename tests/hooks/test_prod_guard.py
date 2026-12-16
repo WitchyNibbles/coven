@@ -2523,6 +2523,12 @@ STILL_A_CHANGE = {
     "pwd-in-a-substitution": f"printenv {ROLE}; ls $(pwd)",
     "cd-in-a-pipeline-to-a-shell": f"printenv {ROLE}; cd /x | sh; unset $_",
     "pattern-in-a-then-branch": f"if true; then grep -o '{GM}' f | sh; fi",
+    "pattern-after-a-quoted-heredoc": (
+        f"cd /x; grep a <<'E' | grep -e {ROLE} f; env {GM} sh\nbody\nE\n"
+    ),
+    "pattern-after-a-heredoc": f"cd /x; grep a <<E | grep -e {ROLE} f; env {GM} sh\nbody\nE\n",
+    "pattern-after-a-here-string": f"cd /x; grep a <<< b | grep -e {ROLE} f; env {GM} sh",
+    "pattern-after-an-unended-heredoc": f"cd /x; grep a <<'E' | grep -e {ROLE} f; env {GM} sh",
 }
 
 
@@ -2590,6 +2596,39 @@ def test_printing_commands_are_those_whose_output_only_reaches_the_terminal(
     text: str, named: list[str]
 ) -> None:
     assert printing(text) == named
+
+
+@pytest.mark.parametrize(
+    ("text", "counted"),
+    [
+        (f"grep -e {ROLE} f <<'E'; grep -e {ROLE} g\nbody\nE\n", [f"{ROLE}"]),
+        (f"grep -e {ROLE} f <<'E' && grep -e {ROLE} g\nbody\nE\n", [f"{ROLE}"]),
+        (f"grep -e {ROLE} f <<'E'\nbody\nE\ngrep -e {ROLE} g\n", [f"{ROLE}"]),
+        (f"cat <<'E' | grep -e {ROLE} f\nbody\nE\n", [f"{ROLE}"]),
+        (f"grep -e {ROLE} f <<'E'\nbody {ROLE}\nE\n", []),
+        (f"grep -e {ROLE} f; grep -e {ROLE} g\n", [f"{ROLE}", f"{ROLE}"]),
+    ],
+)
+def test_a_command_with_a_heredoc_is_not_cut_for_its_grep_patterns(
+    monkeypatch: pytest.MonkeyPatch, text: str, counted: list[str]
+) -> None:
+    """A command with a heredoc has a span that runs to the end of its body and covers the commands
+    after it on the line: cut and blanked, a place would be counted twice. Only the scanner giving
+    up on that text keeps it from happening, so the helper must not offer such a command to it. A
+    stand-in scanner that blanks every name it is given shows each place is counted once."""
+    handed: list[str] = []
+
+    class Blanking:
+        def without_patterns(self, cut: str) -> str:
+            handed.append(cut)
+            return cut.replace(ROLE, " " * len(ROLE))
+
+    commands = pg._shell_words().simple_commands(text)
+    assert commands is not None
+    monkeypatch.setattr(pg, "_shell_words", Blanking)
+    spans = pg._name_patterns(text, commands)
+    assert [text[start:end] for start, end in spans] == counted
+    assert not any("<<" in cut for cut in handed)
 
 
 @pytest.mark.parametrize(

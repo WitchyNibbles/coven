@@ -6210,11 +6210,12 @@ def _name_patterns(code: str, commands: Sequence[_SimpleCommand]) -> list[tuple[
     `egrep` and `fgrep` (`-e PATTERN`, `--regexp=PATTERN`, or the first operand when no option
     can follow it), and never a file operand, a word the shell expands, or anything after an
     option it does not know (`-f FILE`). A pattern with a blank in it gives one span for each
-    part."""
+    part. A command with a heredoc is skipped: its span runs to the end of the body and covers the
+    commands after it, so a place would be counted twice."""
     spans: list[tuple[int, int]] = []
     for each in _printing_commands(commands):
         text = code[each.start : each.end]
-        if ROLE_VAR not in _unquoted(text):
+        if each.heredocs or ROLE_VAR not in _unquoted(text):
             continue
         blanked = _shell_words().without_patterns(text)
         at = 0
