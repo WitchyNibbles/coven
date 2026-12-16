@@ -57,9 +57,11 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   (`wc -l < f`, `while read f; do ...; done < f`); a `$(...)` of readers may stand in an argument or
   a plain assignment; a loop, an `if`, a `{ ...; }` group, `break`, `exit` and `sh -c 'STRING'` of
   such a text read too. A `$(git merge-base ARGS)` or `$(git rev-parse ARGS)` of plain arguments
-  prints one commit id and writes nothing: `_read_spans` scans the text with it masked
-  (`_without_git_queries`), so it does not hide that a script beside it is only run. The commands
-  that are left when the reads are blanked (`_read_spans`) are
+  (GIT_QUERY) writes nothing and may print nothing, so it is masked (`_without_git_queries`) only
+  where losing it changes no word the checks read: as a whole word after the script a shell,
+  python or node runs or after a program run by its path, or as the whole value of a lone
+  assignment. Anywhere else (an argument of `cp`, part of a path) it stays as written. The
+  commands that are left when the reads are blanked (`_read_spans`) are
   checked for a way to the folder, a name bound to a path in the folder by a lone assignment
   included (`F=~/.claude/x; cat $F`). A heredoc fed to `cat > FILE` or `tee FILE`, FILE outside the
   zone and the body quoted, is file content. Code that an interpreter (INTERPRETERS, python) runs
@@ -288,7 +290,7 @@ SED_PRINT_OPTIONS = frozenset("nErsuz")  # sed options that change neither files
 SED_PRINT_SCRIPT = re.compile(r"[\d,;pq=]+")  # line numbers and print or quit only: no w or e
 FIND_ACTION_PREFIXES = ("-exec", "-ok", "-delete", "-fprint", "-fls")  # find writes or runs
 BRACE_OR_GLOB = frozenset("{*?[")  # unquoted, a word may expand to other words
-# A git query prints one commit id and writes nothing (`_without_git_queries`): exactly
+# A git query prints one commit id or nothing, and writes nothing (`_without_git_queries`): exactly
 # `$(git merge-base ARGS)` or `$(git rev-parse ARGS)`, single spaces, at least one argument, each
 # `--short`, `--short=<digits>`, `--verify`, `-q` or a plain word; no backslash before the `$`.
 GIT_QUERY = re.compile(
@@ -2515,7 +2517,7 @@ def _host_problem(command: str, depth: int = 0) -> _HostProblem | None:
     found = _stdin_problem(command) or _fed_connect_problem(command)
     if found:
         return found
-    commands = _shell_words().simple_commands(command)
+    commands = _shell_words().simple_commands(command, substitutions=True)
     if commands is None:
         return _unfollowed_problem(command)
     return _line_problem(command, [command.words for command in commands], depth)
@@ -5148,10 +5150,59 @@ def _command_spans(
 
 
 def _without_git_queries(command: str) -> str:
-    """The text with each harmless git query (GIT_QUERY) replaced by `%` characters of the same
-    length, so every offset stays valid. `%` is no sed command, option, path or name the checks
-    know: the rest of the command is judged as if the query were an opaque word."""
-    return GIT_QUERY.sub(lambda found: "%" * len(found[0]), command)
+    """The text with each git query (GIT_QUERY) that is an opaque operand (`_operand_spans`)
+    replaced by `%` characters of the same length, so every offset stays valid. `%` is no sed
+    command, option, path or name the checks know. A query may print nothing, and then it is no
+    word at all: it is masked only where losing it changes no word the checks read. Anywhere else
+    it is left as written, and the old reading stands.
+
+    The positions are read on the scanned commands of a text where each query is a `$(:   )` of
+    its length: a plain substitution the scanner follows whatever the query's arguments hold."""
+    queries = [(found.start(), found.end()) for found in GIT_QUERY.finditer(command)]
+    if not queries:
+        return command
+    stand_in = GIT_QUERY.sub(lambda found: "$(:" + " " * (len(found[0]) - 4) + ")", command)
+    commands = _shell_words().simple_commands(stand_in, substitutions=True)
+    if commands is None:
+        return command
+    opaque = {span for each in commands for span in _operand_spans(each.words)}
+    masked = command
+    for start, end in queries:
+        if (start, end) in opaque:
+            masked = masked[:start] + "%" * (end - start) + masked[end:]
+    return masked
+
+
+def _operand_spans(words: Sequence[_ShellWord]) -> list[tuple[int, int]]:
+    """The spans of the operands, in one simple command, that are a whole word (in double quotes
+    or not) after the script a shell, python or node runs (`_script_word`) or after a program run
+    by its path (not in TRUSTED_READER_FOLDERS: `/bin/cp` reads its words), or the whole value of a
+    lone assignment (`B=$(...)`): nothing the checks read depends on such an operand."""
+    words = _proper_words(words)
+    if not words:
+        return []
+    if all(ASSIGNMENT.match(word.raw) for word in words):
+        return _whole_values([(word, word.raw.index("=") + 1) for word in words])
+    name = _shell_words().program_name(words[0])
+    if name is None or ASSIGNMENT.match(words[0].raw):
+        return []
+    if "/" in name:
+        after = [] if name.startswith(TRUSTED_READER_FOLDERS) else words[1:]
+    else:
+        script = _script_word(name, words[1:])
+        at = next((i for i, word in enumerate(words) if word is script), len(words))
+        after = words[at + 1 :]
+    return _whole_values([(word, 0) for word in after])
+
+
+def _whole_values(operands: Sequence[tuple[_ShellWord, int]]) -> list[tuple[int, int]]:
+    """The spans of the operands' text from an offset (the value of an assignment), inside the
+    double quotes it may have."""
+    spans = []
+    for word, offset in operands:
+        quoted = len(word.raw) - offset > 1 and word.raw[offset] == word.raw[-1] == '"'
+        spans.append((word.start + offset + quoted, word.end - quoted))
+    return spans
 
 
 def _read_spans(command: str, zone: _Zone, cwd: str) -> list[tuple[int, int]]:
@@ -5169,13 +5220,14 @@ def _read_spans(command: str, zone: _Zone, cwd: str) -> list[tuple[int, int]]:
     (`_writes_for_many`); in one without, a run that writes such a file is not blanked
     (`_read_runs`).
 
-    The text is scanned with each harmless git query masked (`_without_git_queries`): the spans
-    keep their offsets, and the caller blanks the original text with them."""
-    command = _without_git_queries(command)
-    if WORDS_HANDED_ON.search(command):
+    The text is scanned with the git queries that are opaque operands masked
+    (`_without_git_queries`): the spans keep their offsets, and the caller blanks the original text
+    with them."""
+    scanned = _without_git_queries(command)
+    if WORDS_HANDED_ON.search(scanned):
         return []
     commands: list[_SimpleCommand] | None = _shell_words().simple_commands(
-        command, substitutions=zone.shell_reads
+        scanned, substitutions=zone.shell_reads
     )
     if commands is None or any(
         each.in_pipeline and (not each.words or each.words[0].raw in GROUP_CLOSERS)
@@ -5189,7 +5241,7 @@ def _read_spans(command: str, zone: _Zone, cwd: str) -> list[tuple[int, int]]:
         return []  # a read may then write: `export TAR_OPTIONS=--remove-files; tar -c ~/x`
     lone = [word for word in _lone_assignments(commands) if _read_value(word, zone, cwd)]
     folders = (
-        _bound_paths(command, commands) if zone.shell_reads else _bound_folders(command, commands)
+        _bound_paths(scanned, commands) if zone.shell_reads else _bound_folders(scanned, commands)
     )
     while True:  # a folder name whose every mention is not in a read is no folder: read again
         view = _bound_view(commands, folders, zone)
@@ -5201,11 +5253,11 @@ def _read_spans(command: str, zone: _Zone, cwd: str) -> list[tuple[int, int]]:
             if not zone.shell_reads or all(_substitutions_read(w, zone, cwd) for w in reader.words)
             for word in _command_reads(reader.words, zone, folders)
         ] + _command_spans(view, zone, cwd, feeding=feeding)
-        kept = {name: word for name, word in folders.items() if _only_read(word, command, spans)}
+        kept = {name: word for name, word in folders.items() if _only_read(word, scanned, spans)}
         if kept == folders:
             break
         folders = kept
-    return spans + _read_assignments(lone, command, spans)
+    return spans + _read_assignments(lone, scanned, spans)
 
 
 def _read_assignments(
@@ -5520,7 +5572,7 @@ def _literal_loops(command: str) -> dict[str, list[str]]:
     value splits (`_changes_word_splitting`). The scanner reads no `${...}`; a LONE_BRACKET is
     read as `\\[`."""
     command = LONE_BRACKET.sub(r"\\[", command)
-    commands = _shell_words().simple_commands(command)
+    commands = _shell_words().simple_commands(command, substitutions=True)
     if (
         commands is None
         or "<<" in command

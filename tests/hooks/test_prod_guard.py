@@ -7482,6 +7482,9 @@ QUERY_RUNS = {
     "bare-substitution": "bash {S} docs/plans/a.md $(git merge-base main HEAD) HEAD",
     "bound-script-and-commit": "S={S}; B=$(git merge-base a HEAD); bash $S p $B HEAD",
     "rev-parse-with-options": "bash {S} p $(git rev-parse --short=8 --verify -q main^) HEAD",
+    "after-a-shell-option": "bash -x {S} p $(git merge-base main HEAD) HEAD",
+    "program-run-by-its-path": "{S} p $(git merge-base main HEAD) HEAD",
+    "piped-to-a-reader": "bash {S} p $(git merge-base main HEAD) HEAD | cat",
     "after-a-printf-and-before-a-log": (
         "printf '%s\\n' 'a (b)' 'c' >> p.md; bash \"{S}\" p \"$(git merge-base main HEAD)\" HEAD;"
         " git log --format='%h' main..HEAD"
@@ -7500,6 +7503,8 @@ def test_a_git_query_next_to_a_script_does_not_hide_that_it_is_only_run(
 
 # What the query's text allows, and nothing else: the rest of the command is judged as before.
 Z = "~/.claude/plugins"
+K = "~/.claude/skills"
+Q = "$(git rev-parse -q --verify nope)"  # may print nothing, and then it is no word at all
 QUERY_REFUSALS = {
     "redirect": f"bash {Z}/x/run $(git rev-parse HEAD) > {Z}/y",
     "remove-after": f"bash {Z}/x/run $(git rev-parse HEAD); rm {Z}/y",
@@ -7523,6 +7528,23 @@ QUERY_REFUSALS = {
     "argument-with-a-dollar": f"bash {Z}/x/run $(git rev-parse $X) > {Z}/y",
     "argument-with-a-path": f"bash {Z}/x/run $(git rev-parse /etc/passwd) > {Z}/y",
     "mask-lookalike-redirect": f"bash {Z}/x/run $(git rev-parse HEAD)>{Z}/y",
+    # A query may print nothing and then vanish: it is masked only where that changes no word the
+    # checks read, so it is not glued into a path and not the last word of a copy.
+    "empty-query-in-a-redirect-path": f"echo x > ~/.cl{Q}aude/plugins/y",
+    "empty-query-in-a-copy-path": f"cp /tmp/a ~/.cl{Q}aude/plugins/y",
+    "empty-query-in-a-copy-path-later": f"cp /tmp/a ~/.claude/pl{Q}ugins/y",
+    "empty-query-last-word-of-a-copy": f"cp /tmp/x {K}/y {Q}",
+    "empty-query-quoted-last-word-of-a-copy": f'cp -r /tmp/x {K} "{Q}"',
+    "empty-query-first-word-of-a-tar": f"tar -cf {Q} {K}/a.tar /tmp/x",
+    "empty-query-before-a-sort-output": f"sort {Q} -o {K}/y",
+    "empty-query-is-the-script": f"bash {Q} {K}/x/run a",
+    "empty-query-after-a-redirection": f"bash {K}/x/run a > {Q} {K}/y",
+    "empty-query-bound-then-last-word-of-a-copy": f"B={Q}; cp /tmp/x {K}/y $B",
+    "empty-query-bound-then-glued-into-a-path": f"B={Q}; cp /tmp/x ~/.cl${{B}}aude/skills/y",
+    "empty-query-after-a-wrapper-then-a-copy": f"env cp /tmp/x {K}/y {Q}",
+    "empty-query-after-a-trusted-path-copy": f"/usr/bin/cp /tmp/x {K}/y {Q}",
+    "empty-query-after-an-assignment-prefix": f"B=1 cp /tmp/x {K}/y {Q}",
+    "empty-query-after-a-script-in-a-pipe-to-a-copy": f"bash {K}/x/run a | cp /tmp/x {K}/y {Q}",
 }
 
 
