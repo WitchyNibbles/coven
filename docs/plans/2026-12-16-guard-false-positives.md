@@ -62,7 +62,15 @@ Use it for the idea, not as finished code.
 `tests/hooks/test_prod_guard.py`.
 
 **Interfaces:** Produces `_without_git_queries(command: str) -> str`: the text with each harmless
-git query replaced by `%` characters of the same length, so every offset stays valid. Task 2 uses it.
+git query replaced by `%` characters of the same length, so every offset stays valid.
+
+A query may print nothing (`git rev-parse -q --verify nope`), and then it vanishes: glued into a
+path it joins the two halves (`> ~/.cl$(...)aude/plugins/y`), and as a bare word of `cp` or `tar` it
+makes the word before it the destination (`cp /tmp/x ~/.claude/skills/y $(...)`). So a query is
+masked only where losing it changes nothing the guard blanks: it is a whole word (double quotes
+around it or none) and stands either after the script that a shell, python or node runs
+(`_script_word`) or after a program run by its path, or it is the whole value of a lone assignment.
+Anywhere else (another command's argument, part of a word, a redirection target) it is not masked.
 
 A query is exactly `$(git merge-base ARGS)` or `$(git rev-parse ARGS)`, single spaces, at least one
 argument, each argument `--short`, `--short=<digits>`, `--verify`, `-q` or a plain word
@@ -84,14 +92,18 @@ writes nothing. `%` is used because it is no sed command, option, path or name t
   `sed -n $(git rev-parse HEAD) Z/y`, `cat Z/$(git rev-parse HEAD) | xargs rm`,
   `cat Z/x $(git rev-parse HEAD; rm Z/y)`, `cat Z/x $(git rev-parse HEAD > Z/y)`,
   `S=Z; B=$(git rev-parse HEAD); rm -rf $S/$B`, `bash Z/x/run $(git log -1)`,
-  `bash Z/x/run $(git -c alias.x=y rev-parse HEAD) > Z/y`.
+  `bash Z/x/run $(git -c alias.x=y rev-parse HEAD) > Z/y`. With `Q` as
+  `$(git rev-parse -q --verify nope)` and `K` as `~/.claude/skills`: `echo x > ~/.clQaude/plugins/y`,
+  `cp /tmp/a ~/.clQaude/plugins/y`, `cp /tmp/a ~/.claude/plQugins/y`, `cp /tmp/x K/y Q`,
+  `cp -r /tmp/x K "Q"`, `tar -cf Q K/a.tar /tmp/x`, `sort Q -o K/y`, `bash Q K/x/run a`,
+  `bash K/x/run a > Q K/y`, `B=Q; cp /tmp/x K/y $B`, `B=Q; cp /tmp/x ~/.cl${B}aude/skills/y`.
 - [ ] **Step 4:** implement, run the fast check, commit.
 
 ### Task 2: a project's worktree path in a `cd` or `git -C` is not the folder that holds the plugins
 
 **Files:** as Task 1.
 
-**Interfaces:** Consumes `_without_git_queries`. Produces a `_Zone` field, true for the plugins zone
+**Interfaces:** Produces a `_Zone` field, true for the plugins zone
 only, and `_worktree_spans(command, zone, cwd, spans) -> list[tuple[int, int]]`, whose spans
 `_read_spans`'s caller blanks with the reads.
 
@@ -101,7 +113,7 @@ resolved, is none of `_claude_folders()`. It counts only as the one operand of a
 as the one `-C` value of a git command. There are no spans at all unless every one of these holds:
 
 1. the session's folder is clear of the zone (`_clear_folder`);
-2. the scanner follows the text (masked, `substitutions=True`) and WORDS_HANDED_ON is not in it;
+2. the scanner follows the text (`substitutions=True`, not masked) and WORDS_HANDED_ON is not in it;
 3. every `cd`, `pushd` and `popd` word of the text is the command word of a scanned command with
    exactly one literal operand: no glob, no leading `-` (so no `cd -`, no `popd`, no `cd $X`);
 4. once the reads and the *plain commands* are blanked, no relative word left can name the plugins
