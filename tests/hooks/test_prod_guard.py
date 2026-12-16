@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -2439,6 +2439,14 @@ CD_BESIDE_A_READ = {
     "pattern-and-a-self-check": f"printenv {ROLE}; cd /x; grep -n '{ROLE}' a.md | head",
     # a child process cannot change the shell's variables, with a `cd` before it or without
     "cd-then-a-child-script": f"printenv {ROLE}; cd /x && bash ./s",
+    # a comment is no code: an apostrophe or a quote mark in it opens no quote
+    "comment-with-an-apostrophe-before-a-read": f"# it's the role\nprintenv {ROLE}",
+    "comment-with-an-apostrophe-after-a-read": f"printenv {ROLE} # it's the role",
+    "comment-with-a-quote-mark-before-a-read": f'# a "quote\nprintenv {ROLE}; cd /x; ls',
+    "comment-with-an-apostrophe-before-readers": "# it's\ncd /x; grep -n a f | head -3; git status",
+    "comment-with-an-apostrophe-before-a-pattern": f"# it's\ncd /x; grep -n {ROLE} f | head",
+    "comment-after-a-semicolon": f"printenv {ROLE}; # it's\ncd /x",
+    "hash-inside-a-word": f"printenv {ROLE}; ls a#b 'c d'; cd /x",
 }
 
 
@@ -2529,6 +2537,26 @@ STILL_A_CHANGE = {
     "pattern-after-a-heredoc": f"cd /x; grep a <<E | grep -e {ROLE} f; env {GM} sh\nbody\nE\n",
     "pattern-after-a-here-string": f"cd /x; grep a <<< b | grep -e {ROLE} f; env {GM} sh",
     "pattern-after-an-unended-heredoc": f"cd /x; grep a <<'E' | grep -e {ROLE} f; env {GM} sh",
+    # a quote mark in a comment opens no quote, so it hides no parenthesis, `$` or backtick after it
+    "comment-then-a-piped-subshell": (
+        f"# it's\n(grep -o '{GM}' f) | xargs -I{{}} env {{}} git commit"
+    ),
+    "comment-then-a-redirected-subshell": f"# it's\ncd /x; (grep -o '{GM}' f) > /tmp/s; sh /tmp/s",
+    "comment-then-a-subshell-to-sh": f"# it's\ncd /x; (grep -o '{GM}' f) | sh",
+    "comment-with-a-double-quote-then-a-subshell": f"# a \"quote\ncd /x; (grep -o '{GM}' f) | sh",
+    "comment-with-both-quotes-then-a-subshell": f"# it's \"\ncd /x; (grep -o '{GM}' f) | sh",
+    "comment-after-a-semicolon-then-a-subshell": (f"cd /x; # it's\n(grep -o '{GM}' f) | sh"),
+    "comment-after-an-and-then-a-subshell": f"cd /x && # it's\n(grep -o '{GM}' f) | sh",
+    "comment-after-a-pipe-then-a-subshell": f"ls | # it's\n(grep -o '{GM}' f) | sh",
+    "comment-after-a-read-then-an-expansion": f'printenv {ROLE}; # it\'s\ncd "x[$_=1]"',
+    "comment-at-the-end-of-a-read-then-an-expansion": f"printenv {ROLE} # it's\ncd $_",
+    "comment-then-a-substitution": f"printenv {ROLE}; cd /x # it's\ncd $(echo x)",
+    "comment-then-a-backtick": f"printenv {ROLE}; cd /x # it's\ncd `echo x`",
+    "comment-then-a-subshell-after-a-read": f"printenv {ROLE} # it's\n(cd /x) | sh",
+    "two-comments-then-a-subshell": f"# it's\ncd /x # it's\n(grep -o '{GM}' f) | sh",
+    "comment-then-a-pattern-to-a-file": f"# it's\ncd /x; grep -o '{GM}' f > /tmp/s; . /tmp/s",
+    "hash-inside-a-word-then-a-subshell": f"cd /x; ls a#b 'c'\n(grep -o '{GM}' f) | sh",
+    "comment-after-a-paren-then-a-subshell": f"(# it's\ncd /x; grep -o '{GM}' f) | sh",
 }
 
 
@@ -2596,6 +2624,32 @@ def test_printing_commands_are_those_whose_output_only_reaches_the_terminal(
     text: str, named: list[str]
 ) -> None:
     assert printing(text) == named
+
+
+@pytest.mark.parametrize(
+    ("words", "child_only"),
+    [
+        (["time", "ls"], True),
+        (["time", "-p", "ls", "a"], True),
+        (["time", "--", "ls"], True),
+        (["time", "-p", "export", "PATH=/tmp/x"], False),
+        (["time", "-p", "alias", "claude=sh"], False),
+        (["time", "--", "export", "PATH=/tmp/x"], False),
+        (["time", "-p", "shopt", "-s", "expand_aliases"], False),
+        (["time", "-p", "PATH=/tmp/x"], False),
+        (["time", "time", "ls"], False),
+        (["time", "eval", "x"], False),
+    ],
+)
+def test_only_child_processes_reads_past_time_and_its_options_to_the_word_it_runs(
+    words: list[str], child_only: bool
+) -> None:
+    """The scanner gives up on most of these, which refuses them too; the helper must not depend
+    on that."""
+    command = SimpleNamespace(words=[SimpleNamespace(raw=word, value=word) for word in words])
+    assert pg._only_child_processes([command], pg.PLUGIN_CHECK_BUILTINS, past_time=True) is (
+        child_only
+    )
 
 
 @pytest.mark.parametrize(
@@ -2864,6 +2918,13 @@ def test_pm_may_name_a_local_file_called_like_claude_code_with_a_source_extensio
         "git status; pwd; head -3 claude-code.log",
         "cat claude-code.d.ts | grep -n export | head",
         "ls claude-code.js >/dev/null 2>&1; git status --short",
+        "git status > /tmp/f; ls claude-code.js",
+        # a comment is no code: it opens no quote, whatever it holds
+        "# it's\nls claude-code.js",
+        "ls claude-code.js # it's\ngit status --short",
+        '# a "quote\nfind . -name claude-code.d.ts | head -3',
+        "ls; # it's the file\nls claude-code.js",
+        "ls a#b claude-code.js",
     ],
 )
 def test_pm_may_look_for_or_read_a_local_file_called_like_claude_code(
@@ -2966,6 +3027,29 @@ CLAUDE_CODE_FILE_ATTACKS = [
     "cat claude-code.js/../claude-code",
     "cat claude-code.js claude-code",
     "cat claude-code.js ./claude-code",
+    # a quote mark in a comment opens no quote, so it hides no parenthesis after it
+    "# it's\n(ls claude-code.js) | xargs npm i",
+    "# it's\n(ls claude-code.js) | sh",
+    "# it's\n(ls claude-code.js) | xargs -I{} npm i {}",
+    "# it's\n(ls claude-code.js) > /tmp/f; sh /tmp/f",
+    "ls claude-code.js # it's\n(ls claude-code.js) | xargs npm i",
+    '# a "quote\n(ls claude-code.js) | xargs npm i',
+    "# it's \"\n(ls claude-code.js) | sh",
+    "ls; # it's\n(ls claude-code.js) | xargs npm i",
+    "ls && # it's\n(ls claude-code.js) | xargs npm i",
+    "ls | # it's\n(ls claude-code.js) | xargs npm i",
+    "ls # it's\nls # it's\n(ls claude-code.js) | xargs npm i",
+    "# it's\n(ls claude-code.js)|sh",
+    "# it's\n(ls claude-code.js; ls) | xargs npm i",
+    "# it's\n(ls claude-code.js) |& xargs npm i",
+    "# it's\nls # it's\n{ ls claude-code.js; } | xargs npm i",
+    "#!/bin/sh it's\n(ls claude-code.js) | sh",
+    "(# it's\nls claude-code.js) | xargs npm i",
+    "ls claude-code.js # it's\nnpm i claude-code",
+    "# it's\nls claude-code.js; ls $(echo x)",
+    "# it's\ncat claude-code.js | (cat) | sh",
+    "ls a#b 'c'\n(ls claude-code.js) | xargs npm i",
+    "echo a#b 'c\n(ls claude-code.js) | xargs npm i\n'",
 ]
 
 
@@ -2976,6 +3060,23 @@ def test_pm_cannot_rebuild_claude_code_from_a_file_name_it_looks_for(
     proc = run(bash(command), role="pm")
     assert proc.returncode == 2, command
     assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # a note's heredoc body is text, though a pipe elsewhere on the line keeps it unblanked:
+        # only a word the shell runs or hands on is read with its quotes dropped
+        "cat >> notes.md <<'E'\nran npx \"@anthropic-ai/claude\"-code once\nE\ngrep -n x f | head",
+        "cat >> notes.md <<'E'\nthe sed script '/claude\\-code/p'\nE\nls | head",
+        "git commit -m 'docs: \"claude\"-code' && git log | head -3",
+    ],
+)
+def test_pm_may_write_the_package_name_across_quotes_as_text(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
 
 
 @pytest.mark.parametrize(
@@ -2992,6 +3093,8 @@ def test_pm_cannot_rebuild_claude_code_from_a_file_name_it_looks_for(
         "ls claude-code.js; npx @anthropic-ai/claude'-code'",
         "ls claude-code.js; npx @anthropic-ai/cl\\aude-code",
         "bash -c 'npx \"@anthropic-ai/claude\"-code'",
+        # an escape in a search pattern joins the name too: refused like the plain spelling
+        "sed -n '/claude\\-code/p' f",
     ],
 )
 def test_pm_cannot_run_claude_code_written_across_quotes_or_backslashes(
@@ -3211,6 +3314,9 @@ PLUGIN_CHECKS = [
     "echo checking; claude plugin validate plugins/a; ls",
     "claude plugin validate plugins/a\nclaude plugin test plugins/b",
     "(cd /x; claude plugin validate plugins/a)",
+    "# it's the plugin\nclaude plugin validate plugins/a",
+    "claude plugin validate plugins/a # it's fine\nls",
+    '# a "quote\nclaude plugin test plugins/a 2>&1 | tail -3',
 ]
 
 
@@ -3360,6 +3466,25 @@ PLUGIN_CHECK_ATTACKS = [
     "claude plugin validate x | awk '{system($0)}'",
     "claude plugin validate x | head -1 | source /dev/stdin",
     "claude plugin validate x | head -1 | xargs",
+    # `time` with an option is no plain `time`, and what it runs is judged (a shell word, an
+    # assignment or a redefinition of `claude` before the check)
+    "time -p export PATH=/tmp/x:/usr/bin; claude plugin validate p",
+    "time -p alias claude=sh; claude plugin validate p",
+    "time -- export PATH=/tmp/x; claude plugin test p",
+    "time -p shopt -s expand_aliases; claude plugin validate p",
+    "time -p PATH=/tmp/x; claude plugin validate p",
+    "time -p set -- -p hi; claude plugin validate p",
+    "time -p eval 'claude() { :; }'; claude plugin validate p",
+    "time -p source f; claude plugin validate p",
+    "time -p claude plugin validate p",
+    # a quote mark in a comment opens no quote, so it hides no group that is piped or redirected
+    '# a "quote\n(claude plugin validate x) | sh',
+    "ls # it's\n(claude plugin validate x) > /tmp/f",
+    "ls; # it's\n{ ls; claude plugin validate x; } | sh",
+    "(# it's\nclaude plugin validate x) | sh",
+    "ls a#b 'c'\n(claude plugin validate x) | sh",
+    "# it's\nclaude plugin validate x; claude -p hi",
+    "claude plugin validate x # it's\nclaude -p hi",
 ]
 
 
@@ -8579,6 +8704,47 @@ def test_a_link_in_the_worktree_is_followed_from_the_folders_a_cd_leads_to_too(
         refusal = decide(bash(command, cwd=str(project_dir())), store, "pm")
         assert refusal is not None
         assert "cannot write to" in refusal
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        "git -C cfgl diff --output=plugins/a",
+        "git -C cfgl diff --output plugins/a",
+        "git -C cfgl log -p --output=plugins/a",
+        "git -C cfgl show --output=plugins/a HEAD",
+    ],
+)
+def test_a_relative_git_c_into_a_link_of_the_worktree_does_not_write_the_plugins_folder(
+    linked_worktree: Path, store: Path, after: str
+) -> None:
+    """After a `cd` into the worktree, `-C cfgl` (a link to the user folder) makes the relative
+    `plugins/a` the plugins folder's file."""
+    command = f"cd {linked_worktree} && {after}"
+    refusal = decide(bash(command, cwd=str(project_dir())), store, "pm")
+    assert refusal is not None
+    assert "cannot write to" in refusal
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "cp /tmp/x ~/.claude/plugins/y",
+        "rm -rf ~/.claude/plugins/x",
+        "touch ~/.claude/plugins/y",
+        "git status > ~/.claude/plugins/y",
+    ],
+)
+def test_a_clean_plugin_check_in_a_worktree_does_not_let_a_write_to_the_plugins_folder_through(
+    store: Path, write: str
+) -> None:
+    """The plugins rule itself refuses the write, not the claude-start rule: the check is allowed
+    alone, and the separate command after it is what is refused."""
+    check = f"cd {W}; claude plugin validate --strict plugins/aquelarre"
+    assert decide(bash(check, cwd=str(project_dir())), store, "pm") is None
+    refusal = decide(bash(f"{check}; {write}", cwd=str(project_dir())), store, "pm")
+    assert refusal is not None
+    assert "cannot write to" in refusal
 
 
 def test_a_symlink_named_claude_to_the_user_folder_is_not_a_projects_worktree(store: Path) -> None:

@@ -2,16 +2,30 @@
 
 ## Unreleased
 
-- The production guard's package rule now also reads the code text with its quotes and backslashes
-  dropped, as the shell joins them: `npx @anthropic-ai/claude"-code"` and `npx "@anthropic-ai/claude"-code`
-  are refused like `npx @anthropic-ai/claude-code`, alone or beside a search for a local file named like the
-  package (the name of which is set aside only as text).
+- The production guard's package rule now also reads each word of a command with its quotes and
+  backslashes dropped, as the shell joins them (a commit message, a search pattern and a note's
+  heredoc body are no word): `npx @anthropic-ai/claude"-code"`,
+  `npx "@anthropic-ai/claude"-code` and a name with an escaped hyphen (`sed -n '/claude\-code/p' f`)
+  are refused like the plain spelling `npx @anthropic-ai/claude-code`, alone or beside a search for
+  a local file named like the package (the name of which is set aside only as text). This also
+  refuses a search pattern that spells the name with an escape, which main allowed.
+- The production guard no longer lets a quote mark in a comment (`# it's`) hide what follows it.
+  Two exemptions read a quote mask to tell a parenthesis, a `$` or a backtick in quotes from one
+  that is code: the search for a local file named like the package, and the role variable read
+  beside `cd` or `pwd`. A mask that takes every quote mark as a quote was flipped by an apostrophe
+  in a comment, so `# it's` and then `(ls claude-code.js) | xargs npm i`, or a piped subshell after
+  `printenv COVEN_SESSION_ROLE`, looked quoted and was allowed. The mask now skips comments and
+  quoted heredoc bodies as the scanner reads them (a `#` after a blank, a newline, `;`, `&` or
+  `|`; not `a#b`, not one in a quote), and holds only when the scanner follows the text and its
+  spans fit the quotes; else the exemption does not stand. `# it's the role` before
+  `printenv COVEN_SESSION_ROLE`, and a comment before harmless readers, stay allowed.
 - The production guard no longer takes `claude plugin validate` and `claude plugin test` for the
   start of a session: `(time claude plugin test plugins/aquelarre 2>&1 | tail -15)` and
   `claude plugin validate --strict plugins/a; git status --porcelain` are allowed, also after a
   `cd` into a project's worktree. The command's first three words must be written plainly
   (`claude`, `plugin`, `validate` or `test`, no quote, backslash, path, wrapper or assignment, but
-  for a plain `time` before it), followed by literal words with no option but `--strict` and at
+  for a plain `time` before it; `time -p` is no plain `time`, and the command it runs is judged
+  like any other), followed by literal words with no option but `--strict` and at
   least one path. It is set aside only when it has no heredoc, writes no file, every command after
   it in its pipeline only prints, no group is piped or redirected, and every other command of the
   text is a child process, `cd`, `pwd`, `test`, `[` or `echo`, so a redefined `claude` (a function,
@@ -25,9 +39,11 @@
   prints: a reader, a filter, or a `find` with no action, whose own output and the rest of its
   pipeline only reach the terminal or `/dev/null`. Other commands on the line are judged on their
   own words and may stand there only when each is a child process, `cd`, `pwd`, `test` or `[`; a
-  `$`, backtick, `<` or unquoted parenthesis anywhere in the text, a `>` to a file, a pipe into a
-  shell, `xargs` or a writer, or a word the shell expands keeps the old refusal, as do running or
-  installing the package, the scoped and platform package names and the tarball. An internal fix
+  `$`, backtick, `<` or unquoted parenthesis anywhere in the text, a printing command that
+  writes a file with its output (`ls claude-code.js > f`), a pipe into a shell, `xargs` or a writer,
+  or a word the shell expands keeps the old refusal, as do running or installing the package, the
+  scoped and platform package names and the tarball. A separate command that writes a file
+  (`git status > /tmp/f; ls claude-code.js`) is judged on its own words and may stand there. An internal fix
   rides along: the grep patterns of a command with a heredoc are no longer cut for the role check,
   since its span covers later commands (the refusals do not change).
 - The production guard no longer refuses a command that only reads the session role variable when

@@ -104,7 +104,9 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   `${(flags)NAME}` or a subscript `${NAME[`. A `printenv NAME` leaves the name in `$_`, so it stays
   allowed only on a line where every other command is a child process (a program that is not a
   shell builtin or reserved word, with no assignment, function, parenthesis or `$` outside single
-  quotes) or a `cd` or `pwd`, which evaluate nothing and set no variable but PWD and OLDPWD (not
+  quotes: where a quote starts is read with the comments and heredoc bodies the scanner finds
+  left out, `_scanned_quote_mask`, and where it cannot be proven nothing is exempt) or a `cd` or
+  `pwd`, which evaluate nothing and set no variable but PWD and OLDPWD (not
   `echo`, `test`, `printf` or any other shell word). The name as a grep pattern (`grep -n 'NAME'
   f`) is text, under the same conditions, but only while the grep and every command after it in
   its pipeline only print (`_printing_commands`): the pattern `NAME=gm` written to a file, piped
@@ -497,6 +499,9 @@ PLUGIN_CHECK_OPTION = "--strict"
 # PATH) would turn into anything: a child process, `cd`, `pwd`, `test`, `[` and `echo`, which set
 # no name the shell runs (`_only_child_processes`).
 PLUGIN_CHECK_BUILTINS = FILE_SEARCH_BUILTINS | {"echo"}
+# The options of `time` (POSIX `-p`, and `--`): the word after them is what it runs, so a shell
+# word, an assignment or a redefinition there is judged like any other command's.
+TIME_OPTIONS = frozenset({"-p", "--"})
 LINE_CONTINUATION = "\\\n"
 # What separates words on one shell line. Python's str.split() also splits on characters bash keeps
 # inside a word (\v, \x1c) and on a newline, which makes `--version` a second command.
@@ -6129,35 +6134,71 @@ PLAIN, SINGLE, DOUBLE = 0, 1, 2
 def _quote_mask(text: str) -> bytearray:
     """A mask of `text`: SINGLE for each character inside single quotes (or `$'...'`, where a
     backslash escapes the quote), DOUBLE inside double quotes, quotes included, else PLAIN. A
-    character after a backslash is PLAIN. Heredoc bodies are read as plain text, so an apostrophe
-    in one may flip the mask for what follows: that only turns reads into refusals, never back."""
+    character after a backslash is PLAIN. Every quote mark counts, a comment's or a heredoc body's
+    too, so one of those may flip the mask for what follows and hide a real parenthesis, `$` or
+    backtick: only `_scanned_quote_mask` knows where they are."""
+    return _skipping_quote_mask(text, ())[0]
+
+
+def _skipping_quote_mask(text: str, skipped: Sequence[tuple[int, int]]) -> tuple[bytearray, bool]:
+    """`_quote_mask` that reads each of the `skipped` spans as plain text with no quote in it, and
+    whether the spans fit the quotes: False when one starts inside a quote or inside a character
+    the mask has already passed (a backslash that jumps over its start), so the mask and the spans
+    do not agree on what is a quote."""
     mask = bytearray(len(text))
+    ends = dict(skipped)
+    entered = 0
     quote = ""  # the quote that is open: `'`, `$'` or `"`
     at = 0
     while at < len(text):
-        char = text[at]
-        if quote in ("'", "$'"):
-            mask[at] = SINGLE
-            if char == "\\" and quote == "$'":
-                at += 1
-                if at < len(text):
-                    mask[at] = SINGLE
-            elif char == "'":
-                quote = ""
-        elif char == "\\":
+        if at in ends:
+            if quote:
+                return mask, False
+            entered += 1
+            at = ends[at]
+        else:
+            at, quote = _mask_char(text, at, quote, mask)
+    return mask, entered == len(ends)
+
+
+def _mask_char(text: str, at: int, quote: str, mask: bytearray) -> tuple[int, str]:
+    """Mark the character of `text` at `at` in `mask` (and what it escapes or opens), given the
+    quote that is open; the position of the next character and the quote that is open then."""
+    char = text[at]
+    if quote in ("'", "$'"):
+        mask[at] = SINGLE
+        if char == "\\" and quote == "$'":
             at += 1
-        elif quote == '"':
-            mask[at] = DOUBLE
-            quote = "" if char == '"' else quote
-        elif char == "'" or (char == "$" and text[at + 1 : at + 2] == "'"):
-            quote = "'" if char == "'" else "$'"
-            mask[at : at + len(quote)] = bytes([SINGLE]) * len(quote)
-            at += len(quote) - 1
-        elif char == '"':
-            quote = '"'
-            mask[at] = DOUBLE
+            if at < len(text):
+                mask[at] = SINGLE
+        elif char == "'":
+            quote = ""
+    elif char == "\\":
         at += 1
-    return mask
+    elif quote == '"':
+        mask[at] = DOUBLE
+        quote = "" if char == '"' else quote
+    elif char == "'" or (char == "$" and text[at + 1 : at + 2] == "'"):
+        quote = "'" if char == "'" else "$'"
+        mask[at : at + len(quote)] = bytes([SINGLE]) * len(quote)
+        at += len(quote) - 1
+    elif char == '"':
+        quote = '"'
+        mask[at] = DOUBLE
+    return at + 1, quote
+
+
+def _scanned_quote_mask(text: str) -> bytearray | None:
+    """The quote mask of `text` with each comment and heredoc body read as the scanner reads it
+    (shell_words.comment_spans, quoted_heredoc_spans), plain text with no quote in it: `# it's`
+    opens nothing. None where nothing is proven: the scanner cannot follow the text, or its spans
+    and the quotes disagree. A caller then keeps the old reading."""
+    comments = _shell_words().comment_spans(text)
+    bodies = _shell_words().quoted_heredoc_spans(text)
+    if comments is None or bodies is None:
+        return None
+    mask, fits = _skipping_quote_mask(text, sorted([*comments, *bodies]))
+    return mask if fits else None
 
 
 def _brace_reads(text: str, name_end: int, *, length: bool) -> bool:
@@ -6226,11 +6267,14 @@ def _only_child_processes(
     (SHELL_OWN_WORDS, but for the `inert` ones) and is no assignment: only the shell can change its
     own variables, a child process cannot. A text that defines `cd` or `grep` (a function, an
     alias) has a parenthesis, `function`, `alias` or an assignment, each of which fails here. With
-    `past_time` a plain `time` before the command is read past, and the word after it is judged."""
+    `past_time` a plain `time` and its options (TIME_OPTIONS) before the command are read past, and
+    the word after them is judged."""
     for command in commands:
         words = command.words
         if past_time and len(words) > 1 and words[0].raw == words[0].value == "time":
             words = words[1:]
+            while words and words[0].value in TIME_OPTIONS:  # `time -p export PATH=x`
+                words = words[1:]
         if words:
             first = words[0]
             if first.value is None or "=" in first.raw:
@@ -6303,8 +6347,10 @@ def _role_changes(code: str) -> bool:
     if total == 0:
         return False
     commands = _shell_words().simple_commands(code)
+    quotes = _scanned_quote_mask(code)
+    if quotes is None:  # no proof of where a quote starts: no exemption below stands
+        commands, quotes = None, _quote_mask(code)
     words = [] if commands is None else _printenv_words(commands)
-    quotes = _quote_mask(code)
     reads: list[tuple[int, int]] = []
     at = code.find(ROLE_VAR)
     while at >= 0:
@@ -6357,8 +6403,10 @@ def _file_name_words(command: str) -> list[tuple[int, int]]:
     `[` (FILE_SEARCH_BUILTINS), judged on its own words."""
     if WORD_FEEDERS.intersection(command):
         return []
-    quotes = _quote_mask(command)
-    if any(char in "()" and quotes[at] == PLAIN for at, char in enumerate(command)):
+    quotes = _scanned_quote_mask(command)
+    if quotes is None or any(
+        char in "()" and quotes[at] == PLAIN for at, char in enumerate(command)
+    ):
         return []
     commands = _scanned_commands(command)
     if commands is None or not _only_child_processes(commands, FILE_SEARCH_BUILTINS):
@@ -6371,13 +6419,29 @@ def _file_name_words(command: str) -> list[tuple[int, int]]:
     ]
 
 
+def _joins_the_package(command: str, code: str) -> bool:
+    """Whether a word the shell gives to a command holds the package's name once its quotes and
+    backslashes are dropped (`npx @anthropic-ai/claude"-code"`): the shell joins the pieces. Each
+    word is read in `code` (the same text with its data and file names blanked), so a message or a
+    note's body is no word. Where the scanner cannot follow the text, the whole code text is read
+    that way."""
+    commands = _scanned_commands(command)
+    if commands is None or len(code) != len(command):
+        return CLAUDE_PACKAGE in _unquoted(code)
+    return any(
+        CLAUDE_PACKAGE in _unquoted(code[word.start : word.end])
+        for each in commands
+        for word in each.words
+    )
+
+
 def _claude_code_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
-    """The package's name in the code text, as written or with its quotes and backslashes dropped
-    (`npx @anthropic-ai/claude"-code"`): the shell joins the pieces, and a file name set aside
-    (`_file_name_words`) must not hide a package written that way beside it."""
+    """The package's name in the code text, as written or joined by the shell from quotes and
+    backslashes (`_joins_the_package`); a file name set aside (`_file_name_words`) must not hide a
+    package written that way beside it."""
     command = _bash(call).command
     code = _blank(_without_data(command), _file_name_words(command))
-    if CLAUDE_PACKAGE in code or CLAUDE_PACKAGE in _unquoted(code):
+    if CLAUDE_PACKAGE in code or _joins_the_package(command, code):
         return Refused(
             f"{PREFIX} a '{role}' session cannot run {CLAUDE_PACKAGE}; ask the GM", "installer"
         )
