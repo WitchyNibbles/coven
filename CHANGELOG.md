@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The production guard no longer takes `claude plugin validate` and `claude plugin test` for the
+  start of a session: `(time claude plugin test plugins/aquelarre 2>&1 | tail -15)` and
+  `claude plugin validate --strict plugins/a; git status --porcelain` are allowed, also after a
+  `cd` into a project's worktree. The command's first three words must be written plainly
+  (`claude`, `plugin`, `validate` or `test`, no quote, backslash, path, wrapper or assignment, but
+  for a plain `time` before it), followed by literal words with no option but `--strict` and at
+  least one path. It is set aside only when it has no heredoc, writes no file, every command after
+  it in its pipeline only prints, no group is piped or redirected, and every other command of the
+  text is a child process, `cd`, `pwd`, `test`, `[` or `echo`, so a redefined `claude` (a function,
+  an alias, `PATH=`) gets no exemption. Anything else on the line is judged as before:
+  `claude plugin install`, `enable`, `disable`, `update`, `eval` and `marketplace`, any other
+  option, a second `claude`, `| sh`, `| xargs`, `$(...)` and a check named in a string still refuse.
 - The production guard no longer refuses a command that only looks for or reads a local file named
   like the Claude Code package: `find ~/.claude /tmp -name "claude-code.d.ts" 2>/dev/null | head`,
   `cat types/claude-code.d.ts`, `test -f claude-code.js`. The name may now go on with a dot

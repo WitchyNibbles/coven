@@ -3167,6 +3167,187 @@ def test_only_the_exact_version_query_is_skipped(run: Run, store: Path, command:
     assert "cannot start claude sessions" in proc.stderr
 
 
+# `claude plugin validate` and `claude plugin test` read a plugin's folder and start no session.
+PLUGIN_CHECKS = [
+    "(time claude plugin test plugins/aquelarre 2>&1 | tail -15)",
+    "python3 .coven/check.py fast plugins/a/b.test.tsx 2>&1 | tail -3; "
+    "claude plugin validate plugins/a 2>&1 | tail -5",
+    "claude plugin validate plugins/a",
+    "claude plugin test plugins/a",
+    "claude plugin validate --strict plugins/a",
+    "claude plugin validate plugins/a --strict",
+    "claude plugin validate plugins/a plugins/b",
+    "claude plugin validate 'plugins/a b'",
+    'claude plugin test "plugins/a"',
+    "time claude plugin validate plugins/a",
+    "cd /x && claude plugin validate plugins/a && git status --short",
+    "claude plugin validate plugins/a 2>&1 | head",
+    "claude plugin validate plugins/a 2>/dev/null | grep -c error | cat",
+    "claude plugin test plugins/a &",
+    "echo checking; claude plugin validate plugins/a; ls",
+    "claude plugin validate plugins/a\nclaude plugin test plugins/b",
+    "(cd /x; claude plugin validate plugins/a)",
+]
+
+
+@pytest.mark.parametrize("command", PLUGIN_CHECKS)
+def test_pm_may_check_a_plugin_with_claude_plugin_validate_or_test(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+PLUGIN_CHECK_ATTACKS = [
+    # the other plugin commands change state or start sessions
+    "claude plugin install x",
+    "claude plugin enable x",
+    "claude plugin disable x",
+    "claude plugin update x",
+    "claude plugin eval plugins/x",
+    "claude plugin marketplace add x",
+    "claude plugin validate",
+    "claude plugin validate --strict",
+    "claude plugin list",
+    "claude plugin",
+    # a second command on the line is judged as before
+    "claude plugin validate x; claude -p hi",
+    "claude plugin validate x && claude",
+    "claude plugin validate x\nclaude -p hi",
+    "claude plugin validate x & claude -p hi",
+    "claude plugin validate x; claude plugin eval y",
+    "claude plugin validate x; claude plugin install y",
+    "if claude plugin validate x; then claude -p hi; fi",
+    "claude plugin validate x | claude -p",
+    "claude plugin validate x |& claude -p",
+    # no option but --strict, nothing but literal words
+    "claude plugin test x --model opus",
+    "claude plugin validate x -p hi",
+    "claude plugin validate x --strict --model o",
+    "claude plugin validate -- x",
+    "claude plugin validate -x y",
+    "claude --settings f plugin validate x",
+    "claude -p plugin validate x",
+    "claude --model o plugin test x",
+    "claude plugin validate $(claude -p hi)",
+    "claude plugin validate `claude -p hi`",
+    "claude plugin validate $X",
+    'claude plugin validate "$(pwd)"',
+    "claude plugin validate x*",
+    "claude plugin validate {a,b}",
+    "claude plugin validate ~/x",
+    "claude plugin 'test;claude' x",
+    "claude plugin validate 'x;claude' y; claude -p hi",
+    # the words must be written plainly, and be the first of the command
+    "claude 'plugin' validate x",
+    'claude plugin "validate" x',
+    "cl\\aude plugin validate x",
+    '"claude" plugin validate x',
+    "claude plugin valid\\ate x",
+    "claude plugin Validate x",
+    "claude plugin tests x",
+    "claude plugins validate x",
+    "/usr/bin/claude plugin validate x",
+    "./claude plugin validate x",
+    "X=1 claude plugin validate x",
+    "PATH=/tmp/x claude plugin validate x",
+    "env claude plugin validate x",
+    "nohup claude plugin validate x",
+    "timeout 9 claude plugin validate x",
+    "command claude plugin validate x",
+    "exec claude plugin validate x",
+    "xargs claude plugin validate x",
+    "sudo claude plugin validate x",
+    "time -p claude plugin validate x",
+    "time time claude plugin validate x",
+    "time X=1 claude plugin validate x",
+    "! claude plugin validate x",
+    "sh -c 'claude plugin validate x'",
+    # a string is no command
+    "echo 'claude plugin validate x; claude -p hi' | sh",
+    "bash -c 'claude plugin validate x; claude -p hi'",
+    "echo 'claude plugin validate x' | sh",
+    "echo claude plugin validate x | sh",
+    "cat <<'E' | sh\nclaude plugin validate x\nE\n",
+    "sh <<'E'\nclaude plugin validate x\nE\n",
+    "claude plugin validate x <<'E'\nbody\nE\n",
+    "eval 'claude plugin validate x'",
+    # what it prints may become a command
+    "claude plugin validate x | sh",
+    "claude plugin validate x |& sh",
+    "claude plugin validate x | bash -s",
+    "claude plugin validate x | xargs sh -c",
+    "claude plugin validate x | tee /tmp/f",
+    "claude plugin validate x | sort -o /tmp/f",
+    "claude plugin validate x | tail | sh",
+    "claude plugin validate x > /tmp/f; sh /tmp/f",
+    "claude plugin validate x >> /tmp/f; sh /tmp/f",
+    "claude plugin validate x &> /tmp/f; sh /tmp/f",
+    "claude plugin validate x >& /tmp/f; sh /tmp/f",
+    "claude plugin validate x 2>&1 > /tmp/f; sh /tmp/f",
+    "claude plugin validate ~/.claude/plugins/x > ~/.claude/plugins/y",
+    "claude plugin validate x | while read l; do $l; done",
+    "(claude plugin validate x) | sh",
+    "(claude plugin validate x; ls) | sh",
+    "(claude plugin validate x) > /tmp/f",
+    "(claude plugin validate x) |& sh",
+    "{ claude plugin validate x; } | sh",
+    "{ ls; claude plugin validate x; } | sh",
+    "{ claude plugin validate x; } > /tmp/f",
+    # a quote mark in a comment or a heredoc must not hide the `)` that pipes a group
+    "# it's\n(claude plugin validate x) | sh",
+    "(claude plugin validate x; cat <<E\nit's\nE\n) | sh",
+    'echo "(a)"; (claude plugin validate x) | sh',
+    "claude plugin validate x; cat <<E\nbody\nE\n",
+    "x=$(claude plugin validate p); $x",
+    "$(claude plugin validate p)",
+    "`claude plugin validate p`",
+    "echo $(claude plugin validate p)",
+    "source <(claude plugin validate p)",
+    'eval "$(claude plugin validate p)"',
+    "ls $(claude plugin validate p)",
+    # `claude` may be redefined: no exemption beside a function, an alias or a shell word
+    'claude() { sh -c "$@"; }; claude plugin validate x',
+    "claude () { npm i foo; }; claude plugin validate x",
+    "function claude { ls; }; claude plugin validate x",
+    "alias claude='sh -c'; claude plugin validate x",
+    "shopt -s expand_aliases; alias claude=sh; claude plugin validate x",
+    "eval 'claude() { :; }'; claude plugin validate x",
+    "export -f claude; claude plugin validate x",
+    "source f; claude plugin validate x",
+    ". f; claude plugin validate x",
+    "PATH=/tmp/x; claude plugin validate x",
+    "export PATH=/tmp/x; claude plugin validate x",
+    "hash -p /tmp/x claude; claude plugin validate x",
+    "unalias claude; claude plugin validate x",
+    "f() { claude plugin validate x; }; f | sh",
+    "for f in a; do claude plugin validate $f; done",
+    "while true; do claude plugin validate x; done",
+    "set -- -p hi; claude plugin validate x",
+    # the folders of Claude Code are no plugin to check, and nothing is written there
+    "claude plugin validate ~/.claude/plugins/x",
+    "cd ~/.claude/plugins && claude plugin validate a",
+    "claude plugin validate plugins/a 2>~/.claude/plugins/y",
+    "claude plugin validate plugins/a 2>&1 | tee ~/.claude/plugins/y",
+    # the rest of its pipeline must print, whatever reads it
+    "claude plugin validate x | python3 -",
+    "claude plugin validate x | env sh",
+    "claude plugin validate x | sed 's/^/echo /e'",
+    "claude plugin validate x | awk '{system($0)}'",
+    "claude plugin validate x | head -1 | source /dev/stdin",
+    "claude plugin validate x | head -1 | xargs",
+]
+
+
+@pytest.mark.parametrize("command", PLUGIN_CHECK_ATTACKS)
+def test_pm_still_cannot_start_claude_around_a_plugin_check(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2, command
+    assert run(bash(command)).returncode == 0
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -8113,6 +8294,33 @@ def test_a_pm_may_move_into_a_projects_worktree_and_change_its_plugins_named_fil
     store: Path, name: str
 ) -> None:
     assert decide(bash(WORKTREE_MOVES[name], cwd=str(project_dir())), store, "pm") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"cd {W}; claude plugin validate --strict plugins/aquelarre; git status --porcelain",
+        f"cd {W} && claude plugin test plugins/aquelarre 2>&1 | tail -5",
+        f"cd {W} && time claude plugin validate plugins/aquelarre && git add plugins/a",
+    ],
+)
+def test_pm_may_check_a_plugin_in_a_projects_worktree(store: Path, command: str) -> None:
+    assert decide(bash(command, cwd=str(project_dir())), store, "pm") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"cd {W}; claude plugin install plugins/aquelarre",
+        f"cd {W}; claude plugin validate plugins/aquelarre; claude -p hi",
+        f"cd {W}; claude plugin validate plugins/aquelarre > ~/.claude/plugins/y",
+        f"cd {W}; claude plugin validate plugins/aquelarre | sh",
+        f"cd {W}; claude plugin eval plugins/aquelarre",
+    ],
+)
+def test_pm_still_cannot_start_claude_from_a_projects_worktree(store: Path, command: str) -> None:
+    refusal = decide(bash(command, cwd=str(project_dir())), store, "pm")
+    assert refusal is not None
 
 
 # What the worktree path leads to is still a folder below the project, not the home folder: the

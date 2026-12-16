@@ -112,7 +112,15 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   become a command or an environment, and so stays refused. The rule catches a direct or
   accidental change of the role, not a change through a name built at run time
   (`X=COVEN_SESSION; unset ${X}_ROLE`);
-- start `claude` (`claude --version` and `claude -v` alone excepted) or run its package. A local
+- start `claude` (`claude --version`, `claude -v` alone and a plugin check excepted: a simple
+  command whose first three words are written plainly `claude plugin validate` or `claude plugin
+  test`, after at most a plain `time`, followed by literal words, none an option but `--strict`
+  and one at least not; it needs no session. It is set aside only when it has no heredoc and
+  writes no file, every command after it in its pipeline prints, no group is piped or redirected,
+  and every other command of the text is a child process, `cd`, `pwd`, `test`, `[` or `echo`, so
+  that a redefined `claude` (a function, an alias, `PATH=`) gets no exemption; `_plugin_check_spans`.
+  It is also a plain command of a project's worktree. `claude plugin install`, `enable`, `update`,
+  `eval` and `marketplace` stay refused) or run its package. A local
   file named like the package (`claude-code.d.ts`, `claude-code-guard.js`: it must start the name
   and end in a source or text extension, and not follow `@anthropic-ai/`) is only text in a word of
   a command that prints (`_printing_commands`: a reader, a filter, a `find` with no action, whose
@@ -479,6 +487,16 @@ WORD_FEEDERS = frozenset("$`<")
 FILE_SEARCH_BUILTINS = INERT_BUILTINS | {"test", "["}
 # The plain version queries start no session: the start-claude rule skips them, and only them.
 CLAUDE_VERSION_QUERIES = (("claude", "--version"), ("claude", "-v"))
+# `claude plugin validate|test PATH...` reads a plugin's folder and starts no session (the docs: it
+# needs no session, sign-in or network). Its only option is `--strict`. Any other `claude plugin`
+# command (`install`, `enable`, `update`, `eval`, `marketplace`) changes state or starts sessions.
+PLUGIN_CHECK_HEAD = ("claude", "plugin")
+PLUGIN_CHECK_COMMANDS = frozenset({"validate", "test"})
+PLUGIN_CHECK_OPTION = "--strict"
+# What may stand beside a plugin check, which a redefined `claude` (a function, an alias, a changed
+# PATH) would turn into anything: a child process, `cd`, `pwd`, `test`, `[` and `echo`, which set
+# no name the shell runs (`_only_child_processes`).
+PLUGIN_CHECK_BUILTINS = FILE_SEARCH_BUILTINS | {"echo"}
 LINE_CONTINUATION = "\\\n"
 # What separates words on one shell line. Python's str.split() also splits on characters bash keeps
 # inside a word (\v, \x1c) and on a newline, which makes `--version` a second command.
@@ -5575,8 +5593,8 @@ def _plain_command(each: _SimpleCommand, zone: _Zone) -> bool:
     """Whether a simple command runs in the folder it is given and moves nowhere else: fully
     literal (every word and redirection target has a value, no heredoc), its name written plainly,
     no word with both a `..` and a component that can be the zone's folder, and one of: a plain git
-    command (`_git_command`), python with a script, a file command (WORKTREE_FILE_COMMANDS), or a sed
-    that only edits or prints lines (`_plain_sed`)."""
+    command (`_git_command`), python with a script, a file command (WORKTREE_FILE_COMMANDS), a sed
+    that only edits or prints lines (`_plain_sed`), or a plugin check (`_is_plugin_check`)."""
     words = _proper_words(each.words)
     targets = [*each.write_paths, *each.redirect_inputs, *each.input_files, *each.argument_writes]
     values = [word.value for word in words]
@@ -5594,7 +5612,7 @@ def _plain_command(each: _SimpleCommand, zone: _Zone) -> bool:
         return _script_word(name, words[1:]) is not None
     if name == "sed":
         return _plain_sed(words[1:])
-    return name in WORKTREE_FILE_COMMANDS
+    return name in WORKTREE_FILE_COMMANDS or _is_plugin_check(words)
 
 
 def _git_command(words: Sequence[_ShellWord], zone: _Zone) -> bool:
@@ -6200,15 +6218,21 @@ def _printenv_words(commands: Sequence[_SimpleCommand]) -> list[tuple[int, int]]
 
 
 def _only_child_processes(
-    commands: Sequence[_SimpleCommand], inert: frozenset[str] = INERT_BUILTINS
+    commands: Sequence[_SimpleCommand],
+    inert: frozenset[str] = INERT_BUILTINS,
+    past_time: bool = False,
 ) -> bool:
     """Whether every simple command starts with a literal word that the shell does not run itself
     (SHELL_OWN_WORDS, but for the `inert` ones) and is no assignment: only the shell can change its
     own variables, a child process cannot. A text that defines `cd` or `grep` (a function, an
-    alias) has a parenthesis, `function`, `alias` or an assignment, each of which fails here."""
+    alias) has a parenthesis, `function`, `alias` or an assignment, each of which fails here. With
+    `past_time` a plain `time` before the command is read past, and the word after it is judged."""
     for command in commands:
-        if command.words:
-            first = command.words[0]
+        words = command.words
+        if past_time and len(words) > 1 and words[0].raw == words[0].value == "time":
+            words = words[1:]
+        if words:
+            first = words[0]
             if first.value is None or "=" in first.raw:
                 return False
             if first.value in SHELL_OWN_WORDS and first.value not in inert:
@@ -6357,13 +6381,85 @@ def _claude_code_rule(call: Call, _store: Path, role: str, _now: datetime) -> Re
     return None
 
 
+def _is_plugin_check(words: Sequence[_ShellWord]) -> bool:
+    """Whether the words of a simple command are a plugin check: a plain `time` or none, then
+    `claude`, `plugin` and `validate` or `test`, each written plainly (the raw word is the value:
+    no quote or backslash), then literal words (no expansion), none an option but `--strict`, and
+    at least one that is not an option. Any other wrapper, option or assignment before it, and any
+    other word, is none."""
+    at = 1 if words and words[0].raw == words[0].value == "time" else 0
+    head = words[at : at + len(PLUGIN_CHECK_HEAD) + 1]
+    if len(head) < len(PLUGIN_CHECK_HEAD) + 1 or any(word.raw != word.value for word in head):
+        return False
+    *names, command = (word.value for word in head)
+    if tuple(names) != PLUGIN_CHECK_HEAD or command not in PLUGIN_CHECK_COMMANDS:
+        return False
+    operands = [word.value for word in words[at + len(head) :]]
+    literal = [value for value in operands if value is not None]
+    return (
+        len(literal) == len(operands)
+        and all(not value.startswith("-") or value == PLUGIN_CHECK_OPTION for value in literal)
+        and any(value != PLUGIN_CHECK_OPTION for value in literal)
+    )
+
+
+def _closes_into_a_stream(command: str) -> bool:
+    """Whether a `)`, in a quote or not, is followed by anything but the end of the text, `;`, a
+    newline, `&&` or another `)`: `(...) | sh`, `(...) > f` and `f() {` take what a group prints or
+    runs somewhere the scanner does not follow. Quotes are not read: a quote mark in a comment or a
+    heredoc body would turn a real `)` into a quoted one."""
+    for at, char in enumerate(command):
+        if char == ")":
+            after = command[at + 1 :].lstrip(" \t")
+            if after and after[0] not in ";\n)" and not after.startswith("&&"):
+                return True
+    return False
+
+
+def _plugin_check_spans(command: str) -> list[tuple[int, int]]:
+    """The spans of the words of each plugin check (`_is_plugin_check`) in `command` that is a
+    simple command of its own, with no heredoc and no file written, and whose output goes to the
+    terminal only: every command after it in its pipeline prints (`_prints_to_the_terminal`).
+    No span where the scanner cannot follow the text, where every other command is not a child
+    process, `cd`, `pwd`, `test`, `[` or `echo` (PLUGIN_CHECK_BUILTINS: a function, an alias, an
+    assignment or `export PATH=` may make `claude` anything), where any command has a heredoc, or
+    where a group is piped or redirected (`_closes_into_a_stream`). A `$(...)` is no simple command
+    of the scanner's list, so a check in one is never set aside."""
+    commands = _scanned_commands(command)
+    if (
+        commands is None
+        or any(each.heredocs for each in commands)
+        or not _only_child_processes(commands, PLUGIN_CHECK_BUILTINS, past_time=True)
+        or _closes_into_a_stream(command)
+    ):
+        return []
+    return [
+        (word.start, word.end)
+        for run in _pipelines(commands)
+        for at, each in enumerate(run)
+        if not each.heredocs
+        and not each.writes
+        and _is_plugin_check(each.words)
+        and all(_prints_to_the_terminal(later) for later in run[at + 1 :])
+        for word in each.words
+    ]
+
+
+def _without_plugin_checks(command: str, code: str) -> str:
+    """`code` (the same text, with its data blanked) with the plugin checks of `command` blanked."""
+    if len(code) != len(command):
+        return code
+    return _blank(code, _plugin_check_spans(command))
+
+
 def _start_claude_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
     """A claude start in the code text: data on an inert line (a note's heredoc, a commit
-    message) starts nothing, and neither does the plain version query."""
+    message) starts nothing, and neither does the plain version query or a plugin check
+    (`claude plugin validate|test`, blanked before the text is read)."""
     bash = _bash(call)
     if _is_version_query(bash.command):
         return None
-    if _starts_claude(bash.code):
+    if _starts_claude(_without_plugin_checks(bash.command, bash.code)):
         return Refused(
             f"{PREFIX} a '{role}' session cannot start claude sessions; ask the GM to start one",
             "claude-start",
