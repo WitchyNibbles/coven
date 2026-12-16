@@ -17,7 +17,19 @@ export function onlyLoopback(procNetDev: string): boolean {
   return names.length === 1 && names[0] === "lo";
 }
 
-/** A fresh namespace has `lo` down; the fake model and the servers listen on it. */
-export function bringLoopbackUp(): boolean {
-  return spawnSync("ip", ["link", "set", "lo", "up"]).status === 0;
+/** `ip link set` answers at once; ten seconds is a call that is stuck. */
+const LOOPBACK_TIMEOUT_MS = 10_000;
+
+/**
+ * A fresh namespace has `lo` down; the fake model and the servers listen on it. stdin is
+ * /dev/null and the call is stopped after `timeoutMs` (a stopped call counts as failed).
+ */
+export function bringLoopbackUp(
+  timeoutMs: number = LOOPBACK_TIMEOUT_MS,
+): boolean {
+  const run = spawnSync("ip", ["link", "set", "lo", "up"], {
+    stdio: "ignore",
+    timeout: timeoutMs,
+  });
+  return run.status === 0;
 }

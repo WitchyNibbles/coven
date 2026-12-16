@@ -57,8 +57,8 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
   says, and the hook cannot see what a script or an alias does. It guards against a PM's mistakes,
   not against a determined one. A PM runs with your user's rights, so only hand it projects and
   credentials you are happy for an automated session to use.
-- The `ask` and `deny` rules on `git push`, `git merge` and `gh` match a command by its start, so
-  `git -C . push --force` or `command git push` matches none of them. A PreToolUse guard in
+- The `ask` and `deny` rules on `git push`, `git merge`, `git fetch` and `gh` match a command by
+  its start, so `git -C . push --force` or `command git push` matches none of them. A PreToolUse guard in
   the same hook script catches those forms: it reads the command as bash splits it (a quoted `;`
   is a word, not a separator) and runs the same check on a `gh` command or a git `push`, `merge` or
   `send-pack`, also inside `$(...)`, backticks and `<(...)`, behind wrappers such as `env`, `nice`,
@@ -73,6 +73,10 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
   parallel with a git, shell or wrapper command (`git ls-files | parallel git log -1`) or into
   `make -f -` is guarded too, as parallel adds what it reads to that command's words; use
   a `for` loop over `$(git ls-files)` instead. What still gets through:
+  - a `git fetch` behind a git option or a wrapper (`git -C . fetch --all`, `command git fetch`,
+    `env git fetch -p`, `bash -c 'git fetch --all'`): the `Bash(git fetch:*)` ask rule matches
+    only a command that starts with `git fetch`, and the guard watches `push`, `merge` and
+    `send-pack`, not `fetch`, so these run with no prompt and no check;
   - git aliases (`git config alias.p push`, or `-c alias.p=push`, then `git p`), and any shell
     function or script that pushes;
   - a script file written now and run later, even in the same command: `tee f <<'EOF'`, a push in
@@ -283,6 +287,33 @@ store and the approvals in it.
 - An inline `coven guard explain <command>` that names a target is refused inside a session, for
   the GM and a PM alike, because the guard reads the Bash line itself. Write the command to a
   file with the Write tool and use `--file`.
+- `prod_guard.decide` takes about 1.65 s on a piped line of 20,000 braces (measured in the fix
+  pass of the previous PR, the OpenCode guard's linear-time fix). The time is linear in the length
+  of the line, with a large constant. Listed as a known gap, not fixed.
+- The role-change rule reads the text of the command: a restricted session may read the session
+  role variable (`printenv NAME`, `$NAME`, `${NAME:-x}`, `${#NAME}`), and setting or unsetting it is
+  refused. It catches a direct or accidental change of the role, not a change through a name built
+  at run time. It cannot see a name built from pieces of text (`X=COVEN_SESSION; unset
+  ${X}_ROLE`, a replacement made from the value, `${NAME/#*/N}AME`, a brace expansion of a partial
+  name, or the names a prefix expands to, `${!COVEN_SESSION_R@}`, also inside an offset's
+  arithmetic) or a script written in one call and run in a later one. None was caught before
+  either, and none is chased. The rule
+  errs on the side of refusing:
+  - A read must expand to the value of the variable or text made from it, never to its name. Allowed:
+    `$NAME`, `${NAME}`, `${#NAME}`, and `${NAME` followed by a default (`:-` `-` `:+` `+` `:?` `?`),
+    a trim (`#` `##` `%` `%%`), a replacement (`/` `//` `/#` `/%`), a case change (`^` `^^` `,` `,,`),
+    an offset (`:1`, `:1:2`) or `@Q` `@E` `@U` `@L` `@u`. Refused: `${!NAME` in every form, `@A` `@K`
+    `@k` `@a` `@P` (`${NAME@A}` expands to `declare -x NAME='pm'`, so `$_` holds the name), any zsh
+    `${(flags)NAME}`, `${=NAME}` and `${~NAME}`.
+  - `printenv NAME` leaves the name in `$_`, and only the shell itself can change its own
+    variables, so the self-check stays allowed only on a line where every other command starts with
+    a literal word that is not a bash or zsh builtin or reserved word (`SHELL_OWN_WORDS`), with no
+    assignment word, function, parenthesis, backtick or `$` outside single quotes. So
+    `printenv NAME; let x=1` and `printenv NAME; ls $HOME` are refused, while
+    `printenv NAME; grep x f | wc -l` and `printenv NAME; awk '{print $1}' f` pass. A zsh
+    module's builtins (`zstat`, `zpty`) are not in the list: they exist only after `zmodload`,
+    which is.
+  - A subscripted name (`${NAME[0]}`) and a mention in single quotes (`echo '$NAME'`) are refused.
 - On Python older than 3.12 the production guard runs in a degraded mode (see the git-push limits
   above): it refuses every Bash and MCP tool call while the guard is on, reads no targets or
   approvals, and so only ever refuses more than the real guard.
@@ -304,20 +335,14 @@ store and the approvals in it.
 pm-permissions, the production guard and the OpenCode server guard share one lexer cache, one brace
 expander, one `SHELL_READERS` list and one wrapper table (`hooks/wrapper_commands.py`). That is
 phase 1. The rest of the unification is phase 2 (task opencode-m2/6b), in three slices. Slice 1
-closed four holes and slice 2 gave the three guards one test of whether a receiver runs its stdin
-as shell commands (`wrapper_commands.runs_stdin_as_commands`); the CHANGELOG lists what both
-closed. Slice 3 is not built:
+closed four holes, slice 2 gave the three guards one test of whether a receiver runs its stdin
+as shell commands (`wrapper_commands.runs_stdin_as_commands`), and slice 3a made the four guards
+agree on how they read words and when stdin is run as commands, which closed the holes the two
+earlier slices listed (the CHANGELOG lists what each closed). Slice 3b (one shell tree) is next:
+the lines below marked "Slice 3b" are its work, and the rest are false refusals and gaps that
+stay.
 
-- Slice 2 left four things open for slice 3, all pinned in the cross-guard corpus:
-  - The OpenCode server guard asks the shared test on a receiver's words as written, and keeps its
-    own walk past wrappers and assignments. A `doas` whose options leave it no command, behind a
-    wrapper or an assignment, is still allowed there: `echo 'opencode db' | nice -5 doas -n ls`,
-    `| A=1 doas -n ls`, `| sudo -u x doas -n ls`. The production guard and pm-permissions refuse
-    them. (A shell behind a wrapper that its walk reads is refused: `| sudo -u x sh`. The next
-    group lists the shapes that walk misses.)
-  - The OpenCode server guard and the production guard allow a body piped into `runuser -c ls`.
-    pm-permissions refuses it (it reads any `-c` string given to `su`, `runuser` or `script` as a
-    command it cannot follow).
+- Slice 2 left two things open, both false refusals and both pinned in the cross-guard corpus:
   - A quoted word shaped like a redirect, after a receiver, is read as a redirect, so it is
     refused when it is a plain argument: `echo 'git push -f origin main' | screen '<in' cat`
     (pm-permissions), `echo 'opencode db' | doas '<in' ls` (the OpenCode server guard). A false
@@ -325,45 +350,89 @@ closed. Slice 3 is not built:
   - The OpenCode server guard refuses a body piped into `parallel` given only input sources
     (`echo 'opencode db' | parallel ::: ls`), where the `:::` arguments, not the piped text, are
     the commands parallel runs. A false refusal, never an allow.
-- Slice 3: each guard still builds its own shell tree and its own Moves analysis (what a command
+- Slice 3b: a compound command or a shell fed by a redirect or a process substitution, not by a
+  pipe, is not read as fed: `if true; then sh; fi <<< 'claude -p hi'`,
+  `{ true; sh; } < <(echo 'claude -p hi')`, `echo 'claude -p hi' > >({ true; sh; })` and
+  `echo 'opencode db' > >(sh)` are allowed. Slice 3a reads only a pipe as a feed (rule 1); the
+  other feeds need the one shell tree.
+- Slice 3b: each guard still builds its own shell tree and its own Moves analysis (what a command
   writes, where it runs). The guards can still disagree on a command that none of the shared
   pieces covers.
-- Slice 3: pm-permissions keeps its own `_Scanner` in guard mode, and the production guard keeps
+- Slice 3b: pm-permissions keeps its own `_Scanner` in guard mode, and the production guard keeps
   its regex splitters beside the lexer.
-- Slice 3: the OpenCode server guard keeps its `Argv` reader and the `_crude` fallback it uses when
+- Slice 3b: the OpenCode server guard keeps its `Argv` reader and the `_crude` fallback it uses when
   `Argv` cannot read a text.
+- Slice 3b: deny-secrets keeps its own word reader (it must never give up on a word, and
+  `shell_words` gives up on `${` and `$'..'`). It moves to a sibling module of `shell_words` when a
+  second guard needs the literal parts around an expansion.
+- The production guard reads the words that start a compound command (`_compound_start`) from a
+  prefix table that accepts more than the shell does (`| -p (sh)`, and `then`, `do`, `else` or
+  `elif` after `!`). The table is stricter only: bash rejects those lines anyway. 3b replaces it.
+- Timing, for 3b: the production guard is quadratic in the length of a wrapper chain. 8000 `chroot
+  /r` words before a claude start take about 19 s, close to the 20 s deadline, and 5000
+  `ionice -c 1` words take about 20 s; the same chains were that slow at ac27e24, before rule 4
+  was wired into the guard. A call that passes the deadline is refused, the safe side, and no one
+  types such a chain. The same holds for the other long lines: the production guard on `echo
+  'opencode db' | env -S ...` repeated 8,000 times takes 21 to 22 s (over its 20 s deadline, so
+  it is refused), pm-permissions on `| $x` repeated 8,000 times takes 16 to 17 s, and the OpenCode
+  server guard on 8,000 nested `$(` takes about 9.3 s. All three took as long at 4f7961e. The
+  OpenCode server guard is also quadratic in a chain of shell starters: `chroot /r ` repeated
+  20,000 times takes 30 to 51 s, `sg g ` 20,000 times 14 to 17 s and `pkexec ` 40,000 times 33 to
+  42 s (two machines), and it took as long at fad9fc1 (32, 14 and 36 s here); the call that passes
+  the plugin's timeout is refused.
 - Not planned: each guard keeps its own capability tables per program (what a program may read,
   write or run), its own hook entry, and, on pm-permissions' approval path, a plain `shlex` split.
   The approval path is a whitelist and stays as it is.
 
-Holes that were there before slice 1 and are the same on main (c202ca4):
+What slice 3a closed is no longer listed here (a pipe into a compound command, also across a
+newline or a comment after the pipe, `doas` and the shell starters behind a wrapper, with no
+command or with a shell given, also past a wrapper (`pkexec sh`, `pkexec env sh`, `chroot /r sudo
+sh`, `sg grp -c sh`), `runuser -c`, `busybox login`, `chroot /r` and its family, the
+production guard's `$(echo sh)` receiver, `eval` and glued `env -S`, and deny-secrets on quoted and
+spliced names, short names, defaults and Grep and Glob braces). What is still open, and what 3a made refuse too much:
 
-- The OpenCode server guard allows `echo x | (sh)`, `echo x | (sudo -s)` and
-  `echo x | if true; then sh; fi`.
-- pm-permissions, guard mode, allows a push piped into `busybox login`. (`busybox su` and `busybox
-  ssh` are refused since the final fix round of slice 1: a wrapper's command is read as a receiver
-  too, so `doas su` and the like are closed with them. `runuser x` is refused since slice 2.)
-- deny-secrets does not expand braces in Grep's `glob` or Glob's `pattern` (a test pins it, since
-  the corpus holds Bash commands only), and does not join a name split by quotes (`cat .e"n"v`,
-  `cat .{"en",x}v`, `cat ~/.s"s"h/id_rsa`) or by `${y}` splicing (`cat .e${y}nv`).
-- The production guard allows a claude start behind a shell named by `$(echo sh)` in command
-  position, and `eval "$(cat)" < x.txt; echo <claude start>` (the `$(` splits the redirect off).
-  (A claude start piped into `script -qc sh /dev/null`, `sh -c sh` or `sh -c 'exec sh'` is refused:
-  the shared test reads the whole `-c` string.)
-- The production guard allows a claude start piped into an `env` whose split string is glued to
-  its option inside one word: `env -S'sh -s'`, `env -iS'sh -s'` and `env --split-string='sh -s'`.
-  (The same with a space, `env -S 'sh -s'`, is refused. The OpenCode server guard refuses every
-  form.) Pinned by the `gap-prod-env-` rows of the corpus.
-- The production guard and the OpenCode server guard allow a body (a claude start, `opencode db`)
-  piped into `chroot /r`, `unshare`, `pkexec`, `firejail`, `sg grp` or `nsenter -t 1 -m`,
-  programs that start a shell when they are given no command. (`runuser x` is refused since
-  slice 2.)
+- Slice 3a refuses some harmless lines, only where a guarded body (a push, a claude start,
+  `opencode db`) is on the line. A false refusal, never an allow (Ruling s3-2):
+  - The production guard refuses `eval` with any `$` or backtick in its words, not only a
+    substitution: `eval "$(ssh-agent -s)"` beside `claude -p hi` on one line. It cannot see the
+    text eval runs.
+  - The production guard refuses a piped receiver whose first word holds an expansion
+    (`echo x | $HOME/bin/tool`), since it cannot name the program: it may be a shell.
+- deny-secrets refuses some harmless lines, on any line, since it reads what the shell would make
+  of a word:
+  - `git commit -m` or `gh pr create --body` text that holds a spliced secret-like name
+    (`git commit -m "see .e${y}nv"`): the message is data, but the name in it is refused all the
+    same. An unquoted heredoc body is read as shell text, so a name in it is refused too.
+  - A word cut at an expansion: a start or an end of a secret name (two or more characters) next to
+    an expansion, though the word means no secret: `${x}nvm`, `${dir}env`, `${x}sh`, `.s$n`, `.e$x`.
+- deny-secrets lets some spellings of a secret name through. An expansion at the edge of a name
+  could be anything, and refusing every such word would refuse `$base.$ext`:
+  - a name with a name character after the expansion (`.e$y.txt`, `.e${y}x`);
+  - a variable glued to the name (`$d.env`, where `d` ends in `/`), which the word rule passes
+    when the raw text test misses it too;
+  - an expansion beside one literal character (`.$y`), and a literal that does not start the name
+    (`x${y}nv`).
+  The module's docstring lists the same.
+- deny-secrets does not expand a glob that matches a secret name, so `cat .en?`, `cat .e?v`,
+  `cat .en[v]` and `cat .e*` pass; only the braces of Grep's `glob` and Glob's `pattern` are
+  expanded. The shell would match the secret name for each of them.
+- deny-secrets reads a default (`${x:-.env}`, `${x-.env}`, `${x:=.env}`, `${x=.env}`) as the text
+  the shell gives when `x` has no value, so a non-secret default (`${x:-foo}`) stays allowed; the
+  value `x` may hold is any text, so a name it spells is read only by the rules above. A short
+  name (`ENV~1`) is read when its `~` and at least two letters of the name are written out
+  (`E${x}V~1`, `EN$x~1`); one with fewer letters (`E$x~1`) is not. An indirect default
+  (`${!x:-.env}`, `${!x-.env}`) is not read as a default, so its word is not read as text and the
+  name passes.
+- deny-secrets cannot always tell where a `$(...)` group closes: a `case` inside a bracket of it
+  (`$( (case a in a) :;; esac)2>&1)`) or a `<<` in it. It then reads the rest of the word as any
+  text, which refuses a literal start of a name before it (`.e$( (case a in a) :;; esac)2>&1)nv`)
+  and may refuse a harmless word that starts the same way (`.e$(: <<X` ... `)x`).
 - pm-permissions, guard mode: a wrapper the guard does not walk but has an option table for (the
   `WRAPPER_SYNTAX` entries `doas`, `setsid`, `flock`, `ionice` and the like) is read through that
-  table. An option the table does not know stops the reading and is refused. A table whose
-  operand count is off, or that lists an option as valued when it is not, makes the guard judge
-  the wrong word as the receiver: `| busybox login` is allowed, also behind `doas`. (`| runuser
-  x` is refused since slice 2.) A wrapper with no table at all is refused whatever follows it.
+  table. An option the table does not know stops the reading and is refused. A wrapper with no table
+  at all is refused whatever follows it. A table whose operand count is off, or that lists an
+  option as valued when it is not, makes the guard judge the wrong word as the receiver; no such
+  case is known since 3a (`| busybox login` was one).
 - The OpenCode server guard has no deadline of its own. A long chain of `screen -X` words makes
   its reading slow, and the time grows about with the fourth power of the length: `screen -X`
   repeated 50 times before `ls` takes about 1 s, 100 times about 14 s and 200 times about 210 s,
@@ -451,6 +520,20 @@ Holes that were there before slice 1 and are the same on main (c202ca4):
     fallback again.
   - The plugin structure test also checks the manifests, the hooks file and the agent frontmatter,
     and runs `claude plugin validate` only on a machine that has `claude`.
+- The sweep for processes that leave their group is Linux only (a child subreaper), and it runs on
+  the test side only. The CLI, the hooks and the checks kill the group and do not sweep. Elsewhere
+  the group kill is all there is, and the `no_orphans` fixture cannot see an adopted process.
+- A process that calls `setsid` leaves its group, so the group kill misses it. A test run's sweep
+  still takes it. Coven's own runtime, hooks and checks have no sweep, so a tool that detaches on
+  purpose outlives its call.
+- A parent killed by SIGKILL (the OOM killer, `kill -9`) leaves the groups of its reaped children
+  running: no handler runs, and each child leads its own session, so nothing else reaches it.
+  While a runner waits it handles TERM and HUP (the group is killed, then the parent dies by the
+  signal as before), so `timeout`, a closed terminal and a CI cancel are covered. The runners
+  are the CLI's `proc`, the hooks' `hook_support` and the check's `check_stages`; the memory
+  pre-commit hook and the OpenCode plugin's `reaped.ts` and `guard.ts` do not install handlers
+  (git calls of a few milliseconds each, and a plugin that runs inside OpenCode's own handlers).
+  `coven opencode serve` is guarded only while it starts; once it is up, `serve stop` ends it.
 - Windows is untested. Linux, macOS and WSL 2 are the target platforms.
 - Setup rewrites a settings file as JSON with 2-space indent, so a hand-made layout is not kept; the
   backup beside the file holds the original.

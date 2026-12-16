@@ -16,6 +16,10 @@ Before the first test run, find every outside service the code under test reache
 brokers, HTTP services, a hardcoded fallback URL) and mock or fake it. A test never connects to a
 real system.
 
+Every process you start ends before you report: stdin from `/dev/null`, under `timeout`, nothing
+left in the background. To run generated lines in a real shell in coven, use `python3
+tests/reaping.py prove FILE`; in another repo, use its helper when it has one.
+
 After your self-review, commit any fixes it made, then run
 `python3 .coven/check.py fast <tests covering the change>` and paste its receipt line with the
 command: the reviewer re-runs it and expects `dirty=no` and `sha=` equal to your HEAD. In a repo

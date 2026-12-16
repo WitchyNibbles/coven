@@ -5,9 +5,11 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
+import reaping
 from support import REPO
 
 from coven import claude_version
@@ -154,14 +156,24 @@ def test_run_sh_fallback_raises_a_warning_annotation_and_can_be_made_fatal() -> 
     assert "COVEN_SMOKE_REQUIRE_INSTALL" in text
 
 
-def fake_claude(directory: Path, failing: str) -> Path:
-    """A `claude` that validates and reports its version, and fails `failing` commands."""
+# How long the fake claude's hung command sits before it gives up and fails, as a stuck call does.
+HANG_SECONDS = 30
+# What a run with the fake claude is allowed: an unstopped hang, then the failure that ends it.
+RUN_LIMIT = HANG_SECONDS + 20.0
+
+
+def fake_claude(directory: Path, failing: str, hanging: str = "") -> Path:
+    """A `claude` that validates and reports its version, fails `failing` commands and hangs in
+    `hanging` ones: it sleeps HANG_SECONDS and then fails, so a run that does not stop the hang
+    still ends at the failed install and never goes on to the script's network steps."""
     directory.mkdir()
     script = directory / "claude"
+    hang = f"  {hanging}) sleep {HANG_SECONDS}; exit 1 ;;\n" if hanging else ""
     script.write_text(
         "#!/bin/sh\n"
         f'case "$1 $2 $3" in\n  "--version "*) echo "{pinned_version()} (Claude Code)" ;;\n'
         '  "plugin validate "*) ;;\n'
+        f"{hang}"
         f'  {failing}) echo "fake: login required" >&2; exit 1 ;;\n'
         "  *) ;;\nesac\n",
         encoding="utf-8",
@@ -171,9 +183,9 @@ def fake_claude(directory: Path, failing: str) -> Path:
 
 
 def run_with_fake_claude(
-    tmp_path: Path, failing: str, **extra: str
+    tmp_path: Path, failing: str, hanging: str = "", **extra: str
 ) -> subprocess.CompletedProcess[str]:
-    path = fake_claude(tmp_path / "fakebin", failing)
+    path = fake_claude(tmp_path / "fakebin", failing, hanging)
     env = {
         **os.environ,
         "PATH": f"{path}:{os.environ['PATH']}",
@@ -182,9 +194,7 @@ def run_with_fake_claude(
         "TMPDIR": str(tmp_path),
         **extra,
     }
-    return subprocess.run(
-        ["sh", str(RUN_SH)], env=env, capture_output=True, text=True, check=False, cwd=tmp_path
-    )
+    return reaping.run_reaped(["sh", str(RUN_SH)], timeout=RUN_LIMIT, env=env, cwd=tmp_path)
 
 
 def test_run_sh_stops_when_adding_the_checkout_as_a_marketplace_fails(tmp_path: Path) -> None:
@@ -201,6 +211,49 @@ def test_run_sh_stops_when_install_fails_and_it_is_required(tmp_path: Path) -> N
     assert done.returncode != 0
     assert "COVEN_SMOKE_REQUIRE_INSTALL" in done.stderr
     assert "FALLBACK" not in done.stdout
+
+
+NETWORK_COMMANDS = (
+    "claude plugin marketplace add anthropics/claude-plugins-official",
+    "claude plugin install superpowers@claude-plugins-official",
+    "claude plugin install coven@coven",
+    "uv sync",
+)
+
+
+def test_run_sh_puts_every_network_command_under_timeout_with_stdin_from_dev_null() -> None:
+    code = [line.strip() for line in lines(RUN_SH) if not line.lstrip().startswith("#")]
+    for command in NETWORK_COMMANDS:
+        found = [line for line in code if command in line and not line.startswith(("log", "fail"))]
+        assert found, command
+        for line in found:
+            assert f'timeout -k 10 "$NET_TIMEOUT" {command} ' in line, line
+            assert "</dev/null" in line, line
+
+
+def test_the_network_timeout_has_headroom_and_can_be_set() -> None:
+    text = RUN_SH.read_text(encoding="utf-8")
+    default = re.search(r"^NET_TIMEOUT=\$\{COVEN_SMOKE_NET_TIMEOUT:-(\d+)\}$", text, re.MULTILINE)
+    assert default is not None
+    assert int(default.group(1)) >= 300  # a cold npm or GitHub fetch on a slow runner
+
+
+def test_run_sh_stops_a_hung_install_and_leaves_nothing(tmp_path: Path) -> None:
+    began = time.monotonic()
+    done = run_with_fake_claude(
+        tmp_path,
+        '"no such command"',  # nothing fails; the install hangs
+        '"plugin install coven@coven"',
+        COVEN_SMOKE_REQUIRE_INSTALL="1",
+        COVEN_SMOKE_NET_TIMEOUT="1",
+    )
+    # Wall-clock, bounded by the hang the install would sit through, not by how fast the machine
+    # runs: without the `timeout` wrapper (or with one that does not stop the fake) the install
+    # sleeps HANG_SECONDS before it fails, and its exit code and message are those of a stopped
+    # one, so only the time tells. CPU time cannot: the call is asleep.
+    assert time.monotonic() - began < HANG_SECONDS
+    assert done.returncode != 0
+    assert "COVEN_SMOKE_REQUIRE_INSTALL" in done.stderr
 
 
 def test_run_sh_refuses_to_run_without_an_isolated_claude_dir(tmp_path: Path) -> None:

@@ -13,6 +13,7 @@ import itertools
 import logging
 import os
 import re
+import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import ModuleType
@@ -288,7 +289,8 @@ WRAPPER_SYNTAX = {
 
 # A wrapper's options are read as the real program reads them; `option_words` is the one walk of
 # them that the guards share (it was pm_permissions' `_option_words` and `_wrapped_start`).
-_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
+# ASSIGNMENT is the one test for a `NAME=value` word, which pm_permissions reads too.
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 
 
 def _option_width(syntax: WrapperSyntax, word: str, following: int) -> int | None:
@@ -329,9 +331,108 @@ def option_words(syntax: WrapperSyntax, words: Sequence[str], start: int) -> int
             return None
         index += taken
     index += syntax.operands
-    while syntax.assignments and index < len(words) and _ASSIGNMENT.match(words[index]):
+    while syntax.assignments and index < len(words) and ASSIGNMENT.match(words[index]):
         index += 1
     return index
+
+
+# env's short options that take a value, so an `S` after one in a cluster is that value (`-uS`),
+# and its `--split-string`, which may be given as any unique prefix (`--split`).
+ENV_VALUED = frozenset(
+    option for option in WRAPPER_SYNTAX["env"].valued if not option.startswith("--")
+)
+SPLIT_STRING = "split-string"
+
+
+def split_option(word: str) -> tuple[str, str | None] | None:
+    """The flags that come before env's `-S` in the option word `word`, and the string glued on
+    after it (None: the string is the next word). `-iS` gives ("-i", None), `-iS'sh -s'` gives
+    ("-i", "sh -s"), `--split-string=x` and its abbreviations (`--split=x`) give ("", "x"). None
+    for any other word, and for a cluster whose `S` is the value of a letter before it (`-uS`)."""
+    if word.startswith("--"):
+        name, equals, value = word[2:].partition("=")
+        if not name or not SPLIT_STRING.startswith(name):
+            return None
+        return ("", value if equals else None)
+    letters, found, glued = word[1:].partition("S")
+    if not found or word[:1] != "-" or any(f"-{letter}" in ENV_VALUED for letter in letters):
+        return None
+    return (f"-{letters}" if letters else "", glued or None)
+
+
+def string_words(value: str) -> list[str]:
+    """The words env splits a string into, read as the shell would (or at blanks when it cannot)."""
+    try:
+        return shlex.split(value)
+    except ValueError:
+        return value.split()
+
+
+def split_env_string(words: Sequence[str], index: int) -> tuple[list[str], int] | None:
+    """`env -S 'a b'` at words[index]: the words that replace it, with the string split and the
+    flags glued before the `S` kept (`-iS 'a b'` gives `-i`, `a`, `b`), and how many words of
+    `words` they replace (the option and, unless the string is glued on, the string). None when
+    the word is no split option, or its string is missing."""
+    split = split_option(words[index])
+    if split is None:
+        return None
+    flags, glued = split
+    if glued is None:
+        if index + 1 >= len(words):
+            return None
+        return ([*([flags] if flags else []), *string_words(words[index + 1])], 2)
+    return ([*([flags] if flags else []), *string_words(glued)], 1)
+
+
+# The words a shell puts before a command, without `coproc` (which `command_start` reads with its
+# NAME).
+SHELL_PREFIXES = SHELL_KEYWORDS - {"coproc"}
+
+
+def command_start(words: Sequence[str], start: int = 0) -> int:
+    """Where the command name is, from `start`: assignments, shell prefixes (`{`, `!`, `if`...),
+    `function NAME` and `coproc` (with its NAME, before a `{`) come before it."""
+    while start < len(words):
+        word = words[start]
+        if ASSIGNMENT.match(word) or word in SHELL_PREFIXES:
+            start += 1
+        elif word == "function":
+            start += 2
+        elif word == "coproc":
+            start += 2 if words[start + 2 : start + 3] == ["{"] else 1
+        else:
+            break
+    return start
+
+
+@dataclass(frozen=True)
+class Unwrapped:
+    """The command under a command's wrappers: its words, whether every wrapper's options could be
+    followed (else `command` is the wrapper that stopped the reading, with its words), and whether
+    xargs adds words it reads from stdin."""
+
+    command: list[str]
+    followed: bool = True
+    stdin_words: bool = False
+
+
+def unwrapped(words: Sequence[str]) -> Unwrapped:
+    """The command under the WALKED wrappers of `words`, with their options, assignments and shell
+    prefixes walked past by `option_words`. One pass: linear in the number of words."""
+    start = command_start(words)
+    stdin_words = False
+    while start < len(words):
+        name = os.path.basename(words[start])
+        if name not in WALKED:
+            break
+        inner = option_words(WRAPPER_SYNTAX[name], words, start + 1)
+        if inner is None:
+            return Unwrapped(list(words[start:]), followed=False, stdin_words=stdin_words)
+        if name == "xargs" and command_start(words, inner) == len(words):
+            return Unwrapped(["echo"], stdin_words=True)  # xargs with no command runs echo
+        stdin_words = stdin_words or name == "xargs"
+        start = command_start(words, inner)
+    return Unwrapped(list(words[start:]), stdin_words=stdin_words)
 
 
 # The programs `runs_stdin_as_commands` reads the options of, to find the command each runs. Three
@@ -352,6 +453,56 @@ READER_SYNTAX: Mapping[str, WrapperSyntax] = {
         valued=frozenset(f"-{letter}" for letter in "cehpsStTX"),
     ),
 }
+# Programs that start a shell when they are given no command (`chroot NEWROOT`, `unshare`, `pkexec`,
+# `firejail`, `sg GROUP`, `nsenter`), and so read their input as commands. `operands` is how many
+# words their options leave before the command (chroot's new root, sg's group). Not entries of
+# WRAPPER_SYNTAX or READER_SYNTAX: pm and prod follow a name found there to the command it runs,
+# and these are asked only whether a command is left. An option a table does not list ends the
+# walk with no command (the stricter side).
+SHELL_STARTERS = frozenset({"chroot", "unshare", "pkexec", "firejail", "sg", "nsenter"})
+SHELL_STARTER_SYNTAX: Mapping[str, WrapperSyntax] = {
+    # chroot(1), coreutils: `chroot [OPTION] NEWROOT [COMMAND [ARG]...]`; --groups=G_LIST and
+    # --userspec=USER:GROUP take a value, --skip-chdir none. With no command it runs $SHELL -i.
+    "chroot": _syntax(flags="--skip-chdir", valued="--groups --userspec", operands=1),
+    # unshare(1), util-linux: its entry above (the options that take a value) and the namespace
+    # and mapping options that take none, or one only with `=` (`--mount[=file]`).
+    "unshare": replace(
+        WRAPPER_SYNTAX["unshare"],
+        flags=frozenset(
+            (
+                *("-m", "-u", "-i", "-n", "-p", "-U", "-C", "-T", "-f", "-r", "-c"),
+                *("--mount", "--uts", "--ipc", "--net", "--pid", "--user", "--cgroup", "--time"),
+                *("--fork", "--map-root-user", "--map-current-user", "--map-auto", "--keep-caps"),
+                *("--kill-child", "--mount-proc"),
+            )
+        ),
+    ),
+    # pkexec(1), polkit: `pkexec [--version] [--disable-internal-agent] [--help] [--keep-cwd]
+    # [--user username] PROGRAM [ARGUMENTS...]`; with no PROGRAM it runs the user's shell. Not
+    # installed here: its upstream page, not read again.
+    "pkexec": _syntax(flags="--disable-internal-agent --keep-cwd", valued="--user"),
+    # firejail(1): every option is one word, a value follows `=`; with no program it starts a shell.
+    # Only the sandbox switches that take no value are listed: any other option is read as one
+    # it cannot follow. Not installed here: its upstream page, not read again.
+    "firejail": _syntax(
+        flags=(
+            "--quiet --noprofile --private --private-dev --private-tmp --nonewprivs --noroot"
+            " --nosound --no3d --novideo --nodbus"
+        )
+    ),
+    # sg(1), shadow: `sg [-] [group [-c] command]`: `-` and the group come before the command.
+    "sg": _syntax(flags="-", operands=1),
+    # nsenter(1), util-linux: -t PID, -G gid and -S uid take a value; the namespace options and
+    # --root, --wd and --wdns take one only with `=`.
+    "nsenter": _syntax(
+        flags=(
+            "-a -m -u -i -n -p -C -U -T -r -w -W -e -F -Z --all --mount --uts --ipc --net --pid"
+            " --cgroup --user --time --root --wd --wdns --env --no-fork --follow-context"
+            " --preserve-credentials"
+        ),
+        valued="-t -G -S --target --setgid --setuid",
+    ),
+}
 # The paths a command reads its stdin from, and make's short options with a file glued on.
 STDIN_PATHS = frozenset({"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
 # `-f-`, `-sf/dev/stdin`. DOTALL: without it a newline in the word ends `.+` early, and the
@@ -362,11 +513,10 @@ INPUT_SOURCES = frozenset({":::", "::::", ":::+", "::::+"})
 # The programs that read lines and put them after the command they are given, so a wrapper or a
 # shell that command is runs a line as the command (`xargs env`, `xargs -I{} sh -c {}`).
 INPUT_RUNNERS = frozenset({"xargs", "parallel"})
-# The options that give su, runuser and script a command string; `-c` also comes glued to other
-# short options (`-qc`) or to its value (`-cls`), which `_glued_command_string` reads.
-COMMAND_STRING_OPTIONS = frozenset({"-c", "--command", "--session-command"})
-_LETTERS = re.compile(r"[A-Za-z]*")
-_COMMAND_STRING_READERS = frozenset({"su", "runuser", "script"})
+# su, runuser and script start a shell, or run their command string through one: a string runs what
+# it says, which no guard follows past its first word, so each reads its input as commands whatever
+# its options (pm's Ruling s2-6, now the shared rule).
+_SHELL_FRONTENDS = frozenset({"su", "runuser", "script"})
 # How many command strings deep (`sh -c "sh -c 'su -c su'"`) a string is read; a deeper one counts
 # as running stdin.
 MAX_STRING_DEPTH = 8
@@ -562,32 +712,6 @@ def _shell_reads_stdin(words: Sequence[str], depth: int = 0) -> bool:
     return True
 
 
-def _glued_command_string(word: str) -> str | None:
-    """What follows the `c` of a short option word whose letters before it are all options
-    (`-qc` gives "", `-cls` gives "ls"); None for any other word. One scan, no backtracking."""
-    if word[:1] != "-":
-        return None
-    letters, found, glued = word[1:].partition("c")
-    return glued if found and _LETTERS.fullmatch(letters) else None
-
-
-def _command_string_reads_stdin(words: Sequence[str], depth: int = 0) -> bool:
-    """Whether su, runuser or script given `words` run no command string, or one that runs a
-    shell: `-c`, `-qc`, `--command` or `--session-command`, each with its value (glued on, after
-    `=`, or the next word). An option with no value is no command."""
-    for index, word in enumerate(words[1:], start=1):
-        option, equals, value = word.partition("=")
-        glued = _glued_command_string(word)
-        if option in COMMAND_STRING_OPTIONS and equals:
-            return _string_reads_stdin(value, depth + 1)
-        if option not in COMMAND_STRING_OPTIONS and glued is None:
-            continue
-        if glued:
-            return _string_reads_stdin(glued, depth + 1)
-        return index + 1 >= len(words) or _string_reads_stdin(words[index + 1], depth + 1)
-    return True
-
-
 def _make_reads_stdin_file(words: Sequence[str]) -> bool:
     """Whether make's words name stdin as its makefile: a stdin path as a word, after `=`
     (`--file=-`), or glued on (`-f-`, `-sf/dev/stdin`)."""
@@ -612,7 +736,7 @@ def _command_index(words: Sequence[str], index: int, assignments: bool) -> int |
             return None
         if _REDIRECT.match(word):
             index += 2 if _REDIRECT_OPERATOR.fullmatch(word) else 1
-        elif assignments and _ASSIGNMENT.match(word):
+        elif assignments and ASSIGNMENT.match(word):
             index += 1
         else:
             return index
@@ -639,6 +763,63 @@ def _parallel_has_no_command(words: Sequence[str]) -> bool:
     return index is None or words[index] in INPUT_SOURCES
 
 
+def _sg_string_reads_stdin(words: Sequence[str], command: int, depth: int) -> bool | None:
+    """Whether the command string sg gets at words[command] (just after its group) runs a shell on
+    its input: sg(1) passes its command to `/bin/sh -c`, as `-c COMMAND` or as one operand, which
+    may hold several words (`sg grp 'sh -s'`). None when the operand is a plain word, which the
+    walk of the command it starts reads as it does for any starter."""
+    if words[command] == "-c":
+        if command + 1 >= len(words):
+            return True  # a `-c` with no command: the stricter side
+        return _string_reads_stdin(words[command + 1], depth + 1) or _command_reads_stdin(
+            Tail(words, command + 1), depth + 1
+        )
+    if any(char.isspace() for char in words[command]):
+        return _string_reads_stdin(words[command], depth + 1)
+    return None
+
+
+def _shell_starter_reads_stdin(words: Sequence[str], depth: int) -> bool:
+    """Whether the shell starter at words[0] (`chroot /r`, `unshare`, `sg grp`) starts a shell on
+    its input: no command is left after its options and operands, or the command it starts runs
+    its input as commands (`pkexec sh`, `chroot /r su`, `pkexec env sh`, `chroot /r sudo sh`: the
+    command is read past its wrappers, as a command string's is) or is a command string of sg's
+    (`sg grp -c sh`). A starter that starts a starter is followed in this loop; each hop counts as
+    one string deeper, and past MAX_STRING_DEPTH of them the line counts as running a shell (the
+    stricter side, and a guard that asks this of every word of a line of starters reads each at
+    most MAX_STRING_DEPTH words further on)."""
+    start = 0
+    while depth <= MAX_STRING_DEPTH:
+        name = os.path.basename(words[start])
+        if name not in SHELL_STARTERS:
+            return _command_reads_stdin(Tail(words, start), depth + 1)
+        index = option_words(SHELL_STARTER_SYNTAX[name], words, start + 1)
+        command = None if index is None else _command_index(words, index, assignments=False)
+        if command is None:
+            return True
+        if name == "sg" and (string := _sg_string_reads_stdin(words, command, depth)) is not None:
+            return string
+        start, depth = command, depth + 1
+    return True
+
+
+def _busybox_reads_stdin(words: Sequence[str], depth: int) -> bool:
+    """Whether `busybox APPLET ...` reads its input as commands: the applet is the receiver, the
+    first word after busybox that is no option (`busybox sh`, `busybox chroot /r`), `login` is a
+    shell, and no applet is no program. One walk for a line of busyboxes, so each word is read
+    once."""
+    start: int | None = 0
+    while start is not None and os.path.basename(words[start]) == "busybox":
+        start = next(
+            (at for at in range(start + 1, len(words)) if not words[at].startswith("-")), None
+        )
+    if start is None:
+        return False
+    if os.path.basename(words[start]) == "login":
+        return True
+    return _reads_stdin(Tail(words, start), depth)
+
+
 def _reads_stdin(words: Sequence[str], depth: int) -> bool:
     """`runs_stdin_as_commands` for a receiver read `depth` command strings deep."""
     if not words:
@@ -650,8 +831,12 @@ def _reads_stdin(words: Sequence[str], depth: int) -> bool:
         return True
     if name == "make":
         return _make_reads_stdin_file(words)
-    if name in _COMMAND_STRING_READERS:
-        return _command_string_reads_stdin(words, depth)
+    if name in _SHELL_FRONTENDS:
+        return True
+    if name in SHELL_STARTERS:
+        return _shell_starter_reads_stdin(words, depth)
+    if name == "busybox":
+        return _busybox_reads_stdin(words, depth)
     if name in READER_SYNTAX:
         return _runs_no_command(name, words)
     return name == "parallel" and _parallel_has_no_command(words)
@@ -662,12 +847,14 @@ def runs_stdin_as_commands(words: Sequence[str]) -> bool:
     (`words[0]` is its name or path, after a guard's own walk past `nice`, `env` and the like).
 
     True for a shell that reads its program from stdin, `eval`, `make` given a makefile from stdin,
-    `su`, `runuser` and `script` with no command string or one that runs a shell, `sudo`, `doas`
-    and `screen` with no command after their options, and `parallel` with no command. A command
-    string is read whole, up to MAX_STRING_DEPTH strings deep: `sh -c 'exec sh'`, `su -c su` and
-    `script -qc 'true; sudo -s' /dev/null` run a shell, `su -c ls` does not, and a string it cannot
-    read (an expansion, an unbalanced quote) counts as running one. False for any other name: each
-    guard keeps its own rule for those. Never raises."""
+    `su`, `runuser` and `script` whatever their options (a command string runs what it says, and
+    no guard follows it past its first word), `sudo`, `doas` and `screen` with no command after
+    their options, `parallel` with no command, a SHELL_STARTERS name (`chroot /r`, `unshare`) with
+    no command after its options and operands, and `busybox` with `login` or a receiver that is
+    one as its applet. A shell's `-c` string is read whole, up to MAX_STRING_DEPTH strings deep:
+    `sh -c 'exec sh'` runs a shell, `sh -c ls` does not, and a string it cannot read (an
+    expansion, an unbalanced quote) counts as running one. False for any other name: each guard
+    keeps its own rule for those. Never raises."""
     return _reads_stdin(words, 0)
 
 

@@ -5,6 +5,60 @@
 - aquelarre: `/aquelarre` also answers with the list of live PMs as text, with the time of its read,
   for the surfaces that do not show the pane (Claude Desktop over Remote Control). When no surface
   places the pane, the first line carries the reason the engine gave.
+- The production guard now counts a read at the end of a pipeline as a read whatever feeds it, so
+  `git show H:t/plugins/r.js | diff -q - /home/user/.claude/worktrees/x/r.js` is no longer refused.
+  The commands after a read in a pipeline must still only print (`| xargs rm` and `| sh` are
+  refused), and a command before it is still judged on its own words.
+- The production guard's `claude-code` check no longer refuses a local file named like the package
+  with a source or text extension (`js`, `mjs`, `cjs`, `ts`, `mts`, `cts`, `py`, `md`, `txt`,
+  `json`, `log`), such as `cat apps/claude-code-guard.js` or `cat a/claude-code-guard.js | grep -n
+  x`. The exemption holds only when every command is a plain reader (`cat`, `grep`, `diff`, `head`
+  and the like, named without a path or wrapper) and the command has no `$`, backtick, `<` or `>`.
+  Anything else can rebuild the package name from a file name: a shell expansion
+  (`${f%.js}`), an interpreter's string (`python3 -c`), a sed `e` or `w` flag, or parallel. Such
+  a command is judged as before. Everything else that contains `claude-code` is still refused, the
+  scope, the tarball and the platform packages included.
+- coven no longer leaves processes behind. On 2026-12-07 about 24,000 orphaned `bash`, `sh` and
+  `cat` processes from agents' bash-proving probes filled a machine's process table. Every process
+  coven starts now reads stdin from `/dev/null` unless the caller feeds it, runs in its own group,
+  has a timeout, and has its whole group killed when the call ends. On a remote host a command
+  runs under `timeout` and leaves no process of its own running (no `&`, `nohup` or `setsid`); a
+  service started through systemd or docker is fine.
+  - Tests: `tests/reaping.py` makes the test process a child subreaper and sweeps what it adopts.
+    `run_reaped` runs a command under it, and `bash_proof` runs generated lines in a real shell.
+    From a shell, `python3 tests/reaping.py prove FILE` reads a JSON list of lines and prints a
+    JSON list of results. The `no_orphans` session fixture (`tests/orphans.py`), bound in every
+    conftest, fails a test run if any process outlives it.
+  - CLI: `src/coven/proc.py` (`run_reaped`, `start_group`, `stop_group`) runs every spawn in its
+    own group and reaps it. The canary and `opencode serve` stop kill the group, not the leader
+    alone.
+  - Hooks: `hooks/hook_support.py` has `run_reaped` and `run_reaped_bytes`, which the hooks' git
+    calls use; `memory_pre_commit.py` carries its own copy. `coven-hook-version` is now 5. A store
+    with the old hook sees `coven doctor` say "version 4, coven ships 5; run coven memory init",
+    and the memory sync refuses to push ("not pushing: the pre-commit hook ... is not current")
+    until you run `coven memory init` on each store.
+  - OpenCode: `opencode/src/reaped.ts` (`runReaped`, `killGroup`) spawns the guard and the PM
+    launch detached and kills the group. Output a member writes after the leader exits is dropped.
+  - Checks: each `standard/` tool runs in its own group. A stage stops after
+    `COVEN_CHECK_STAGE_TIMEOUT` seconds (default 3600) and a git call after
+    `COVEN_CHECK_GIT_TIMEOUT` (default 120); a bad value is refused with exit 2.
+    `STANDARD_VERSION` is now 7, so repos run `coven project` again.
+  - A parent killed by TERM or HUP (`timeout`, a closed terminal, a CI cancel) takes the groups of
+    its reaped children with it: each runner handles both signals while it waits, kills the
+    group, and then dies by the signal as before. A SIGKILL of the parent still leaves them (see
+    `docs/known-gaps.md`).
+  - The bench, the test support, the OpenCode test harness and the CI install smoke reap what
+    they start too.
+  - The implementer, reviewer, final-reviewer and explorer agents say that every process they
+    start ends before they report, and the PM and manager text says the same of a production
+    step's remote command. The OpenCode copies are rendered again.
+  - Limits are in [docs/known-gaps.md](docs/known-gaps.md#checks-and-platforms).
+- The production guard lets a restricted session (a PM or a worker) read the session role variable
+  (`printenv NAME`, `$NAME`, `${NAME:-x}`), so a PM's start check runs; setting or unsetting it
+  (`NAME=x`, `export`, `unset`, `env -u`, `${NAME:=x}`, `read`) is still refused.
+- A PM's `git fetch` now prompts (`Bash(git fetch:*)` joins the ask list of its launch profile), so
+  pm-permissions checks every plain fetch. A fetch behind a git option or a wrapper
+  (`git -C . fetch`) still runs unchecked; see docs/known-gaps.md.
 - The GM/PM hierarchy on OpenCode: `coven opencode serve start|stop|status` runs one
   password-protected `opencode serve` on loopback for the profile, and `coven opencode gm` opens
   the OpenCode TUI on it as the general manager. The GM launches, lists, messages, resumes and
@@ -40,6 +94,19 @@
   with a parenthesis, the old directory is still checked.
 - pm-permissions: the refusal of a push now names `git -C <worktree> push ...` and
   `cd <worktree> && git push ...` as the ways to push in another repository's worktree (#46).
+- pm-permissions approves a PM's plain `git fetch [-q|--quiet] [<remote>] [<branch>...]` and the
+  edit of a pull request body, `gh api -X PATCH repos/<owner>/<repo>/pulls/<n> -F body=@<file>`. A
+  fetch is refused for a remote that is a URL or a path or not configured, any other option, a
+  branch that is a refspec, tag or `refs/` name, and config that sets `uploadpack`, `receivepack`,
+  `tagopt`, `prune` or a URL rewrite on the remote or fetches outside `refs/remotes/<remote>/`. The
+  PATCH is approved only for this repository's own `origin`, a pull request number, the `body`
+  field, and a file that passes the `gh pr create --body-file` checks; a base retarget, any other
+  field, flag or method stays with the GM. A fetch is also refused in a worktree with a
+  `.gitmodules` file unless `fetch.recurseSubmodules` or `submodule.recurse` is false. For the fetch
+  and the push, a remote group named like the remote and any remote URL that is not `https://`,
+  `ssh://`, `git://` or scp-like (`ext::`, `fd::`, `file://`, a path) are refused. A body file with a
+  `.git` component in its resolved path (also for `gh pr create --body-file`) and a hook
+  environment with `GH_CONFIG_DIR` are refused.
 - The manager, and the routing on Claude Code and OpenCode, keep replies to the user in the language
   they write in, also after a compaction or a resume; briefs and messages to agents stay English.
   The handoff and the PM brief name the user's language.
@@ -189,6 +256,74 @@
   to allowed in any guard and no change in pm-permissions' approval path. It refuses 11,659 more in
   pm-permissions, 28,777 more in the production guard and 71,328 more in the OpenCode server guard;
   deny-secrets does not move.
+- Slice 3a of phase 2: deny-secrets, pm-permissions, the production guard and the OpenCode server
+  guard agree on how they read words and when stdin is run as commands, and most holes the two
+  earlier slices listed are closed. Each change only refuses more. Slice 3b (one shell tree) is next,
+  and what is still open is in `docs/known-gaps.md`: a compound or shell fed by a redirect or a
+  process substitution rather than a pipe (`{ true; sh; } < <(echo ...)`), a glob that matches a
+  secret name (`cat .en?`), and the slow lines.
+  - A pipe stays open across a newline or a comment after it (`echo x |` newline `sh`,
+    `| # c` newline `{ true; sh; }`), and the OpenCode server guard reads a compound after a pipe the
+    same way on a line it cannot scan (one with `${`, `$'..'` or `$((`): `| (sh); echo ${x}`,
+    `|& { true; sh; }`.
+  - A pipe into a compound command feeds every command inside it: the OpenCode server guard refuses
+    `echo x | (sh)`, `| (sudo -s)`, `| if true; then sh; fi` and the `while`, `until`, `for` and
+    `case` forms, and the production guard refuses a claude start piped into `(cat; sh)`,
+    `{ cat; sh; }`, `! (sh)` and `time { sh; }`.
+  - The OpenCode server guard asks the shared reads-its-input test on a receiver's words after the
+    walk past wrappers and assignments: `| nice -5 doas -n ls`, `| A=1 doas -n ls`,
+    `| sudo -u x doas -n ls`, and the same readers behind a `!`.
+  - `su`, `runuser` and `script` given a command string read their input: the production guard and
+    the OpenCode server guard refuse a body piped into `runuser -c ls`, and pm-permissions, which
+    gave no verdict on `su -c` and `script -c`, refuses it.
+  - A program that starts a shell and is given one reads its input too: `| pkexec sh`,
+    `| sg grp sh`, `| firejail --quiet sh`, `| nsenter -a sh` in the OpenCode server guard (the
+    production guard and pm-permissions already refused them). The command it starts is read past
+    its wrappers (`| pkexec env sh`, `| chroot /r sudo sh`, `| chroot /r exec sh`) and sg's command
+    string is read as one (`| sg grp -c sh`, `| sg grp 'sh -s'`). `chroot /r ls`,
+    `chroot /r env ls`, `sg grp cat` and `sg grp -c 'ls -l'` run a command that reads no commands
+    and stay allowed.
+  - Programs that start a shell when given no command read their input: `chroot /r`, `unshare`,
+    `pkexec`, `firejail`, `sg grp`, `nsenter -t 1 -m` and `busybox login` in the
+    production guard and the OpenCode server guard, and `busybox login` in pm-permissions.
+  - The production guard reads every `env` split string: `env -S'sh -s'`, `env -iS'sh -s'`,
+    `env --split-string='sh -s'`. It treats a receiver whose name holds an expansion
+    (`| $(echo sh)`, `| $x`) as one it cannot name, and refuses `eval` with an expansion or a
+    redirect when a guarded body is on the line (`eval "$(cat)" < x.txt; <claude start>`).
+  - deny-secrets removes quotes and backslashes as the shell does (`cat .e"n"v`,
+    `cat ~/.s"s"h/id_rsa`, `cat .\env`, `cat $'\x2eenv'`), refuses a name spelled around an
+    expansion (`cat .e${y}nv`), and expands the braces of Grep's `glob` and Glob's `pattern`.
+    It also refuses a short name spelled around an expansion (`cat E${x}V~1`, `cat EN$x~1`), the
+    word of a default read as text (`cat ${x:-.env}`, `${x:=.env}`; `${x:-foo}` stays allowed), and
+    a `$(` group that closes at its own `)` when a case arm or a comment holds one
+    (`cat .e$(case a in a)true;; esac)nv`). When it cannot tell where a group closes (a `case`
+    inside a bracket of it, or a `<<`), the rest of the word is read as an expansion
+    (`cat .e$( (case a in a) :;; esac)2>/dev/null)nv`).
+  - The OpenCode server guard reads `$'\q'` as a backslash and `q`, as bash does, with no
+    `unicode_escape` warning; it decodes `$'...'` with the same reader as deny-secrets. It also
+    reads each `$'...'` the way it did before (Python's `unicode_escape`: `\N{LATIN SMALL LETTER E}`,
+    a backslash before a newline), which bash does not, so a word it refused before is refused
+    still.
+- Slice 3a refuses some harmless lines. The production guard refuses `eval` with any `$` or
+  backtick, and a piped receiver whose first word holds an expansion, only where a guarded body is
+  on the line (`eval "$(ssh-agent -s)"` beside a claude start). deny-secrets refuses a word that
+  cuts a secret name at an expansion (`cat ${x}nvm`, `cat ${dir}env`, `cat .s$n`), a spliced name in
+  a `git commit -m` or `gh pr create --body` text, and one in an unquoted heredoc. The names it
+  still reads past, and the production guard's quadratic time on 8,000 `chroot /r` words, are in
+  `docs/known-gaps.md`.
+- No command that was refused before is allowed now. A differential of 187,910 commands (the
+  corpus, the guards' own test strings, the slice 2 generated lines, generated lines for each
+  closed shape, and commands pm-permissions approves joined to those shapes) against the guards
+  before this slice shows none moving from refused to allowed in any guard and no change in
+  pm-permissions' approval path. It refuses 1,650 more in deny-secrets, 1,752 more in
+  pm-permissions, 3,235 more in the production guard and 14,340 more in the OpenCode server guard.
+- The fixes made after that review (the pipe feed across a newline or comment and in the OpenCode
+  server guard's fallback reader, a shell given to a starter, also past a wrapper, short names,
+  defaults and the close of a `$(` group in deny-secrets, `$'\q'` and the old reading of
+  `$'...'`) were checked the same way: a second differential of 266,066 commands against the
+  guards before them shows none moving from refused to allowed and no change in
+  pm-permissions' approval path. It refuses 1,622 more in deny-secrets, 1,442 more in the
+  production guard and 24,049 more in the OpenCode server guard; pm-permissions does not move.
 
 ## 0.2.0 (2026-11-25)
 

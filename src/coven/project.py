@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import difflib
 import importlib.util
 import json
@@ -11,14 +12,16 @@ import re
 import subprocess
 import sys
 import tomllib
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Final, Protocol
 
-from coven import paths
+from coven import paths, proc
 from coven.errors import CovenError
 
+GIT_TIMEOUT: Final = 30  # seconds for `git rev-parse`, which reads one repository
 STANDARD_DIR = ".coven"
 WORKFLOW = ".github/workflows/coven-check.yml"
 RUFF = f"{STANDARD_DIR}/ruff.toml"
@@ -112,18 +115,34 @@ def _load_check() -> ModuleType:
     return module
 
 
+@contextlib.contextmanager
+def _git_answers(check: ModuleType) -> Iterator[None]:
+    """The standard's `git` calls end with an answer or a ProjectError, never a traceback.
+
+    A bad `COVEN_CHECK_GIT_TIMEOUT` is refused before the first call, and a call the standard
+    stopped (`check_repo.GitStopped`, a RuntimeError the CLI does not catch) becomes a ProjectError.
+    No stage runs here, so `COVEN_CHECK_STAGE_TIMEOUT` is not looked at.
+    """
+    try:
+        check.check_stages.git_timeout()
+    except ValueError as error:
+        raise ProjectError(str(error)) from error
+    try:
+        yield
+    except check.check_repo.GitStopped as error:
+        raise ProjectError(str(error)) from error
+
+
 def _toplevel(project: Path) -> Path | None:
     """The top of the git work tree holding `project`, or None outside one."""
     try:
-        done = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            cwd=project,
-            capture_output=True,
-            text=True,
-            check=False,
+        done = proc.run_reaped(
+            ["git", "rev-parse", "--show-toplevel"], timeout=GIT_TIMEOUT, cwd=project
         )
     except (FileNotFoundError, NotADirectoryError):
         return None
+    except subprocess.TimeoutExpired as error:
+        raise ProjectError(f"git did not answer in {GIT_TIMEOUT} s in {project}") from error
     top = done.stdout.strip()
     return Path(top) if done.returncode == 0 and top else None
 
@@ -363,7 +382,8 @@ def _projects(project: Path) -> tuple[ModuleType, list[Project]]:
     """The repo's projects, found as check.py finds them; at least one, or ProjectError."""
     _require_top(project)
     check = _load_check()
-    projects: list[Project] = check.check_repo.discover(project)
+    with _git_answers(check):
+        projects: list[Project] = check.check_repo.discover(project)
     if not projects:
         raise ProjectError(f"no Python, TypeScript or Claude Code mod project found in {project}")
     return check, projects
@@ -451,7 +471,8 @@ def setup(project: Path, *, force: bool = False) -> SetupResult:
         changed = _install(_source(rel), project / rel)
         (written if changed else unchanged).append(rel)
     stale = [f"delete {rel}: no {kind} project uses it" for rel, kind in _unused(project, kinds)]
-    wiring = _wiring(check, project, projects) + tuple(stale)
+    with _git_answers(check):
+        wiring = _wiring(check, project, projects) + tuple(stale)
     return SetupResult(tuple(written), tuple(unchanged), wiring)
 
 

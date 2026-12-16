@@ -19,7 +19,12 @@ def test_profile_json_pinned() -> None:
         "env": {"COVEN_SESSION_ROLE": "pm"},
         "crossSessionInbound": "accept",
         "permissions": {
-            "ask": ["Bash(git push:*)", "Bash(git merge:*)", "Bash(gh:*)"],
+            "ask": [
+                "Bash(git push:*)",
+                "Bash(git merge:*)",
+                "Bash(git fetch:*)",
+                "Bash(gh:*)",
+            ],
             "deny": [
                 "Bash(gh pr merge:*)",
                 "Bash(git push --force:*)",

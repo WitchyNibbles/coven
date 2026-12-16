@@ -1,8 +1,8 @@
 """shell_words: which parts of a Bash command line are only data. `without_data` serves
 deny-secrets; `code_text`, `heredoc_bodies`, `without_patterns` and `simple_commands` serve the
-production guard. The scanner only reads command strings: no test runs one."""
+production guard. The scanner only reads command strings; the one test that runs bash goes
+through `reaping`."""
 
-import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
@@ -11,8 +11,9 @@ from typing import Any
 import corpus_harness as harness
 import guard_corpus as corpus
 import pytest
+import reaping
 from guard_corpus import N
-from support import load_module
+from support import cpu_clock, load_module
 
 SCRIPT = Path(__file__).resolve().parents[2] / "hooks" / "shell_words.py"
 
@@ -813,6 +814,168 @@ def test_simple_commands_mark_each_command_a_pipe_joins_to_the_one_before():
     ]
 
 
+def _piped_names(command: str) -> list[str]:
+    """The words of each command that a pipe feeds, directly or from inside a compound (`then sh`
+    is one command: the keyword comes first)."""
+    commands = module.simple_commands(command)
+    return [word.value for c in commands if c.after_pipe for word in c.words]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | (sh)",
+        "echo x | { sh; }",
+        "echo x | if true; then sh; fi",
+        "echo x | while read l; do sh; done",
+        "echo x | until false; do sh; done",
+        "echo x | for i in 1; do sh; done",
+        "echo x | case $x in a) sh;; esac",
+    ],
+)
+def test_a_pipe_into_a_compound_feeds_its_commands(command):
+    assert "sh" in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | (cat); sh",
+        "echo x | { cat; }; sh",
+        "echo x | if true; then cat; fi; sh",
+        "echo x | while read l; do cat; done; sh",
+        "echo x | case $x in a) cat;; esac; sh",
+        "echo x | (cat) && sh",
+        "echo x | (cat)\nsh",
+    ],
+)
+def test_a_pipe_into_a_compound_ends_at_its_close(command):
+    assert "sh" not in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x |\nsh",
+        "echo x |\n\n  sh",
+        "echo x | # c\nsh",
+        "echo x |& # c\n# d\nsh",
+        "echo x |\n{ true; sh; }",
+        "echo x | # c\n(sh)",
+        "echo x |\nif true; then sh; fi",
+    ],
+)
+def test_a_newline_or_comment_after_a_pipe_keeps_the_feed(command):
+    """The shell reads on after `|` for the next command, past blank lines and comments."""
+    assert "sh" in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | cat\nsh",
+        "echo x | > f\nsh",
+        "echo x; # c\nsh",
+        "echo x &&\nsh",
+        "echo x | cat # c\nsh",
+        "echo x |\ncat\nsh",
+    ],
+)
+def test_a_newline_that_does_not_follow_a_bare_pipe_ends_the_feed(command):
+    assert "sh" not in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | (cat; (sh))",
+        "echo x | (cat; { sh; })",
+        "echo x | { if true; then sh; fi; }",
+        "echo x | (if true; then (cat); sh; fi)",
+        "echo x | while read l; do if true; then sh; fi; done",
+        "echo x | { cat; } | sh",
+    ],
+)
+def test_a_compound_inside_a_fed_compound_inherits_the_feed(command):
+    assert "sh" in _piped_names(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'echo x | while true; do "done"; sh; done',
+        'echo x | { cat; "}"; sh; }',
+        "echo x | while true; do \\done; sh; done",
+        "echo x | (cat; '}'; sh)",
+        "echo x | if true; then \\fi; sh; fi",
+        'echo x | case $x in a) "esac"; sh;; esac',
+    ],
+)
+def test_a_quoted_or_escaped_close_word_closes_nothing(command):
+    assert "sh" in _piped_names(command)
+
+
+# CPU time, not wall-clock, with the cycle collector paused (`cpu_clock`): a loaded CI runner
+# stretches the wall time of a right read past a bound that a slow one would still miss, and a
+# collection pass costs what the worker's heap holds, not what the read does. At 50,000 words the
+# right read costs 0.1 to 0.2 s of CPU on a developer machine, 0.4 s at most (the commands). The
+# reads these tests exist to catch are quadratic: about 10 s when each word finds the start of its
+# command from all its words (words, braces, ifs), and about 10 s when each separator looks over
+# all the commands before it (commands). The limit is near the geometric mean of the dearest right
+# read and the cheapest slow one: it leaves the right read 5 times its cost or more and fails the
+# quadratic ones over 4 times over. The reads are as long as that spread needs: a slow read grows
+# with the square of the length and the right one with the length.
+LINEAR_READ_CPU_SECONDS = 2.2
+# At 50,000 lines the right read costs 0.2 s of CPU at most. The quadratic one: about 9 s when each
+# separator, each newline included, looks over all the commands before it. The limit leaves the
+# right read 7 times its cost and fails the quadratic one 6 times over.
+NEWLINE_READ_CPU_SECONDS = 1.5
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x | " + "a " * 50_000,
+        "echo x | " + "{ " * 50_000 + "sh",
+        "echo x | " + "if " * 50_000 + "sh",
+        "echo x | (" + "a; " * 50_000 + "sh)",
+    ],
+    ids=["words", "braces", "ifs", "commands"],
+)
+def test_a_long_piped_command_is_read_in_linear_time(command):
+    with cpu_clock() as clock:
+        commands = module.simple_commands(command)
+    assert commands is not None
+    assert clock.seconds < LINEAR_READ_CPU_SECONDS
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x |" + "\n" * 50_000 + "sh",
+        "echo x |" + "\n# c" * 50_000 + "\nsh",
+        "echo x |" + " # c\n" * 50_000 + "sh",
+        "echo x |" + "\n" * 50_000 + "{ sh; }",
+    ],
+    ids=["newlines", "comments", "spaced-comments", "newlines-then-brace"],
+)
+def test_a_long_run_of_newlines_and_comments_after_a_pipe_is_read_in_linear_time(command):
+    with cpu_clock() as clock:
+        names = _piped_names(command)
+    assert "sh" in names
+    assert clock.seconds < NEWLINE_READ_CPU_SECONDS
+
+
+def test_a_command_after_a_nested_close_inside_a_fed_compound_stays_fed_to_the_outer_close():
+    command = "echo x | (if true; then cat; fi; sh); sh2"
+    assert "sh" in _piped_names(command)
+    assert "sh2" not in _piped_names(command)
+
+
+def test_a_compound_no_pipe_feeds_marks_nothing():
+    assert _piped_names("(sh); { sh; }; if true; then sh; fi; echo x | cat") == ["cat"]
+
+
 def test_heredoc_bodies_names_a_reader_by_its_path_in_the_home_folder():
     command = "~/.pyenv/versions/x/bin/python - <<'A'\nx\nA"
     assert module.heredoc_bodies(command).readers == ["~/.pyenv/versions/x/bin/python"]
@@ -1438,12 +1601,10 @@ def test_the_table_of_bash_braces_is_what_bash_makes_on_this_machine() -> None:
     """The expected words above were read from bash 5.2; read them again, so the table cannot rot.
     A word goes in unquoted as a `for` list, one printed line per word."""
     for word, expected in BASH_BRACES.items():
-        run = subprocess.run(
-            ["bash", "-c", f'for w in {word}; do printf "%s\\n" "$w"; done'],
-            capture_output=True,
-            text=True,
-            check=True,
+        run = reaping.run_reaped(
+            ["bash", "-c", f'for w in {word}; do printf "%s\\n" "$w"; done'], timeout=10.0
         )
+        assert run.returncode == 0, word
         assert run.stdout.splitlines() == expected, word
 
 
@@ -1617,3 +1778,35 @@ def test_a_long_word_with_few_braces_is_read_in_one_pass() -> None:
     made = brace_words(word)
     assert made is not None
     assert [len(each) for each in made] == [400_001, 400_001]
+
+
+@pytest.mark.parametrize(
+    ("inner", "text"),
+    [
+        (r"\x2e", "."),
+        (r"\x2", "\x02"),
+        (r"\056", "."),
+        (r".\U0000002e", ".."),
+        (r"\n\t\\\'", "\n\t\\'"),
+        (r"\cA", "\x01"),
+        (r"\q", r"\q"),
+        (r"a\qb", r"a\qb"),
+        (r"\xZZ", r"\xZZ"),
+        (r"\U00110000", r"\U00110000"),
+        ("plain", "plain"),
+        ("", ""),
+    ],
+)
+def test_ansi_c_text_reads_the_escapes_of_dollar_single_quotes_as_bash_does(inner, text):
+    assert module.ansi_c_text(inner) == text
+
+
+def test_ansi_c_text_keeps_an_escape_it_does_not_know_without_a_warning():
+    """Python's `unicode_escape` warns on `\\q`, and a warning is an error under pytest."""
+    assert module.ansi_c_text("\\q\\w\\z") == "\\q\\w\\z"
+
+
+def test_ansi_c_text_can_keep_a_control_escape_as_written():
+    assert module.ansi_c_text(r"a\cAb", control=False) == r"a\cAb"
+    assert module.ansi_c_text(r"a\cAb") == "a\x01b"
+    assert module.ansi_c_text(r"\x2e\cA", control=False) == r".\cA"

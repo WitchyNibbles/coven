@@ -119,14 +119,19 @@ export function quietStatus(over: Partial<PmStatus> = {}): PmStatus {
 }
 
 /** A real `git init` repository in a fresh tmp folder; its realpath. */
-export function gitRepo(): string {
+export function gitRepo(timeoutMs = 30_000): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "coven-pm-repo-")));
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
   );
-  const init = spawnSync("git", ["init", "-q", dir], { env });
+  const init = spawnSync("git", ["init", "-q", dir], {
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: timeoutMs,
+  });
   if (init.status !== 0) {
-    throw new Error(`git init failed: ${String(init.stderr)}`);
+    const why = init.error?.message ?? String(init.stderr);
+    throw new Error(`git init failed: ${why}`);
   }
   return dir;
 }

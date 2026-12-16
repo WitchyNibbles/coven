@@ -8,14 +8,13 @@ import io
 import itertools
 import json
 import sys
-import time
 from pathlib import Path
 from types import ModuleType
 from typing import NamedTuple
 
 import corpus_harness as harness
 import pytest
-from support import load_module
+from support import cpu_clock, load_module
 
 table = harness.TABLES["wrapper_commands"]
 opencode = harness.TABLES["opencode_server_guard"]
@@ -485,12 +484,42 @@ def test_screen_is_the_letters_pm_had() -> None:
     assert screen.valued == {f"-{letter}" for letter in "cehpsStTX"}
 
 
+def test_the_shell_starters_are_six_names_each_with_the_options_of_its_program() -> None:
+    assert table.SHELL_STARTERS == {"chroot", "unshare", "pkexec", "firejail", "sg", "nsenter"}
+    assert set(table.SHELL_STARTER_SYNTAX) == table.SHELL_STARTERS
+
+
+def test_a_shell_starter_takes_the_operands_its_program_does() -> None:
+    operands = {name: table.SHELL_STARTER_SYNTAX[name].operands for name in table.SHELL_STARTERS}
+    assert operands == {
+        "chroot": 1,
+        "sg": 1,
+        "unshare": 0,
+        "pkexec": 0,
+        "firejail": 0,
+        "nsenter": 0,
+    }
+
+
+def test_the_shell_starters_leave_the_wrapper_and_reader_tables_as_they_were() -> None:
+    """pm and prod read WRAPPER_SYNTAX and READER_SYNTAX to follow a wrapper: a name added there
+    would move their verdicts toward allow."""
+    assert not table.SHELL_STARTERS & set(table.READER_SYNTAX)
+    assert not {"chroot", "sg", "nsenter", "pkexec", "firejail"} & set(table.WRAPPER_SYNTAX)
+    assert table.WRAPPER_SYNTAX["unshare"].flags == frozenset()
+
+
+def test_unshare_reads_the_options_of_its_page() -> None:
+    syntax = table.SHELL_STARTER_SYNTAX["unshare"]
+    assert syntax.valued == table.WRAPPER_SYNTAX["unshare"].valued
+    assert {"-m", "-r", "--fork", "--mount-proc", "--kill-child"} <= syntax.flags
+
+
 def test_the_small_tables_are_the_ones_the_guards_had() -> None:
     """The guards read the shared tables: pm and prod hold no copy of them."""
     assert table.STDIN_PATHS == {"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
     assert table.MAKE_GLUED_FILE.pattern == r"-[A-Za-z]*f(?P<path>.+)"
     assert table.INPUT_SOURCES == {":::", "::::", ":::+", "::::+"} == prod.INPUT_SOURCES
-    assert table.COMMAND_STRING_OPTIONS == {"-c", "--command", "--session-command"}
 
 
 READS_STDIN = [
@@ -630,6 +659,112 @@ READS_STDIN = [
     ["script", "-c", "sh"],
     ["script", "-qc", "sh", "/dev/null"],
     ["script", "-qc"],
+    ["su", "-c", "ls"],
+    ["su", "--session-command", "ls"],
+    ["su", "--command=ls", "root"],
+    ["script", "-qc", "ls", "/dev/null"],
+    ["script", "-c", "ls"],
+    ["su", "-c", "--", "su"],
+    ["script", "-qc", "--", "/dev/null"],
+    ["su", "-c", "ls -l"],
+    ["su", "-c", "xargs -n1 -P2 echo"],
+    ["script", "-qc", "xargs -n1 grep x", "/dev/null"],
+    ["su", "-c", "env A=1 nice -n 5 ls"],
+    ["su", "-c", "sudo -u me ls"],
+    ["su", "-c", ""],
+    ["runuser", "-u", "x", "-c", "ls"],
+    ["script", "-qc", "ls | wc", "/dev/null"],
+    ["runuser", "-c", "ls", "x"],
+    ["runuser", "--command=ls", "x"],
+    # Rule 3: any command string, whatever it says (pm's Ruling s2-6, now the shared one).
+    ["runuser", "-u", "x", "--", "ls"],
+    ["su", "root", "-c", "ls"],
+    ["script", "--command=ls", "/dev/null"],
+    ["script", "-qcls", "/dev/null"],
+    ["/usr/bin/runuser", "-c", "ls"],
+    # Rule 4: a program that starts a shell when it is given no command.
+    ["chroot", "/r"],
+    ["chroot", "--userspec=a:b", "/r"],
+    ["chroot", "--groups", "g", "/r"],
+    ["chroot", "/r", ">out"],
+    ["chroot"],
+    ["unshare"],
+    ["unshare", "-r"],
+    ["unshare", "--fork", "--pid", "--mount-proc"],
+    ["unshare", "-S", "0"],
+    ["unshare", "--bogus"],  # an option the table does not list: no command (the stricter side)
+    ["pkexec"],
+    ["pkexec", "--user", "x"],
+    ["pkexec", "--keep-cwd"],
+    ["pkexec", "--bogus"],
+    ["firejail"],
+    ["firejail", "--quiet"],
+    ["firejail", "--net=eth0", "ls"],  # an option the table does not list
+    ["sg", "grp"],
+    ["sg", "-", "grp"],
+    ["sg"],
+    ["nsenter"],
+    ["nsenter", "-t", "1", "-m"],
+    ["nsenter", "--target=1", "--mount"],
+    ["nsenter", "-a", "-t", "1"],
+    ["nsenter", "--bogus"],
+    ["/usr/sbin/chroot", "/r"],
+    # A starter given an explicit shell: the command it starts is the receiver (the final review).
+    ["pkexec", "sh"],
+    ["pkexec", "--user", "x", "bash", "-s"],
+    ["sg", "grp", "sh"],
+    ["firejail", "--quiet", "sh"],
+    ["nsenter", "-a", "sh"],
+    ["nsenter", "-t", "1", "-m", "--", "sh"],
+    ["unshare", "-r", "sh"],
+    ["chroot", "/r", "sh"],
+    ["chroot", "--userspec=a:b", "/r", "zsh", "-"],
+    # A wrapper between the starter and the shell (the re-review): the walk of the started command
+    # goes past it, as it does for a command string.
+    ["pkexec", "env", "sh"],
+    ["pkexec", "nice", "sh"],
+    ["pkexec", "env", "FOO=1", "sh"],
+    ["pkexec", "nice", "-n", "5", "sh"],
+    ["pkexec", "--user", "x", "env", "-i", "sh", "-s"],
+    ["chroot", "/r", "sudo", "sh"],
+    ["chroot", "/r", "env", "sh"],
+    ["chroot", "/r", "exec", "sh"],
+    ["chroot", "/r", "time", "sh"],
+    ["chroot", "/r", "env", "chroot", "/r", "nice", "sh"],
+    ["unshare", "-r", "env", "sh"],
+    ["nsenter", "-a", "sudo", "-s"],
+    ["firejail", "--quiet", "env", "sh"],
+    ["sg", "grp", "env", "sh"],
+    # sg runs its command through `/bin/sh -c`: `-c` after the group, or one operand with a space.
+    ["sg", "grp", "-c", "sh"],
+    ["sg", "grp", "sh -s"],
+    ["sg", "grp", "-c", "exec sh"],
+    ["sg", "grp", "-c", "true; sh"],
+    ["sg", "grp", "-c", "env sh"],
+    ["sg", "grp", "-c"],
+    ["sg", "grp", "-c", "$x"],
+    ["sg", "-", "grp", "-c", "sh"],
+    ["chroot", "/r", "su"],
+    ["chroot", "/r", "sudo", "-s"],
+    ["chroot", "/r", "eval", "x"],
+    ["chroot", "/r", "busybox", "sh"],
+    ["pkexec", "sh", "-c", "sh"],
+    ["pkexec", "sh", "-c", "$x"],
+    ["chroot", "/r", "unshare", "-r", "sh"],  # a starter that starts a starter
+    ["chroot", "/r", "chroot", "/r"],
+    ["busybox", "chroot", "/r", "sh"],
+    ["/usr/bin/pkexec", "/bin/sh"],
+    # busybox reads its first operand as the receiver.
+    ["busybox", "login"],
+    ["busybox", "sh"],
+    ["busybox", "ash"],
+    ["busybox", "hush"],
+    ["busybox", "bash", "-s"],
+    ["busybox", "su"],
+    ["busybox", "chroot", "/r"],
+    ["busybox", "--", "sh"],
+    ["busybox", "busybox", "sh"],
+    ["/bin/busybox", "login", "-f", "x"],
     # sudo, doas and screen with no command after their options.
     ["sudo"],
     ["sudo", "-s"],
@@ -684,12 +819,6 @@ READS_NO_STDIN = [
     ["make", "-f", "Makefile"],
     ["make", "--file=Makefile"],
     ["make", "-sf", "Makefile"],
-    # A command string that is no shell.
-    ["su", "-c", "ls"],
-    ["su", "--session-command", "ls"],
-    ["su", "--command=ls", "root"],
-    ["script", "-qc", "ls", "/dev/null"],
-    ["script", "-c", "ls"],
     # A `-c` string that runs no shell keeps its verdict (hole 1, Review Focus 1).
     ["sh", "-c", "cat"],
     ["sh", "-c", "ls; cat"],
@@ -708,23 +837,17 @@ READS_NO_STDIN = [
     ["bash", "-eo", "pipefail", "-c", "ls"],
     ["bash", "--rcfile", "file", "-c", "ls"],
     ["bash", "-c", "-eo", "pipefail", "ls"],
-    # su, runuser and script take the next word as the value, even `--`: no change.
-    ["su", "-c", "--", "su"],
-    ["script", "-qc", "--", "/dev/null"],
     ["sh", "-c", "{ ls; }"],  # a brace is no expansion
     ["sh", "-c", "(ls)"],
     ["sh", "-c", "if true; then ls; fi"],
     ["sh", "-c", "git commit -m 'su -c su'"],
-    ["su", "-c", "ls -l"],
     ["sh", "-c", "xargs ls"],  # the lines are the arguments of a command that is no wrapper
     ["sh", "-c", "xargs"],  # no command: xargs runs echo
     ["sh", "-c", "xargs -0 -n1"],
     ["sh", "-c", "xargs -0 rm"],
-    ["su", "-c", "xargs -n1 -P2 echo"],
     ["sh", "-c", "xargs sudo -u me ls"],
     ["sh", "-c", "xargs env A=1 ls"],
     ["sh", "-c", "xargs nice -n 5 grep x"],
-    ["script", "-qc", "xargs -n1 grep x", "/dev/null"],
     ["sh", "-c", "env A=1 xargs ls"],
     ["sh", "-c", "ls | xargs ls"],
     ["sh", "-c", "parallel echo"],
@@ -732,13 +855,6 @@ READS_NO_STDIN = [
     ["sh", "-c", "git commit -m 'xargs sh'"],
     ["sh", "-c", "ls ''"],  # an empty argument is no command
     ["sh", "-c", "grep -v '' f"],
-    ["su", "-c", "env A=1 nice -n 5 ls"],
-    ["su", "-c", "sudo -u me ls"],
-    ["su", "-c", ""],
-    ["runuser", "-u", "x", "-c", "ls"],
-    ["script", "-qc", "ls | wc", "/dev/null"],
-    ["runuser", "-c", "ls", "x"],
-    ["runuser", "--command=ls", "x"],
     # A command after the options keeps its verdict (Review Focus 1).
     ["sudo", "-u", "me", "ls"],
     ["sudo", "A=1", "ls"],
@@ -757,6 +873,46 @@ READS_NO_STDIN = [
     ["parallel", "-j", "2", "echo"],
     ["parallel", "-j2", "echo"],
     ["parallel", "--", "echo"],
+    # A program that starts a shell only when it is given no command.
+    ["chroot", "/r", "ls"],
+    ["chroot", "--userspec=a:b", "/r", "ls"],
+    ["chroot", "--skip-chdir", "/r", "ls"],
+    ["unshare", "-r", "cat"],
+    ["unshare", "--mount", "--fork", "ls"],
+    ["unshare", "-rf", "ls"],
+    ["unshare", "--map-user=1", "--", "ls"],
+    ["pkexec", "ls"],
+    ["pkexec", "--user", "x", "ls"],
+    ["pkexec", "sh", "script.sh"],  # a shell given a script reads that, not its input
+    ["pkexec", "sh", "-c", "ls"],
+    ["sg", "grp", "cat"],
+    ["chroot", "/r", "env"],
+    ["chroot", "/r", "chroot", "/r", "ls"],
+    ["chroot", "/r", "chroot", "/r", "chroot", "/r", "chroot", "/r", "ls"],
+    ["nsenter", "-a", "ls"],
+    ["firejail", "ls"],
+    ["firejail", "--quiet", "ls"],
+    ["sg", "grp", "ls"],
+    ["sg", "grp", "-c", "ls"],
+    ["pkexec", "env", "ls"],
+    ["pkexec", "nice", "ls"],
+    ["pkexec", "env", "FOO=1", "ls"],
+    ["chroot", "/r", "sudo", "ls"],
+    ["chroot", "/r", "env", "ls"],
+    ["chroot", "/r", "exec", "ls"],
+    ["chroot", "/r", "time", "ls"],
+    ["chroot", "/r", "env", "chroot", "/r", "nice", "ls"],
+    ["sg", "grp", "ls -l"],
+    ["sg", "grp", "-c", "ls -l"],
+    ["sg", "grp", "-c", "cat"],
+    ["sg", "grp", "-c", "true; ls"],
+    ["sg", "grp", "env", "ls"],
+    ["nsenter", "-t", "1", "-m", "ls"],
+    ["nsenter", "--target", "1", "--", "ls"],
+    ["busybox", "cat"],
+    ["busybox", "sh", "-c", "ls"],
+    ["busybox", "ls", "-l"],
+    ["busybox"],
 ]
 
 
@@ -844,6 +1000,13 @@ def test_a_tuple_reads_as_a_list(words: tuple[str, ...]) -> None:
         ["make", *["-C", "x"] * 50_000],
         ["parallel", *["-j", "2"] * 50_000],
         ["screen", *["-d"] * 100_000],
+        ["busybox", *["busybox"] * 100_000, "ls"],
+        ["/bin/busybox", *["-x"] * 100_000],
+        ["unshare", *["-r"] * 100_000, "ls"],
+        ["nsenter", *["-t", "1"] * 50_000, "ls"],
+        ["pkexec", *["env", "-i"] * 50_000, "ls"],
+        ["chroot", "/r", *["nice", "-n", "1"] * 50_000, "ls"],
+        ["sg", "grp", "-c", "true; " * 20_000 + "ls"],
     ],
     ids=lambda words: words[0],
 )
@@ -852,11 +1015,53 @@ def test_the_test_reads_each_word_once(words: list[str]) -> None:
     assert isinstance(table.runs_stdin_as_commands(words), bool)
 
 
+# CPU time, not wall-clock: a loaded CI runner stretches the wall time of a right read past a bound
+# that a slow one would still miss. The right read stops at the depth cap and costs under 0.001 s
+# of CPU on a developer machine. The read this test exists to catch walks the whole chain and
+# copies the words at each hop (what `Tail` avoids): about 0.8 s for the chroot chains and 2.1 s
+# for pkexec-unshare (the busybox, env and nice chains raise RecursionError first, after 0.15 to
+# 0.2 s). The limit leaves the right read over 100 times its cost and fails the slow ones 7 times
+# over or more.
+CHAIN_CPU_SECONDS = 0.1
+
+
 @pytest.mark.parametrize(
     ("words", "reads"),
     [
-        (["su", "-" + "c" * 12_000 + "\n"], False),  # `-ccc...`, then a newline
-        (["su", "-" + "x" * 12_000 + "c\n"], False),
+        (["chroot", "/r"] * 20_000 + ["ls"], True),  # past the depth cap: a shell
+        (["chroot", "/r"] * 20_000 + ["sh"], True),
+        (["chroot", "/r", "busybox"] * 20_000 + ["ls"], True),  # past the depth cap: a shell
+        (["pkexec", "unshare", "-r"] * 20_000 + ["sh"], True),
+        (["chroot", "/r", "env"] * 20_000 + ["ls"], True),  # past the depth cap: a shell
+        (["pkexec", "nice"] * 20_000 + ["sh"], True),
+    ],
+    ids=["chroot-ls", "chroot-sh", "chroot-busybox", "pkexec-unshare", "chroot-env", "pkexec-nice"],
+)
+def test_a_chain_of_starters_is_read_in_linear_time_and_never_raises(
+    words: list[str], reads: bool
+) -> None:
+    with cpu_clock() as clock:
+        result = table.runs_stdin_as_commands(words)
+    assert clock.seconds < CHAIN_CPU_SECONDS
+    assert result is reads
+
+
+# CPU time, not wall-clock: a loaded CI runner stretches the wall time of a right read past a bound
+# that a slow one would still miss. The right read costs under 0.001 s of CPU on a developer
+# machine. The read this test exists to catch backtracks: make's glued file pattern with a path
+# that may not hold a newline fails at the word's last character and gives back one character
+# at a time, about 0.4 s on the make-ffff word (4 times as long each time the word doubles). The
+# limit leaves the right read over 100 times its cost and fails that read 4 times over. The su
+# and script words are not read at all (those two run a shell whatever their options), so they
+# only guard that none ever is.
+LONG_WORD_CPU_SECONDS = 0.1
+
+
+@pytest.mark.parametrize(
+    ("words", "reads"),
+    [
+        (["su", "-" + "c" * 12_000 + "\n"], True),  # `-ccc...`, then a newline
+        (["su", "-" + "x" * 12_000 + "c\n"], True),
         (["make", "-" + "f" * 12_000 + "\n"], False),
         (["make", "-" + "f" * 12_000 + "-"], True),
         (["script", "-" + "q" * 12_000], True),
@@ -865,9 +1070,9 @@ def test_the_test_reads_each_word_once(words: list[str]) -> None:
 )
 def test_a_long_word_is_read_in_linear_time(words: list[str], reads: bool) -> None:
     """A backtracking pattern takes four times as long each time the word doubles."""
-    started = time.monotonic()
-    result = table.runs_stdin_as_commands(words)
-    assert time.monotonic() - started < 0.5
+    with cpu_clock() as clock:
+        result = table.runs_stdin_as_commands(words)
+    assert clock.seconds < LONG_WORD_CPU_SECONDS
     assert result is reads
 
 
@@ -924,22 +1129,38 @@ def test_a_shell_nested_in_command_strings_reads_stdin_at_any_depth(depth: int) 
     assert table.runs_stdin_as_commands(_nested(depth, "exec sh")) is True
 
 
+# CPU time, not wall-clock, with the cycle collector paused (`cpu_clock`): a loaded CI runner
+# stretches the wall time of a right read past a bound that a slow one would still miss, and a
+# collection pass costs what the worker's heap holds, not what the read does. The right read of a
+# command string costs 0.4 to 0.9 s of CPU on a developer machine (most of it the scanner's; the
+# dearest is xargs-sudo). The reads these cases exist to catch are quadratic: a copy of the words
+# after each wrapper (what `Tail` avoids) costs about 24 s for sudo and env, 44 s for xargs-sudo and
+# 48 to 49 s for nice and xargs; a look over the commands before each one costs 20 to 23 s for
+# semicolons. The limit is near the geometric mean of the dearest right read and the cheapest slow
+# one (0.9 s and 20 s): it leaves the right read about 5 times its cost, and fails the slow ones
+# over 4 times over. The strings are as long as that spread needs: a slow read grows with the
+# square of the length and the right one with the length, so longer strings widen the spread and
+# shorter ones close it.
+STRING_CPU_SECONDS = 4.5
+
+
 @pytest.mark.parametrize(
     "words",
     [
-        ["sh", "-c", "nice " * 20_000 + "ls"],
-        ["su", "-c", "sudo -n " * 20_000 + "ls"],
-        ["sh", "-c", "env A=1 " * 20_000 + "ls"],
-        ["sh", "-c", "; ".join(["ls"] * 20_000)],
-        ["sh", "-c", "xargs " * 20_000 + "ls"],
-        ["sh", "-c", "xargs sudo -n " * 10_000 + "ls"],
+        ["sh", "-c", "nice " * 100_000 + "ls"],
+        ["sh", "-c", "sudo -n " * 50_000 + "ls"],
+        ["sh", "-c", "env A=1 " * 50_000 + "ls"],
+        ["sh", "-c", "; ".join(["ls"] * 50_000)],
+        ["sh", "-c", "xargs " * 100_000 + "ls"],
+        ["sh", "-c", "xargs sudo -n " * 38_000 + "ls"],
     ],
     ids=["nice", "sudo", "env", "semicolons", "xargs", "xargs-sudo"],
 )
 def test_a_long_command_string_is_read_in_linear_time(words: list[str]) -> None:
-    started = time.monotonic()
-    assert table.runs_stdin_as_commands(words) is False
-    assert time.monotonic() - started < 2
+    with cpu_clock() as clock:
+        result = table.runs_stdin_as_commands(words)
+    assert result is False
+    assert clock.seconds < STRING_CPU_SECONDS
 
 
 @pytest.fixture
@@ -960,7 +1181,8 @@ def test_a_damaged_shell_words_makes_a_command_string_run_stdin(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A `-c` string the scanner cannot read counts as running stdin, so a missing or broken
-    shell_words refuses: a string that starts a shell needs no scanner and is as it was."""
+    shell_words refuses: a string that starts a shell needs no scanner and is as it was, and su's
+    string is not read at all."""
     assert table.runs_stdin_as_commands(["su", "-c", "ls"]) is True
     assert table.runs_stdin_as_commands(["sh", "-c", "cat"]) is True
     assert table.runs_stdin_as_commands(["sh", "-c", "sh"]) is True
@@ -971,5 +1193,30 @@ def test_a_damaged_shell_words_makes_a_command_string_run_stdin(
 @pytest.mark.usefixtures("damaged_shell_words")
 def test_a_damaged_shell_words_is_logged_once(caplog: pytest.LogCaptureFixture) -> None:
     for _ in range(3):
-        assert table.runs_stdin_as_commands(["su", "-c", "ls"]) is True
+        assert table.runs_stdin_as_commands(["sh", "-c", "ls"]) is True
     assert caplog.text.count("shell_words cannot be loaded") == 1
+
+
+@pytest.mark.parametrize(
+    ("words", "replacement", "taken"),
+    [
+        (["-S", "sh -s"], ["sh", "-s"], 2),
+        (["-iS", "sh -s"], ["-i", "sh", "-s"], 2),
+        (["-iSsh -s"], ["-i", "sh", "-s"], 1),
+        (['-S"sh -s" x'], ["sh -s", "x"], 1),  # env reads the quotes in its own string
+        (["--split-string=sh -s"], ["sh", "-s"], 1),
+        (["--split=sh -s"], ["sh", "-s"], 1),
+        (["--split-string", "sh -s", "x"], ["sh", "-s"], 2),
+    ],
+)
+def test_an_env_split_string_is_replaced_by_its_words(
+    words: list[str], replacement: list[str], taken: int
+) -> None:
+    assert table.split_env_string(words, 0) == (replacement, taken)
+
+
+@pytest.mark.parametrize(
+    "words", [["-uS"], ["-i"], ["ls"], ["--other=x"], ["-S"], ["--split-string"], ["-iS"]]
+)
+def test_a_word_that_splits_no_env_string_is_not_replaced(words: list[str]) -> None:
+    assert table.split_env_string(words, 0) is None

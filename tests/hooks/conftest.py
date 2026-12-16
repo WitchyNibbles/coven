@@ -9,6 +9,7 @@ from pathlib import Path
 
 import corpus_harness as harness
 import isolation
+import orphans
 import pytest
 
 HOOKS = Path(__file__).resolve().parents[2] / "hooks"
@@ -49,6 +50,7 @@ def _run_hook(
 # conftest may be loaded alone.
 isolated_home = isolation.isolated_home
 git_isolation = isolation.git_isolation
+no_orphans = orphans.no_orphans
 
 
 @pytest.fixture

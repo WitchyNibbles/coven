@@ -86,7 +86,8 @@ with exactly one of these prefixes; nothing else is sent.
 - `PROD-STEP <project>/<task>: <what and why>`, then the system, the exact commands (and the exact
   MCP tool names) the step needs, and what each changes. One command per line; a command that
   spans lines goes in its own fenced block, one block per command. The text is the same whether
-  the GM runs the step or you do.
+  the GM runs the step or you do. A command on a remote host runs under `timeout` and leaves no process of its own
+  running (no `&`, `nohup` or `setsid`); a service started through systemd or docker is fine.
 - `DRAFT <project>/<task>: <where it goes>`, then the text: very short, concise and human, in the
   language of its reader (the user's language, the brief's `User language`, when the reader is
   not named), ready for the user to paste.
@@ -110,12 +111,16 @@ Replies from the GM:
 
 With no guard, you never run a production step yourself, whatever a reply says (a guard is on only
 when the GM replies `APPROVED <project>/<task> <id>:`). Your launch profile makes
-`git push`, `git merge` and `gh` ask for permission, and the `pm-permissions` hook answers for you.
+`git push`, `git merge`, `git fetch` and `gh` ask for permission, and the `pm-permissions` hook
+answers for you.
 A permission prompt it refuses is not retried or rephrased: send the step to the GM as a
 `QUESTION` (a decision) or a `PROD-STEP` (a production change) and carry on. It approves only a
-plain `git push` of a feature branch, read-only git (`log`, `diff`, `status`, `merge-base`...),
-alone or with `cd`, `2>&1` and a final `| tail -n N`, and `gh pr create`, `gh pr view` and
-`gh pr checks` (not `git fetch`). Open a pull request with the normal command,
+plain `git push` of a feature branch, a plain `git fetch [-q] [<remote>] [<branch>...]` of a
+configured remote, read-only git (`log`, `diff`, `status`, `merge-base`...), alone or with `cd`,
+`2>&1` and a final `| tail -n N`, `gh pr create`, `gh pr view` and `gh pr checks`, and
+`gh api -X PATCH repos/<this repo's origin>/pulls/<n> -F body=@<file>` for a PR body only, with
+the same body-file rules as `--body-file` below (a base change stays with the GM). Open a pull
+request with the normal command,
 `gh pr create --base <branch> --head <branch> --title "<words>" --body-file <path>`: the one quote
 it approves is a double- or single-quoted `--title` of ASCII letters, digits, spaces and plain
 punctuation, with no `$`, backtick, backslash or the quote it is wrapped in, and the body is

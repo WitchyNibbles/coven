@@ -12,7 +12,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from coven import paths
+from coven import paths, proc
 from coven.errors import CovenError
 from coven.memory import entries
 
@@ -51,12 +51,8 @@ def remote_warning(remote: str) -> str | None:
     if gh is None:
         return f"could not check that {remote} is private (gh is not installed); check it yourself"
     try:
-        done = subprocess.run(
-            [gh, "repo", "view", remote, "--json", "visibility"],
-            capture_output=True,
-            text=True,
-            timeout=GH_TIMEOUT,
-            check=False,
+        done = proc.run_reaped(
+            [gh, "repo", "view", remote, "--json", "visibility"], timeout=GH_TIMEOUT
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         return f"could not check that {remote} is private (gh failed: {error}); check it yourself"
@@ -120,14 +116,7 @@ def _run(path: Path, args: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
     env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
     try:
-        return subprocess.run(
-            ["git", "-C", str(path), *args],
-            capture_output=True,
-            text=True,
-            timeout=GIT_TIMEOUT,
-            env=env,
-            check=False,
-        )
+        return proc.run_reaped(["git", "-C", str(path), *args], timeout=GIT_TIMEOUT, env=env)
     except OSError as error:
         raise CovenError(f"cannot run git: {error}") from error
     except subprocess.TimeoutExpired as error:

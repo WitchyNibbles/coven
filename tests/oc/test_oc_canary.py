@@ -1,5 +1,7 @@
 import base64
 import json
+import os
+import signal
 import subprocess
 import time
 from dataclasses import dataclass
@@ -8,7 +10,9 @@ from typing import Any
 
 import pytest
 from fakes import Serve, fake_opencode
+from reaping import wait_until_dead
 
+from coven import proc
 from coven.opencode import canary
 from coven.opencode.canary import Fetch, ServerOptions, ServerView, http_json, read_server
 from coven.opencode.profile import OpencodeError
@@ -85,7 +89,11 @@ def test_read_server_returns_the_view_and_kills_a_server_that_ignores_term(
     fetch = Fetches()
     began = time.monotonic()
     view = start(tmp_path, "ignore-term", fetch, start_timeout=10.0, grace=0.2)
-    assert time.monotonic() - began < 3
+    # Wall-clock, bounded by the wait a broken stop sits through, not by how fast the machine
+    # runs: the server ignores TERM, so a stop that leaves out the KILL, or waits for the server
+    # to obey TERM, waits out REAP_SECONDS (after the grace) for a process that never exits. The
+    # right stop is the 0.2 s grace and a KILL. CPU time cannot tell: the call is asleep.
+    assert time.monotonic() - began < proc.REAP_SECONDS
     assert view == ServerView(PLUGINS, SKILLS, OPERATIONS)
     assert [(method, url) for method, url, _ in fetch.calls] == [
         ("POST", f"{LISTENING_URL}/api/location/reload"),
@@ -197,29 +205,42 @@ def test_a_watcher_that_cannot_start_never_orphans_the_server(
     assert spawned[0].process.poll() is not None
 
 
-class Interrupted:
-    """A process whose first wait is cut short by a second Ctrl-C."""
-
-    def __init__(self) -> None:
-        self.killed = False
-
-    def terminate(self) -> None:
-        pass
-
-    def kill(self) -> None:
-        self.killed = True
-
-    def wait(self, timeout: float | None = None) -> int:
-        if not self.killed:
-            raise KeyboardInterrupt
-        return -9
+def alive(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state not in {b"Z", b"X"}
 
 
-def test_a_second_interrupt_while_stopping_still_kills_the_server():
-    process = Interrupted()
-    with pytest.raises(KeyboardInterrupt):
-        canary.stop_server(process, 1.0)
-    assert process.killed
+def test_the_server_stops_with_the_child_it_started(tmp_path: Path, spawned: list[Spawn]):
+    """A server that ignores TERM and has a member: both end, not only the leader."""
+    member = tmp_path / "member"
+    server = tmp_path / "server"
+    server.write_text(
+        "#!/bin/sh\n"
+        'trap "" TERM\n'
+        f"sleep 30 >/dev/null 2>&1 & echo $! > {member}\n"
+        'echo "server listening on http://127.0.0.1:1"\n'
+        "while :; do sleep 0.1; done\n"
+    )
+    server.chmod(0o755)
+    work = tmp_path / "work"
+    work.mkdir()
+    pid = 0
+    try:
+        read_server(
+            server, {"PATH": "/usr/bin:/bin"}, work, ServerOptions(fetch=Fetches(), grace=0.2)
+        )
+        pid = int(member.read_text())
+        assert spawned[0].process.poll() is not None
+        deadline = time.monotonic() + 2.0
+        while alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not alive(pid)
+    finally:
+        if member.exists() and alive(int(member.read_text())):
+            os.kill(int(member.read_text()), signal.SIGKILL)
 
 
 def test_an_unrunnable_binary_is_an_opencode_error(tmp_path: Path):
@@ -296,3 +317,39 @@ def test_http_json_names_a_bad_reply_without_the_password(
     with pytest.raises(OpencodeError, match=message) as caught:
         http_json("GET", "http://127.0.0.1:1/api/plugin", "secret-pw")
     assert "secret-pw" not in str(caught.value)
+
+
+def test_a_term_while_the_server_is_read_ends_its_group_and_goes_on_to_the_old_handler(
+    tmp_path: Path, spawned: list[Spawn]
+):
+    """The server has its own session: a TERM to coven would not reach it, so the guard does."""
+    member = tmp_path / "member"
+    server = tmp_path / "server"
+    server.write_text(
+        "#!/bin/sh\n"
+        f"sleep 30 >/dev/null 2>&1 & echo $! > {member}\n"
+        'echo "server listening on http://127.0.0.1:1"\n'
+        "while :; do sleep 0.1; done\n"
+    )
+    server.chmod(0o755)
+    work = tmp_path / "work"
+    work.mkdir()
+    seen: list[tuple[bool, bool]] = []
+
+    def old_handler(_signum: int, _frame: object) -> None:
+        seen.append(
+            (wait_until_dead(int(member.read_text())), spawned[0].process.poll() is not None)
+        )
+
+    def fetch(method: str, url: str, password: str) -> object:
+        if not seen:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return {"data": []}
+
+    before = signal.signal(signal.SIGTERM, old_handler)
+    try:
+        read_server(server, {"PATH": "/usr/bin:/bin"}, work, ServerOptions(fetch=fetch))
+        assert signal.getsignal(signal.SIGTERM) == old_handler
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert seen == [(True, True)]

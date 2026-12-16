@@ -7,8 +7,10 @@ import re
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
+from reaping import wait_until_dead
 from support import REPO, load_module
 
 LABELS = "abcdef"
@@ -196,6 +198,44 @@ def test_a_call_runs_in_the_repo_root_with_the_payload_on_stdin(
 def test_a_call_returns_its_time_in_milliseconds(bench: ModuleType, home: Path) -> None:
     elapsed = bench.call(shell_case(bench, "sleep 0.2"), home)
     assert 200 <= elapsed < 5000
+
+
+def test_a_call_that_hangs_is_stopped_with_the_case_named_and_leaves_nothing(
+    bench: ModuleType, monkeypatch: pytest.MonkeyPatch, home: Path
+) -> None:
+    monkeypatch.setattr(bench, "CALL_TIMEOUT", 1.0)
+    case = shell_case(bench, 'sleep 30 & echo $! > "$HOME/member.txt"; wait')
+    with pytest.raises(SystemExit) as stop:
+        bench.call(case, home)
+    assert str(stop.value) == "bench: case x did not exit in 1 s"
+    member = int((home / "member.txt").read_text())
+    assert wait_until_dead(member)
+
+
+def test_a_call_leaves_no_process_it_started_and_reads_dev_null_without_a_payload(
+    bench: ModuleType, home: Path
+) -> None:
+    script = 'sleep 30 & echo $! > "$HOME/member.txt"; readlink /proc/self/fd/0 > "$HOME/stdin.txt"'
+    case = shell_case(bench, script)
+    bench.call(case, home)
+    assert (home / "stdin.txt").read_text().strip() == "/dev/null"
+    assert wait_until_dead(int((home / "member.txt").read_text()))
+
+
+def test_the_git_calls_that_build_a_store_run_reaped_under_a_timeout(
+    bench: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    timeouts: list[float] = []
+    run = bench.run_reaped
+
+    def spy(argv: Sequence[str], *, timeout: float, **options: Any) -> object:
+        timeouts.append(timeout)
+        return run(argv, timeout=timeout, **options)
+
+    monkeypatch.setattr(bench, "run_reaped", spy)
+    bench.git(tmp_path, "init", "-q")
+    assert len(timeouts) == 1
+    assert 0 < timeouts[0] <= 60
 
 
 def test_a_call_that_fails_stops_the_benchmark_with_the_reason(

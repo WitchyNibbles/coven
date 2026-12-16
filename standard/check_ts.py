@@ -11,7 +11,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -25,7 +24,7 @@ else:
     check_stages = importlib.import_module("coven_check_stages")
 
 # The standard's version: the same in every module of it (check.py refuses a mismatch).
-STANDARD_VERSION = 6
+STANDARD_VERSION = 7
 
 # Lines end where ESLint and TypeScript end them: CR, LF, CRLF, U+2028 and U+2029. Unlike
 # `str.splitlines()`, \x0b, \x0c and \x85 stay inside a line, as they do for those tools.
@@ -387,16 +386,8 @@ def _output(
     exits 1 over config diagnostics (such as TS5052) that the types stage reports anyway.
     """
     try:
-        done = subprocess.run(
-            command,
-            cwd=root,
-            input=given,
-            stdin=subprocess.DEVNULL if given is None else None,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            env=node_env(),
-            check=False,
+        done = check_stages.run_group(
+            command, cwd=root, stage="settings", env=node_env(), input=given
         )
     except OSError as error:
         raise ToolError(f"cannot be run ({type(error).__name__})") from error
@@ -762,23 +753,14 @@ def _missing(target: Target, stage: str, tool: str) -> bool:
     return True
 
 
-def _run_project_tool(target: Target, tool: str, *args: str) -> tuple[int, str]:
-    return _run(target.root, [*_tool(target.root, target.manager, tool), *args])
+def _run_project_tool(target: Target, stage: str, tool: str, *args: str) -> tuple[int, str]:
+    return _run(target.root, stage, [*_tool(target.root, target.manager, tool), *args])
 
 
-def _run(root: Path, command: list[str]) -> tuple[int, str]:
-    """Run a Node tool from the project's directory: its exit code and combined output."""
+def _run(root: Path, stage: str, command: list[str]) -> tuple[int, str]:
+    """Run a Node tool of `stage` from the project's directory: its exit code and combined output."""
     try:
-        done = subprocess.run(
-            command,
-            cwd=root,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            env=node_env(),
-            check=False,
-        )
+        done = check_stages.run_group(command, cwd=root, stage=stage, env=node_env())
     except OSError as error:
         return 127, f"{command[0]}: cannot be run ({error})"
     return done.returncode, done.stdout + done.stderr
@@ -786,7 +768,7 @@ def _run(root: Path, command: list[str]) -> tuple[int, str]:
 
 def _stage(target: Target, stage: str, commands: list[list[str]]) -> tuple[str, bool]:
     """Run each command; the stage fails, showing what the failing ones printed, if any fails."""
-    runs = (_run(target.root, command) for command in commands)
+    runs = (_run(target.root, stage, command) for command in commands)
     failed = [output for code, output in runs if code]
     if failed:
         target.tail(stage, "\n".join(failed))
@@ -900,7 +882,7 @@ def types_stage(target: Target, skip: Iterable[Path]) -> tuple[str, bool]:
     if plan.built:  # first: the others may import what it builds
         runs.insert(0, (f"types (tsc -b {' '.join(plan.built)})", ["-b", "--force", *plan.built]))
     for label, args in runs:
-        code, output = _run_project_tool(target, "tsc", *args)
+        code, output = _run_project_tool(target, "types", "tsc", *args)
         if code != 0:
             target.tail(label, output)
             passed = False
@@ -991,10 +973,10 @@ def tests_stage(target: Target, tests: TestRun) -> tuple[str, bool]:
         return "fail", False
     tests.out.mkdir(parents=True, exist_ok=True)
     if runner == "vitest":
-        code, output = _run(target.root, _vitest_command(target, tests))
+        code, output = _run(target.root, "tests", _vitest_command(target, tests))
         counts = _vitest_counts(tests.out / "vitest.json")
     else:
-        code, output = _run(target.root, _node_test_command(target, tests))
+        code, output = _run(target.root, "tests", _node_test_command(target, tests))
         counts = _tap_counts(output)
     if code == 0 and counts is None:
         print(f"tests: {runner} exited 0 without a result summary")

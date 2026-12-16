@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import importlib
 import re
-import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,7 +23,7 @@ else:
     check_ts = importlib.import_module("coven_check_ts")
 
 # The standard's version: the same in every module of it (check.py refuses a mismatch).
-STANDARD_VERSION = 6
+STANDARD_VERSION = 7
 
 CLAUDE = "claude"
 # The summary lines of `claude plugin test`: ` 253 pass`, ` 0 fail`.
@@ -33,18 +32,10 @@ FAIL_COUNT = re.compile(r"^\s*(\d+) fail\s*$", re.MULTILINE)
 NOT_APPLICABLE: check_stages.Outcome = ("n/a", True)  # a mod has no formatter, linter or coverage
 
 
-def _claude(root: Path, *args: str) -> tuple[int, str]:
+def _claude(root: Path, stage: str, *args: str) -> tuple[int, str]:
     """Run Claude Code from the mod's directory, with the caller's environment."""
     try:
-        done = subprocess.run(
-            [CLAUDE, *args],
-            cwd=root,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
+        done = check_stages.run_group([CLAUDE, *args], cwd=root, stage=stage)
     except OSError as error:
         return 127, f"{CLAUDE}: cannot be run ({error})"
     return done.returncode, done.stdout + done.stderr
@@ -52,7 +43,9 @@ def _claude(root: Path, *args: str) -> tuple[int, str]:
 
 def _types_stage(project: check_repo.Project, where: str) -> check_stages.Outcome:
     """`claude plugin validate --strict`: the manifest, the hooks file and the TypeScript."""
-    code, output = _claude(project.root, "plugin", "validate", "--strict", str(project.root))
+    code, output = _claude(
+        project.root, "mod types", "plugin", "validate", "--strict", str(project.root)
+    )
     if code == 0:
         return "ok", True
     check_stages.show_tail(f"mod types ({where})", output)
@@ -70,7 +63,7 @@ def _counts(output: str) -> tuple[int, int] | None:
 
 def _tests_stage(project: check_repo.Project, where: str, mode: str) -> check_stages.Outcome:
     """`claude plugin test`: every test file of the mod, whatever tests were named."""
-    code, output = _claude(project.root, "plugin", "test", str(project.root))
+    code, output = _claude(project.root, "mod tests", "plugin", "test", str(project.root))
     counts = _counts(output)
     if code == 0 and counts is None:
         print("tests: claude plugin test printed no pass count")

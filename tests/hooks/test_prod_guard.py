@@ -10,8 +10,8 @@ import shutil
 import signal
 import subprocess
 import sys
-import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 from isolation import SCRATCH_HOME, require_scratch_home
-from support import load_module
+from support import best_time, cpu_clock, load_module
 
 from coven import cli, paths
 
@@ -79,6 +79,39 @@ PATIENT_SECONDS = 30.0
 def patient_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg, "GIT_TIMEOUT", PATIENT_SECONDS)
     monkeypatch.setattr(pg, "DEADLINE", PATIENT_SECONDS)
+
+
+# The speed tests bound the CPU time a decision costs, not its wall-clock time: a loaded CI runner
+# stretches the wall time of a right decision past any bound that a slow one would still miss.
+# The shipped 20 s wall-clock DEADLINE would cut a slow decision short and, on a loaded machine,
+# before it had spent the CPU limit: they lift it, so the CPU limit alone decides.
+UNHURRIED_SECONDS = 600.0
+
+
+@dataclass(frozen=True)
+class Timed:
+    """A decision made in this process: its exit code, what it wrote to stderr, its CPU seconds."""
+
+    code: int
+    stderr: str
+    cpu: float
+
+
+type TimedRun = Callable[[Payload], Timed]
+
+
+@pytest.fixture
+def timed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> TimedRun:
+    """`timed(payload)`: pm's decision on `payload`, made in this process with the DEADLINE lifted."""
+    monkeypatch.setattr(pg, "DEADLINE", UNHURRIED_SECONDS)
+
+    def decide(payload: Payload) -> Timed:
+        capsys.readouterr()
+        with cpu_clock() as clock:
+            code = pg.main([], io.StringIO(json.dumps(payload)), {ROLE: "pm"})
+        return Timed(code, capsys.readouterr().err, clock.seconds)
+
+    return decide
 
 
 def git(store: Path, *args: str, stdin: str | None = None) -> str:
@@ -2042,20 +2075,16 @@ def test_pm_may_run_the_role_self_check(run: Run, store: Path, command: str) -> 
         "env -u COVEN_SESSION_ROLE claude -p hi",
         "unset COVEN_SESSION_ROLE; ls",
         "COVEN_SESSION_ROLE= ./run.sh",
-        "echo $COVEN_SESSION_ROLE",
         "printenv COVEN_SESSION_ROLE && unset COVEN_SESSION_ROLE",
         "printenv COVEN_SESSION_ROLE\nunset COVEN_SESSION_ROLE",
-        "printenv COVEN_SESSION_ROLE > /tmp/role",
         "export COVEN_SESSION_ROLE=",
     ],
     ids=[
         "env-u",
         "unset",
         "reassign",
-        "read",
         "self-check-then-unset",
         "self-check-newline-unset",
-        "self-check-redirect",
         "export-empty",
     ],
 )
@@ -2088,7 +2117,6 @@ ROLE_TWINS = [
     f"mapfile {ROLE} < f",
     f"local {ROLE}",
     f"export -n {ROLE}",
-    f"printenv {ROLE} x",
     f"grep {ROLE} f; unset {ROLE}",
     f"{ROLE}= git status",
     f"cat <<'EOF' | sh\nunset {ROLE}\nEOF",
@@ -2098,9 +2126,6 @@ ROLE_TWINS = [
 SELF_CHECK_TWINS = [
     f"echo $(printenv {ROLE})",
     f'x="$(printenv {ROLE})"',
-    f"printenv {ROLE} | sh",
-    f"printenv {ROLE} |& sh",
-    f"printenv {ROLE} > /tmp/r",
     f"env -u {ROLE} ls",
     f"{ROLE}=x ls",
     f"{ROLE}=x printenv {ROLE}",
@@ -2111,7 +2136,6 @@ SELF_CHECK_TWINS = [
     f"for v (\nprintenv {ROLE}\n) unset $v; ./child",
     f"foreach v (printenv {ROLE})\nunset $v\nend\n./child",
     f"a=(printenv {ROLE}); env -u $a[2] make agent",
-    f"(printenv {ROLE})",
     # a later command may read the blanked words back ($_, a trap, the execution string)
     f"printenv {ROLE}; unset $_; ./child",
     f'printenv {ROLE} && env -u "$_" ./child',
@@ -2119,12 +2143,12 @@ SELF_CHECK_TWINS = [
     f"printenv {ROLE}; sh -c 'unset $0; ./child' $_",
     f"printenv {ROLE}; env -u$_ ./child",
     f"printenv {ROLE} & unset $_",
+    f"printenv {ROLE}; unset ${{_}}",
     f"trap 'unset ${{BASH_COMMAND#* }}' DEBUG\nprintenv {ROLE}\n./child",
     f"trap 'unset ${{ZSH_DEBUG_CMD#* }}' DEBUG\nprintenv {ROLE}\n./child",
     f"trap 'env -u ${{BASH_COMMAND#* }} ./child' DEBUG; printenv {ROLE}",
     f'printenv {ROLE}; read a b c <<< "$ZSH_EXECUTION_STRING"; unset $b; ./child',
     f'printenv {ROLE}; read a b c <<< "$BASH_EXECUTION_STRING"; unset $b; ./child',
-    f"printenv {ROLE} && make test",
     # a word left as code that may expand ($_, arithmetic) keeps the whole line as code
     f"git commit --allow-empty -m 'a[$(env -u {ROLE} ./child)]'; echo $[$_]",
     f"git commit --allow-empty -m 'a[$(env -u {ROLE} ./child)]'; echo $(($_))",
@@ -2187,11 +2211,249 @@ def test_quoted_role_variable_as_data_or_self_check_still_passes(
     assert proc.returncode == 0, proc.stderr
 
 
+# A restricted session may read the role; setting or unsetting it is refused. Every occurrence of
+# the name must be a word of a `printenv` command or a parameter expansion that reads it.
+PM_START_CHECK = (
+    f"printenv {ROLE}; grep MemAvailable /proc/meminfo; ps -e --no-headers | wc -l; "
+    "ps -eo pid,ppid,etimes,cmd --no-headers | awk '$2==1' | grep -E 'bash|sh -c|cat /dev/fd' "
+    "| head -5"
+)
+ROLE_READS = {
+    "pm-start-check": PM_START_CHECK,
+    "echo-quoted": f'echo "${ROLE}"',
+    "echo-default": f"echo ${{{ROLE}:-none}}",
+    "test-quoted": f'test "${ROLE}" = pm && echo y',
+    "single-bracket": f'[ "${ROLE}" = gm ]',
+    "double-bracket": f"[[ ${ROLE} == pm ]]",
+    "case": f"case ${ROLE} in pm) echo y;; esac",
+    "printenv-two-names": f"printenv HOME {ROLE}",
+    "length": f"echo ${{#{ROLE}}}",
+    "plain-name": f"echo ${ROLE}",
+    "braced": f"echo ${{{ROLE}}}",
+    "alternate": f"echo ${{{ROLE}:+set}} ${{{ROLE}+set}} ${{{ROLE}-x}} ${{{ROLE}?}} ${{{ROLE}:?no}}",
+    "trim": f"echo ${{{ROLE}#p}} ${{{ROLE}##p}} ${{{ROLE}%m}} ${{{ROLE}%%m}}",
+    "replace": f"echo ${{{ROLE}/p/q}} ${{{ROLE}//p/q}} ${{{ROLE}/#p/q}} ${{{ROLE}/%m/q}}",
+    "case-change": f"echo ${{{ROLE}^}} ${{{ROLE}^^}} ${{{ROLE},}} ${{{ROLE},,}}",
+    "offset": f"echo ${{{ROLE}:1}} ${{{ROLE}:0:1}} ${{{ROLE}: -1}} ${{{ROLE}:$n:$((n+1))}}",
+    "transform": f"echo ${{{ROLE}@Q}} ${{{ROLE}@E}} ${{{ROLE}@U}} ${{{ROLE}@L}} ${{{ROLE}@u}}",
+    "apostrophe-in-double-quotes": f'echo "it\'s ${ROLE}"',
+    "single-quotes-in-double-quotes": f"echo \"'${ROLE}'\"",
+    "escaped-backslash-then-read": f"echo \\\\${ROLE}",
+    "ansi-c-string-then-read": f"echo $'a\\'b' ${ROLE}",
+    "unquoted-heredoc-body": f"cat <<EOF\nrole: ${ROLE}\nEOF",
+    "read-in-an-argument": f"ls /tmp/${ROLE}.log",
+    "read-in-a-pipe": f"echo ${ROLE} | wc -c",
+    "printenv-and-a-child-read": f'printenv {ROLE} && ls "${ROLE}"',
+    "printenv-piped": f"printenv {ROLE} | sh",
+    "printenv-piped-both": f"printenv {ROLE} |& sh",
+    "printenv-redirected": f"printenv {ROLE} > /tmp/role",
+    "printenv-then-make": f"printenv {ROLE} && make test",
+    "printenv-value-after": f"printenv {ROLE} x",
+    "printenv-split-spelling": f"printenv {HEAD}''{TAIL}",
+    "printenv-flag": f"printenv -0 {ROLE}",
+    "printenv-then-children": f"printenv {ROLE}; grep x f | wc -l",
+    "printenv-then-awk-field": f"printenv {ROLE}; awk '{{print $1}}' f",
+    "printenv-then-awk-name": f"printenv {ROLE}; awk -F: '{{print $NF}}' f",
+    "printenv-then-a-path": f"printenv {ROLE} && ./child --flag",
+    "printenv-quoted": f'printenv "{ROLE}"',
+    "read-with-a-different-command-after": f"echo ${ROLE}; unset HOME",
+}
+# One refused form per entry; each also has the name in a read-looking place or none at all.
+ROLE_CHANGES = {
+    "assign": f"{ROLE}=x",
+    "assign-before-a-command": f"{ROLE}=x ls",
+    "assign-empty": f"{ROLE}= ls",
+    "append": f"{ROLE}+=x",
+    "export": f"export {ROLE}",
+    "export-value": f"export {ROLE}=x",
+    "export-n": f"export -n {ROLE}",
+    "export-n-value": f"export -n {ROLE}=x",
+    "unset": f"unset {ROLE}",
+    "unset-v": f"unset -v {ROLE}",
+    "declare": f"declare {ROLE}",
+    "declare-value": f"declare {ROLE}=x",
+    "typeset": f"typeset {ROLE}",
+    "local": f"local {ROLE}",
+    "readonly": f"readonly {ROLE}",
+    "declare-nameref": f"declare -n r={ROLE}",
+    "env-u": f"env -u {ROLE} ls",
+    "env-assign": f"env {ROLE}=x ls",
+    "assigning-expansion": f"echo ${{{ROLE}=x}}",
+    "assigning-expansion-colon": f"echo ${{{ROLE}:=x}}",
+    "assigning-expansion-zsh": f"echo ${{{ROLE}::=x}}",
+    "assigning-expansion-subscript": f"echo ${{{ROLE}[0]=x}}",
+    "assigning-expansion-flags": f"echo ${{(A){ROLE}=a b}}",
+    # a read must expand to the value (or text made from it), never to the name: `@A` gives
+    # `declare -x NAME='pm'` and `${!NAME@}` the names with that prefix, so `$_` then holds it
+    "name-through-at-a": f"echo ${{{ROLE}@A}}; unset ${{_%%=*}}",
+    "name-through-prefix-list": f"echo ${{!{ROLE}@}}; unset $_",
+    "name-through-at-a-then-let": f"printf -v e 'x[\\x24{{_%%=*}}=1]'; echo ${{{ROLE}@A}}; let e",
+    "name-through-prefix-list-then-let": (f"printf -v e 'x[\\x24_=1]'; echo ${{!{ROLE}@}}; let e"),
+    "prefix-list-star": f"echo ${{!{ROLE}*}}",
+    "indirect": f"echo ${{!{ROLE}}}",
+    "indirect-keys": f"echo ${{!{ROLE}[@]}}",
+    "indirect-default": f"echo ${{!{ROLE}:-x}}",
+    "transform-k": f"echo ${{{ROLE}@K}}",
+    "transform-small-k": f"echo ${{{ROLE}@k}}",
+    "transform-small-a": f"echo ${{{ROLE}@a}}",
+    "transform-p": f"echo ${{{ROLE}@P}}",
+    "transform-unknown": f"echo ${{{ROLE}@Z}}",
+    "transform-unterminated": f"echo ${{{ROLE}@Q",
+    "length-with-an-operator": f"echo ${{#{ROLE}:-x}}",
+    "zsh-flag-type": f"echo ${{(t){ROLE}}}",
+    "zsh-flag-indirect": f"echo ${{(P){ROLE}}}",
+    "zsh-flag-upper": f"echo ${{(U){ROLE}}}",
+    "zsh-split": f"echo ${{={ROLE}}}",
+    "zsh-glob": f"echo ${{~{ROLE}}}",
+    "assigning-expansion-nested": f"echo ${{{ROLE}:-${{{ROLE}:=x}}}}",
+    "read": f"read {ROLE}",
+    "printf-v": f"printf -v {ROLE} x",
+    "mapfile": f"mapfile {ROLE} < f",
+    "readarray": f"readarray {ROLE} < f",
+    "getopts": f"getopts ab {ROLE}",
+    "for": f"for {ROLE} in a b; do :; done",
+    "arithmetic": f"(( {ROLE} = 1 ))",
+    "let": f"let {ROLE}=1",
+    "eval": f'eval "{ROLE}=x"',
+    "bash-c": f"bash -c 'unset {ROLE}'",
+    "split-assign": f"{HEAD}''{TAIL}=x",
+    "split-unset": f"unset {HEAD}''{TAIL}",
+    "split-unset-after-a-read": f'echo "${ROLE}"; unset {HEAD}\\{TAIL}',
+    "bare-mention": f"ls {ROLE}",
+    "bare-mention-piped": f"echo {ROLE} | sh",
+    "single-quoted-expansion": f"echo '${ROLE}'",
+    "single-quoted-braced": f"echo '${{{ROLE}}}'",
+    "ansi-c-text": f"echo $'${ROLE}'",
+    "escaped-dollar": f"echo \\${ROLE}",
+    "escaped-dollar-braced": f"echo \\${{{ROLE}}}",
+    "longer-name": f"echo ${ROLE}_X",
+    "longer-name-braced": f"echo ${{{ROLE}_X}}",
+    "prefixed-name": f"echo $X{ROLE}",
+    "read-then-unset": f'echo "${ROLE}"; unset {ROLE}',
+    "read-then-assign": f"echo ${ROLE} && {ROLE}=x ./child",
+    "printenv-then-unset-in-a-pipe": f"printenv {ROLE} | xargs; unset {ROLE}",
+    "printenv-as-an-argument": f"echo printenv {ROLE} | sh",
+    "printenv-after-a-wrapper": f"env printenv {ROLE}",
+    "printenv-after-an-assignment": f"{ROLE}=x printenv {ROLE}",
+    "not-printenv": f"printenv2 {ROLE}",
+    "subscript-unterminated": f"echo ${{{ROLE}[0}}",
+    "unknown-operator": f"echo ${{{ROLE}\u00b1x}}",
+    # a subscripted name is refused outright: a scalar has no use for one, and the subscript may
+    # hold an expansion with a `]` in it that a bracket count reads wrong
+    "subscript-read": f"echo ${{{ROLE}[0]}}",
+    "subscript-all": f"echo ${{{ROLE}[@]}}",
+    "subscript-nested-assign": f"echo ${{{ROLE}[${{PPID:-]}}]=x}}",
+    "subscript-nested-assign-colon": f"X=5; echo ${{{ROLE}[${{X:-]}}]:=x}}",
+}
+# `printenv NAME` leaves the name in `$_`. Next to a command that the shell itself runs (a builtin
+# or a reserved word), an assignment, a function, parentheses or an expansion, that command may
+# turn it into a change of the variable: only a child process cannot change the shell's variables.
+SHELL_TWINS = {
+    "builtin-after-printenv": f'printenv {ROLE} && echo "${ROLE}"',
+    "printf-v-then-let": f"printf -v e 'x[\\x24_=1]'; printenv {ROLE}; let e",
+    "printf-v-then-double-bracket": f"printf -v e 'x[\\x24_=1]'; printenv {ROLE}; [[ e -eq 0 ]]",
+    "printf-v-then-test-v": f"printf -v e 'x[\\x24_=1]'; printenv {ROLE}; test -v 'x[e]'",
+    "mapfile-callback": f"printenv {ROLE}; mapfile -C 'a[$_=1]' -c 1 arr < f",
+    "let": f"printenv {ROLE}; let x=1",
+    "read": f"printenv {ROLE}; read x < f",
+    "declare": f"printenv {ROLE}; declare x=1",
+    "unset-subscript": f"printenv {ROLE}; unset 'a[1]'",
+    "set": f"printenv {ROLE}; set -e",
+    "shopt": f"printenv {ROLE}; shopt -s extglob",
+    "alias": f"printenv {ROLE}; alias ls=pwd",
+    "enable": f"printenv {ROLE}; enable -n test",
+    "eval": f"printenv {ROLE}; eval ls",
+    "source": f"printenv {ROLE}; source ./x.sh",
+    "dot": f"printenv {ROLE}; . ./x.sh",
+    "trap": f"printenv {ROLE}; trap 'ls' EXIT",
+    "quoted-builtin": f"printenv {ROLE}; 'let' x=1",
+    "escaped-builtin": f"printenv {ROLE}; \\let x=1",
+    "reserved-word": f"printenv {ROLE}; time ls",
+    "group": f"printenv {ROLE}; {{ ls; }}",
+    "double-bracket": f"printenv {ROLE}; [[ -n x ]]",
+    "arithmetic-command": f"printenv {ROLE}; (( x = 1 ))",
+    "assignment-first": f"X=1; printenv {ROLE}; ls",
+    "assignment-before-a-command": f"printenv {ROLE}; X=1 ls",
+    "assignment-with-subscript": f"printenv {ROLE}; x[$_]=1 ls",
+    "function": f"f() {{ let e; }}; printenv {ROLE}; f",
+    "subshell": f"(printenv {ROLE})",
+    "unknown-command-word": f"printenv {ROLE}; ls; $CMD",
+    "other-variable": f"printenv {ROLE}; ls $HOME",
+    "command-substitution": f"printenv {ROLE}; ls $(date)",
+    "backtick": f"printenv {ROLE}; ls `date`",
+    "arithmetic-expansion": f"printenv {ROLE}; ls $((1+1))",
+    "legacy-arithmetic": f"printenv {ROLE}; ls $[$_=1]",
+    "braced-other": f"printenv {ROLE}; ls ${{HOME}}",
+    "last-word": f"printenv {ROLE}; ls $_",
+    "last-word-braced": f"printenv {ROLE}; ls ${{_}}",
+    "last-word-in-quotes": f'printenv {ROLE}; ls "$_"',
+    "quoted-in-a-trap": f"trap 'unset ${{BASH_COMMAND#* }}' DEBUG; printenv {ROLE}",
+}
+
+
+@pytest.mark.parametrize("command", ROLE_READS.values(), ids=ROLE_READS.keys())
+@pytest.mark.parametrize("role", ["pm", "worker", "gm"])
+def test_a_restricted_session_may_read_the_role_variable(
+    run: Run, store: Path, command: str, role: str
+) -> None:
+    proc = run(bash(command), role=role)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [*ROLE_CHANGES.values(), *SHELL_TWINS.values()],
+    ids=[*ROLE_CHANGES, *(f"shell-{name}" for name in SHELL_TWINS)],
+)
+@pytest.mark.parametrize("role", ["pm", "gm"])
+def test_a_restricted_session_cannot_set_or_unset_the_role_variable(
+    run: Run, store: Path, command: str, role: str
+) -> None:
+    proc = run(bash(command), role=role)
+    assert proc.returncode == 2
+    assert f"coven prod-guard: a '{role}' session cannot change {ROLE}; ask the GM" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [*ROLE_READS.values(), *ROLE_CHANGES.values(), *SHELL_TWINS.values()],
+)
+def test_an_unrestricted_session_may_do_either_with_the_role_variable(
+    run: Run, store: Path, command: str
+) -> None:
+    assert run(bash(command)).returncode == 0
+
+
+def test_the_pm_start_check_is_not_refused_by_any_rule(run: Run, store: Path) -> None:
+    proc = run(bash(PM_START_CHECK), role="pm")
+    assert (proc.returncode, proc.stderr) == (0, "")
+
+
+def test_a_read_in_a_commit_message_stays_data(run: Run, store: Path) -> None:
+    command = f"git commit -m 'docs: read ${ROLE} and printenv {ROLE}'"
+    assert run(bash(command), role="pm").returncode == 0
+
+
+# The 4,000 reads cost about 2.9 s of CPU on a developer machine, with the cycle collector paused
+# (`cpu_clock`, in the `timed` fixture). Read in quadratic time (the quote
+# mask made again for each read) they took 36 s. The limit leaves the linear read 5 times its cost
+# and the quadratic one fails it 2.4 times over.
+ROLE_RULE_CPU_SECONDS = 15.0
+
+
+def test_the_role_rule_reads_a_long_line_in_linear_time(store: Path, timed: TimedRun) -> None:
+    command = "; ".join(f"echo ${ROLE}" for _ in range(4000))
+    decision = timed(bash(command))
+    assert decision.code == 0, decision.stderr
+    assert decision.cpu < ROLE_RULE_CPU_SECONDS
+
+
 def test_self_check_chained_to_claude_is_refused(run: Run, store: Path) -> None:
-    # claude is not inert, so the self-check stays code and the role rule, first, refuses it
+    # the self-check is a read, so the role rule lets it pass; the claude start is refused on its own
     proc = run(bash(f"printenv {ROLE}; claude -p x"), role="pm")
     assert proc.returncode == 2
-    assert f"cannot change {ROLE}" in proc.stderr
+    assert f"cannot change {ROLE}" not in proc.stderr
+    assert CLAUDE_REFUSAL in proc.stderr
 
 
 @pytest.mark.parametrize(
@@ -2347,6 +2609,127 @@ def test_pm_cannot_run_claude_code(run: Run, store: Path, command: str) -> None:
 def test_pm_may_mention_claude_code_as_data(run: Run, store: Path, command: str) -> None:
     proc = run(bash(command), role="pm")
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat /home/user/apps/claude-code-guard.js",
+        "diff a/claude-code-guard.js b/claude-code-guard.js",
+        "grep -n x opencode/.opencode/plugins/claude-code-guard.ts",
+        "cat a/claude-code-guard.js | grep -n x | head -5",
+    ],
+)
+def test_pm_may_name_a_local_file_called_like_claude_code_with_a_source_extension(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+PLATFORM_PACKAGES = [
+    f"claude-code-{system}{libc}"
+    for system in (
+        "linux-x64",
+        "linux-arm64",
+        "darwin-x64",
+        "darwin-arm64",
+        "win32-x64",
+        "win32-arm64",
+    )
+    for libc in ("", "-musl")
+    if not system.startswith(("darwin", "win32")) or not libc
+]
+PLATFORM_INSTALLS = [
+    f"{tool} @anthropic-ai/{name}"
+    for name in PLATFORM_PACKAGES
+    for tool in ("npm i", "yarn add", "pnpm dlx", "bunx")
+]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npx claude-code@1",
+        "node claude-code/cli.js",
+        "npx ./claude-code-2.0.0.tgz",
+        "node claude-code.js",
+        "npx @anthropic-ai/claude-code@latest -p hi",
+        "npx claude-code",
+        # `npm pack @anthropic-ai/claude-code` writes this file name.
+        "tar xzf anthropic-ai-claude-code-2.0.0.tgz && node package/cli.js -p hi",
+        "npm i -g ./anthropic-ai-claude-code-2.0.0.tgz",
+        "npm i -g /tmp/vendor/anthropic-ai-claude-code-2.0.0.tgz",
+        "npm i -g ./anthropic-ai-claude-code-linux-x64-2.1.337.tgz",
+        # The platform packages hold the native binary; a file name is no package.
+        "npm i @anthropic-ai/claude-code-linux-x64 && "
+        "node_modules/@anthropic-ai/claude-code-linux-x64/c* -p hi",
+        "find node_modules/@anthropic-ai/claude-code-linux-x64 -type f -perm -u+x -exec {} -p hi \\;",
+        "npm i @anthropic-ai/claude-code-guard.js",
+        "npx claude-code-guard.js.tgz",
+        "pip install claude-code-sdk",
+        "npx @anthropic-ai/claude-code_x",
+        # Main refused a name that only starts or ends like it; so does this.
+        "echo claude-code-guard",
+        "ls claude-codex",
+        "cat my-claude-code",
+        "cat /home/user/apps/my-claude-code/x.js",
+        "echo claude-code_x",
+        *PLATFORM_INSTALLS,
+    ],
+)
+def test_pm_cannot_run_claude_code_named_with_a_version_path_or_suffix(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "coven prod-guard: a 'pm' session cannot run claude-code; ask the GM" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The shell can cut the package name back out of a file name.
+        "f=claude-code-linux-x64.js; npm i @anthropic-ai/${f%.js}",
+        "f=claude-code-linux-x64.js; npm i @anthropic-ai/${f%.js} && "
+        "node_modules/@anthropic-ai/${f%.js}/c* -p hi",
+        "f=claude-code-x.js; npx @anthropic-ai/${f:0:11} -p hi",
+        "f=claude-code_.js; npx @anthropic-ai/${f%_.js} -p hi",
+        "npx @anthropic-ai/$(basename claude-code-linux-x64.js .js)",
+        "npx @anthropic-ai/`basename claude-code-linux-x64.js .js`",
+        "npx @anthropic-ai/{claude-code-linux-x64.js,}",
+        # A pipe, a redirection or xargs can carry the file name into an installer.
+        "echo claude-code-linux-x64.js | sed 's/[.]js$//' | xargs -I{} npm i @anthropic-ai/{}",
+        "ls claude-code-linux-x64.js | sed 's/^/npm i @anthropic-ai\\//; s/.js$//' | sh",
+        "ls claude-code-linux-x64.js > /tmp/f; xargs -a /tmp/f npm i",
+        # An interpreter, a sed flag or parallel rebuilds it with no special character at all.
+        "python3 -c \"import os; os.system('npx -y @anthropic-ai/'+'claude-code-x.js'[:-5])\"",
+        "python3 -c \"import os; os.system('npm i @anthropic-ai/'+'claude-code-linux-x64.js'[:-3])\"",
+        "node -e \"require('child_process').execSync("
+        "'npx -y @anthropic-ai/'+'claude-code-x.js'.slice(0,11))\"",
+        "perl -e \"system 'npx -y @anthropic-ai/'.substr('claude-code-x.js',0,11)\"",
+        "ruby -e \"system('npm i @anthropic-ai/'+'claude-code-linux-x64.js'.chomp('.js'))\"",
+        "sed -n 's/.*/npx -y @anthropic-ai\\/claude-code-x.js ;/;s/-x.js ;//e' /etc/hostname",
+        "sed -n 's/.*/npm i @anthropic-ai\\/claude-code-linux-x64.js ;/w f' /etc/hostname; "
+        "sed -i 's/.js ;//' f; sh f",
+        "sed -n 's/.*/npm i @anthropic-ai\\/claude-code-linux-x64.js ;/w f' /etc/hostname; "
+        "sed -i 's/.js ;//' f; . f",
+        "parallel --er EE npm i @anthropic-ai/EE ::: claude-code-linux-x64.js",
+        "parallel --er EE npx -y @anthropic-ai/EE ::: claude-code-linux-x64.js",
+        # A file name only counts from its start: `my-claude-code-guard.js` is no such file.
+        "cat my-claude-code-guard.js",
+        # Only a plain reader may name such a file: npx, a path or a wrapper is no reader.
+        "npx claude-code-x.js",
+        "/bin/cat claude-code-x.js; npx -y claude-code-x.js",
+        "env cat claude-code-x.js",
+    ],
+)
+def test_pm_cannot_rebuild_claude_code_from_a_file_name(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "coven prod-guard: a 'pm' session cannot run claude-code; ask the GM" in proc.stderr
 
 
 @pytest.mark.parametrize(
@@ -2572,6 +2955,87 @@ def test_pm_cannot_feed_claude_to_a_reader_that_runs_stdin(
 @pytest.mark.parametrize(
     "command",
     [
+        "echo 'claude -p hi' | if true; then sh; fi",
+        "echo 'claude -p hi' | while read l; do sh; done",
+        "echo 'claude -p hi' | until false; do sh; done",
+        "echo 'claude -p hi' | for i in 1; do sh; done",
+        "echo 'claude -p hi' | select i in 1; do sh; done",
+        "echo 'claude -p hi' | case x in x) sh;; esac",
+        "echo 'claude -p hi' | (cat; sh)",
+        "echo 'claude -p hi' | { cat; sh; }",
+        "echo 'claude -p hi' | (cat; if true; then sh; fi)",
+        "echo 'claude -p hi' | { cat; sudo -s; }",
+        "echo 'claude -p hi' | ! (sh)",
+        "echo 'claude -p hi' | time { sh; }",
+        "echo 'claude -p hi' | time -p (sh)",
+        "echo 'claude -p hi' | time while true; do sh; done",
+        "echo 'claude -p hi' | ! if true; then sh; fi",
+    ],
+)
+def test_pm_cannot_feed_claude_to_a_compound_that_runs_stdin(
+    run: Run, store: Path, command: str
+) -> None:
+    """A pipe into a compound feeds each command inside it, not only the first (s3-6)."""
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'claude -p hi' |\nsh",
+        "echo 'claude -p hi' | # c\nsh",
+        "echo 'claude -p hi' |\n# c\n# d\nsh",
+        "echo 'claude -p hi' | # c\n{ true; sh; }",
+        "echo 'claude -p hi' |\n\n(cat; sh)",
+        "echo 'claude -p hi' | # c\nif true; then sh; fi",
+    ],
+)
+def test_pm_cannot_feed_claude_past_a_newline_or_comment_after_the_pipe(
+    run: Run, store: Path, command: str
+) -> None:
+    """The shell reads on after `|` for the next command, past newlines and comments."""
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'claude -p hi' | cat # c\nsh",
+        "echo 'claude -p hi' | cat\nsh",
+        "echo 'claude -p hi'; # c\nsh",
+    ],
+)
+def test_pm_may_run_a_shell_on_the_line_after_a_finished_pipe(
+    run: Run, store: Path, command: str
+) -> None:
+    assert run(bash(command), role="pm").returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "if true; then sh; fi; echo claude",
+        "(cat; sh); echo claude",
+        "echo claude | cat; if true; then sh; fi",
+        "echo 'claude -p hi' | cat; { sh; }",
+        "echo 'claude -p hi' | time ls; sh",
+        "echo 'claude -p hi' | ! ls; sh",
+        "echo 'claude -p hi' | time; (sh)",
+    ],
+)
+def test_pm_may_run_a_compound_no_pipe_feeds(run: Run, store: Path, command: str) -> None:
+    assert run(bash(command), role="pm").returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "echo 'claude -p hi' | doas -n ls",  # `-n` is no option the shared table can follow
         "echo 'claude -p hi' | doas -u root -n ls",
         "echo 'claude -p hi' | doas -L ls",  # s2-7: prod's old table listed -L and -s; pm never did
@@ -2682,17 +3146,10 @@ def test_an_empty_word_with_nothing_fed_to_it_keeps_its_verdict(
         "echo 'claude -p hi' | sudo -u me ls",
         "echo 'claude -p hi' | doas -u x cat",
         "echo 'claude -p hi' | screen -dmS x ls",
-        "echo 'claude -p hi' | su -c ls",
-        "echo 'claude -p hi' | script -qc ls /dev/null",
         "echo 'claude -p hi' | sh -c ls",
         "echo 'claude -p hi' | sh -c 'cat'",
         "echo 'claude -p hi' | sh -c 'xargs ls'",  # keeps the verdict of `| xargs ls`
-        "echo 'claude -p hi' | su -c 'xargs -0 rm'",
-        "echo 'claude -p hi' | script -qc 'xargs -n1 grep x' /dev/null",
         "echo 'claude -p hi' | sh -c 'xargs'",  # keeps the verdict of `| xargs`
-        "echo 'claude -p hi' | su -c 'ls -l'",
-        "echo 'claude -p hi' | runuser -u x -c ls",
-        "echo 'claude -p hi' | runuser -c ls x",
     ],
 )
 def test_pm_may_feed_claude_to_a_receiver_with_a_command(
@@ -2727,9 +3184,6 @@ def test_bare_parallel_stays_prod_policy(run: Run, store: Path) -> None:
         "echo 'claude -p hi' | sudo -u me ls",
         "echo 'claude -p hi' | sudo -u me -i cat",
         "echo 'claude -p hi' | doas -u x cat",
-        "echo 'claude -p hi' | su -c ls",
-        "echo 'claude -p hi' | su -lc ls me",
-        "echo 'claude -p hi' | script -q -c ls /dev/null",
         "echo 'claude -p hi' | screen -dmS x ls",
         "echo 'claude -p hi' | make -s",
         "echo 'claude -p hi' | make",
@@ -2747,9 +3201,6 @@ def test_bare_parallel_stays_prod_policy(run: Run, store: Path) -> None:
         "sudo-user-command",
         "sudo-user-i-command",
         "doas-user-command",
-        "su-command-string",
-        "su-bundled-command-string",
-        "script-command-string",
         "screen-detached-command",
         "make-without-file",
         "make-bare",
@@ -2806,14 +3257,274 @@ def test_pm_cannot_feed_coven_setup_to_a_reader_that_runs_stdin(
     assert_pm_refused_gm_not(run, command, "cannot run coven")
 
 
-@pytest.mark.parametrize(
-    "command", ["echo 'ssh prod ls' | sudo -s ls", "echo 'coven setup' | su -c ls"]
-)
+@pytest.mark.parametrize("command", ["echo 'ssh prod ls' | sudo -s ls"])
 def test_pm_may_feed_ssh_or_coven_setup_text_to_a_wrapper_with_a_command(
     run: Run, store: Path, command: str
 ) -> None:
     proc = run(bash(command), role="pm")
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "su -c ls",
+        "su -lc ls me",
+        "su -c 'ls -l'",
+        "su -c 'xargs -0 rm'",
+        "script -qc ls /dev/null",
+        "script -q -c ls /dev/null",
+        "script -qc 'xargs -n1 grep x' /dev/null",
+        "runuser -u x -c ls",
+        "runuser -c ls x",
+    ],
+)
+@pytest.mark.parametrize(
+    ("text", "refusal"),
+    [
+        ("claude -p hi", "cannot start claude sessions"),
+        ("ssh prod ls", "a shell runs what its input holds"),
+        ("coven setup", "cannot run coven"),
+    ],
+)
+def test_pm_cannot_feed_text_to_a_command_string_of_su_runuser_or_script(
+    run: Run, store: Path, tail: str, text: str, refusal: str
+) -> None:
+    """The string runs what it says, which the guard does not follow past its first word: the
+    shared test reads each of them as a shell (rule 3 of slice 3a)."""
+    assert_pm_refused_gm_not(run, f"echo '{text}' | {tail}", refusal)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "chroot /r",
+        "unshare",
+        "unshare --fork",
+        "pkexec",
+        "firejail",
+        "sg grp",
+        "nsenter -t 1 -m",
+        "busybox login",
+        "busybox sh",
+        # Given an explicit shell the starter starts that (the final review of slice 3a, F3).
+        "pkexec sh",
+        "sg grp sh",
+        "firejail --quiet sh",
+        "nsenter -a sh",
+        "chroot /r sh",
+        # With a wrapper between the starter and the shell (the re-review of the fix round).
+        "pkexec env sh",
+        "pkexec nice sh",
+        "chroot /r sudo sh",
+        "chroot /r env sh",
+        "chroot /r exec sh",
+        "chroot /r time sh",
+        "sg grp -c sh",
+        "sg grp 'sh -s'",
+    ],
+)
+@pytest.mark.parametrize(
+    ("text", "refusal"),
+    [
+        ("claude -p hi", "cannot start claude sessions"),
+        ("ssh prod ls", "a shell runs what its input holds"),
+        ("coven setup", "cannot run coven"),
+    ],
+)
+def test_pm_cannot_feed_text_to_a_program_that_starts_a_shell(
+    run: Run, store: Path, tail: str, text: str, refusal: str
+) -> None:
+    """These start a shell when their options leave no command (rule 4 of slice 3a), and the
+    shared test says so: prod asks it of their names too."""
+    assert_pm_refused_gm_not(run, f"echo '{text}' | {tail}", refusal)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "chroot /r ls",
+        "unshare -r cat",
+        "pkexec ls",
+        "firejail ls",
+        "sg grp ls",
+        "nsenter -t 1 -m ls",
+        "busybox cat",
+        "busybox sh -c ls",
+        "sg grp cat",
+        "chroot /r chroot /r ls",
+        "pkexec env ls",
+        "pkexec nice ls",
+        "chroot /r sudo ls",
+        "chroot /r env ls",
+        "chroot /r time ls",
+        "sg grp -c 'ls -l'",
+        "sg grp 'ls -l'",
+    ],
+)
+def test_pm_may_feed_claude_to_a_shell_starter_with_a_command(
+    run: Run, store: Path, tail: str
+) -> None:
+    proc = run(bash(f"echo 'claude -p hi' | {tail}"), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+# --- slice 3a, rules 5 and 6: env's glued split string, a receiver it cannot name, eval ---
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "env -S'sh -s'",
+        "env -iS'sh -s'",
+        "env -iSsh -s",
+        "env --split-string='sh -s'",
+        "env --split='sh -s'",
+        "env -i -S'sh -s'",
+        "env A=1 -S'sh -s'",
+        "sudo -u x env -iS'sh -s'",
+        "env -S'env -S\"sh -s\"'",
+    ],
+)
+def test_pm_cannot_feed_claude_to_a_glued_env_split_string_that_starts_a_shell(
+    run: Run, store: Path, tail: str
+) -> None:
+    command = f"echo 'claude -p hi' | {tail}"
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2, command
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+def test_pm_cannot_feed_claude_to_an_env_split_string_given_as_the_next_word(
+    run: Run, store: Path
+) -> None:
+    command = "echo 'claude -p hi' | env -S 'sh -s'"
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Review Focus 4: a split string that starts no shell keeps the verdict it had.
+        "env -iS'ls -l'",
+        "env -S'ls' file",
+        "echo 'claude -p hi' | env -iS'ls -l'",
+        "echo 'claude -p hi' | env -S'ls' file",
+        "echo 'claude -p hi' | env -S'cat' file",
+        "echo 'claude -p hi' | env --split-string='ls -l'",
+        "echo 'claude -p hi' | env -uS ls",  # `-uS` unsets a variable named S: no string
+        "env -iS'sh -s'; echo claude",  # nothing is piped into it
+    ],
+)
+def test_pm_may_run_an_env_split_string_that_starts_no_shell_or_is_fed_nothing(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "receiver",
+    ["$(echo sh)", "$x", "${x}", '"$x"', "`echo sh`", "$HOME/bin/tool", "nice $x", "env $x"],
+)
+def test_pm_cannot_feed_claude_to_a_receiver_it_cannot_name(
+    run: Run, store: Path, receiver: str
+) -> None:
+    command = f"echo 'claude -p hi' | {receiver}"
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2, command
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'claude -p hi' | grep $x",  # the expansion is an argument, not the receiver
+        "echo 'claude -p hi' | cat \"$(date)\"",
+        "echo 'claude -p hi' | tee $HOME/out",
+        "echo $x; echo claude",
+        "echo 'git status' | $x",  # no guarded body on the line
+    ],
+)
+def test_pm_may_feed_claude_to_a_command_named_without_an_expansion(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'eval "$(cat)" < x.txt; echo claude -p hi',
+        'eval "$(cat x.txt)"; echo claude -p hi',
+        "eval `cat x.txt`; echo claude -p hi",
+        "echo claude -p hi; eval $(cat x.txt)",
+        'sudo eval "$(cat)" < x.txt; echo claude -p hi',
+        "eval ls < x.txt; echo claude -p hi",
+        "eval ls <&0; echo claude -p hi",
+    ],
+)
+def test_pm_cannot_start_claude_on_a_line_with_an_eval_it_cannot_read(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2, command
+    assert "cannot start claude sessions" in proc.stderr
+    assert run(bash(command)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "eval ls",
+        "eval ls; echo claude -p hi",  # no substitution, no redirect: eval runs what it names
+        'eval "echo hi"; echo claude',
+        'eval "$(cat)"',  # no guarded body on the line
+        'eval "$(cat)" < x.txt',
+        "eval $(cat x.txt); echo hi",
+        "eval `cat x.txt`; ls",
+    ],
+)
+def test_pm_may_run_an_eval_that_holds_no_guarded_body_or_runs_what_it_names(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_pm_cannot_run_coven_through_an_eval_it_cannot_read(run: Run, store: Path) -> None:
+    assert_pm_refused_gm_not(run, 'eval "$(cat)" < x.txt; echo coven setup', "cannot run coven")
+
+
+# The added reads are linear: a line of 4n words of each shape takes about 4 times as long as one
+# of n words (a quadratic read takes 16 times). The test asserts that growth, not a wall-clock
+# bound, so that a loaded machine does not flake it; the best of a few runs drops a noisy one. The
+# larger line has 20,000 words, the brief's size.
+SMALL, LARGE = 5_000, 20_000
+LINE_SHAPES = {
+    "env-splits-a-shell": lambda n: "echo 'claude -p hi' | " + "env -S'sh -s' " * n,
+    "env-splits": lambda n: "echo 'claude -p hi' | " + "env -S'ls -l' " * n,
+    "receivers": lambda n: "echo 'claude -p hi' | cat | " + " | ".join(["$x"] * n),
+    "arguments": lambda n: "echo 'claude -p hi' | cat " + "$x " * n,
+    "eval-expansions": lambda n: "echo 'claude -p hi'; " + 'eval "$x"; ' * n,
+}
+
+
+def best_decision_time(line: str, runs: int = 3) -> float:
+    return best_time(lambda: pg._starts_claude(line), runs)
+
+
+@pytest.mark.parametrize("shape", LINE_SHAPES)
+def test_the_added_reads_are_linear_on_a_long_line(shape: str) -> None:
+    small = best_decision_time(LINE_SHAPES[shape](SMALL))
+    large = best_decision_time(LINE_SHAPES[shape](LARGE))
+    assert large < 8 * small + 0.05, f"{shape}: {small:.2f} s for {SMALL} words, {large:.2f} s"
 
 
 # --- non-literal hosts ---
@@ -2917,6 +3628,7 @@ NON_LITERAL_TWINS = [
     "read h < f; false && h=localhost; ssh $h",
     "h=localhost; h+=$x; ssh $h",
     "if true; then h=localhost; fi; ssh $h",
+    "! true; h=localhost; ssh $h",
     "h=localhost; for h in a $x; do :; done; ssh $h",
     "for h; do ssh $h; done",
     "for h in localhost; do h=$x; done; ssh $h",
@@ -6148,8 +6860,10 @@ def test_a_job_folder_write_that_leaves_word_splitting_alone_is_allowed(
 
 # --- long words and many braces: decided fast, as words the guard cannot expand ---
 
-# Loose enough for a loaded machine; the quadratic scan took minutes on these.
-FAST_DECISION_SECONDS = 10.0
+# Each of these costs at most about 1.0 s of CPU on a developer machine. The quadratic scan (a brace
+# word matched from every character, not only from a word's start) took 169 s on the 100 KB word in
+# an MCP string. The limit leaves the right scan 10 times its cost.
+FAST_DECISION_CPU_SECONDS = 10.0
 LONG_WORD = "A" * 100_000
 MANY_BRACES = "{a,b}" * 1500
 
@@ -6167,12 +6881,62 @@ MANY_BRACES = "{a,b}" * 1500
     ids=["bash-no-brace", "bash-one-brace", "mcp-no-brace", "mcp-one-brace", "mcp-json", "far"],
 )
 def test_a_long_word_or_many_braces_is_decided_fast_and_allowed(
-    run: Run, store: Path, payload: Payload
+    store: Path, timed: TimedRun, payload: Payload
 ) -> None:
-    started = time.monotonic()
-    proc = run(payload, role="pm")
-    assert proc.returncode == 0, proc.stderr
-    assert time.monotonic() - started < FAST_DECISION_SECONDS
+    decision = timed(payload)
+    assert decision.code == 0, decision.stderr
+    assert decision.cpu < FAST_DECISION_CPU_SECONDS
+
+
+# A loaded CI runner stretched the right walk to 10 s of wall time. The right walk reads only the
+# first busybox and costs about 3.2 s of CPU on a developer machine; the walk this test exists to
+# catch reads every busybox, which is quadratic: about 20 s at 4,000 words and about 130 s at these
+# 10,000. The limit leaves the right walk 6 times its cost and the quadratic one fails it 6 times
+# over.
+SHELL_STARTERS_CPU_SECONDS = 20.0
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "busybox " * 10_000 + "cat",
+        "unshare -r " * 2_000 + "cat",
+        "chroot /r " * 2_000 + "cat",
+        "nsenter -t 1 " * 1_000 + "cat",
+    ],
+    ids=["busybox", "unshare", "chroot", "nsenter"],
+)
+def test_a_line_of_shell_starters_is_decided_fast(store: Path, timed: TimedRun, tail: str) -> None:
+    decision = timed(bash("echo 'claude -p hi' | " + tail))
+    assert decision.code in (0, 2)
+    assert "internal error" not in decision.stderr
+    assert decision.cpu < SHELL_STARTERS_CPU_SECONDS
+
+
+# Each case's CPU limit. On a developer machine the first three cost at most 0.5 s and the blank
+# lines 2.7 s. With each newline walking back to the pipe it follows (quadratic) they took 29, 14,
+# 14 and 600 s (the lifted deadline). Each limit leaves the right read 7 times its cost or more and
+# fails the quadratic one about 3 times over or more.
+SHORT_LINES_CPU_SECONDS = 5.0
+BLANK_LINES_CPU_SECONDS = 20.0
+
+
+@pytest.mark.parametrize(
+    ("tail", "limit"),
+    [
+        pytest.param("\n" * 20_000 + "sh", SHORT_LINES_CPU_SECONDS, id="newlines"),
+        pytest.param("\n# c" * 20_000 + "\nsh", SHORT_LINES_CPU_SECONDS, id="comments"),
+        pytest.param(" # c\n" * 20_000 + "sh", SHORT_LINES_CPU_SECONDS, id="spaced-comments"),
+        pytest.param("\n\n" * 20_000, BLANK_LINES_CPU_SECONDS, id="blank-lines"),
+    ],
+)
+def test_a_long_run_of_newlines_and_comments_after_a_pipe_is_decided_fast(
+    store: Path, timed: TimedRun, tail: str, limit: float
+) -> None:
+    decision = timed(bash("echo 'claude -p hi' |" + tail))
+    assert decision.code in (0, 2), decision.stderr
+    assert "internal error" not in decision.stderr
+    assert decision.cpu < limit
 
 
 def test_a_folder_write_with_more_braces_than_the_cap_is_refused(run: Run, store: Path) -> None:
@@ -6670,6 +7434,13 @@ def plugin_reads() -> dict[str, str]:
         "plugin-root-script": "bash $CLAUDE_PLUGIN_ROOT/bin/x",
         "sed-print": f"sed -n 60,200p {SDD}/task-reviewer-prompt.md",
         "cat": "cat ~/.claude/plugins/installed_plugins.json",
+        # What feeds a read at the end of a pipeline only supplies its input.
+        "read-at-the-end-of-a-pipeline-after-git": (
+            "git show H:t/plugins/r.js | diff -q - /home/user/.claude/worktrees/x/r.js"
+        ),
+        "read-of-a-plugin-file-after-git": (
+            "git show H:t/x.js | diff - /home/user/.claude/plugins/p/x.js"
+        ),
         "ls-into-head": "ls ~/.claude/plugins/marketplaces 2>/dev/null | head",
         "grep-into-head": "grep -n '^#' ~/.claude/plugins/marketplaces/x/DESIGN.md | head -40",
         "find": "find ~/.claude/plugins -name '*.md' -path '*impeccable*'",
@@ -6784,6 +7555,12 @@ PLUGIN_WRITES = {
     "sed-filter-writes-each-line": f"find {SDD} | sed 'W /tmp/list'",
     "sed-filter-in-place": f"cat {SDD}/a | sed -i 1d {SDD}/b",
     "pipeline-after-a-read": f"ls {SDD} | head; find {SDD} | xargs rm",
+    "diff-into-xargs": "diff ~/.claude/plugins/a b | xargs rm",
+    "cat-into-a-shell": "cat ~/.claude/plugins/x | sh",
+    # A command before a read in a pipeline is still judged on its own words.
+    "write-then-a-read": "rm -rf ~/.claude/plugins/x | cat ~/.claude/plugins/y",
+    "git-into-tee-into-a-plugin-file": "git show H:x | tee ~/.claude/plugins/y",
+    "echo-into-tee-then-a-read": "echo x | tee ~/.claude/plugins/y | cat ~/.claude/plugins/z",
     # A program run under the home folder is run, its arguments are not read.
     "program-under-home-given-a-path": f"~/bin/tool --rm {SDD}",
     # A read in a group or subshell whose output a pipe acts on.
@@ -6806,6 +7583,78 @@ def test_a_script_in_the_plugins_folder_is_not_run_from_inside_it(store: Path) -
     refusal = decide(bash("bash scripts/run", cwd=str(folder)), store, "pm")
     assert refusal is not None
     assert PLUGINS_REFUSAL in refusal
+
+
+# A folder below `.claude` can lead back to the holder without a literal `..`: a `find -execdir`
+# runs in the folder it found, a command substitution or a parameter expansion builds the path.
+HOLDER_WRITES = {
+    "cd-home-claude-rm-plugins": "cd ~/.claude && rm -rf plugins",
+    "cd-project-claude-rm-plugins": "cd /p/.claude && rm -rf plugins",
+    "git-c-claude-rm-plugins": "git -C /p/.claude rm -r plugins",
+    "find-claude-delete-plugins": "find ~/.claude -name plugins -delete",
+    "cd-below-claude-climb-to-plugins": "cd /p/.claude/worktrees/x && rm -rf ../../plugins",
+    "cd-claude-glob-rm-plugins": "cd /p/.claude/* && rm -rf plugins",
+    "write-home-plugins": "echo x > ~/.claude/plugins/cache/x",
+    "write-config-dir-plugins": "echo x > $CLAUDE_CONFIG_DIR/plugins/cache/x",
+    "write-project-plugins": "echo x > /p/.claude/plugins/cache/x",
+    "cd-claude-write-settings": "cd /p/.claude && echo {} > settings.json",
+    "cd-below-claude-climb-to-settings": "cd /p/.claude/worktrees/x && rm -f ../../settings.json",
+    "write-config-dir-settings": "echo {} > $CLAUDE_CONFIG_DIR/settings.json",
+    "write-project-settings": "echo {} > /p/.claude/settings.json",
+    "find-execdir-settings": (
+        "find /home/user/proj/.claude/worktrees -maxdepth 0 -execdir rm -f settings.json ;"
+    ),
+    "find-execdir-settings-local": (
+        "find /home/user/proj/.claude/worktrees -maxdepth 0 -execdir rm -f settings.local.json ;"
+    ),
+    "find-execdir-plugins": (
+        "find /home/user/proj/.claude/worktrees -maxdepth 0 -execdir rm -rf plugins ;"
+    ),
+    "find-relative-execdir-settings": (
+        "find .claude/worktrees -maxdepth 0 -execdir rm -f settings.json ;"
+    ),
+    "env-c-dirname-settings": (
+        'env -C "$(dirname /home/user/proj/.claude/worktrees)" rm -f settings.json'
+    ),
+    "env-c-dirname-backticks-settings": (
+        'env -C "`dirname /home/user/proj/.claude/worktrees`" rm -f settings.json'
+    ),
+    "git-c-dirname-settings": "git -C $(dirname /home/user/proj/.claude/worktrees) rm -q settings.json",
+    "env-c-suffix-trim-settings": (
+        'd=/home/user/proj/.claude/x; env -C "${d%/x}" rm -f settings.json'
+    ),
+    "env-c-built-climb-plugins": "x=.; env -C /home/user/proj/.claude/w/$x$x rm -rf plugins",
+    "env-c-default-climb-settings": "env -C /home/user/proj/.claude/w/${u:-..} rm -f settings.json",
+    "env-c-from-a-pipe-settings": (
+        "dirname /home/user/proj/.claude/worktrees | xargs -I{} env -C {} rm -f settings.json"
+    ),
+}
+
+
+GIT_IS_NO_READER = {
+    "git-log-with-a-relative-and-a-worktree-path": "git log -- plugins/x /home/user/.claude/w/y",
+    "git-c-status-then-a-pipeline-read": (
+        "git -C /home/user/.claude/worktrees/x status"
+        " && git show H:t/plugins/r.js | diff -q - /home/user/.claude/worktrees/x/r.js"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", GIT_IS_NO_READER)
+def test_a_pm_cannot_name_a_folder_below_claude_in_a_git_command_next_to_a_plugins_path(
+    store: Path, name: str
+) -> None:
+    """git is no reader: its words stay as written, so a `.claude` word can move the folder."""
+    assert decide(bash(GIT_IS_NO_READER[name], cwd=str(project_dir())), store, "pm") is not None
+
+
+@pytest.mark.parametrize("name", HOLDER_WRITES)
+def test_a_pm_cannot_write_in_the_folder_that_holds_the_plugins_or_settings(
+    store: Path, name: str
+) -> None:
+    refusal = decide(bash(HOLDER_WRITES[name], cwd=str(project_dir())), store, "pm")
+    assert refusal is not None
+    assert "cannot write to" in refusal
 
 
 # --- a write into the parent of a zone: replacing `~/.claude` replaces the hooks inside it ---
@@ -7112,7 +7961,7 @@ def test_decide_is_the_message_of_explain_for_the_restricted_rules(
 # Every coven subcommand, classified by reading what it does. A writer changes the memory store or
 # coven's config; the hook must refuse it to a restricted session. A new subcommand fails
 # `test_every_coven_subcommand_is_classified` until it is put in one of the two sets.
-WRITERS = frozenset({"approve", "setup", "memory adopt", "memory init", "memory sync"})
+STORE_WRITERS = frozenset({"approve", "setup", "memory adopt", "memory init", "memory sync"})
 NON_WRITERS = frozenset(
     {
         "doctor",  # read-only
@@ -7148,16 +7997,16 @@ def subcommand_paths(parser: argparse.ArgumentParser, prefix: str = "") -> set[s
 
 def test_every_coven_subcommand_is_classified_as_a_writer_or_not() -> None:
     commands = subcommand_paths(cli.build_parser())
-    assert WRITERS.isdisjoint(NON_WRITERS)
-    assert commands == WRITERS | NON_WRITERS, "classify the new or removed coven subcommand"
+    assert STORE_WRITERS.isdisjoint(NON_WRITERS)
+    assert commands == STORE_WRITERS | NON_WRITERS, "classify the new or removed coven subcommand"
 
 
 def test_the_hook_refuses_exactly_the_subcommands_that_write_the_store_or_the_config() -> None:
     """A subcommand added to coven's CLI that writes either must be added to the hook's list."""
-    assert pg.STORE_WRITING_SUBCOMMANDS == WRITERS
+    assert pg.STORE_WRITING_SUBCOMMANDS == STORE_WRITERS
 
 
-@pytest.mark.parametrize("command", sorted(WRITERS))
+@pytest.mark.parametrize("command", sorted(STORE_WRITERS))
 def test_a_pm_is_refused_every_writing_subcommand(store: Path, command: str) -> None:
     assert decide(bash(f"coven {command}"), store, "pm") is not None
 

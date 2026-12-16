@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
-from coven import safe_json
+from coven import proc, safe_json
 from coven.errors import CovenError
 from coven.pm.text import clean_line
 
@@ -115,14 +115,7 @@ def parse_rows(raw: str) -> list[Row]:
 
 def _run(argv: list[str]) -> subprocess.CompletedProcess[str]:
     # shortcut: no size cap on the agents output, add one if a real listing ever exceeds ~10 MB.
-    return subprocess.run(
-        argv,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",  # output that is not UTF-8 is a parse error later, not a crash here
-        timeout=AGENTS_TIMEOUT,
-        check=False,
-    )
+    return proc.run_reaped(argv, timeout=AGENTS_TIMEOUT)
 
 
 def load_rows(run: Runner | None = None) -> list[Row]:

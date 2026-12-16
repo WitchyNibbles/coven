@@ -8,7 +8,9 @@ scratch home `isolated_home` marked.
 """
 
 import ast
+import contextlib
 import os
+import signal
 import subprocess
 import sys
 import textwrap
@@ -21,6 +23,7 @@ from isolation import (
     ScratchHomeError,
     require_scratch_home,
 )
+from orphans import ORPHAN_FIXTURES
 from support import REPO
 
 TESTS = Path(__file__).resolve().parent
@@ -154,6 +157,56 @@ def test_there_are_conftests_to_check() -> None:
 def test_every_conftest_binds_the_isolation_fixtures(file: Path) -> None:
     missing = set(ISOLATION_FIXTURES) - bound_names(file)
     assert not missing, f"{file.relative_to(REPO)} must bind {sorted(missing)} from isolation.py"
+
+
+@pytest.mark.parametrize("file", conftests(), ids=lambda file: str(file.relative_to(TESTS)))
+def test_every_conftest_binds_the_orphan_check(file: Path) -> None:
+    missing = set(ORPHAN_FIXTURES) - bound_names(file)
+    assert not missing, f"{file.relative_to(REPO)} must bind {sorted(missing)} from orphans.py"
+
+
+def test_the_orphans_module_defines_exactly_the_fixtures_the_conftests_must_bind() -> None:
+    module = ast.parse((TESTS / "orphans.py").read_text())
+    autouse = {
+        node.name
+        for node in module.body
+        if isinstance(node, ast.FunctionDef)
+        and any("autouse=True" in ast.unparse(decorator) for decorator in node.decorator_list)
+    }
+    assert autouse == set(ORPHAN_FIXTURES)
+
+
+# A probe that leaves a process in another session (`setsid`), as the incident's lines did.
+LEAK = """
+def leak():
+    import pathlib
+
+    pidfile = pathlib.Path(os.environ["PROBE_REAL_HOME"]).parent / "leaked.pid"
+    subprocess.run(
+        ["sh", "-c", f"setsid sleep 41 >/dev/null 2>&1 & echo $! > {pidfile}"],
+        stdin=subprocess.DEVNULL,
+        check=True,
+        timeout=10,
+    )
+"""
+
+
+@pytest.mark.parametrize("folder", PROBES)
+def test_loading_one_conftest_alone_still_catches_a_leaked_process(
+    tmp_path: Path, folder: str
+) -> None:
+    path, test = PROBES[folder]
+    leaking = test.replace("check_isolated()", "check_isolated()\n    leak()")
+    try:
+        done, _ = run_probe(tmp_path, path, LEAK + "\n" + leaking)
+    finally:
+        pidfile = tmp_path / "leaked.pid"
+        if pidfile.exists():  # the check failed to take it: do not leave it for init
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
+    assert done.returncode != 0, done.stdout + done.stderr
+    assert "left processes alive" in done.stdout + done.stderr
+    assert "sleep 41" in done.stdout + done.stderr
 
 
 def test_the_isolation_module_defines_exactly_the_fixtures_the_conftests_must_bind() -> None:

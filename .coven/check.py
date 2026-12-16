@@ -8,7 +8,6 @@ import importlib.machinery
 import os
 import shlex
 import shutil
-import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -21,10 +20,10 @@ MINIMUM_PYTHON = (3, 11)
 
 # The standard's version, the same literal in every module of it. It goes up whenever a name one
 # module uses from another is added, removed, or changes meaning or signature.
-STANDARD_VERSION = 6
+STANDARD_VERSION = 7
 # The siblings loaded when the check starts, in dependency order. check_ts.py loads only when a
 # TypeScript project needs it, and check_mod.py (which builds on it) only when a mod does.
-EAGER = ("check_repo", "check_stages", "check_python")
+EAGER = ("check_stages", "check_repo", "check_python")
 SIBLING_PREFIX = "coven_"
 # What loading a broken or stale sibling raises, its module code included. Anything else is a bug
 # in the standard and keeps its traceback.
@@ -637,14 +636,7 @@ def install(cwd: Path) -> int:
             continue
         line = f"install {check_repo.where(found, project)} ({project.kind}): {' '.join(command)}"
         try:
-            done = subprocess.run(
-                command,
-                cwd=project.root,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            done = check_stages.run_group(command, cwd=project.root, stage="install")
             code, output = done.returncode, done.stdout + done.stderr
         except OSError as error:
             code, output = 127, f"{command[0]}: {error}"
@@ -682,21 +674,36 @@ def _refuse_removed_mode(cwd: Path, mode: str) -> int:
     return receipt.exit
 
 
+def _refuse(mode: str, error: str) -> int:
+    """Say why nothing ran, in the form of `mode` (a line for install, a receipt otherwise)."""
+    if mode == "install":
+        print(f'install: error="{error}"')
+    else:
+        print(Receipt.setup_error(mode, None, False, error).line())
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     given = sys.argv[1:] if argv is None else argv
     if given[:1] == [REMOVED_MODE]:
-        return _refuse_removed_mode(Path.cwd(), REMOVED_MODE)
+        try:
+            return _refuse_removed_mode(Path.cwd(), REMOVED_MODE)
+        except check_repo.GitStopped as error:
+            return _refuse(REMOVED_MODE, str(error))
     args = _parse(argv)
     if LOAD_PROBLEM:
-        if args.mode == "install":
-            print(f'install: error="{LOAD_PROBLEM}"')
-        else:
-            print(Receipt.setup_error(args.mode, None, False, LOAD_PROBLEM).line())
-        return 2
+        return _refuse(args.mode, LOAD_PROBLEM)
+    problem = check_stages.timeout_problem()
+    if problem:
+        return _refuse(args.mode, problem)
     cwd = Path.cwd()
-    if args.mode == "install":
-        return install(cwd)
-    receipt = _receipt_for(cwd, args)
+    try:
+        if args.mode == "install":
+            return install(cwd)
+        receipt = _receipt_for(cwd, args)
+    except check_repo.GitStopped as error:
+        # A git call that did not finish says nothing: no receipt may be built on its silence.
+        return _refuse(args.mode, str(error))
     if receipt.skipped:
         print(f"note: {receipt.skipped} vendored/generated files skipped (.gitattributes)")
     if check_stages.runner_override():

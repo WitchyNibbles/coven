@@ -18,7 +18,7 @@ AGENT = "coven:project-manager"
 PERMISSION_MODE = "bypassPermissions"
 ROLE = "pm"
 # These prompt even in bypass mode; the pm-permissions hook decides each one.
-ASK = ["Bash(git push:*)", "Bash(git merge:*)", "Bash(gh:*)"]
+ASK = ["Bash(git push:*)", "Bash(git merge:*)", "Bash(git fetch:*)", "Bash(gh:*)"]
 DENY = [
     "Bash(gh pr merge:*)",
     "Bash(git push --force:*)",

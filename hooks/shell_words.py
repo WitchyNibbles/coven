@@ -82,6 +82,7 @@ functions kept in tables) the scanner gives up, and `without_data` also gives up
 """
 
 import functools
+import re
 import string
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -715,17 +716,138 @@ def _changes_dir(words: Sequence[Word]) -> bool:
     return bool(words) and words[0].value in CHANGE_DIRS
 
 
+# What closes each compound that opens with a word (a `(` opens its own and `)` closes it).
+COMPOUND_CLOSES = {
+    **dict.fromkeys(("while", "until", "for", "select"), "done"),
+    "if": "fi",
+    "case": "esac",
+    "{": "}",
+}
+# The words a command may start with before its own name: another opener, or what follows one.
+COMPOUND_PREFIXES = frozenset({*COMPOUND_CLOSES, "then", "do", "else", "elif", "!", "time"})
+PAREN_CLOSE = ")"
+
+
+# The escapes of `$'...'`: a letter or one of its number forms (hex after `x`, `u` or `U`, octal, and
+# `\\c` with a control letter).
+ANSI_ESCAPE = re.compile(
+    r"\\(x[0-9a-fA-F]{1,2}|[0-7]{1,3}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|c.|.)", re.DOTALL
+)
+ANSI_LETTERS = {
+    "a": "\a",
+    "b": "\b",
+    "e": "\x1b",
+    "E": "\x1b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "?": "?",
+}
+ANSI_RADIX = {"x": 16, "u": 16, "U": 16}
+UNICODE_LIMIT = 0x10FFFF
+
+
+def ansi_c_text(inner: str, *, control: bool = True) -> str:
+    """The text of `$'inner'` after its escapes are read (`\\x2e` is `.`); an escape it does not
+    know stays as written, as bash keeps it. Each guard that decodes a `$'...'` string asks this
+    one, so they agree on what a string says. With `control` False a `\\cX` stays as written too,
+    for a guard that reads no control character."""
+
+    def one(match: re.Match[str]) -> str:
+        escape = match.group(1)
+        if escape[0] in ANSI_RADIX and len(escape) > 1:
+            code = int(escape[1:], ANSI_RADIX[escape[0]])
+        elif escape[0] in "01234567":
+            code = int(escape, 8) & 0xFF
+        elif escape[0] == "c" and len(escape) > 1 and control:
+            code = ord(escape[1]) & 0x1F
+        else:
+            return ANSI_LETTERS.get(escape, match.group(0))
+        return chr(code) if code <= UNICODE_LIMIT else match.group(0)
+
+    return ANSI_ESCAPE.sub(one, inner)
+
+
+def compound_start(words: Sequence[str], *, braces: bool = True) -> tuple[bool, bool]:
+    """Whether `words`, the first command after a pipe, open a compound with a word (`if`,
+    `while`, `case` ...; with `braces`, `{` too), maybe after `!`, `time` and `time`'s `-p`; and
+    whether they hold nothing else than those, so that a `(` or `{` right after them opens one
+    (`| ! (sh)`). A reader that cuts the line at `{` itself passes `braces=False`."""
+    for word in words:
+        if word in COMPOUND_CLOSES and (braces or word != "{"):
+            return True, False
+        if word not in COMPOUND_PREFIXES and word != "-p":
+            return False, False
+    return False, bool(words)
+
+
+class _PipeFeed:
+    """The compounds a pipe feeds that are open at this point of a token list. `echo x | (sh)`
+    gives `sh` the pipe's input as much as `echo x | sh` does, so every command inside the
+    compound counts as joined to the pipe, up to its close, and a compound inside it too. A
+    close that does not match the innermost open compound is left alone, so the feed lasts
+    longer: a command may only be read as piped more often, never less."""
+
+    def __init__(self) -> None:
+        self.closes: list[str] = []
+        self.starting = True  # no word of the command, or only openers so far
+
+    def __bool__(self) -> bool:
+        return bool(self.closes)
+
+    def separator(self, command: Command, text: str) -> None:
+        """Take the separator `text` that ends `command`: a `(` opens a compound when the
+        command it follows is fed, a `)` closes one."""
+        self.starting = True
+        if text == "(" and command.after_pipe:
+            self.closes.append(PAREN_CLOSE)
+        elif text == PAREN_CLOSE:
+            self._close(PAREN_CLOSE)
+
+    def word(self, command: Command, word: Word) -> None:
+        """Take the word `word` just added to `command`: it opens or closes a compound when
+        it starts the command (after other openers: `then if`, `{ while`). Then the command is
+        fed if any compound is open. An opener counts as written or quoted (the stricter
+        side); a close only as written: `"done"` and `\\done` are command names."""
+        if self.starting:
+            self._take(command, word)
+        command.after_pipe = command.after_pipe or bool(self)
+
+    def _take(self, command: Command, word: Word) -> None:
+        names = [name for name in (word.raw, word.value) if name is not None]
+        self.starting = any(name in COMPOUND_PREFIXES for name in names)
+        for name in names:
+            if name in COMPOUND_CLOSES and command.after_pipe:
+                self.closes.append(COMPOUND_CLOSES[name])
+                return
+        if word.raw in COMPOUND_CLOSES.values():
+            self._close(word.raw)
+
+    def _close(self, close: str) -> None:
+        if self.closes and self.closes[-1] == close:
+            self.closes.pop()
+
+
 def _commands(tokens: Sequence[_Token], *, exports: bool = False) -> tuple[list[Command], bool]:
     """The simple commands of a token list, and whether the line has a pipe anywhere. With
     `exports`, an `export` of assignments is a command like another (`_check_first_word`)."""
     commands = [Command()]
     piped = False
     previous: _Token | None = None
+    feed = _PipeFeed()
+    open_pipe = False  # a pipe, then only newlines (and comments, which are no token) so far
     for token in tokens:
+        open_pipe = open_pipe and not isinstance(token, (Word, _Redirect))
         if isinstance(token, Word):
             _check_word(token)
             commands[-1].words.append(token)
             commands[-1].extend(token.start, token.end)
+            feed.word(commands[-1], token)
         elif isinstance(token, _Redirect):
             commands[-1].redirected = True
             commands[-1].extend(*token.span)
@@ -742,9 +864,12 @@ def _commands(tokens: Sequence[_Token], *, exports: bool = False) -> tuple[list[
         else:
             _check_separator(token, previous)
             pipe = token.text in PIPES
+            open_pipe = pipe or (open_pipe and token.text == "\n")
+            pipe = open_pipe  # a newline after a pipe goes on with the same pipe
             piped = piped or pipe
             commands[-1].in_pipeline = commands[-1].in_pipeline or pipe
-            commands.append(Command(in_pipeline=pipe, after_pipe=pipe))
+            feed.separator(commands[-1], token.text)
+            commands.append(Command(in_pipeline=pipe, after_pipe=pipe or bool(feed)))
         previous = token
     cwd_moved = False
     for command in commands:

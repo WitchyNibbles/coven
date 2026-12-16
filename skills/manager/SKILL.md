@@ -171,8 +171,9 @@ It prints one command and starts nothing. Run exactly what it prints in your Bas
   brief adds, from the record: `Done:` (tasks done, with their result), `Answers given:` (each
   `<project>/<task>`: answer), `Open questions:` (sent, not yet answered) and `Approved steps:`
   (commands and result, whether a `DONE` reported them run).
-- A PM's permission prompts (a `git push`, `git merge` or `gh` call) are answered by coven's
-  `pm-permissions` hook: it approves a plain push of a feature branch, read-only git and the PM's
+- A PM's permission prompts (a `git push`, `git merge`, `git fetch` or `gh` call) are answered by
+  coven's `pm-permissions` hook: it approves a plain push of a feature branch, a plain fetch,
+  read-only git and the PM's
   own `gh pr create`, `gh pr view` and `gh pr checks`, and refuses everything else with a message
   that sends the step to you; a refused step comes back from
   the PM as a `QUESTION` or `PROD-STEP`. A safety-check prompt skips hooks, so `state: blocked`
@@ -258,7 +259,10 @@ A `PROD-STEP` is anything that changes a live system, a public repo's first push
 goes to the user every time, even when the facts point one way and even when the user approved a
 similar step before: you never approve one on your own judgment. With a guard on, "Learning" below
 can let you decide a kind; with no guard, it never does. Show the system, each exact command as the PM sent it (a fenced block for a
-multi-line command) or MCP tool, what each changes, and your recommendation.
+multi-line command) or MCP tool, what each changes, and your recommendation. A command on a remote
+host runs under `timeout` and leaves no process of its own running (no `&`, `nohup` or `setsid`); a
+service started through systemd or docker is fine. A step with a command that breaks this goes
+back to the PM before you show it.
 
 Which flow applies depends on the store. **A guard is on** when `systems/guard.json` is committed
 in the store (`coven doctor` shows `guard`). **No guard** otherwise.
