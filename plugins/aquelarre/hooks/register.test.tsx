@@ -2647,7 +2647,45 @@ test('a toast for a PM that waits on an item it did not send says it awaits a re
   expect(toasts).toEqual([{ text: '◆ coven espera al GM  QUESTION #6 esperando respuesta', timeoutMs: 8000 }])
 })
 
-test('a PM blocked with nothing it waits on raises a toast without a message', { options: { language: 'es' } }, async ($, on) => {
+const WORKING_COVEN = status(pm({ name: 'coven', state: 'working' }))
+
+test('a toast for an awaited item with no ref names it as written', { options: { language: 'es' } }, async ($, on) => {
+  const odd = pm({ name: 'coven', state: 'blocked', lines: [waitsOn('odd item')] })
+  const toasts = await toastsAfter($, on, WORKING_COVEN, status(odd))
+
+  expect(toasts.map(toast => toast.text)).toEqual(['◆ coven espera al GM  odd item esperando respuesta'])
+})
+
+test('a toast keeps the whole ref of another project and leaves out the other items', { options: { language: 'es' } }, async ($, on) => {
+  const foreign = pm({ name: 'coven', state: 'blocked', lines: [waitsOn('QUESTION other/2 since 00:14, DONE coven/3 since 00:15')] })
+  const toasts = await toastsAfter($, on, WORKING_COVEN, status(foreign))
+
+  expect(toasts.map(toast => toast.text)).toEqual(['◆ coven espera al GM  QUESTION other/2 esperando respuesta'])
+})
+
+test('a toast for the last message that is the first item leaves out the other items', { options: { language: 'es' } }, async ($, on) => {
+  const own = pm({
+    name: 'coven',
+    state: 'blocked',
+    lines: [lastOut('00:14 QUESTION coven/6: which logo?'), waitsOn('QUESTION coven/6 since 00:14, DONE coven/7 since 00:15')],
+  })
+  const toasts = await toastsAfter($, on, WORKING_COVEN, status(own))
+
+  expect(toasts.map(toast => toast.text)).toEqual(['◆ coven espera al GM  QUESTION #6 which logo?'])
+})
+
+test('a finished toast joins every ref of a DONE message', { options: { language: 'es' } }, async ($, on) => {
+  const toasts = await toastsAfter(
+    $,
+    on,
+    status(pm({ name: 'coven', state: 'working' })),
+    status(pm({ name: 'coven', state: 'done', lines: [lastOut('00:20 DONE coven/7 and other/8: shipped')] })),
+  )
+
+  expect(toasts.map(toast => toast.text)).toEqual(['✓ coven terminó  DONE #7 other/8 shipped'])
+})
+
+test('a PM blocked with nothing it waits on raises a toast without a message',{ options: { language: 'es' } }, async ($, on) => {
   const toasts = await toastsAfter($, on, status(pm({ name: 'coven', state: 'working' })), status(pm({ name: 'coven', state: 'blocked' })))
 
   expect(toasts).toEqual([{ text: '◆ coven espera al GM', timeoutMs: 8000 }])
