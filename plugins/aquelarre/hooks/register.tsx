@@ -473,10 +473,7 @@ type Entry = { text: string; isUrgent: boolean }
 
 /** A message line as plain text, the way a card prints it: `QUESTION #6 which logo?`. */
 function plainMessage(line: string, own: string): string {
-  const message = parseMessage(line)
-  if (!message) return line
-  const refs = message.refs.map(ref => shortRef(ref, own)).join(' ')
-  return [message.kind, refs, message.text].filter(Boolean).join(' ')
+  return messageWords(lineData(line, false), own)
 }
 
 /** `head`, then two spaces and `message` cut to its width, when there is one; `suffix` follows the cut message. */
@@ -486,10 +483,7 @@ function entryText(head: string, message: string, suffix = ''): string {
 
 /** The message a toast for a PM that waits carries: what its card shows, as plain text. */
 function awaitedMessage(witch: Witch, t: Text): string {
-  if (witch.asks.length === 0) return ''
-  const item = awaitedItem(witch)
-  if (!item) return plainMessage(witch.lastOut, witch.name)
-  return [item.ask.kind, item.ask.ref && shortRef(item.ask.ref, witch.name), t.awaitingReply].filter(Boolean).join(' ')
+  return witch.asks.length === 0 ? '' : messageWords(messageData(witch, t), witch.name)
 }
 
 const isDeadState = (witch: Witch) => classify(witch) === 'problem' && !LIVE_STATES.has(witch.state)
@@ -963,6 +957,16 @@ function messageData(witch: Witch, t: Text): MessageData {
   return { kind: '', refs: [], text: fallback, isUndelivered: false, others: 0 }
 }
 
+/** The kind and the refs of a message as words, a ref of the PM's own project short: `QUESTION #6`. */
+function messageLabel({ kind, refs }: MessageData, own: string): string {
+  return [kind, ...refs.map(ref => shortRef(ref, own))].filter(Boolean).join(' ')
+}
+
+/** A message as plain words, without its mark or its others: `QUESTION #6 which logo?`. */
+function messageWords(data: MessageData, own: string): string {
+  return [messageLabel(data, own), data.text].filter(Boolean).join(' ')
+}
+
 /** The message a card shows, drawn from its data. */
 function messageBody(parts: Parts, { witch }: Live) {
   const { Text, t } = parts
@@ -1238,8 +1242,7 @@ const REPLY_PART_WIDTH = 100
 /** A card's message as plain text: `KIND refs · not delivered: text +N more`. A cut shortens the text, never the mark or the count. */
 function messageText(witch: Witch, t: Text): string {
   const data = messageData(witch, t)
-  const head = [data.kind, ...data.refs.map(ref => shortRef(ref, witch.name))].filter(Boolean).join(' ')
-  const label = [head, data.isUndelivered && t.notDelivered].filter(Boolean).join(REPLY_JOINER)
+  const label = [messageLabel(data, witch.name), data.isUndelivered && t.notDelivered].filter(Boolean).join(REPLY_JOINER)
   const more = data.others > 0 ? t.more(data.others) : ''
   const compose = (text: string) => [label && text ? `${label}: ${text}` : label || text, more].filter(Boolean).join(' ')
   const whole = compose(data.text)
