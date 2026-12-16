@@ -832,15 +832,20 @@ function gapBetween(usedWidth: number, columns: number): string {
   return ' '.repeat(Math.max(1, columns - usedWidth))
 }
 
-/** Words and counts per group when they fit `columns`, else glyph and count only: the cards carry the words. */
-function summaryLine({ Text, t }: Parts, live: readonly Live[], columns: number) {
-  if (live.length === 0) return <Text color="inactive">{t.nobody}</Text>
-  const present = URGENCY.flatMap(group => {
+/** The groups that have a live PM, each as glyph and count (`short`) and as glyph, count and word (`long`). */
+function summaryEntries(live: readonly Live[], t: Text) {
+  return URGENCY.flatMap(group => {
     const count = live.filter(one => one.group === group).length
     if (count === 0) return []
     const { glyph, color } = GROUPS[group]
     return [{ color, short: `${glyph} ${count}`, long: `${glyph} ${plural(count, t.summary[group])}` }]
   })
+}
+
+/** Words and counts per group when they fit `columns`, else glyph and count only: the cards carry the words. */
+function summaryLine({ Text, t }: Parts, live: readonly Live[], columns: number) {
+  if (live.length === 0) return <Text color="inactive">{t.nobody}</Text>
+  const present = summaryEntries(live, t)
   const isWide = present.map(({ long }) => long).join(SUMMARY_JOINER).length <= columns
   return (
     <Text wrap="truncate-end">
@@ -1226,6 +1231,52 @@ function bandView({ Text, t }: Parts, state: Circle, columns: number) {
   )
 }
 
+const REPLY_JOINER = ' · '
+/** The width of what a PM's line says last, so that one long message does not fill the transcript. */
+const REPLY_PART_WIDTH = 100
+
+/** A card's message as plain text: `KIND refs · not delivered: text +N more`. A cut shortens the text, never the mark or the count. */
+function messageText(witch: Witch, t: Text): string {
+  const data = messageData(witch, t)
+  const head = [data.kind, ...data.refs.map(ref => shortRef(ref, witch.name))].filter(Boolean).join(' ')
+  const label = [head, data.isUndelivered && t.notDelivered].filter(Boolean).join(REPLY_JOINER)
+  const more = data.others > 0 ? t.more(data.others) : ''
+  const compose = (text: string) => [label && text ? `${label}: ${text}` : label || text, more].filter(Boolean).join(' ')
+  const whole = compose(data.text)
+  if (whole.length <= REPLY_PART_WIDTH) return whole
+  return compose(cut(data.text, REPLY_PART_WIDTH - (compose('x').length - 1)))
+}
+
+/** What a live PM is doing: its current step when it works or is paused, else the message its card shows. */
+function doing(one: Live, t: Text): string {
+  const step = one.group === 'working' || one.group === 'idle' ? currentSubject(one.witch) : ''
+  return step ? cut(step, REPLY_PART_WIDTH) : messageText(one.witch, t)
+}
+
+/** `- ✦ coven · working · 3m · Write the failing test`; a part that is empty is left out. */
+function replyLine(one: Live, t: Text): string {
+  const parts = [`${GROUPS[one.group].glyph} ${one.witch.name}`, stateWord(one, t), rightEdge(one, t), doing(one, t)]
+  return `- ${parts.filter(Boolean).join(REPLY_JOINER)}`
+}
+
+/** The pane's list as text: the read's state, the summary with the time of the read, one line per live PM, the resting counts. */
+function replyText({ witches, checkedAt, error }: Circle, t: Text): string {
+  const live = liveByUrgency(witches)
+  const resting = restingLine(witches, t)
+  const lines: string[] = []
+  if (error) lines.push(`✕ ${t.paneFailed}: ${error}`)
+  if (checkedAt === '' && !error) lines.push(t.reading)
+  if (checkedAt !== '') {
+    const counts = summaryEntries(live, t).map(({ long }) => long).join(SUMMARY_JOINER)
+    const summary = counts || (witches.length > 0 ? t.nobody : t.noPms)
+    lines.push(`${summary}${REPLY_JOINER}↻ ${checkedAt}`)
+    if (witches.length === 0) lines.push(t.noPmsHint)
+  }
+  if (live.length > 0) lines.push('', ...live.map(one => replyLine(one, t)))
+  if (resting) lines.push('', resting)
+  return lines.join('\n')
+}
+
 export const register: Register = (on, options) => {
   const settings = settingsFrom(options)
   const { t } = settings
@@ -1247,8 +1298,10 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'aquelarre' }, async $ => {
     // Open first: the pane says it is reading at once instead of after the whole read.
     const opened = await $.ui.open({ id: PANE, title: TITLE, backgroundColor: 'transparent', columns: PANE_COLUMNS })
-    if (!(await isRoleSession($))) await readCircle($, settings, true)
-    return { text: opened.isPlaced ? t.opened : t.noSurface }
+    const first = opened.isPlaced ? t.opened : `${t.noSurface}${opened.reason ? ` (${opened.reason})` : ''}`
+    if (await isRoleSession($)) return { text: `${first}\n${t.rolePane}` }
+    await readCircle($, settings, true)
+    return { text: `${first}\n${replyText(await read($, circle), t)}` }
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
