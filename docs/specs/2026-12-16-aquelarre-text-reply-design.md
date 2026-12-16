@@ -49,5 +49,6 @@ lines in the terminal's transcript, only when the person runs the command.
 
 - A pane on Desktop over Remote Control: the surface decides whether it places panes.
 - A reply that updates itself: it is a snapshot, with the time of its read.
-- Waiting for a read that a timer already started: the reply then shows the last known list and its
-  time (at most about 10 s old), or "Reading the PMs…" in the first moments of a session.
+- Waiting for a read that a timer or another window already started: the reply then shows the last
+  known list and its time. The list is usually seconds old, and up to about a minute when nothing had
+  changed (`SAFETY_MS`). In the first moments of a session it shows "Reading the PMs…".

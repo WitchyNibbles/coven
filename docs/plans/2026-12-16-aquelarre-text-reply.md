@@ -25,7 +25,7 @@ and the text both use.
   "Generated with" line.
 - The live production guard reads every Bash command. A refused command is not reworded or rerouted:
   stop and report it. Read files whose name or content trips it with the Read tool.
-- Never run `check.py full` or a Docker build: other benchmarks run on this machine until 23:45.
+- Never run `check.py full` or a Docker build during the task.
 
 ## Review Focus
 

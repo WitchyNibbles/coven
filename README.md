@@ -272,7 +272,8 @@ dependency): a mod that shows your live project managers. It needs Claude Code 2
 `coven doctor` warns on an older one.
 
 - **Pane.** `/aquelarre` opens a pane beside the chat with one card per live PM: its state, how
-  long it has been in it, its plan, what it waits on and its last messages.
+  long it has been in it, its plan, what it waits on and its last messages. It also answers with the
+  list as text, for surfaces that do not show the pane.
 - **Band.** One row above the prompt that counts the PMs working or waiting.
 - **Toasts.** One when a PM asks a question, needs a production step, finishes or dies.
 - **Settings.** Three rows in `/config`: `language` (`en` or `es`, default `en`), `band` and
