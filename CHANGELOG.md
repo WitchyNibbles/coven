@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The production guard no longer refuses a PM running a plugin's script because a harmless git
+  query stands beside it: `bash "$S" docs/plans/a.md "$(git merge-base main HEAD)" HEAD` is
+  allowed. Only `$(git merge-base ARGS)` and `$(git rev-parse ARGS)` with plain arguments count
+  (`--short`, `--short=N`, `--verify`, `-q`, a revision name); any other `$(...)`, a second
+  command inside it, a redirection or another git option keeps the old reading.
 - aquelarre: `/aquelarre` also answers with the list of live PMs as text, with the time of its read,
   for the surfaces that do not show the pane (Claude Desktop over Remote Control). When no surface
   places the pane, the first line carries the reason the engine gave.

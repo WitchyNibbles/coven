@@ -7471,6 +7471,68 @@ def test_a_pm_may_read_and_run_files_in_the_plugins_folder(store: Path, name: st
     assert decide(bash(command, cwd=str(project_dir())), store, "pm") is None
 
 
+# A `$(git merge-base ...)` or `$(git rev-parse ...)` prints one commit id and writes nothing: it
+# does not hide that a script is only run. The user folder's `skills` is the second zone.
+QUERY_SCRIPTS = {
+    "plugins": f"{SDD}/scripts/review-package",
+    "user-folder": "~/.claude/skills/sdd/scripts/review-package",
+}
+QUERY_RUNS = {
+    "quoted-substitution": 'bash "{S}" docs/plans/a.md "$(git merge-base main HEAD)" HEAD',
+    "bare-substitution": "bash {S} docs/plans/a.md $(git merge-base main HEAD) HEAD",
+    "bound-script-and-commit": "S={S}; B=$(git merge-base a HEAD); bash $S p $B HEAD",
+    "rev-parse-with-options": "bash {S} p $(git rev-parse --short=8 --verify -q main^) HEAD",
+    "after-a-printf-and-before-a-log": (
+        "printf '%s\\n' 'a (b)' 'c' >> p.md; bash \"{S}\" p \"$(git merge-base main HEAD)\" HEAD;"
+        " git log --format='%h' main..HEAD"
+    ),
+}
+
+
+@pytest.mark.parametrize("run_name", list(QUERY_RUNS))
+@pytest.mark.parametrize("script", list(QUERY_SCRIPTS))
+def test_a_git_query_next_to_a_script_does_not_hide_that_it_is_only_run(
+    store: Path, script: str, run_name: str
+) -> None:
+    command = QUERY_RUNS[run_name].format(S=QUERY_SCRIPTS[script])
+    assert decide(bash(command, cwd=str(project_dir())), store, "pm") is None
+
+
+# What the query's text allows, and nothing else: the rest of the command is judged as before.
+Z = "~/.claude/plugins"
+QUERY_REFUSALS = {
+    "redirect": f"bash {Z}/x/run $(git rev-parse HEAD) > {Z}/y",
+    "remove-after": f"bash {Z}/x/run $(git rev-parse HEAD); rm {Z}/y",
+    "copy-into": f"cp /tmp/x $(git rev-parse HEAD) {Z}/y",
+    "script-is-the-query": f"bash $(git rev-parse HEAD) {Z}/y",
+    "sed-script-is-the-query": f"sed -n $(git rev-parse HEAD) {Z}/y",
+    "path-built-from-the-query": f"cat {Z}/$(git rev-parse HEAD) | xargs rm",
+    "second-command-inside": f"cat {Z}/x $(git rev-parse HEAD; rm {Z}/y)",
+    "redirect-inside": f"cat {Z}/x $(git rev-parse HEAD > {Z}/y)",
+    "folder-and-query-in-variables": f"S={Z}; B=$(git rev-parse HEAD); rm -rf $S/$B",
+    "other-git-command": f"bash {Z}/x/run $(git log -1)",
+    "git-option-before-the-command": (f"bash {Z}/x/run $(git -c alias.x=y rev-parse HEAD) > {Z}/y"),
+    # An argument or a spelling outside the allowlist.
+    "unknown-option": f"bash {Z}/x/run $(git rev-parse --git-dir) > {Z}/y",
+    "option-with-a-path": f"bash {Z}/x/run $(git rev-parse --output=a HEAD) > {Z}/y",
+    "double-space": f"bash {Z}/x/run $(git rev-parse  HEAD) > {Z}/y",
+    "no-argument": f"bash {Z}/x/run $(git rev-parse) > {Z}/y",
+    "escaped-dollar": f"bash {Z}/x/run \\$(git rev-parse HEAD) > {Z}/y",
+    "backticks": f"bash {Z}/x/run `git rev-parse HEAD` > {Z}/y",
+    "quoted-argument": f"bash {Z}/x/run $(git rev-parse 'HEAD;rm') > {Z}/y",
+    "argument-with-a-dollar": f"bash {Z}/x/run $(git rev-parse $X) > {Z}/y",
+    "argument-with-a-path": f"bash {Z}/x/run $(git rev-parse /etc/passwd) > {Z}/y",
+    "mask-lookalike-redirect": f"bash {Z}/x/run $(git rev-parse HEAD)>{Z}/y",
+}
+
+
+@pytest.mark.parametrize("name", list(QUERY_REFUSALS))
+def test_a_git_query_does_not_allow_a_write_next_to_it(store: Path, name: str) -> None:
+    refusal = decide(bash(QUERY_REFUSALS[name], cwd=str(project_dir())), store, "pm")
+    assert refusal is not None
+    assert "cannot write to" in refusal
+
+
 PLUGIN_WRITES = {
     "redirect": "echo x > ~/.claude/plugins/foo",
     "rm-cache": "rm -r ~/.claude/plugins/cache/x",

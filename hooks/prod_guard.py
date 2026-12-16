@@ -56,7 +56,10 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   `/dev/null`, a file descriptor or a file outside the zone (`> /var/tmp/x`), or read from a file
   (`wc -l < f`, `while read f; do ...; done < f`); a `$(...)` of readers may stand in an argument or
   a plain assignment; a loop, an `if`, a `{ ...; }` group, `break`, `exit` and `sh -c 'STRING'` of
-  such a text read too. The commands that are left when the reads are blanked (`_read_spans`) are
+  such a text read too. A `$(git merge-base ARGS)` or `$(git rev-parse ARGS)` of plain arguments
+  prints one commit id and writes nothing: `_read_spans` scans the text with it masked
+  (`_without_git_queries`), so it does not hide that a script beside it is only run. The commands
+  that are left when the reads are blanked (`_read_spans`) are
   checked for a way to the folder, a name bound to a path in the folder by a lone assignment
   included (`F=~/.claude/x; cat $F`). A heredoc fed to `cat > FILE` or `tee FILE`, FILE outside the
   zone and the body quoted, is file content. Code that an interpreter (INTERPRETERS, python) runs
@@ -285,6 +288,13 @@ SED_PRINT_OPTIONS = frozenset("nErsuz")  # sed options that change neither files
 SED_PRINT_SCRIPT = re.compile(r"[\d,;pq=]+")  # line numbers and print or quit only: no w or e
 FIND_ACTION_PREFIXES = ("-exec", "-ok", "-delete", "-fprint", "-fls")  # find writes or runs
 BRACE_OR_GLOB = frozenset("{*?[")  # unquoted, a word may expand to other words
+# A git query prints one commit id and writes nothing (`_without_git_queries`): exactly
+# `$(git merge-base ARGS)` or `$(git rev-parse ARGS)`, single spaces, at least one argument, each
+# `--short`, `--short=<digits>`, `--verify`, `-q` or a plain word; no backslash before the `$`.
+GIT_QUERY = re.compile(
+    r"(?<!\\)\$\(git (?:merge-base|rev-parse)"
+    r"(?: (?:--short(?:=\d+)?|--verify|-q|[A-Za-z0-9][\w./@^~-]*))+\)"
+)
 # A script operand that expands, but only to one path: `~/x`, `$S/x`, `"$CLAUDE_PLUGIN_ROOT/x"`.
 SCRIPT_PATH = re.compile(r'(?P<q>"?)(?:~|\$[A-Za-z_]\w*)(?:/[\w./@+:,%=-]*)?(?P=q)')
 # Ways the shell hands a command's words to a later one: the last argument, a trap's command.
@@ -5137,6 +5147,13 @@ def _command_spans(
     ]
 
 
+def _without_git_queries(command: str) -> str:
+    """The text with each harmless git query (GIT_QUERY) replaced by `%` characters of the same
+    length, so every offset stays valid. `%` is no sed command, option, path or name the checks
+    know: the rest of the command is judged as if the query were an opaque word."""
+    return GIT_QUERY.sub(lambda found: "%" * len(found[0]), command)
+
+
 def _read_spans(command: str, zone: _Zone, cwd: str) -> list[tuple[int, int]]:
     """The spans of a Bash command, as written, that only read or run a file (`_command_reads`,
     given the zone's `readers`), for a zone a session may read: blanked, they leave what writes.
@@ -5150,7 +5167,11 @@ def _read_spans(command: str, zone: _Zone, cwd: str) -> list[tuple[int, int]]:
     are not marked as in the pipeline (`(find x) | xargs rm`): it is then read whole. So is a
     text that feeds code (`_feeds_code`) with a redirection that takes many commands' output
     (`_writes_for_many`); in one without, a run that writes such a file is not blanked
-    (`_read_runs`)."""
+    (`_read_runs`).
+
+    The text is scanned with each harmless git query masked (`_without_git_queries`): the spans
+    keep their offsets, and the caller blanks the original text with them."""
+    command = _without_git_queries(command)
     if WORDS_HANDED_ON.search(command):
         return []
     commands: list[_SimpleCommand] | None = _shell_words().simple_commands(
