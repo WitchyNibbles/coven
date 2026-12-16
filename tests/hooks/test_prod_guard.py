@@ -7745,6 +7745,8 @@ WORKTREE_MOVES = {
     "cd-then-git-diff": f"cd {W}; git diff a b -- t/.opencode/plugins/lib/a.js | head -60",
     "git-c-diff": f"git -C {W} diff a b -- t/.opencode/plugins/a.js",
     "cd-then-sed": f"cd {W} && sed -i '54,92d' t/.opencode/plugins/a.js",
+    "cd-quoted-path": f'cd "{W}" && git add t/plugins/a.js',
+    "cd-single-quoted-path": f"cd '{W}' && git add t/plugins/a.js",
     "cd-then-mv": f"cd {W} && mv t/plugins/a.js /tmp/a.js",
     # In the worktree, `plugins` is the project's own folder.
     "cd-then-rm-its-plugins": f"cd {W} && rm -rf plugins",
@@ -7760,6 +7762,120 @@ def test_a_pm_may_move_into_a_projects_worktree_and_change_its_plugins_named_fil
     store: Path, name: str
 ) -> None:
     assert decide(bash(WORKTREE_MOVES[name], cwd=str(project_dir())), store, "pm") is None
+
+
+# What the worktree path leads to is still a folder below the project, not the home folder: the
+# rest of the line runs there, and main allowed all of it.
+IN_THE_WORKTREE = {
+    "tar-extract": "tar -xf /tmp/x.tar",
+    "rsync-into-here": "rsync -a /tmp/a/ .",
+    "cp-into-here": "cp /tmp/a .",
+    "mv-into-here": "mv /tmp/a .",
+    "find-delete": "find . -name '*.pyc' -delete",
+    "unzip": "unzip a.zip",
+    "chmod": "chmod -R u+w .",
+    "rm-up-to-the-project": "rm -rf ../../..",
+    "rm-a-sibling": "rm -rf ../y",
+    "git-commit-message-with-a-plain-word": "git add plugins/a && git commit -m x",
+    "ln-here": "ln -s /tmp/a b",
+    "install-here": "install -m 644 /tmp/a .",
+    "tar-create": "tar -cf /tmp/x.tar .",
+}
+
+
+@pytest.mark.parametrize("name", IN_THE_WORKTREE)
+@pytest.mark.parametrize("after", ["", " && git add t/plugins/a.js"])
+def test_the_rest_of_a_line_in_a_projects_worktree_is_judged_as_running_there(
+    store: Path, name: str, after: str
+) -> None:
+    command = f"cd {W} && {IN_THE_WORKTREE[name]}{after}"
+    assert decide(bash(command, cwd=str(project_dir())), store, "pm") is None
+
+
+# Alone, these were allowed on main; with a `plugins` path after them the word `.claude` or `*`
+# stays as written and the old reading refuses, as it did.
+IN_THE_WORKTREE_ALONE = {
+    "cp-a-claude-folder-into-here": "cp -r /tmp/a/.claude .",
+    "rm-glob": "rm -rf *",
+}
+
+
+@pytest.mark.parametrize("name", IN_THE_WORKTREE_ALONE)
+def test_a_line_in_a_projects_worktree_with_a_claude_or_glob_word_is_judged_as_running_there(
+    store: Path, name: str
+) -> None:
+    command = f"cd {W} && {IN_THE_WORKTREE_ALONE[name]}"
+    assert decide(bash(command, cwd=str(project_dir())), store, "pm") is None
+
+
+# Everyday lines after `cd W &&` that main allowed: all of them stay allowed.
+EVERYDAY_IN_THE_WORKTREE = [
+    "ls -la",
+    "npm test",
+    "npm ci && npm run build",
+    "uv run pytest tests/ -q",
+    "make test",
+    "git status --short && git log --oneline -5",
+    "git diff --stat",
+    "git checkout -b feat/x",
+    "git merge origin/main",
+    "git push -u origin feat/x",
+    "git rebase origin/main",
+    "git stash && git stash pop",
+    "grep -rn foo src | head",
+    "rg foo",
+    "cat README.md",
+    "echo hi > out.txt",
+    "mkdir -p build && cp -r src build/",
+    "rm -rf build dist node_modules",
+    "sed -i 's/a/b/' src/x.py",
+    "python3 scripts/gen.py",
+    "python3 -m pytest",
+    "cd opencode && npm ci",
+    "for f in *.md; do wc -l $f; done",
+    "find . -name '*.md' | xargs wc -l",
+    "find . -name node_modules -prune -o -type f -print | head",
+    "tar -czf /tmp/x.tgz src",
+    "curl -s localhost:3000 | head",
+    "docker compose ps",
+    "gh pr view --json title",
+    "chmod +x scripts/run.sh && ./scripts/run.sh",
+    "touch a b c && ls",
+    "mv a b",
+    "diff -u a b",
+    "cd .. && ls",
+    "ln -s ../a b",
+    "rm -rf ../../../x",
+    "rsync -a ../y/ .",
+    "cp -a ../y/. . && git add -A",
+    "find . -type f -name '*.tmp' -delete",
+    "unzip -o /tmp/a.zip -d out",
+    "jq . package.json",
+]
+
+
+@pytest.mark.parametrize("rest", EVERYDAY_IN_THE_WORKTREE)
+def test_what_main_allowed_after_a_cd_into_a_projects_worktree_stays_allowed(
+    store: Path, rest: str
+) -> None:
+    assert decide(bash(f"cd {W} && {rest}", cwd=str(project_dir())), store, "pm") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"git -C {W} log --oneline -3",
+        f"git -C {W} commit -m 'wip'",
+        f"pushd {W} && ls",
+        f"cd '{W}' && ls",
+        f"git -C {W} checkout -- .",
+        f"git -C {W} rm -r .",
+    ],
+)
+def test_git_c_a_projects_worktree_leaves_the_rest_of_the_line_as_it_was(
+    store: Path, command: str
+) -> None:
+    assert decide(bash(command, cwd=str(project_dir())), store, "pm") is None
 
 
 # What a worktree path in a `cd` or `git -C` must not hide: a word the shell may cut or build a
@@ -7789,6 +7905,10 @@ WORKTREE_REFUSALS = {
     "git-alias": f"cd {W} && git -c alias.z='!rm -rf plugins' z",
     "git-submodule-foreach": f"cd {W} && git submodule foreach rm -rf plugins",
     "git-rebase-exec": f"cd {W} && git rebase --exec 'rm -rf plugins' main",
+    # A path the text does not spell plainly gets no rename: the old reading stands.
+    "path-with-a-backslash": "cd /home/user/proj/.cl\\aude/worktrees/x && git add t/plugins/a.js",
+    "path-with-an-empty-quote": "cd /home/user/proj/.cl''aude/worktrees/x && git add t/plugins/a.js",
+    "path-in-a-quoted-part": 'cd /home/user/proj/".claude"/worktrees/x && git add t/plugins/a.js',
     "users-own-worktree": "cd ~/.claude/worktrees/x && rm -rf plugins",
     "git-c-users-own-worktree": "git -C ~/.claude/worktrees/x rm -rf plugins",
     "git-c-then-pipeline-read-in-the-users-worktree": (

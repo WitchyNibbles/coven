@@ -8,13 +8,17 @@
   `git -C <repo>/.claude/worktrees/x diff a b -- t/plugins/a.js` are allowed. The path must be
   absolute and literal, with no `..` or glob, and its `<repo>/.claude` must be none of Claude
   Code's user folders (symlinks resolved); it counts only as the one operand of `cd` or `pushd`, or
-  the `-C` value of a git command. Nothing is exempt unless the session's folder is clear of the
-  plugins folder, every `cd`, `pushd` and `popd` of the text has one literal operand (no `cd -`, no
-  `popd`, no `$X`), no `cd` can lead to the user folder, and no word left can name `plugins`
-  once the reads and the plain commands (some git subcommands, python with a script, `cp`, `mv`,
-  `rm`, `mkdir`, `touch`, a line-editing `sed`) are set aside. `env -C`, `xargs`, `find -execdir`,
-  `python3 -c`, a shell string, an assignment and a heredoc keep the old reading, as does the
-  user folder's own `~/.claude/worktrees/x`.
+  the `-C` value of a git command, and only its `.claude` component is set aside (read as
+  `_claude`): the path keeps its depth, so the rest of the line is still judged as running in the
+  project (`cd <repo>/.claude/worktrees/x && tar -xf a.tar` stays allowed). A word that does not
+  spell the path plainly (`.cl\aude`) is not exempt. Nothing is exempt unless the session's folder
+  is clear of the plugins folder, every `cd`, `pushd` and `popd` word of the text is a command
+  with one literal operand (no `cd -`, no `popd`, no `$X`; a `cd` word in a commit message or a
+  quoted string drops the exemption), no `cd` can lead to the user folder, and no word left can
+  name `plugins` once the reads and the plain commands (some git subcommands, python with a
+  script, `cp`, `mv`, `rm`, `mkdir`, `touch`, a line-editing `sed`) are set aside. `env -C`,
+  `xargs`, `find -execdir`, `python3 -c`, a shell string, an assignment and a heredoc keep the old
+  reading, as does the user folder's own `~/.claude/worktrees/x`.
 - The production guard no longer refuses a PM running a plugin's script because a harmless git
   query stands beside it: `bash "$S" docs/plans/a.md "$(git merge-base main HEAD)" HEAD` is
   allowed. Only `$(git merge-base ARGS)` and `$(git rev-parse ARGS)` with plain arguments count

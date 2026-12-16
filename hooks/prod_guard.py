@@ -63,14 +63,17 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   assignment. Anywhere else (an argument of `cp`, part of a path) it stays as written. For the
   plugins folder only (`_Zone.project_worktrees`), a project's worktree path
   (`<dir>/.claude/worktrees/<name>`, absolute, literal, no `..`, whose `<dir>/.claude` is none of
-  Claude Code's user folders) is blanked as well where it is the one operand of a `cd` or `pushd`
-  or the `-C` value of a plain git command (`_worktree_spans`): that `.claude` is the project's,
-  not the folder that holds the plugins. It holds only when the session's folder is clear of the
+  Claude Code's user folders) has its `.claude` component written as `_claude` (the same length:
+  the path keeps its depth and does not lead to the home folder) where it is the one operand of a
+  `cd` or `pushd` or the `-C` value of a plain git command, and the word spells it plainly (bare
+  or in one pair of quotes: `_worktree_spans`, `_renamed`): that `.claude` is the project's, not
+  the folder that holds the plugins. It holds only when the session's folder is clear of the
   zone, every `cd`, `pushd` and `popd` word of the text is a scanned command with one literal
-  operand, no place a `cd` can lead to is the user folder, and no relative word left, once the
-  reads and the plain commands (a few git subcommands, python with a script, `cp`, `mv`, `rm`,
-  `mkdir`, `touch`, a line-editing `sed`) are blanked, can name the plugins folder (`env -C`,
-  `xargs`, `find -execdir`, `python3 -c` and a shell string keep the old reading). The
+  operand (so a `cd` word in a commit message, a quote or a heredoc drops it), no place a `cd`
+  can lead to is the user folder, and no word left, once the reads and the plain commands (a few
+  git subcommands, python with a script, `cp`, `mv`, `rm`, `mkdir`, `touch`, a line-editing
+  `sed`) are blanked, can name the plugins folder (`env -C`, `xargs`, `find -execdir`,
+  `python3 -c` and a shell string keep the old reading). The
   commands that are left when the reads are blanked (`_read_spans`) are
   checked for a way to the folder, a name bound to a path in the folder by a lone assignment
   included (`F=~/.claude/x; cat $F`). A heredoc fed to `cat > FILE` or `tee FILE`, FILE outside the
@@ -329,6 +332,7 @@ WORKTREE_SED_SCRIPT = re.compile(
 # Words that make a `cd` run more than once, or when the text says: a loop, a function.
 REPEATING_WORDS = frozenset({"for", "while", "until", "select", "function", "coproc"})
 FUNCTION_DEFINITION = re.compile(r"\w\s*\(\s*\)")
+RENAMED_CLAUDE = "_claude"  # the name that stands for a project's `.claude`: no folder, no parent
 MOST_WORKTREE_MOVES = 16  # more `cd`s than this are not followed
 MOST_WORKTREE_PLACES = 256  # nor are more folders than this that they can lead to
 # A script operand that expands, but only to one path: `~/x`, `$S/x`, `"$CLAUDE_PLUGIN_ROOT/x"`.
@@ -5300,9 +5304,11 @@ def _read_spans(command: str, zone: _Zone, cwd: str) -> list[tuple[int, int]]:
 def _worktree_spans(
     command: str, zone: _Zone, cwd: str, spans: Sequence[tuple[int, int]]
 ) -> list[tuple[int, int]]:
-    """The spans of the project worktree paths (`_project_worktree`) a Bash text only moves into:
-    the one operand of a `cd` or `pushd`, or the one `-C` value of a plain git command
-    (`_plain_command`). Blanked with the reads, they leave no `.claude` that names the folder
+    """The spans of the `.claude` component of the project worktree paths (`_project_worktree`) a
+    Bash text only moves into: the one operand of a `cd` or `pushd`, or the one `-C` value of a
+    plain git command (`_plain_command`), when the word spells the path plainly
+    (`_claude_component`). The caller writes each as `_claude` (`_renamed`), the same length: the
+    path keeps its depth and still leads below the project, but no `.claude` names the folder
     holding the plugins: `cd <repo>/.claude/worktrees/x && git add t/plugins/a.js`.
 
     None at all (the old reading stands) unless every one of these holds: the session's folder is
@@ -5337,7 +5343,33 @@ def _worktree_spans(
     blanks = [*spans, *((each.start, each.end) for each in plain)]
     if any(_may_be_plugins(word, zone) for word in _words_of(_blank(command, blanks))):
         return []
-    return [(word.start, word.end) for word in found]
+    return [span for word in found if (span := _claude_component(word)) is not None]
+
+
+def _claude_component(word: _ShellWord) -> tuple[int, int] | None:
+    """The span, in the text as written, of the `.claude` component of a project worktree path
+    word, when the word spells the path plainly (bare, or in one pair of quotes); None otherwise,
+    and then the old reading stands for it."""
+    value = word.value
+    found = None if value is None else WORKTREE_PATH.fullmatch(value)
+    if value is None or found is None:
+        return None
+    for quote in ("", '"', "'"):
+        if word.raw == f"{quote}{value}{quote}":
+            start = word.start + len(quote) + found.end(1) - len(CLAUDE_FOLDER)
+            return start, start + len(CLAUDE_FOLDER)
+    return None
+
+
+def _renamed(text: str, spans: Iterable[tuple[int, int]]) -> str:
+    """`text` with each span that holds `.claude` written as RENAMED_CLAUDE, of the same length:
+    the path still leads somewhere below its folder, and no word names the holder of the plugins.
+    A span that holds anything else is left as written."""
+    chars = list(text)
+    for start, end in spans:
+        if text[start:end] == CLAUDE_FOLDER:
+            chars[start:end] = RENAMED_CLAUDE
+    return "".join(chars)
 
 
 def _project_worktree(value: str | None, zone: _Zone) -> bool:
@@ -5754,8 +5786,9 @@ def _bash_touches(call: Call, zone: _Zone, *, follow_cds: bool = False) -> bool:
         if zone.shell_reads and _interpreter_names_zone(bash.command, zone):
             return True
         spans = _read_spans(bash.command, zone, call.cwd)
-        spans += _worktree_spans(bash.command, zone, call.cwd, spans)
+        projects = _worktree_spans(bash.command, zone, call.cwd, spans)
         code, glob_code = _blank(code, spans), _blank(glob_code, spans)
+        code, glob_code = _renamed(code, projects), _renamed(glob_code, projects)
     if zone.writes_inside and _odd_job_mention(code):
         return True  # CLAUDE_JOB_DIR used otherwise than as written out: where it goes is unknown
     clear = (follow_cds and _clear_folder(cwd, zone)) or (
