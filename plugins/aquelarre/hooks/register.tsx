@@ -923,14 +923,13 @@ function messageHead({ Text, t }: Parts, kind: string, refs: readonly string[], 
   ]
 }
 
+/** What a card's message line says. An empty `kind` is a line that did not parse: `text` is then the line as written. */
+type MessageData = { kind: string; refs: readonly string[]; text: string; isUndelivered: boolean; others: number }
+
 /** A message line as a card shows it: parsed into its parts, or as written when it does not parse. */
-function printed(parts: Parts, line: string, own: string, isUndelivered: boolean) {
-  const { Text, t } = parts
+function lineData(line: string, isUndelivered: boolean): MessageData {
   const message = parseMessage(line)
-  if (message) {
-    return [...messageHead(parts, message.kind, message.refs, own, isUndelivered), <Text color="inactive">{message.text}</Text>]
-  }
-  return [isUndelivered && <Text color="error">{`${t.notDelivered}  `}</Text>, <Text color="inactive">{line}</Text>]
+  return { kind: message?.kind ?? '', refs: message?.refs ?? [], text: message?.text ?? line, isUndelivered, others: 0 }
 }
 
 /**
@@ -946,24 +945,30 @@ function awaitedItem(witch: Witch): { ask: Ask; others: number } | undefined {
 }
 
 /**
- * The message a card shows. A card that waits on the GM (a dead one too) shows its last message out
+ * What a card's message says. A card that waits on the GM (a dead one too) shows its last message out
  * when that is the first thing it waits on, else the awaited item itself. Any other card shows its
  * last out, else its last in. The not-delivered flag belongs to the last out, so only that line carries it.
  */
+function messageData(witch: Witch, t: Text): MessageData {
+  const item = awaitedItem(witch)
+  if (item) return { kind: item.ask.kind, refs: [item.ask.ref], text: t.awaitingReply, isUndelivered: false, others: item.others }
+  if (witch.lastOut) return lineData(witch.lastOut, witch.isUndelivered)
+  if (witch.lastIn) return lineData(witch.lastIn, false)
+  const fallback = t.stateWords[witch.state] === undefined ? witch.state : t.noMessages
+  return { kind: '', refs: [], text: fallback, isUndelivered: false, others: 0 }
+}
+
+/** The message a card shows, drawn from its data. */
 function messageBody(parts: Parts, { witch }: Live) {
   const { Text, t } = parts
-  const item = awaitedItem(witch)
-  if (item) {
-    return [
-      ...messageHead(parts, item.ask.kind, [item.ask.ref], witch.name, false),
-      <Text color="inactive">{t.awaitingReply}</Text>,
-      item.others > 0 && <Text color="inactive">{` ${t.more(item.others)}`}</Text>,
-    ]
-  }
-  if (witch.lastOut) return printed(parts, witch.lastOut, witch.name, witch.isUndelivered)
-  if (witch.lastIn) return printed(parts, witch.lastIn, witch.name, false)
-  const fallback = t.stateWords[witch.state] === undefined ? witch.state : t.noMessages
-  return [<Text color="inactive">{fallback}</Text>]
+  const data = messageData(witch, t)
+  const text = <Text color="inactive">{data.text}</Text>
+  if (data.kind === '') return [data.isUndelivered && <Text color="error">{`${t.notDelivered}  `}</Text>, text]
+  return [
+    ...messageHead(parts, data.kind, data.refs, witch.name, data.isUndelivered),
+    text,
+    data.others > 0 && <Text color="inactive">{` ${t.more(data.others)}`}</Text>,
+  ]
 }
 
 function detailLine(parts: Parts, one: Live) {
