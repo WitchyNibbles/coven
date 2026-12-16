@@ -24,7 +24,9 @@
   the `-C` value of a git command, and only its `.claude` component is set aside (read as
   `_claude`): the path keeps its depth, so the rest of the line is still judged as running in the
   project (`cd <repo>/.claude/worktrees/x && tar -xf a.tar` stays allowed). A word that does not
-  spell the path plainly (`.cl\aude`) is not exempt. Nothing is exempt unless the session's folder
+  spell the path plainly (`.cl\aude`) is not exempt, and a `git -C` worktree is not exempt when a
+  word of the line that can be `plugins` leads into the plugins folder through a symlink in the
+  worktree (`git -C <worktree> diff --output=link/plugins/a`, `link` -> the user folder). Nothing is exempt unless the session's folder
   is clear of the plugins folder, every `cd`, `pushd` and `popd` word of the text is a command
   with one literal operand (no `cd -`, no `popd`, no `$X`; a `cd` word in a commit message or a
   quoted string drops the exemption), no `cd` can lead to the user folder, and no word left can

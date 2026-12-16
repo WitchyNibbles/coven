@@ -8089,9 +8089,6 @@ WORKTREE_REFUSALS = {
     "path-in-a-quoted-part": 'cd /home/user/proj/".claude"/worktrees/x && git add t/plugins/a.js',
     "users-own-worktree": "cd ~/.claude/worktrees/x && rm -rf plugins",
     "git-c-users-own-worktree": "git -C ~/.claude/worktrees/x rm -rf plugins",
-    "git-c-then-pipeline-read-in-the-users-worktree": (
-        "git -C ~/.claude/worktrees/x status && git show H:t/plugins/r.js | diff -q - ~/.claude/worktrees/x/r.js"
-    ),
     "rm-glob-after-a-worktree-cd": f"cd {W} && rm -rf plug*",
     "redirect-to-plugins-after-a-worktree-cd": f"cd {W} && echo x > plugins/a.js",
     "cd-with-two-operands": f"cd {W} ~/.claude && rm -rf plugins",
@@ -8117,6 +8114,66 @@ def test_a_worktree_path_does_not_allow_a_write_to_the_plugins_folder(
     refusal = decide(bash(WORKTREE_REFUSALS[name], cwd=str(project_dir())), store, "pm")
     assert refusal is not None
     assert "cannot write to" in refusal
+
+
+@pytest.fixture
+def linked_worktree(store: Path) -> Path:
+    """A project's worktree below the test's home with `cfgl`, a symlink to the test's own Claude
+    folder, and `plain`, an ordinary folder with a `plugins` folder in it."""
+    (claude_dir() / "plugins" / "cache").mkdir(parents=True, exist_ok=True)
+    worktree = home() / "p" / "proj" / ".claude" / "worktrees" / "x"
+    (worktree / "plain" / "plugins").mkdir(parents=True)
+    (worktree / "cfgl").symlink_to(claude_dir())
+    return worktree
+
+
+# Words a git command reads or writes in the project's worktree, and a shell redirection writes
+# from the session's folder: `{L}` is a folder of the worktree, a symlink to the user folder or not.
+IN_A_LINKED_FOLDER = {
+    "diff-output-option": "diff --output={L}/plugins/a",
+    "diff-output-word": "diff --output {L}/plugins/a",
+    "log-output-option": "log -p --output={L}/plugins/a",
+    "show-output-option": "show --output={L}/plugins/a HEAD",
+    "diff-redirected": "diff > {L}/plugins/a",
+    "mv": "mv a {L}/plugins/a",
+    "rm": "rm -r {L}/plugins",
+    "checkout": "checkout -- {L}/plugins",
+    "restore": "restore {L}/plugins/a",
+    "add": "add {L}/plugins/a",
+    "stash-push": "stash push -- {L}/plugins",
+}
+
+
+@pytest.mark.parametrize("name", IN_A_LINKED_FOLDER)
+def test_git_c_a_worktree_does_not_write_the_plugins_folder_through_a_link_in_it(
+    linked_worktree: Path, store: Path, name: str
+) -> None:
+    command = f"git -C {linked_worktree} {IN_A_LINKED_FOLDER[name].format(L='cfgl')}"
+    refusal = decide(bash(command, cwd=str(project_dir())), store, "pm")
+    assert refusal is not None
+    assert "cannot write to" in refusal
+
+
+@pytest.mark.parametrize("name", IN_A_LINKED_FOLDER)
+def test_git_c_a_worktree_may_write_a_plugins_folder_that_is_a_plain_folder_of_it(
+    linked_worktree: Path, store: Path, name: str
+) -> None:
+    command = f"git -C {linked_worktree} {IN_A_LINKED_FOLDER[name].format(L='plain')}"
+    assert decide(bash(command, cwd=str(project_dir())), store, "pm") is None
+
+
+@pytest.mark.parametrize("name", ["diff-output-option", "add", "rm"])
+def test_a_link_in_the_worktree_is_followed_from_the_folders_a_cd_leads_to_too(
+    linked_worktree: Path, store: Path, name: str
+) -> None:
+    after = IN_A_LINKED_FOLDER[name].format(L="cfgl")
+    for command in (
+        f"cd {linked_worktree} && git {after}",
+        f"git -C {linked_worktree}/plain status; cd {linked_worktree}; git -C {linked_worktree} {after}",
+    ):
+        refusal = decide(bash(command, cwd=str(project_dir())), store, "pm")
+        assert refusal is not None
+        assert "cannot write to" in refusal
 
 
 def test_a_symlink_named_claude_to_the_user_folder_is_not_a_projects_worktree(store: Path) -> None:

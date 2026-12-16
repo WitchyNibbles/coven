@@ -66,7 +66,10 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   Claude Code's user folders) has its `.claude` component written as `_claude` (the same length:
   the path keeps its depth and does not lead to the home folder) where it is the one operand of a
   `cd` or `pushd` or the `-C` value of a plain git command, and the word spells it plainly (bare
-  or in one pair of quotes: `_worktree_spans`, `_renamed`): that `.claude` is the project's, not
+  or in one pair of quotes: `_worktree_spans`, `_renamed`; a `-C` one only when no word that can
+  be the plugins folder leads into the zone or a user folder through a link, `cfgl/plugins/a`,
+  from the worktree, the places a `cd` leads to or the session's folder:
+  `_leads_into_user_folder`): that `.claude` is the project's, not
   the folder that holds the plugins. It holds only when the session's folder is clear of the
   zone, every `cd`, `pushd` and `popd` word of the text is a scanned command with one literal
   operand (so a `cd` word in a commit message, a quote or a heredoc drops it), no place a `cd`
@@ -5386,6 +5389,7 @@ def _worktree_spans(
     start = os.path.realpath(cwd)
     if (
         not zone.project_worktrees
+        or "/worktrees/" not in command
         or not _clear_folder(start, zone)
         or WORDS_HANDED_ON.search(command)
         or "CDPATH" in command
@@ -5393,15 +5397,22 @@ def _worktree_spans(
         return []
     commands = _scanned_commands(command)
     moves = None if commands is None else _move_operands(command, commands, zone)
-    if commands is None or moves is None or not _stays_off(moves, cwd, zone):
+    places = None if moves is None else _places(moves, cwd)
+    if commands is None or moves is None or places is None or not _stays_off(places, zone):
         return []
     plain = [each for each in commands if _plain_command(each, zone)]
-    folders = [_git_parts(_proper_words(each.words)) for each in plain]
-    found = [
+    parts = [_git_parts(_proper_words(each.words)) for each in plain]
+    git_folders = [
         word
-        for word in [*moves, *(parts[0] for parts in folders if parts is not None and parts[0])]
+        for part in parts
+        if part is not None and (word := part[0]) is not None
         if _project_worktree(word.value, zone)
     ]
+    linked = bool(git_folders) and _leads_into_user_folder(
+        commands, [*places, *(word.value or "" for word in git_folders)], zone
+    )
+    found = [word for word in moves if _project_worktree(word.value, zone)]
+    found += [] if linked else git_folders
     if not found:
         return []
     blanks = [*spans, *((each.start, each.end) for each in plain)]
@@ -5485,18 +5496,63 @@ def _move_operands(
     return operands
 
 
-def _stays_off(moves: Sequence[_ShellWord], cwd: str, zone: _Zone) -> bool:
-    """Whether the folders the `cd`s of a text can leave a command in are none of Claude Code's
-    user folders or inside the zone. A `cd` may fail or not run (`a && b`, `a || b`, a subshell),
-    so each one is taken as a way to the next place or none, in both the session's folder as
-    written and as resolved (`cd ..` goes up the written path)."""
+def _places(moves: Sequence[_ShellWord], cwd: str) -> set[str] | None:
+    """The folders the `cd`s of a text can leave a command in, from the session's folder as written
+    and as resolved (`cd ..` goes up the written path). A `cd` may fail or not run (`a && b`,
+    `a || b`, a subshell), so each one is taken as a way to the next place or none. None when
+    there are more than MOST_WORKTREE_PLACES."""
     places = {os.path.abspath(cwd), os.path.realpath(cwd)}
     for word in moves:
         value = word.value or ""
         reached = {os.path.normpath(os.path.join(place, value)) for place in places}
         places |= reached | {os.path.realpath(place) for place in reached}
         if len(places) > MOST_WORKTREE_PLACES:
-            return False
+            return None
+    return places
+
+
+def _in_user_folder(path: str, zone: _Zone) -> bool:
+    """Whether a path, symlinks resolved, is inside the zone or one of Claude Code's user folders."""
+    real = os.path.realpath(path)
+    return _in_zone(real, zone) or any(
+        _inside(real, os.path.realpath(folder)) for folder in _claude_folders()
+    )
+
+
+def _leads_into_user_folder(
+    commands: Sequence[_SimpleCommand], bases: Iterable[str], zone: _Zone
+) -> bool:
+    """Whether a word of the commands that may be the plugins folder (`_may_be_plugins`) leads,
+    resolved from any of the `bases` with symlinks followed, into the zone or a user folder. A
+    word is a command's word, the value after the `=` of an option (`--output=x/plugins/a`) or a
+    target of a redirection. Why: `git -C W` reads its words from W and the shell writes a `>`
+    target from the session's folder, and a link inside W (`cfgl` -> the user folder) makes
+    `cfgl/plugins/a` the zone though no word names `.claude`. After a `cd W` the other checks
+    follow the `cd`; they do not follow `-C`."""
+    words = [
+        text
+        for each in commands
+        for text in (
+            *(word.value for word in each.words),
+            *each.write_paths,
+            *each.argument_writes,
+            *each.redirect_inputs,
+            *each.input_files,
+        )
+        if text is not None
+    ]
+    words += [text.partition("=")[2] for text in words if text.startswith("-") and "=" in text]
+    return any(
+        _in_user_folder(os.path.join(base, text), zone)
+        for text in words
+        if _may_be_plugins(text, zone)
+        for base in bases
+    )
+
+
+def _stays_off(places: Iterable[str], zone: _Zone) -> bool:
+    """Whether none of the folders the `cd`s of a text can lead to (`_places`) is one of Claude
+    Code's user folders or inside the zone."""
     user_folders = {os.path.realpath(folder) for folder in _claude_folders()}
     return not any(
         os.path.realpath(place) in user_folders or _in_zone(os.path.realpath(place), zone)
