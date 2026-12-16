@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- aquelarre: `/aquelarre` also answers with the list of live PMs as text, with the time of its read,
+  for the surfaces that do not show the pane (Claude Desktop over Remote Control). When no surface
+  places the pane, the first line carries the reason the engine gave.
 - The GM/PM hierarchy on OpenCode: `coven opencode serve start|stop|status` runs one
   password-protected `opencode serve` on loopback for the profile, and `coven opencode gm` opens
   the OpenCode TUI on it as the general manager. The GM launches, lists, messages, resumes and

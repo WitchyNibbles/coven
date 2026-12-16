@@ -7,7 +7,8 @@ second plugin in the coven marketplace and installs with coven.
 
 - **A pane.** `/aquelarre` opens a pane beside the chat: one card per live project manager, with its
   state, how long it has been in it, the plan it is working through, what it waits on and the last
-  messages it sent and received.
+  messages it sent and received. The command also answers with the same list as text, one line per
+  live project manager, for surfaces that do not show the pane.
 - **A band** above the prompt: one row that sums up how many project managers are working or
   waiting, dim when no one is working.
 - **Toasts** when a project manager asks a question, needs a production step, finishes or dies.
