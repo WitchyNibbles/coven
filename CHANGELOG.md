@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-17)
 
 - The production guard's package rule now reads a word with its quotes and backslashes dropped, as
   the shell joins them: `npx @anthropic-ai/claude"-code"`, `npx "@anthropic-ai/claude"-code` and
