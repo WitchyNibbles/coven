@@ -104,8 +104,10 @@ writes nothing. `%` is used because it is no sed command, option, path or name t
 **Files:** as Task 1.
 
 **Interfaces:** Produces a `_Zone` field, true for the plugins zone
-only, and `_worktree_spans(command, zone, cwd, spans) -> list[tuple[int, int]]`, whose spans
-`_read_spans`'s caller blanks with the reads.
+only, and `_worktree_spans(command, zone, cwd, spans) -> list[tuple[int, int]]`: the spans of the
+`.claude` component of each such path, which `_read_spans`'s caller writes as `_claude` (same
+length). The path is renamed, not blanked: `cd` with no operand goes to the home folder, and then
+`cd W && tar -xf a.tar` read as a write above the plugins folder.
 
 The spans are the worktree paths the text only moves into. A worktree path is a literal absolute
 path `<dir>/.claude/worktrees/<name>[/...]`, no `..`, no glob, whose `<dir>/.claude`, symlinks
