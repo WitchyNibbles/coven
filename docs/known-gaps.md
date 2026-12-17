@@ -166,9 +166,9 @@ store and the approvals in it.
   - a git write through a link that leads to Claude Code's plugins folder under a name that is not
     `plugins` (`git -C /home/user/proj/.claude/worktrees/x diff --output=lk/a`, `lk` a link in the
     worktree): the link check resolves only the words that can name the plugins folder;
-  - a copy whose last operand is a variable the guard does not know and whose real target starts
-    with another variable (`C=~; cp /tmp/x $C/.claude/skills/y $Z`): the last operand is taken as
-    the target, and the target before it is not read.
+  - a copy whose last operand is a variable that may expand to nothing, so that the operand
+    before it becomes the target, when that operand starts with another variable
+    (`C=~; cp /tmp/x $C/.claude/skills/y $Z`): the last operand is taken as the target.
 - If a hook script is deleted and the hook runs under bash as sh, it exits 127, which does not
   block the call.
 - False positives, which fail closed (the call is refused, and the PM asks the GM):
@@ -183,7 +183,9 @@ store and the approvals in it.
   sed may read apart (a delimiter inside `[...]`, which GNU sed reads as part of the regex:
   `s/[/]/x/`), and a quoted glob on a line with any command other than plain data commands (`ls`,
   `grep`, `cat`, a sed whose script runs nothing, `find` without actions...) or with an unquoted `$`
-  (`ls '.*' $d`, `ls '.*'; git status`).
+  (`ls '.*' $d`, `ls '.*'; git status`), and a `git -C` line in a project's worktree with more than
+  2000 pairs of a word that may name `plugins` and a folder it is read from (`MOST_LINK_CHECKS`):
+  it is judged as before, so a long run of `git -C <worktree> add plugins/aN` lines is refused.
 - More false positives for the user folder, kept on purpose since they fail closed:
   - an MCP tool's repo-relative path that names `.claude` (github's `path=".claude/CLAUDE.md"`,
     serena's `relative_path=".claude/agents"`): the guard cannot tell the server's root, which

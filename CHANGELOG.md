@@ -6,7 +6,7 @@
   as the shell joins them: `npx @anthropic-ai/claude"-code"`, `npx "@anthropic-ai/claude"-code`
   and a name with an escaped hyphen are refused like `npx @anthropic-ai/claude-code`, alone or
   beside a search for a local file named like the package. A search pattern that spells the name
-  with an escape is now refused too; main allowed it.
+  with an escape (`sed -n '/claude\-code/p' f`) is now refused too; before, it was allowed.
 - The production guard no longer lets a quote mark in a comment (`# it's`) hide what follows it:
   `# it's` and then `(ls claude-code.js) | xargs npm i`, or a piped subshell after
   `printenv COVEN_SESSION_ROLE`, looked quoted and was allowed. Comments and quoted heredoc bodies
