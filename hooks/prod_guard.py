@@ -6144,9 +6144,13 @@ def _skipping_quote_mask(text: str, skipped: Sequence[tuple[int, int]]) -> tuple
     """`_quote_mask` that reads each of the `skipped` spans as plain text with no quote in it, and
     whether the spans fit the quotes: False when one starts inside a quote or inside a character
     the mask has already passed (a backslash that jumps over its start), so the mask and the spans
-    do not agree on what is a quote."""
+    do not agree on what is a quote. An empty span is none, so every jump moves forward; one that
+    starts inside another is never entered and does not fit."""
     mask = bytearray(len(text))
-    ends = dict(skipped)
+    ends: dict[int, int] = {}
+    for start, end in skipped:
+        if end > start:
+            ends[start] = max(end, ends.get(start, end))
     entered = 0
     quote = ""  # the quote that is open: `'`, `$'` or `"`
     at = 0

@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
@@ -9495,3 +9496,104 @@ def test_the_config_helper_refuses_a_home_that_is_not_the_marked_scratch_home(
     with pytest.raises(RuntimeError, match="scratch home"):
         write_config("{}")
     assert not (Path(os.environ["HOME"]) / ".config").exists()
+
+
+# --- the quote mask moves forward whatever spans it is given: an empty heredoc body or comment
+# is no span, and a repeated, overlapping or unordered one cannot make it loop ---
+
+
+def finishes(call: Callable[..., Any], *args: Any) -> Any:
+    """What `call(*args)` returns, or a failed test when it does not return: a loop in the hook
+    would otherwise stall the run, and a hook that times out lets the call through."""
+    box: list[Any] = []
+    worker = threading.Thread(target=lambda: box.append(call(*args)), daemon=True)
+    worker.start()
+    worker.join(10)
+    assert box, "the call does not return"
+    return box[0]
+
+
+@pytest.mark.parametrize(
+    ("text", "spans", "fits"),
+    [
+        ("cat <<'E'\nE\n", [(10, 10)], True),
+        ("cat <<'E'\nE\ncat <<'F'\nF\n", [(10, 10), (23, 23)], True),
+        ("echo a #\necho b\n", [(7, 7)], True),
+        ("echo 'a b' x", [(5, 5)], True),
+        ("echo a b", [(8, 8)], True),
+        ("echo a #x\necho b\n", [(7, 9), (7, 9)], True),
+        ("echo a #x\necho b\n", [(10, 11), (7, 9)], True),
+        ("echo a #x\necho b\n", [(7, 9), (8, 10)], False),
+    ],
+)
+def test_the_quote_mask_ends_on_empty_repeated_overlapping_and_unordered_spans(
+    text: str, spans: list[tuple[int, int]], fits: bool
+) -> None:
+    mask, agrees = finishes(pg._skipping_quote_mask, text, spans)
+    assert len(mask) == len(text)
+    assert agrees is fits
+
+
+def test_an_empty_span_is_no_span_for_the_quote_that_starts_at_it() -> None:
+    mask, agrees = finishes(pg._skipping_quote_mask, "echo 'a b' x", [(5, 5)])
+    assert agrees
+    assert list(mask[5:10]) == [pg.SINGLE] * 5
+    assert list(mask[10:]) == [pg.PLAIN] * 2
+
+
+EMPTY_BODIES = {
+    "plain": "<<'E'\nE\n",
+    "double-quoted": '<<"E"\nE\n',
+    "backslashed": "<<\\E\nE\n",
+    "tab-stripped": "<<-'E'\nE\n",
+    "tab-stripped-with-a-tab": "<<-'E'\n\tE\n",
+    "two-on-one-line": "<<'A' <<'B'\nA\nB\n",
+    "two-lines": "<<'A'\nA\ncat <<'B'\nB\n",
+    "without-a-newline-at-the-end": "<<'E'\nE",
+}
+
+
+@pytest.mark.parametrize("name", EMPTY_BODIES)
+def test_the_scanned_quote_mask_of_a_text_with_an_empty_heredoc_body_is_found(name: str) -> None:
+    text = f"cat {EMPTY_BODIES[name]}" + ("echo $x\n" if EMPTY_BODIES[name].endswith("\n") else "")
+    mask = finishes(pg._scanned_quote_mask, text)
+    assert mask is not None
+    assert len(mask) == len(text)
+
+
+@pytest.mark.parametrize("name", [name for name in EMPTY_BODIES if EMPTY_BODIES[name].endswith("\n")])
+@pytest.mark.parametrize(
+    "after", [f"unset {ROLE}\n", f"export {ROLE}=gm\n", f"{ROLE}=gm; echo x\n"]
+)
+def test_a_role_change_after_an_empty_heredoc_body_is_still_refused(
+    store: Path, name: str, after: str
+) -> None:
+    command = f"cat > f {EMPTY_BODIES[name]}{after}"
+    refusal = finishes(decide, bash(command), store, "pm")
+    assert refusal is not None
+    assert f"cannot change {ROLE}" in refusal
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"export {ROLE}=gm; cat {EMPTY_BODIES['plain']}",
+        f"export {ROLE}=gm; cat {EMPTY_BODIES['without-a-newline-at-the-end']}",
+        f"cat > f {EMPTY_BODIES['plain']}unset {ROLE}\n",
+        f"export {ROLE}=gm; cat {EMPTY_BODIES['two-on-one-line']}",
+    ],
+)
+def test_a_role_change_with_an_empty_heredoc_body_in_the_text_is_refused(
+    store: Path, command: str
+) -> None:
+    refusal = finishes(decide, bash(command), store, "pm")
+    assert refusal is not None
+    assert f"cannot change {ROLE}" in refusal
+
+
+@pytest.mark.parametrize("name", [name for name in EMPTY_BODIES if EMPTY_BODIES[name].endswith("\n")])
+def test_a_read_of_the_role_after_an_empty_heredoc_body_stays_allowed(
+    store: Path, name: str
+) -> None:
+    command = f"cat > f {EMPTY_BODIES[name]}echo ${ROLE}\n"
+    assert finishes(decide, bash(command), store, "pm") is None
