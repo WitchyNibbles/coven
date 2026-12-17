@@ -2,90 +2,44 @@
 
 ## Unreleased
 
-- The production guard's package rule now also reads each word of a command with its quotes and
-  backslashes dropped, as the shell joins them (a commit message, a search pattern and a note's
-  heredoc body are no word): `npx @anthropic-ai/claude"-code"`,
-  `npx "@anthropic-ai/claude"-code` and a name with an escaped hyphen (`sed -n '/claude\-code/p' f`)
-  are refused like the plain spelling `npx @anthropic-ai/claude-code`, alone or beside a search for
-  a local file named like the package (the name of which is set aside only as text). This also
-  refuses a search pattern that spells the name with an escape, which main allowed.
-- The production guard no longer lets a quote mark in a comment (`# it's`) hide what follows it.
-  Two exemptions read a quote mask to tell a parenthesis, a `$` or a backtick in quotes from one
-  that is code: the search for a local file named like the package, and the role variable read
-  beside `cd` or `pwd`. A mask that takes every quote mark as a quote was flipped by an apostrophe
-  in a comment, so `# it's` and then `(ls claude-code.js) | xargs npm i`, or a piped subshell after
-  `printenv COVEN_SESSION_ROLE`, looked quoted and was allowed. The mask now skips comments and
-  quoted heredoc bodies as the scanner reads them (a `#` after a blank, a newline, `;`, `&` or
-  `|`; not `a#b`, not one in a quote), and holds only when the scanner follows the text and its
-  spans fit the quotes; else the exemption does not stand. `# it's the role` before
-  `printenv COVEN_SESSION_ROLE`, and a comment before harmless readers, stay allowed.
+- The production guard's package rule now also reads a word with its quotes and backslashes dropped,
+  as the shell joins them: `npx @anthropic-ai/claude"-code"`, `npx "@anthropic-ai/claude"-code`
+  and a name with an escaped hyphen are refused like `npx @anthropic-ai/claude-code`, alone or
+  beside a search for a local file named like the package. A search pattern that spells the name
+  with an escape is now refused too; main allowed it.
+- The production guard no longer lets a quote mark in a comment (`# it's`) hide what follows it:
+  `# it's` and then `(ls claude-code.js) | xargs npm i`, or a piped subshell after
+  `printenv COVEN_SESSION_ROLE`, looked quoted and was allowed. Comments and quoted heredoc bodies
+  now open no quote; where the scanner cannot follow the text, the exemption does not stand. A
+  comment with an apostrophe before a harmless read stays allowed.
 - The production guard no longer takes `claude plugin validate` and `claude plugin test` for the
-  start of a session: `(time claude plugin test plugins/aquelarre 2>&1 | tail -15)` and
-  `claude plugin validate --strict plugins/a; git status --porcelain` are allowed, also after a
-  `cd` into a project's worktree. The command's first three words must be written plainly
-  (`claude`, `plugin`, `validate` or `test`, no quote, backslash, path, wrapper or assignment, but
-  for a plain `time` before it; `time -p` is no plain `time`, and the command it runs is judged
-  like any other), followed by literal words with no option but `--strict` and at
-  least one path. It is set aside only when it has no heredoc, writes no file, every command after
-  it in its pipeline only prints, no group is piped or redirected, and every other command of the
-  text is a child process, `cd`, `pwd`, `test`, `[` or `echo`, so a redefined `claude` (a function,
-  an alias, `PATH=`) gets no exemption. Anything else on the line is judged as before:
-  `claude plugin install`, `enable`, `disable`, `update`, `eval` and `marketplace`, any other
-  option, a second `claude`, `| sh`, `| xargs`, `$(...)` and a check named in a string still refuse.
+  start of a session: `claude plugin validate --strict plugins/a; git status --porcelain` and
+  `(time claude plugin test plugins/a 2>&1 | tail -15)` are allowed, also after a `cd` into a
+  project's worktree. Still refused: any other `claude plugin` command, any other option
+  (`--json` too), a second `claude`, `| sh`, `| xargs`, a file written, `$(...)`, a heredoc, and a
+  line where `claude` may be redefined (a function, an alias, `PATH=`).
 - The production guard no longer refuses a command that only looks for or reads a local file named
   like the Claude Code package: `find ~/.claude /tmp -name "claude-code.d.ts" 2>/dev/null | head`,
-  `cat types/claude-code.d.ts`, `test -f claude-code.js`. The name may now go on with a dot
-  (`claude-code.d.ts`, `claude-code.js`) and is set aside only in the words of a command that
-  prints: a reader, a filter, or a `find` with no action, whose own output and the rest of its
-  pipeline only reach the terminal or `/dev/null`. Other commands on the line are judged on their
-  own words and may stand there only when each is a child process, `cd`, `pwd`, `test` or `[`; a
-  `$`, backtick, `<` or unquoted parenthesis anywhere in the text, a printing command that
-  writes a file with its output (`ls claude-code.js > f`), a pipe into a shell, `xargs` or a writer,
-  or a word the shell expands keeps the old refusal, as do running or installing the package, the
-  scoped and platform package names and the tarball. A separate command that writes a file
-  (`git status > /tmp/f; ls claude-code.js`) is judged on its own words and may stand there. An internal fix
-  rides along: the grep patterns of a command with a heredoc are no longer cut for the role check,
-  since its span covers later commands (the refusals do not change).
-- The production guard no longer refuses a command that only reads the session role variable when
-  `cd` or `pwd` stands beside `printenv COVEN_SESSION_ROLE`
-  (`printenv COVEN_SESSION_ROLE; cd /x && git worktree list | head -30`), or when the variable's
-  name is only a grep pattern (`grep -n "rolePane\|COVEN_SESSION_ROLE" a.tsx | head -30`). `cd` and
-  `pwd` evaluate nothing and set no variable but PWD and OLDPWD; `echo`, `test`, `[`, `printf` and
-  every other shell word still count as the shell running a command that may evaluate `$_`. A
-  pattern counts only in a `grep`, `egrep` or `fgrep` named plainly (no path, quote or assignment
-  before it), on a line with no shell word but `cd` and `pwd`, no parenthesis, backtick or `$`
-  outside quotes that is not a read of the name, and only while it reaches the terminal: the grep
-  and every command after it in its pipeline must be a reader or filter that writes no file but
-  `/dev/null` (`| sh`, `| xargs`, `| tee`, `sort -o`, `uniq - OUT`, `sort --compress-program`,
-  `> file`, `$(...)` and `<(...)` keep the old refusal). A redefined `cd` or `grep` (a function, an
-  alias) has a parenthesis, `alias` or `function` and gets no exemption.
+  `cat types/claude-code.d.ts`, `test -f claude-code.js`. Still refused: running or installing the
+  package, the scoped and platform names, the tarball, and a file name that reaches a shell,
+  `xargs`, a file or a `$(...)`.
+- The production guard no longer refuses a command that only reads the session role variable
+  because `cd` or `pwd` stands beside `printenv COVEN_SESSION_ROLE`
+  (`printenv COVEN_SESSION_ROLE; cd /x && git worktree list | head -30`), or because the name is
+  only a grep pattern (`grep -n "rolePane\|COVEN_SESSION_ROLE" a.tsx | head -30`). Still refused:
+  any other shell word beside the read, and a pattern whose output is written to a file, piped to
+  a shell, `xargs` or a writer, or captured by `$(...)`.
 - The production guard no longer takes the `.claude` in a project's worktree path
   (`<repo>/.claude/worktrees/x`) for the folder that holds Claude Code's plugins when the command
   only moves there: `cd <repo>/.claude/worktrees/x && git add t/.opencode/plugins/a.js` and
-  `git -C <repo>/.claude/worktrees/x diff a b -- t/plugins/a.js` are allowed. The path must be
-  absolute and literal, with no `..` or glob, and its `<repo>/.claude` must be none of Claude
-  Code's user folders (symlinks resolved); it counts only as the one operand of `cd` or `pushd`, or
-  the `-C` value of a git command, and only its `.claude` component is set aside (read as
-  `_claude`): the path keeps its depth, so the rest of the line is still judged as running in the
-  project (`cd <repo>/.claude/worktrees/x && tar -xf a.tar` stays allowed). A word that does not
-  spell the path plainly (`.cl\aude`) is not exempt, and a `git -C` worktree is not exempt when a
-  word of the line that can be `plugins` leads into the plugins folder through a symlink in the
-  worktree (`git -C <worktree> diff --output=link/plugins/a`, `link` -> the user folder). Nothing is exempt unless the session's folder
-  is clear of the plugins folder, every `cd`, `pushd` and `popd` word of the text is a command
-  with one literal operand (no `cd -`, no `popd`, no `$X`; a `cd` word in a commit message or a
-  quoted string drops the exemption), no `cd` can lead to the user folder, and no word left can
-  name `plugins` once the reads and the plain commands (some git subcommands, python with a
-  script, `cp`, `mv`, `rm`, `mkdir`, `touch`, a line-editing `sed`) are set aside. `env -C`,
-  `xargs`, `find -execdir`, `python3 -c`, a shell string, an assignment and a heredoc keep the old
-  reading, as does the user folder's own `~/.claude/worktrees/x`.
+  `git -C <repo>/.claude/worktrees/x diff a b -- t/plugins/a.js` are allowed. Still refused: the
+  user folder's own `~/.claude/worktrees/x`, a path through a symlink to the user folder, a path
+  with `..`, a glob or a variable, `cd -`, `env -C`, `xargs`, `python3 -c`, a shell string, and a
+  line where a word can still name the plugins folder after a `cd` or through a link.
 - The production guard no longer refuses a PM running a plugin's script because a harmless git
   query stands beside it: `bash "$S" docs/plans/a.md "$(git merge-base main HEAD)" HEAD` is
-  allowed. Only `$(git merge-base ARGS)` and `$(git rev-parse ARGS)` with plain arguments count
-  (`--short`, `--short=N`, `--verify`, `-q`, a revision name), and only as a whole word after the
-  script a shell, python or node runs (or after a program run by its path), or as the whole value
-  of a lone assignment. A query may print nothing, so anywhere else (an argument of `cp` or `tar`,
-  part of a path, a redirection target) the old reading stands, as it does for any other
-  `$(...)`, a second command inside it, or another git option.
+  allowed. Still refused: the same query anywhere else on the line (an argument of `cp` or `tar`,
+  part of a path, a redirection target), and any other `$(...)`.
 - aquelarre: `/aquelarre` also answers with the list of live PMs as text, with the time of its read,
   for the surfaces that do not show the pane (Claude Desktop over Remote Control). When no surface
   places the pane, the first line carries the reason the engine gave.

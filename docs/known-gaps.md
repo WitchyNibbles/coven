@@ -159,7 +159,16 @@ store and the approvals in it.
     as it is written there;
   - a write through `/proc` or `/dev/fd` to a repo's own `.claude/settings.json`
     (`cd ~/proj/.claude && echo {} > /proc/self/cwd/settings.json`): the `/proc` rule covers only
-    Claude Code's user folder.
+    Claude Code's user folder;
+  - another command on the same line that puts a program where `claude` is found on `PATH`
+    (`cp /tmp/x ~/bin/claude; claude plugin validate plugins/a`, `ln -s`): the plugin check is read
+    by its words, and only a function, an alias or `PATH=` on the line takes its exemption away;
+  - a git write through a link that leads to Claude Code's plugins folder under a name that is not
+    `plugins` (`git -C /home/user/proj/.claude/worktrees/x diff --output=lk/a`, `lk` a link in the
+    worktree): the link check resolves only the words that can name the plugins folder;
+  - a copy whose last operand is a variable the guard does not know and whose real target starts
+    with another variable (`C=~; cp /tmp/x $C/.claude/skills/y $Z`): the last operand is taken as
+    the target, and the target before it is not read.
 - If a hook script is deleted and the hook runs under bash as sh, it exits 127, which does not
   block the call.
 - False positives, which fail closed (the call is refused, and the PM asks the GM):
