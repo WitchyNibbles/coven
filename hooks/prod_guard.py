@@ -56,27 +56,12 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   `/dev/null`, a file descriptor or a file outside the zone (`> /var/tmp/x`), or read from a file
   (`wc -l < f`, `while read f; do ...; done < f`); a `$(...)` of readers may stand in an argument or
   a plain assignment; a loop, an `if`, a `{ ...; }` group, `break`, `exit` and `sh -c 'STRING'` of
-  such a text read too. A `$(git merge-base ARGS)` or `$(git rev-parse ARGS)` of plain arguments
-  (GIT_QUERY) writes nothing and may print nothing, so it is masked (`_without_git_queries`) only
-  where losing it changes no word the checks read: as a whole word after the script a shell,
-  python or node runs or after a program run by its path, or as the whole value of a lone
-  assignment. Anywhere else (an argument of `cp`, part of a path) it stays as written. For the
-  plugins folder only (`_Zone.project_worktrees`), a project's worktree path
-  (`<dir>/.claude/worktrees/<name>`, absolute, literal, no `..`, whose `<dir>/.claude` is none of
-  Claude Code's user folders) has its `.claude` component written as `_claude` (the same length:
-  the path keeps its depth and does not lead to the home folder) where it is the one operand of a
-  `cd` or `pushd` or the `-C` value of a plain git command, and the word spells it plainly (bare
-  or in one pair of quotes: `_worktree_spans`, `_renamed`; a `-C` one only when no word that can
-  be the plugins folder leads into the zone or a user folder through a link, `cfgl/plugins/a`,
-  from the worktree, the places a `cd` leads to or the session's folder:
-  `_leads_into_user_folder`): that `.claude` is the project's, not
-  the folder that holds the plugins. It holds only when the session's folder is clear of the
-  zone, every `cd`, `pushd` and `popd` word of the text is a scanned command with one literal
-  operand (so a `cd` word in a commit message, a quote or a heredoc drops it), no place a `cd`
-  can lead to is the user folder, and no word left, once the reads and the plain commands (a few
-  git subcommands, python with a script, `cp`, `mv`, `rm`, `mkdir`, `touch`, a line-editing
-  `sed`) are blanked, can name the plugins folder (`env -C`, `xargs`, `find -execdir`,
-  `python3 -c` and a shell string keep the old reading). The
+  such a text read too. A harmless `$(git merge-base ...)` or `$(git rev-parse ...)` is masked
+  where losing it changes no word the checks read (`_without_git_queries`). For the plugins folder
+  only (`_Zone.project_worktrees`), the `.claude` of a project's worktree path
+  (`<dir>/.claude/worktrees/<name>`) is the project's, not the folder that holds the plugins,
+  where the text only moves there with a `cd`, `pushd` or `git -C` and nothing in it can name the
+  plugins folder otherwise (`_worktree_spans`, `_leads_into_user_folder`). The
   commands that are left when the reads are blanked (`_read_spans`) are
   checked for a way to the folder, a name bound to a path in the folder by a lone assignment
   included (`F=~/.claude/x; cat $F`). A heredoc fed to `cat > FILE` or `tee FILE`, FILE outside the
@@ -104,32 +89,22 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   `${(flags)NAME}` or a subscript `${NAME[`. A `printenv NAME` leaves the name in `$_`, so it stays
   allowed only on a line where every other command is a child process (a program that is not a
   shell builtin or reserved word, with no assignment, function, parenthesis or `$` outside single
-  quotes: where a quote starts is read with the comments and heredoc bodies the scanner finds
-  left out, `_scanned_quote_mask`, and where it cannot be proven nothing is exempt) or a `cd` or
-  `pwd`, which evaluate nothing and set no variable but PWD and OLDPWD (not
-  `echo`, `test`, `printf` or any other shell word). The name as a grep pattern (`grep -n 'NAME'
-  f`) is text, under the same conditions, but only while the grep and every command after it in
-  its pipeline only print (`_printing_commands`): the pattern `NAME=gm` written to a file, piped
-  to a shell, `xargs` or a writer (`tee`, `sort -o`, `uniq - OUT`), or captured by `$(...)` may
-  become a command or an environment, and so stays refused. The rule catches a direct or
+  quotes: where a quote starts is read with the comments and heredoc bodies left out,
+  `_scanned_quote_mask`) or a `cd` or `pwd`. The name as a grep pattern (`grep -n 'NAME' f`) is
+  text, under the same conditions, but only while the grep and every command after it in its
+  pipeline only print (`_printing_commands`): written to a file, piped to a shell, `xargs` or a
+  writer, or captured by `$(...)`, it may become a command or an environment, and so stays
+  refused (`_name_patterns`). The rule catches a direct or
   accidental change of the role, not a change through a name built at run time
   (`X=COVEN_SESSION; unset ${X}_ROLE`);
-- start `claude` (`claude --version`, `claude -v` alone and a plugin check excepted: a simple
-  command whose first three words are written plainly `claude plugin validate` or `claude plugin
-  test`, after at most a plain `time`, followed by literal words, none an option but `--strict`
-  and one at least not; it needs no session. It is set aside only when it has no heredoc and
-  writes no file, every command after it in its pipeline prints, no group is piped or redirected,
-  and every other command of the text is a child process, `cd`, `pwd`, `test`, `[` or `echo`, so
-  that a redefined `claude` (a function, an alias, `PATH=`) gets no exemption; `_plugin_check_spans`.
-  It is also a plain command of a project's worktree. `claude plugin install`, `enable`, `update`,
-  `eval` and `marketplace` stay refused) or run its package. A local
-  file named like the package (`claude-code.d.ts`, `claude-code-guard.js`: it must start the name
-  and end in a source or text extension, and not follow `@anthropic-ai/`) is only text in a word of
-  a command that prints (`_printing_commands`: a reader, a filter, a `find` with no action, whose
-  output and its pipeline's reach only the terminal or `/dev/null`) on a line with no `$`, backtick,
-  `<` or unquoted parenthesis, where every other command is a child process, `cd`, `pwd`, `test` or
-  `[` (`_file_name_words`); written to a file, piped to a shell, `xargs` or a writer, or captured,
-  it may become a command, so it stays refused;
+- start `claude` (`claude --version`, `claude -v` alone and a plugin check excepted: `claude
+  plugin validate|test` with literal words and no option but `--strict`, which needs no session,
+  where nothing else on the line could redefine `claude` or take its output; `_plugin_check_spans`.
+  Every other `claude plugin` command stays refused) or run its package. A local file named like
+  the package (`claude-code.d.ts`, `claude-code-guard.js`) is only text in a word of a command
+  that prints (`_printing_commands`) on a line with no `$`, backtick, `<` or unquoted
+  parenthesis (`_file_name_words`); written to a file, piped to a shell, `xargs` or a writer, or
+  captured, it may become a command, so it stays refused;
 - run `coven approve`, `coven setup`, `coven memory adopt|init|sync`, or `coven` with a
   subcommand the guard cannot tell;
 - run a remote CLI (ssh, scp, rsync, psql, curl and the like) whose host is not written out in the
@@ -493,8 +468,9 @@ FILE_SEARCH_BUILTINS = INERT_BUILTINS | {"test", "["}
 # The plain version queries start no session: the start-claude rule skips them, and only them.
 CLAUDE_VERSION_QUERIES = (("claude", "--version"), ("claude", "-v"))
 # `claude plugin validate|test PATH...` reads a plugin's folder and starts no session (the docs: it
-# needs no session, sign-in or network). Its only option is `--strict`. Any other `claude plugin`
-# command (`install`, `enable`, `update`, `eval`, `marketplace`) changes state or starts sessions.
+# needs no session, sign-in or network). Only `--strict` is let through as an option: `validate`
+# also has `--json`, which stays refused with any other option. Any other `claude plugin` command
+# (`install`, `enable`, `update`, `eval`, `marketplace`) changes state or starts sessions.
 PLUGIN_CHECK_HEAD = ("claude", "plugin")
 PLUGIN_CHECK_COMMANDS = frozenset({"validate", "test"})
 PLUGIN_CHECK_OPTION = "--strict"
@@ -4395,8 +4371,9 @@ def _prints_to_the_terminal(each: _SimpleCommand) -> bool:
     """Whether one simple command, taken alone, is named plainly (no quote, backslash or path in
     its name, no assignment before it), is a command of READ_COMMANDS or PIPE_FILTERS or a `find`
     without actions (`_find_acts`), and writes no file but `/dev/null` (a descriptor like `>&2` is
-    no file). A `sort` may run a program by a long option (`--compress-program`, or an
-    abbreviation of it), so it has none and no word that may expand to one."""
+    no file). A `sort` or `uniq` has no word that may expand to more; a `sort` has only the
+    options of `_sort_reads` (one may run a program or name a file), a `uniq` those of
+    `_uniq_prints`."""
     words = each.words
     if not words or each.writes:
         return False
@@ -4405,28 +4382,28 @@ def _prints_to_the_terminal(each: _SimpleCommand) -> bool:
         return False
     if name.value == "find":
         return not _find_acts(words[1:])
-    if name.value == "sort" and (
-        _may_expand(words[1:]) or any((word.value or "").startswith("--") for word in words[1:])
+    args = words[1:]
+    if name.value in ("sort", "uniq") and (
+        _may_expand(args) or any(word.value is None for word in args)
     ):
         return False
-    if name.value == "uniq" and not _uniq_reads_one_file(words[1:]):
+    if name.value == "sort" and not _sort_reads(args):
+        return False
+    if name.value == "uniq" and not _uniq_prints(args):
         return False
     return name.value in READ_COMMANDS or name.value in PIPE_FILTERS
 
 
-def _uniq_reads_one_file(args: Sequence[_ShellWord]) -> bool:
-    """Whether a `uniq` has only the options that take no value (UNIQ_FLAGS, or a count `-1`) and
-    at most one operand, which `-` makes standard input: its second operand is a file it writes."""
-    if _may_expand(args) or any(word.value is None for word in args):
-        return False
-    operands = 0
-    for word in args:
-        value = word.value or ""
-        if value == "-" or not value.startswith("-"):
-            operands += 1
-        elif not (set(value[1:]) <= UNIQ_FLAGS or value[1:].isdigit()):
-            return False
-    return operands <= 1
+def _uniq_prints(args: Sequence[_ShellWord]) -> bool:
+    """Whether a `uniq` only prints: at most one operand (`_uniq_reads`; the second is its output
+    file) and no option but those that take no value (UNIQ_FLAGS, or a count `-1`). An option it
+    does not list is no proof: it may name the output (`--output=f`)."""
+    values = [word.value or "" for word in args]
+    return _uniq_reads(args) and all(
+        set(value[1:]) <= UNIQ_FLAGS or value[1:].isdigit()
+        for value in values
+        if value.startswith("-") and value != "-"
+    )
 
 
 def _printing_commands(commands: Sequence[_SimpleCommand]) -> Iterator[_SimpleCommand]:
@@ -6411,9 +6388,10 @@ def _file_name_words(command: str) -> list[tuple[int, int]]:
     terminal is text. An allowlist, not a list of dangerous characters: an interpreter's `-c`
     string, a sed `e` or `w` flag and parallel's replacement string rebuild a name from a file name
     without any special character, and a pipe, a file or a substitution carries it to them. So
-    there are none: no `$`, backtick or `<`, no unquoted parenthesis, no `>` but to `/dev/null` or
-    a descriptor, and every other command of the text is a child process, `cd`, `pwd`, `test` or
-    `[` (FILE_SEARCH_BUILTINS), judged on its own words."""
+    there are none: no `$`, backtick or `<`, no unquoted parenthesis, and every other command of
+    the text is a child process, `cd`, `pwd`, `test` or `[` (FILE_SEARCH_BUILTINS), judged on its
+    own words. Only the printing command itself writes no file but `/dev/null` (a descriptor is
+    none): another command of the text may redirect, and its words stay as written."""
     if WORD_FEEDERS.intersection(command):
         return []
     quotes = _scanned_quote_mask(command)
@@ -6439,7 +6417,7 @@ def _joins_the_package(command: str, code: str) -> bool:
     note's body is no word. Where the scanner cannot follow the text, the whole code text is read
     that way."""
     commands = _scanned_commands(command)
-    if commands is None or len(code) != len(command):
+    if commands is None:
         return CLAUDE_PACKAGE in _unquoted(code)
     return any(
         CLAUDE_PACKAGE in _unquoted(code[word.start : word.end])
@@ -6517,8 +6495,7 @@ def _plugin_check_spans(command: str) -> list[tuple[int, int]]:
         (word.start, word.end)
         for run in _pipelines(commands)
         for at, each in enumerate(run)
-        if not each.heredocs
-        and not each.writes
+        if not each.writes
         and _is_plugin_check(each.words)
         and all(_prints_to_the_terminal(later) for later in run[at + 1 :])
         for word in each.words
