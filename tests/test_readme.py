@@ -535,10 +535,10 @@ def test_the_hierarchy_section_lists_the_gm_only_tools() -> None:
         assert needle in body, needle
 
 
-def test_the_changelog_lists_the_opencode_hierarchy_under_unreleased() -> None:
+def test_the_changelog_lists_the_opencode_hierarchy_in_0_3_0() -> None:
     text = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert text.index("## Unreleased") < text.index("## 0.2.0 (2026-11-25)")
-    between = text.split("## Unreleased", 1)[1].split("## 0.2.0 (2026-11-25)", 1)[0]
+    assert text.index("## 0.3.0 (2026-12-17)") < text.index("## 0.2.0 (2026-11-25)")
+    between = text.split("## 0.3.0 (2026-12-17)", 1)[1].split("## 0.2.0 (2026-11-25)", 1)[0]
     assert "\n## " not in between  # one section, directly above 0.2.0
     entry = flat(between)
     for needle in (
