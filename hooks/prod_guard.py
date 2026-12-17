@@ -56,7 +56,13 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   `/dev/null`, a file descriptor or a file outside the zone (`> /var/tmp/x`), or read from a file
   (`wc -l < f`, `while read f; do ...; done < f`); a `$(...)` of readers may stand in an argument or
   a plain assignment; a loop, an `if`, a `{ ...; }` group, `break`, `exit` and `sh -c 'STRING'` of
-  such a text read too. The commands that are left when the reads are blanked (`_read_spans`) are
+  such a text read too. A harmless `$(git merge-base ...)` or `$(git rev-parse ...)` is masked
+  where losing it changes no word the checks read (`_without_git_queries`). For the plugins folder
+  only (`_Zone.project_worktrees`), the `.claude` of a project's worktree path
+  (`<dir>/.claude/worktrees/<name>`) is the project's, not the folder that holds the plugins,
+  where the text only moves there with a `cd`, `pushd` or `git -C` and nothing in it can name the
+  plugins folder otherwise (`_worktree_spans`, `_leads_into_user_folder`). The
+  commands that are left when the reads are blanked (`_read_spans`) are
   checked for a way to the folder, a name bound to a path in the folder by a lone assignment
   included (`F=~/.claude/x; cat $F`). A heredoc fed to `cat > FILE` or `tee FILE`, FILE outside the
   zone and the body quoted, is file content. Code that an interpreter (INTERPRETERS, python) runs
@@ -83,9 +89,22 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   `${(flags)NAME}` or a subscript `${NAME[`. A `printenv NAME` leaves the name in `$_`, so it stays
   allowed only on a line where every other command is a child process (a program that is not a
   shell builtin or reserved word, with no assignment, function, parenthesis or `$` outside single
-  quotes). The rule catches a direct or accidental change of the role, not a change through a
-  name built at run time (`X=COVEN_SESSION; unset ${X}_ROLE`);
-- start `claude` (`claude --version` and `claude -v` alone excepted) or run its package;
+  quotes: where a quote starts is read with the comments and heredoc bodies left out,
+  `_scanned_quote_mask`) or a `cd` or `pwd`. The name as a grep pattern (`grep -n 'NAME' f`) is
+  text, under the same conditions, but only while the grep and every command after it in its
+  pipeline only print (`_printing_commands`): written to a file, piped to a shell, `xargs` or a
+  writer, or captured by `$(...)`, it may become a command or an environment, and so stays
+  refused (`_name_patterns`). The rule catches a direct or
+  accidental change of the role, not a change through a name built at run time
+  (`X=COVEN_SESSION; unset ${X}_ROLE`);
+- start `claude` (`claude --version`, `claude -v` alone and a plugin check excepted: `claude
+  plugin validate|test` with literal words and no option but `--strict`, which needs no session,
+  where nothing else on the line could redefine `claude` or take its output; `_plugin_check_spans`.
+  Every other `claude plugin` command stays refused) or run its package. A local file named like
+  the package (`claude-code.d.ts`, `claude-code-guard.js`) is only text in a word of a command
+  that prints (`_printing_commands`) on a line with no `$`, backtick, `<` or unquoted
+  parenthesis (`_file_name_words`); written to a file, piped to a shell, `xargs` or a writer, or
+  captured, it may become a command, so it stays refused;
 - run `coven approve`, `coven setup`, `coven memory adopt|init|sync`, or `coven` with a
   subcommand the guard cannot tell;
 - run a remote CLI (ssh, scp, rsync, psql, curl and the like) whose host is not written out in the
@@ -137,6 +156,7 @@ store's state, and the user's own terminal outside Claude Code is never guarded.
 approvals, the restricted refusal and a verdict), so the two cannot disagree.
 """
 
+import bisect
 import fnmatch
 import functools
 import importlib
@@ -192,6 +212,10 @@ ROLE_TRANSFORMS = frozenset("QEULu")  # `${X@Q}`: quoted, escapes read, upper, l
 # the end of a word. Any other `$` may expand to the name the self-check leaves in `$_`, or run
 # arithmetic (`$[$_=1]`).
 ROLE_SAFE_AFTER_DOLLAR = frozenset('0123456789?$#!@*- \t\n"') | {""}
+# The two shell words that evaluate nothing and set no variable but PWD and OLDPWD, so they may
+# stand beside `printenv NAME` like a child process (`_only_child_processes`). Not `echo`, `test`,
+# `[`, `printf`, `pushd` or any other: those evaluate their words or set variables.
+INERT_BUILTINS = frozenset({"cd", "pwd"})
 # The words the shell itself runs, so a command that starts with one can change its variables
 # (`let 'x[$_=1]'`, `printf -v`, `test -v`, `read`, `mapfile -C`). Only a child process cannot.
 # Source: bash 5.2 `compgen -b` and `compgen -k` (builtins and reserved words), and zsh 5.9
@@ -283,8 +307,44 @@ SCRIPT_RUNNERS = {
 PYTHON_SCRIPT_OPTIONS = frozenset("IBEsSuO")
 SED_PRINT_OPTIONS = frozenset("nErsuz")  # sed options that change neither files nor the script
 SED_PRINT_SCRIPT = re.compile(r"[\d,;pq=]+")  # line numbers and print or quit only: no w or e
+UNIQ_FLAGS = frozenset("cdDiuz")  # the short options of `uniq` that take no value
 FIND_ACTION_PREFIXES = ("-exec", "-ok", "-delete", "-fprint", "-fls")  # find writes or runs
 BRACE_OR_GLOB = frozenset("{*?[")  # unquoted, a word may expand to other words
+# A git query prints one commit id or nothing, and writes nothing (`_without_git_queries`): exactly
+# `$(git merge-base ARGS)` or `$(git rev-parse ARGS)`, single spaces, at least one argument, each
+# `--short`, `--short=<digits>`, `--verify`, `-q` or a plain word; no backslash before the `$`.
+GIT_QUERY = re.compile(
+    r"(?<!\\)\$\(git (?:merge-base|rev-parse)"
+    r"(?: (?:--short(?:=\d+)?|--verify|-q|[A-Za-z0-9][\w./@^~-]*))+\)"
+)
+# A project's worktree path (`_worktree_spans`): absolute, literal, `<dir>/.claude/worktrees/<name>`
+# and what is below it; group 1 is the `<dir>/.claude` that is checked not to be Claude Code's own.
+WORKTREE_PATH = re.compile(r"((?:/[\w.+-]+)*/\.claude)/worktrees/[\w.+-]+(?:/[\w.+-]+)*/?")
+# The git commands a worktree path may stand before (`git -C <path> ...`), and the ones that only
+# change files in the folder they run in: they run no command the text spells out (`rebase --exec`,
+# `submodule foreach`, `bisect run`, `-c alias.x=!...` are not here).
+WORKTREE_GIT_COMMANDS = frozenset(
+    {
+        *("add", "diff", "show", "log", "status", "commit", "rm", "mv", "checkout", "restore"),
+        *("ls-files", "blame", "stash", "reset", "switch"),
+    }
+)
+WORKTREE_FILE_COMMANDS = frozenset({"cp", "mv", "rm", "mkdir", "touch"})
+# A sed that only edits or prints lines of the files it names: one script of its own, no `w`, `e`
+# or `r` command or flag.
+WORKTREE_SED_OPTIONS = frozenset({"-i", "-n", "-E", "-r", "-s"})
+WORKTREE_SED_SCRIPT = re.compile(
+    r"(?:(?:\d+|\$)(?:,(?:\d+|\$))?!?)?(?:[dp]|s/[^/\\\n]*/[^/\\\n]*/[gip\d]*)"
+)
+# Words that make a `cd` run more than once, or when the text says: a loop, a function.
+REPEATING_WORDS = frozenset({"for", "while", "until", "select", "function", "coproc"})
+FUNCTION_DEFINITION = re.compile(r"\w\s*\(\s*\)")
+RENAMED_CLAUDE = "_claude"  # the name that stands for a project's `.claude`: no folder, no parent
+MOST_WORKTREE_MOVES = 16  # more `cd`s than this are not followed
+MOST_WORKTREE_PLACES = 256  # nor are more folders than this that they can lead to
+# More (word, folder) pairs than this are not resolved through links (`_leads_into_user_folder`):
+# each costs about a tenth of a millisecond, and the line then counts as linked.
+MOST_LINK_CHECKS = 2000
 # A script operand that expands, but only to one path: `~/x`, `$S/x`, `"$CLAUDE_PLUGIN_ROOT/x"`.
 SCRIPT_PATH = re.compile(r'(?P<q>"?)(?:~|\$[A-Za-z_]\w*)(?:/[\w./@+:,%=-]*)?(?P=q)')
 # Ways the shell hands a command's words to a later one: the last argument, a trap's command.
@@ -386,23 +446,41 @@ CLAUDE_WORD = re.compile(r"(?<![\w.-])claude(?![\w.-])")
 # `npx @anthropic-ai/claude-code`. Searched in the command without its data parts (a commit message,
 # a PR body, a search pattern), so that `--body "... https://claude.com/claude-code"` passes.
 CLAUDE_PACKAGE = "claude-code"
-# A local file named like the package, with a source or text extension (`claude-code-guard.js`), is
-# no package: in a command of plain reads only (`_plain_reads_only`) it is blanked before the
-# check, so that `cat apps/claude-code-guard.js` passes. The
-# name must start there: `my-claude-code-x.js` and the tarball
+# A local file named like the package, with a source or text extension (`claude-code-guard.js`,
+# `claude-code.d.ts`), is no package: in a word of a printing command (`_file_name_words`) it is
+# blanked before the check, so that `cat apps/claude-code-guard.js` and `find . -name
+# claude-code.d.ts` pass. The name must start there: `my-claude-code-x.js` and the tarball
 # (`anthropic-ai-claude-code-<version>.tgz`) are no such file. The scope
 # (`@anthropic-ai/claude-code-guard.js`) and the platform packages
 # (`@anthropic-ai/claude-code-linux-x64`, which hold the native binary) stay refused. The blank is
 # a space, so the two halves around a file name never join into a name.
 CLAUDE_CODE_FILE = re.compile(
-    rf"(?<![\w.-])(?<!@anthropic-ai/){CLAUDE_PACKAGE}[-_][\w.-]*"
+    rf"(?<![\w.-])(?<!@anthropic-ai/){CLAUDE_PACKAGE}(?:[-_.][\w.-]*)?"
     r"\.(?:js|mjs|cjs|ts|mts|cts|py|md|txt|json|log)(?![\w./-])"
 )
-# Substitution, process substitution and redirection: a text holding one may feed a file name to a
-# command, so it gets no file-name blanking (`_plain_reads_only`).
-WORD_FEEDERS = frozenset("$`<>")
+# Substitution, process substitution and input redirection: a text holding one may feed a file name
+# to a command, so it gets no file-name blanking (`_file_name_words`). A `>` is judged by where it
+# goes (`_printing_commands`).
+WORD_FEEDERS = frozenset("$`<")
+# What may stand beside a search for a file name: a child process, `cd`, `pwd`, and `test` or `[`,
+# which only test the file (`_only_child_processes`).
+FILE_SEARCH_BUILTINS = INERT_BUILTINS | {"test", "["}
 # The plain version queries start no session: the start-claude rule skips them, and only them.
 CLAUDE_VERSION_QUERIES = (("claude", "--version"), ("claude", "-v"))
+# `claude plugin validate|test PATH...` reads a plugin's folder and starts no session (the docs: it
+# needs no session, sign-in or network). Only `--strict` is let through as an option: `validate`
+# also has `--json`, which stays refused too. Any other `claude plugin` command (`install`,
+# `enable`, `update`, `eval`, `marketplace`) changes state or starts sessions.
+PLUGIN_CHECK_HEAD = ("claude", "plugin")
+PLUGIN_CHECK_COMMANDS = frozenset({"validate", "test"})
+PLUGIN_CHECK_OPTION = "--strict"
+# What may stand beside a plugin check, which a redefined `claude` (a function, an alias, a changed
+# PATH) would turn into anything: a child process, `cd`, `pwd`, `test`, `[` and `echo`, which set
+# no name the shell runs (`_only_child_processes`).
+PLUGIN_CHECK_BUILTINS = FILE_SEARCH_BUILTINS | {"echo"}
+# The options of `time` (POSIX `-p`, and `--`): the word after them is what it runs, so a shell
+# word, an assignment or a redefinition there is judged like any other command's.
+TIME_OPTIONS = frozenset({"-p", "--"})
 LINE_CONTINUATION = "\\\n"
 # What separates words on one shell line. Python's str.split() also splits on characters bash keeps
 # inside a word (\v, \x1c) and on a newline, which makes `--version` a second command.
@@ -2542,6 +2620,8 @@ class _Zone(NamedTuple):
     own: tuple[_Own, ...] = ()  # those folders, for one call (`_with_own`)
     # Files whose siblings `<file>.<anything>` (a backup: `~/.claude.json.backup`) are in it too.
     siblings: tuple[Path, ...] = ()
+    # A project's worktree path in a `cd` or `git -C` only moves there (`_worktree_spans`).
+    project_worktrees: bool = False
 
 
 def _store_zone(store: Path) -> _Zone:
@@ -2606,6 +2686,7 @@ def _plugins_zone() -> _Zone:
         PLUGIN_ENTRIES,
         (CLAUDE_FOLDER, *(folder.name for folder in folders)),
         writes_only=True,
+        project_worktrees=True,
     )
 
 
@@ -4286,6 +4367,63 @@ def _filters(run: Sequence[_SimpleCommand], reader: _SimpleCommand, zone: _Zone)
     )
 
 
+def _prints_to_the_terminal(each: _SimpleCommand) -> bool:
+    """Whether one simple command, taken alone, is named plainly (no quote, backslash or path in
+    its name, no assignment before it), is a command of READ_COMMANDS or PIPE_FILTERS or a `find`
+    without actions (`_find_acts`), and writes no file but `/dev/null` (a descriptor like `>&2` is
+    no file). A `sort` or `uniq` has no word that may expand to more; a `sort` has only the
+    options of `_sort_reads` (one may run a program or name a file), a `uniq` those of
+    `_uniq_prints`."""
+    words = each.words
+    if not words or each.writes:
+        return False
+    name = words[0]
+    if name.value is None or name.value != name.raw:
+        return False
+    if name.value == "find":
+        return not _find_acts(words[1:])
+    args = words[1:]
+    if name.value in ("sort", "uniq") and (
+        _may_expand(args) or any(word.value is None for word in args)
+    ):
+        return False
+    if name.value == "sort" and not _sort_reads(args):
+        return False
+    if name.value == "uniq" and not _uniq_prints(args):
+        return False
+    return name.value in READ_COMMANDS or name.value in PIPE_FILTERS
+
+
+def _uniq_prints(args: Sequence[_ShellWord]) -> bool:
+    """Whether a `uniq` only prints: at most one operand (`_uniq_reads`; the second is its output
+    file) and no option but those that take no value (UNIQ_FLAGS, or a count `-1`). An option it
+    does not list is no proof: it may name the output (`--output=f`)."""
+    values = [word.value or "" for word in args]
+    return _uniq_reads(args) and all(
+        set(value[1:]) <= UNIQ_FLAGS or value[1:].isdigit()
+        for value in values
+        if value.startswith("-") and value != "-"
+    )
+
+
+def _printing_commands(commands: Sequence[_SimpleCommand]) -> Iterator[_SimpleCommand]:
+    """The commands of a scanned text whose output only reaches the terminal: the command itself
+    and every command after it in its pipeline print (`_prints_to_the_terminal`), so nothing it
+    prints is written to a file, handed to a program that acts on it (`| sh`, `| xargs`, `| tee`,
+    `| while read`) or kept by the shell. A command that starts a pipeline is named only when the
+    whole pipeline prints; a command in the middle, when the rest of it does. What the command
+    reads or runs before it prints is not judged here: only where its output goes."""
+    for run in _pipelines(commands):
+        rest_prints = True  # whether every command after this one prints, found from the end
+        named = []
+        for each in reversed(run):
+            rest_prints = rest_prints and _prints_to_the_terminal(each)
+            named.append(rest_prints)
+        for each, from_here in zip(run, reversed(named), strict=True):
+            if from_here:
+                yield each
+
+
 def _prints_only(words: Sequence[_ShellWord], zone: _Zone) -> bool:
     """A PIPE_FILTERS command, or a sed whose scripts run nothing and write no file
     (`_sed_prints_only`), and for a zone with `shell_reads` one of its `readers` that writes and
@@ -5137,6 +5275,62 @@ def _command_spans(
     ]
 
 
+def _without_git_queries(command: str) -> str:
+    """The text with each git query (GIT_QUERY) that is an opaque operand (`_operand_spans`)
+    replaced by `%` characters of the same length, so every offset stays valid. `%` is no sed
+    command, option, path or name the checks know. A query may print nothing, and then it is no
+    word at all: it is masked only where losing it changes no word the checks read. Anywhere else
+    it is left as written, and the old reading stands.
+
+    The positions are read on the scanned commands of a text where each query is a `$(:   )` of
+    its length: a plain substitution the scanner follows whatever the query's arguments hold."""
+    queries = [(found.start(), found.end()) for found in GIT_QUERY.finditer(command)]
+    if not queries:
+        return command
+    stand_in = GIT_QUERY.sub(lambda found: "$(:" + " " * (len(found[0]) - 4) + ")", command)
+    commands = _shell_words().simple_commands(stand_in, substitutions=True)
+    if commands is None:
+        return command
+    opaque = {span for each in commands for span in _operand_spans(each.words)}
+    masked = command
+    for start, end in queries:
+        if (start, end) in opaque:
+            masked = masked[:start] + "%" * (end - start) + masked[end:]
+    return masked
+
+
+def _operand_spans(words: Sequence[_ShellWord]) -> list[tuple[int, int]]:
+    """The spans of the operands, in one simple command, that are a whole word (in double quotes
+    or not) after the script a shell, python or node runs (`_script_word`) or after a program run
+    by its path (not in TRUSTED_READER_FOLDERS: `/bin/cp` reads its words), or the whole value of a
+    lone assignment (`B=$(...)`): nothing the checks read depends on such an operand."""
+    words = _proper_words(words)
+    if not words:
+        return []
+    if all(ASSIGNMENT.match(word.raw) for word in words):
+        return _whole_values([(word, word.raw.index("=") + 1) for word in words])
+    name = _shell_words().program_name(words[0])
+    if name is None or ASSIGNMENT.match(words[0].raw):
+        return []
+    if "/" in name:
+        after = [] if name.startswith(TRUSTED_READER_FOLDERS) else words[1:]
+    else:
+        script = _script_word(name, words[1:])
+        at = next((i for i, word in enumerate(words) if word is script), len(words))
+        after = words[at + 1 :]
+    return _whole_values([(word, 0) for word in after])
+
+
+def _whole_values(operands: Sequence[tuple[_ShellWord, int]]) -> list[tuple[int, int]]:
+    """The spans of the operands' text from an offset (the value of an assignment), inside the
+    double quotes it may have."""
+    spans = []
+    for word, offset in operands:
+        quoted = len(word.raw) - offset > 1 and word.raw[offset] == word.raw[-1] == '"'
+        spans.append((word.start + offset + quoted, word.end - quoted))
+    return spans
+
+
 def _read_spans(command: str, zone: _Zone, cwd: str) -> list[tuple[int, int]]:
     """The spans of a Bash command, as written, that only read or run a file (`_command_reads`,
     given the zone's `readers`), for a zone a session may read: blanked, they leave what writes.
@@ -5150,11 +5344,16 @@ def _read_spans(command: str, zone: _Zone, cwd: str) -> list[tuple[int, int]]:
     are not marked as in the pipeline (`(find x) | xargs rm`): it is then read whole. So is a
     text that feeds code (`_feeds_code`) with a redirection that takes many commands' output
     (`_writes_for_many`); in one without, a run that writes such a file is not blanked
-    (`_read_runs`)."""
-    if WORDS_HANDED_ON.search(command):
+    (`_read_runs`).
+
+    The text is scanned with the git queries that are opaque operands masked
+    (`_without_git_queries`): the spans keep their offsets, and the caller blanks the original text
+    with them."""
+    scanned = _without_git_queries(command)
+    if WORDS_HANDED_ON.search(scanned):
         return []
     commands: list[_SimpleCommand] | None = _shell_words().simple_commands(
-        command, substitutions=zone.shell_reads
+        scanned, substitutions=zone.shell_reads
     )
     if commands is None or any(
         each.in_pipeline and (not each.words or each.words[0].raw in GROUP_CLOSERS)
@@ -5168,7 +5367,7 @@ def _read_spans(command: str, zone: _Zone, cwd: str) -> list[tuple[int, int]]:
         return []  # a read may then write: `export TAR_OPTIONS=--remove-files; tar -c ~/x`
     lone = [word for word in _lone_assignments(commands) if _read_value(word, zone, cwd)]
     folders = (
-        _bound_paths(command, commands) if zone.shell_reads else _bound_folders(command, commands)
+        _bound_paths(scanned, commands) if zone.shell_reads else _bound_folders(scanned, commands)
     )
     while True:  # a folder name whose every mention is not in a read is no folder: read again
         view = _bound_view(commands, folders, zone)
@@ -5180,11 +5379,284 @@ def _read_spans(command: str, zone: _Zone, cwd: str) -> list[tuple[int, int]]:
             if not zone.shell_reads or all(_substitutions_read(w, zone, cwd) for w in reader.words)
             for word in _command_reads(reader.words, zone, folders)
         ] + _command_spans(view, zone, cwd, feeding=feeding)
-        kept = {name: word for name, word in folders.items() if _only_read(word, command, spans)}
+        kept = {name: word for name, word in folders.items() if _only_read(word, scanned, spans)}
         if kept == folders:
             break
         folders = kept
-    return spans + _read_assignments(lone, command, spans)
+    return spans + _read_assignments(lone, scanned, spans)
+
+
+def _worktree_spans(
+    command: str, zone: _Zone, cwd: str, spans: Sequence[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    """The spans of the `.claude` component of the project worktree paths (`_project_worktree`) a
+    Bash text only moves into: the one operand of a `cd` or `pushd`, or the one `-C` value of a
+    plain git command (`_plain_command`), when the word spells the path plainly
+    (`_claude_component`). The caller writes each as `_claude` (`_renamed`), the same length: the
+    path keeps its depth and still leads below the project, but no `.claude` names the folder
+    holding the plugins: `cd <repo>/.claude/worktrees/x && git add t/plugins/a.js`.
+
+    None at all (the old reading stands) unless every one of these holds: the session's folder is
+    clear of the zone; the scanner follows the text and the shell hands none of its words on
+    (WORDS_HANDED_ON, CDPATH); every `cd`, `pushd` and `popd` word of the text is the command word
+    of a scanned command with one literal operand (`_move_operands`) and the places the moves can
+    lead to, from the session's folder, are none that is or holds the folder (`_stays_off`); and
+    once the reads (`spans`) and the plain commands are blanked, no word left can name the
+    folder: a command that is not plain (`env -C`, `xargs`, `find -execdir`, `python3 -c`, a shell
+    string, an assignment, a heredoc) may cut a path or run elsewhere."""
+    start = os.path.realpath(cwd)
+    if (
+        not zone.project_worktrees
+        or "/worktrees/" not in command
+        or not _clear_folder(start, zone)
+        or WORDS_HANDED_ON.search(command)
+        or "CDPATH" in command
+    ):
+        return []
+    commands = _scanned_commands(command)
+    moves = None if commands is None else _move_operands(command, commands, zone)
+    places = None if moves is None else _places(moves, cwd)
+    if commands is None or moves is None or places is None or not _stays_off(places, zone):
+        return []
+    plain = [each for each in commands if _plain_command(each, zone)]
+    parts = [_git_parts(_proper_words(each.words)) for each in plain]
+    git_folders = [
+        word
+        for part in parts
+        if part is not None and (word := part[0]) is not None
+        if _project_worktree(word.value, zone)
+    ]
+    linked = bool(git_folders) and _leads_into_user_folder(
+        commands, [*places, *(word.value or "" for word in git_folders)], zone
+    )
+    found = [word for word in moves if _project_worktree(word.value, zone)]
+    found += [] if linked else git_folders
+    if not found:
+        return []
+    blanks = [*spans, *((each.start, each.end) for each in plain)]
+    if any(_may_be_plugins(word, zone) for word in _words_of(_blank(command, blanks))):
+        return []
+    return [span for word in found if (span := _claude_component(word)) is not None]
+
+
+def _claude_component(word: _ShellWord) -> tuple[int, int] | None:
+    """The span, in the text as written, of the `.claude` component of a project worktree path
+    word, when the word spells the path plainly (bare, or in one pair of quotes); None otherwise,
+    and then the old reading stands for it."""
+    value = word.value
+    found = None if value is None else WORKTREE_PATH.fullmatch(value)
+    if value is None or found is None:
+        return None
+    for quote in ("", '"', "'"):
+        if word.raw == f"{quote}{value}{quote}":
+            start = word.start + len(quote) + found.end(1) - len(CLAUDE_FOLDER)
+            return start, start + len(CLAUDE_FOLDER)
+    return None
+
+
+def _renamed(text: str, spans: Iterable[tuple[int, int]]) -> str:
+    """`text` with each span that holds `.claude` written as RENAMED_CLAUDE, of the same length:
+    the path still leads somewhere below its folder, and no word names the holder of the plugins.
+    A span that holds anything else is left as written."""
+    chars = list(text)
+    for start, end in spans:
+        if text[start:end] == CLAUDE_FOLDER:
+            chars[start:end] = RENAMED_CLAUDE
+    return "".join(chars)
+
+
+def _project_worktree(value: str | None, zone: _Zone) -> bool:
+    """Whether a literal word is a project's worktree path: `<dir>/.claude/worktrees/<name>` and
+    below, absolute, no `..`, whose `<dir>/.claude` is none of Claude Code's user folders and which
+    itself is clear of the zone (`_clear_folder`), symlinks resolved."""
+    found = None if value is None else WORKTREE_PATH.fullmatch(value)
+    if value is None or found is None or UP_PATH.search(value):
+        return False
+    return os.path.realpath(found[1]) not in _user_folders() and _clear_folder(
+        os.path.realpath(value), zone
+    )
+
+
+def _may_be_plugins(word: str, zone: _Zone) -> bool:
+    """Whether a component of a word can be the zone's folder (`plugins`, `plug*`, `*`)."""
+    return any(_matches_any(zone.globs, part) for part in word.split("/") if part)
+
+
+def _move_operands(
+    command: str, commands: Sequence[_SimpleCommand], zone: _Zone
+) -> list[_ShellWord] | None:
+    """The operands of the `cd` and `pushd` commands of a text, in order; None unless every `cd`,
+    `pushd` and `popd` word of it (`_words_of`: one in a quote, a heredoc or a `$(...)` counts) is
+    the command word of a scanned command with exactly one literal operand that does not start
+    with `-` and holds no glob character, and that operand is a project worktree path or relative
+    (`..` too: `cd ..`, where a text with a loop or a function is not followed)."""
+    named = [word for word in _words_of(command) if word in CHANGE_DIR or word == "popd"]
+    words = [_proper_words(each.words) for each in commands]
+    moves = [line for line in words if line and line[0].value in {*CHANGE_DIR, "popd"}]
+    operands = [line[1] for line in moves if len(line) == 2]
+    if len(named) != len(moves) or len(operands) != len(moves) or len(moves) > MOST_WORKTREE_MOVES:
+        return None
+    if any(line[0].value == "popd" for line in moves):
+        return None
+    for word in operands:
+        value = word.value
+        if value is None or word.substitutions or not value or value.startswith("-"):
+            return None
+        if GLOB_CHARS.intersection(value):
+            return None
+        if value.startswith("/") and not _project_worktree(value, zone):
+            return None
+    if any(UP_PATH.search(word.value or "") for word in operands) and (
+        REPEATING_WORDS.intersection(_words_of(command)) or FUNCTION_DEFINITION.search(command)
+    ):
+        return None
+    return operands
+
+
+def _places(moves: Sequence[_ShellWord], cwd: str) -> set[str] | None:
+    """The folders the `cd`s of a text can leave a command in, from the session's folder as written
+    and as resolved (`cd ..` goes up the written path). A `cd` may fail or not run (`a && b`,
+    `a || b`, a subshell), so each one is taken as a way to the next place or none. None when
+    there are more than MOST_WORKTREE_PLACES."""
+    places = {os.path.abspath(cwd), os.path.realpath(cwd)}
+    for word in moves:
+        value = word.value or ""
+        reached = {os.path.normpath(os.path.join(place, value)) for place in places}
+        places |= reached | {os.path.realpath(place) for place in reached}
+        if len(places) > MOST_WORKTREE_PLACES:
+            return None
+    return places
+
+
+def _user_folders() -> frozenset[str]:
+    """Claude Code's user folders (`_claude_folders`), symlinks resolved."""
+    return frozenset(os.path.realpath(folder) for folder in _claude_folders())
+
+
+def _in_user_folder(path: str, zone: _Zone, folders: Iterable[str]) -> bool:
+    """Whether a path, symlinks resolved, is inside the zone or one of the resolved user folders
+    (`_user_folders`)."""
+    real = os.path.realpath(path)
+    return _in_zone(real, zone) or any(_inside(real, folder) for folder in folders)
+
+
+def _leads_into_user_folder(
+    commands: Sequence[_SimpleCommand], bases: Iterable[str], zone: _Zone
+) -> bool:
+    """Whether a word of the commands that may be the plugins folder (`_may_be_plugins`) leads,
+    resolved from any of the `bases` with symlinks followed, into the zone or a user folder. A
+    word is a command's word, the value after the `=` of an option (`--output=x/plugins/a`) or a
+    target of a redirection. Why: `git -C W` reads its words from W and the shell writes a `>`
+    target from the session's folder, and a link inside W (`cfgl` -> the user folder) makes
+    `cfgl/plugins/a` the zone though no word names `.claude`. After a `cd W` the other checks
+    follow the `cd`; they do not follow `-C`. Each distinct word and base is resolved once; above
+    MOST_LINK_CHECKS pairs none is, and the answer is yes: the old refusal stands."""
+    texts = [
+        text
+        for each in commands
+        for text in (
+            *(word.value for word in each.words),
+            *each.write_paths,
+            *each.argument_writes,
+            *each.redirect_inputs,
+            *each.input_files,
+        )
+        if text is not None
+    ]
+    texts += [text.partition("=")[2] for text in texts if text.startswith("-") and "=" in text]
+    words = [text for text in dict.fromkeys(texts) if _may_be_plugins(text, zone)]
+    folders = list(dict.fromkeys(bases))
+    if len(words) * len(folders) > MOST_LINK_CHECKS:
+        return True  # too many to resolve in time: the old reading stands
+    user_folders = _user_folders()
+    return any(
+        _in_user_folder(os.path.join(base, text), zone, user_folders)
+        for text in words
+        for base in folders
+    )
+
+
+def _stays_off(places: Iterable[str], zone: _Zone) -> bool:
+    """Whether none of the folders the `cd`s of a text can lead to (`_places`) is one of Claude
+    Code's user folders or inside the zone."""
+    user_folders = _user_folders()
+    resolved = {os.path.realpath(place) for place in places}
+    return not any(place in user_folders or _in_zone(place, zone) for place in resolved)
+
+
+def _plain_command(each: _SimpleCommand, zone: _Zone) -> bool:
+    """Whether a simple command runs in the folder it is given and moves nowhere else: fully
+    literal (every word and redirection target has a value, no heredoc), its name written plainly,
+    no word with both a `..` and a component that can be the zone's folder, and one of: a plain git
+    command (`_git_command`), python with a script, a file command (WORKTREE_FILE_COMMANDS), a sed
+    that only edits or prints lines (`_plain_sed`), or a plugin check (`_is_plugin_check`)."""
+    words = _proper_words(each.words)
+    targets = [*each.write_paths, *each.redirect_inputs, *each.input_files, *each.argument_writes]
+    values = [word.value for word in words]
+    if not words or each.heredocs or None in targets or None in values:
+        return False
+    texts = [text for text in (*values, *targets) if text is not None]
+    if any(word.substitutions for word in words) or words[0].raw != values[0]:
+        return False
+    if any(UP_PATH.search(text) and _may_be_plugins(text, zone) for text in texts):
+        return False
+    name = values[0] or ""
+    if name == "git":
+        return _git_command(words, zone)
+    if PYTHON_NAME.fullmatch(name):
+        return _script_word(name, words[1:]) is not None
+    if name == "sed":
+        return _plain_sed(words[1:])
+    return name in WORKTREE_FILE_COMMANDS or _is_plugin_check(words)
+
+
+def _git_command(words: Sequence[_ShellWord], zone: _Zone) -> bool:
+    """Whether a git command has only `-C <folder>` (once) and `--no-pager` before a subcommand of
+    WORKTREE_GIT_COMMANDS, and its folder, if any, is a project worktree path or a relative one
+    with no `..`, no glob and no leading `-`."""
+    parts = _git_parts(words)
+    if parts is None or parts[1] not in WORKTREE_GIT_COMMANDS:
+        return False
+    folder = parts[0]
+    if folder is None:
+        return True
+    value = folder.value or ""
+    relative = bool(value) and not value.startswith(("/", "-")) and not UP_PATH.search(value)
+    return _project_worktree(value, zone) or (relative and not GLOB_CHARS.intersection(value))
+
+
+def _git_parts(words: Sequence[_ShellWord]) -> tuple[_ShellWord | None, str | None] | None:
+    """The `-C` word (None when there is none) and the subcommand of a git command whose options
+    before the subcommand are only `-C <word>`, once, and `--no-pager`; None for any other
+    command or option."""
+    if not words or words[0].value != "git":
+        return None
+    args = list(words[1:])
+    folder = None
+    while args and args[0].value in ("-C", "--no-pager"):
+        if args[0].value == "-C":
+            if folder is not None or len(args) < 2:
+                return None
+            folder, args = args[1], args[2:]
+        else:
+            args = args[1:]
+    return folder, args[0].value if args else None
+
+
+def _plain_sed(args: Sequence[_ShellWord]) -> bool:
+    """Whether a sed has only WORKTREE_SED_OPTIONS, then one script of WORKTREE_SED_SCRIPT, then
+    files that do not start with `-`."""
+    values = [word.value or "" for word in args]
+    at = 0
+    while at < len(values) and values[at].startswith("-"):
+        if values[at] not in WORKTREE_SED_OPTIONS:
+            return False
+        at += 1
+    return (
+        at < len(values)
+        and WORKTREE_SED_SCRIPT.fullmatch(values[at]) is not None
+        and not any(value.startswith("-") for value in values[at + 1 :])
+    )
 
 
 def _read_assignments(
@@ -5458,7 +5930,9 @@ def _bash_touches(call: Call, zone: _Zone, *, follow_cds: bool = False) -> bool:
         if zone.shell_reads and _interpreter_names_zone(bash.command, zone):
             return True
         spans = _read_spans(bash.command, zone, call.cwd)
+        projects = _worktree_spans(bash.command, zone, call.cwd, spans)
         code, glob_code = _blank(code, spans), _blank(glob_code, spans)
+        code, glob_code = _renamed(code, projects), _renamed(glob_code, projects)
     if zone.writes_inside and _odd_job_mention(code):
         return True  # CLAUDE_JOB_DIR used otherwise than as written out: where it goes is unknown
     clear = (follow_cds and _clear_folder(cwd, zone)) or (
@@ -5650,35 +6124,75 @@ PLAIN, SINGLE, DOUBLE = 0, 1, 2
 def _quote_mask(text: str) -> bytearray:
     """A mask of `text`: SINGLE for each character inside single quotes (or `$'...'`, where a
     backslash escapes the quote), DOUBLE inside double quotes, quotes included, else PLAIN. A
-    character after a backslash is PLAIN. Heredoc bodies are read as plain text, so an apostrophe
-    in one may flip the mask for what follows: that only turns reads into refusals, never back."""
+    character after a backslash is PLAIN. Every quote mark counts, a comment's or a heredoc body's
+    too, so one of those may flip the mask for what follows and hide a real parenthesis, `$` or
+    backtick: only `_scanned_quote_mask` knows where they are."""
+    return _skipping_quote_mask(text, ())[0]
+
+
+def _skipping_quote_mask(text: str, skipped: Sequence[tuple[int, int]]) -> tuple[bytearray, bool]:
+    """`_quote_mask` that reads each of the `skipped` spans as plain text with no quote in it, and
+    whether the spans fit the quotes: False when one starts inside a quote or inside a character
+    the mask has already passed (a backslash that jumps over its start), so the mask and the spans
+    do not agree on what is a quote. An empty span is none, so every jump moves forward; one that
+    starts inside another is never entered and does not fit."""
     mask = bytearray(len(text))
+    ends: dict[int, int] = {}
+    for start, end in skipped:
+        if end > start:
+            ends[start] = max(end, ends.get(start, end))
+    entered = 0
     quote = ""  # the quote that is open: `'`, `$'` or `"`
     at = 0
     while at < len(text):
-        char = text[at]
-        if quote in ("'", "$'"):
-            mask[at] = SINGLE
-            if char == "\\" and quote == "$'":
-                at += 1
-                if at < len(text):
-                    mask[at] = SINGLE
-            elif char == "'":
-                quote = ""
-        elif char == "\\":
+        if at in ends:
+            if quote:
+                return mask, False
+            entered += 1
+            at = ends[at]
+        else:
+            at, quote = _mask_char(text, at, quote, mask)
+    return mask, entered == len(ends)
+
+
+def _mask_char(text: str, at: int, quote: str, mask: bytearray) -> tuple[int, str]:
+    """Mark the character of `text` at `at` in `mask` (and what it escapes or opens), given the
+    quote that is open; the position of the next character and the quote that is open then."""
+    char = text[at]
+    if quote in ("'", "$'"):
+        mask[at] = SINGLE
+        if char == "\\" and quote == "$'":
             at += 1
-        elif quote == '"':
-            mask[at] = DOUBLE
-            quote = "" if char == '"' else quote
-        elif char == "'" or (char == "$" and text[at + 1 : at + 2] == "'"):
-            quote = "'" if char == "'" else "$'"
-            mask[at : at + len(quote)] = bytes([SINGLE]) * len(quote)
-            at += len(quote) - 1
-        elif char == '"':
-            quote = '"'
-            mask[at] = DOUBLE
+            if at < len(text):
+                mask[at] = SINGLE
+        elif char == "'":
+            quote = ""
+    elif char == "\\":
         at += 1
-    return mask
+    elif quote == '"':
+        mask[at] = DOUBLE
+        quote = "" if char == '"' else quote
+    elif char == "'" or (char == "$" and text[at + 1 : at + 2] == "'"):
+        quote = "'" if char == "'" else "$'"
+        mask[at : at + len(quote)] = bytes([SINGLE]) * len(quote)
+        at += len(quote) - 1
+    elif char == '"':
+        quote = '"'
+        mask[at] = DOUBLE
+    return at + 1, quote
+
+
+def _scanned_quote_mask(text: str) -> bytearray | None:
+    """The quote mask of `text` with each comment and heredoc body read as the scanner reads it
+    (shell_words.comment_spans, quoted_heredoc_spans), plain text with no quote in it: `# it's`
+    opens nothing. None where nothing is proven: the scanner cannot follow the text, or its spans
+    and the quotes disagree. A caller then keeps the old reading."""
+    comments = _shell_words().comment_spans(text)
+    bodies = _shell_words().quoted_heredoc_spans(text)
+    if comments is None or bodies is None:
+        return None
+    mask, fits = _skipping_quote_mask(text, sorted([*comments, *bodies]))
+    return mask if fits else None
 
 
 def _brace_reads(text: str, name_end: int, *, length: bool) -> bool:
@@ -5738,16 +6252,59 @@ def _printenv_words(commands: Sequence[_SimpleCommand]) -> list[tuple[int, int]]
     ]
 
 
-def _only_child_processes(commands: Sequence[_SimpleCommand]) -> bool:
+def _only_child_processes(
+    commands: Sequence[_SimpleCommand],
+    inert: frozenset[str] = INERT_BUILTINS,
+    past_time: bool = False,
+) -> bool:
     """Whether every simple command starts with a literal word that the shell does not run itself
-    (SHELL_OWN_WORDS) and is no assignment: only the shell can change its own variables, a child
-    process cannot."""
+    (SHELL_OWN_WORDS, but for the `inert` ones) and is no assignment: only the shell can change its
+    own variables, a child process cannot. A text that defines `cd` or `grep` (a function, an
+    alias) has a parenthesis, `function`, `alias` or an assignment, each of which fails here. With
+    `past_time` a plain `time` and its options (TIME_OPTIONS) before the command are read past, and
+    the word after them is judged."""
     for command in commands:
-        if command.words:
-            first = command.words[0]
-            if first.value is None or first.value in SHELL_OWN_WORDS or "=" in first.raw:
+        words = command.words
+        if past_time and len(words) > 1 and words[0].raw == words[0].value == "time":
+            words = words[1:]
+            while words and words[0].value in TIME_OPTIONS:  # `time -p export PATH=x`
+                words = words[1:]
+        if words:
+            first = words[0]
+            if first.value is None or "=" in first.raw:
+                return False
+            if first.value in SHELL_OWN_WORDS and first.value not in inert:
                 return False
     return True
+
+
+def _name_patterns(code: str, commands: Sequence[_SimpleCommand]) -> list[tuple[int, int]]:
+    """The spans of the grep pattern words, in the printing commands (`_printing_commands`) of a
+    scanned text, that hold the role variable's name. Each command is cut from the text and read
+    on its own with `shell_words.without_patterns`, which blanks the pattern words of `grep`,
+    `egrep` and `fgrep` (`-e PATTERN`, `--regexp=PATTERN`, or the first operand when no option
+    can follow it), and never a file operand, a word the shell expands, or anything after an
+    option it does not know (`-f FILE`). A pattern with a blank in it gives one span for each
+    part. A command with a heredoc is skipped: its span runs to the end of the body and covers the
+    commands after it, so a place would be counted twice."""
+    spans: list[tuple[int, int]] = []
+    for each in _printing_commands(commands):
+        text = code[each.start : each.end]
+        if each.heredocs or ROLE_VAR not in _unquoted(text):
+            continue
+        blanked = _shell_words().without_patterns(text)
+        at = 0
+        while at < len(text):
+            if text[at] == blanked[at]:
+                at += 1
+                continue
+            end = at
+            while end < len(text) and text[end] != blanked[end]:
+                end += 1
+            if ROLE_VAR in _unquoted(text[at:end]):
+                spans.append((each.start + at, each.start + end))
+            at = end
+    return spans
 
 
 def _may_run_in_the_shell(text: str, quotes: bytearray) -> bool:
@@ -5766,22 +6323,28 @@ def _may_run_in_the_shell(text: str, quotes: bytearray) -> bool:
 
 def _role_changes(code: str) -> bool:
     """Whether the code text may set or unset the session role variable. Every place the name
-    stands must read it: a word of a `printenv` command, or a parameter expansion that expands to
-    the value or text made from it (`$X`, `${X:-d}`, `${#X}`, `${X@Q}`; see `_brace_reads`), never
-    to the name (`${X@A}`, `${!X@}`). This catches a direct or accidental change of the role, not a
-    name built at run time.
+    stands must read it: a word of a `printenv` command, a grep pattern in a printing command
+    (`_name_patterns`: the name is text there), or a parameter expansion that expands to the value
+    or text made from it (`$X`, `${X:-d}`, `${#X}`, `${X@Q}`; see `_brace_reads`), never to the
+    name (`${X@A}`, `${!X@}`). This catches a direct or accidental change of the role, not a name
+    built at run time.
 
-    `printenv NAME` leaves the name in `$_`, so it stays allowed only on a line where nothing but
-    a child process runs: no builtin, reserved word, assignment or function, no parenthesis, and
-    no `$` outside single quotes that is not a read of the name itself. Else a later `let e`,
-    `test -v` or `[[ ]]` may evaluate `$_` in the shell as arithmetic and assign it."""
+    `printenv NAME` leaves the name in `$_`, and `grep NAME` may leave it there too, so either
+    stays allowed only on a line where nothing but a child process runs (or a `cd` or `pwd`, which
+    set no variable but PWD and OLDPWD): no other builtin, reserved word, assignment or function,
+    no parenthesis, and no `$` outside single quotes that is not a read of the name itself. Else a
+    later `let e`, `test -v` or `[[ ]]` may evaluate `$_` in the shell as arithmetic and assign it.
+    A pattern is text only while it reaches the terminal: written to a file or piped on, it may
+    become a command or an environment (`grep -o NAME=gm f | sh`)."""
     spelled = _unquoted(code)  # `unset COVEN_S''ESSION_ROLE`
     total = spelled.count(ROLE_VAR)
     if total == 0:
         return False
     commands = _shell_words().simple_commands(code)
+    quotes = _scanned_quote_mask(code)
+    if quotes is None:  # no proof of where a quote starts: no exemption below stands
+        commands, quotes = None, _quote_mask(code)
     words = [] if commands is None else _printenv_words(commands)
-    quotes = _quote_mask(code)
     reads: list[tuple[int, int]] = []
     at = code.find(ROLE_VAR)
     while at >= 0:
@@ -5789,9 +6352,14 @@ def _role_changes(code: str) -> bool:
         if start is not None and not any(a <= at < b for a, b in words):
             reads.append((start, at + len(ROLE_VAR)))
         at = code.find(ROLE_VAR, at + 1)
-    if total != len(reads) + len(words):  # a place that is not a read, or a split spelling
+    patterns = 0  # the places in grep patterns that are no read
+    read_starts = [read for read, _ in reads]  # in text order
+    for start, end in [] if commands is None else _name_patterns(code, commands):
+        patterns += _unquoted(code[start:end]).count(ROLE_VAR)
+        patterns -= bisect.bisect_left(read_starts, end) - bisect.bisect_left(read_starts, start)
+    if total != len(reads) + len(words) + patterns:  # a place that is none of them, or split
         return True
-    if not words or commands is None:
+    if not (words or patterns) or commands is None:
         return False
     blanked = list(code)
     for start, end in reads:
@@ -5807,43 +6375,152 @@ def _role_variable_rule(call: Call, _store: Path, role: str, _now: datetime) -> 
     return None
 
 
-def _plain_reads_only(command: str) -> bool:
-    """Whether every simple command of `command` is a reader (READ_COMMANDS) named plainly as its
-    first word (no quote, path, wrapper or assignment before it), with no `$`, backtick, `<` or `>`
-    in the text. An allowlist, not a list of dangerous characters: an interpreter's `-c` string,
-    a sed `e` or `w` flag and parallel's replacement string rebuild a name from a file name
-    without any special character. Pipes between readers only print."""
-    if WORD_FEEDERS.intersection(command):
+def _names_a_file(word: _ShellWord) -> bool:
+    """Whether a word's value is a literal that holds the package's name only as local files
+    (CLAUDE_CODE_FILE): once they are blanked none is left. Read as the scanner gives it, quotes
+    and backslashes dropped, so none hides what the program is given."""
+    value = word.value
+    if value is None:
         return False
+    rest = CLAUDE_CODE_FILE.sub(" ", value)
+    return rest != value and CLAUDE_PACKAGE not in rest
+
+
+def _file_name_words(command: str) -> list[tuple[int, int]]:
+    """The spans of the words that name a local file called like the package, among the arguments
+    of the printing commands (`_printing_commands`) of `command`: a name that only reaches the
+    terminal is text. An allowlist, not a list of dangerous characters: an interpreter's `-c`
+    string, a sed `e` or `w` flag and parallel's replacement string rebuild a name from a file name
+    without any special character, and a pipe, a file or a substitution carries it to them. So
+    there are none: no `$`, backtick or `<`, no unquoted parenthesis, and every other command of
+    the text is a child process, `cd`, `pwd`, `test` or `[` (FILE_SEARCH_BUILTINS), judged on its
+    own words. Only the printing command itself writes no file but `/dev/null` (a descriptor is
+    none): another command of the text may redirect, and its words stay as written."""
+    if WORD_FEEDERS.intersection(command):
+        return []
+    quotes = _scanned_quote_mask(command)
+    if quotes is None or any(
+        char in "()" and quotes[at] == PLAIN for at, char in enumerate(command)
+    ):
+        return []
+    commands = _scanned_commands(command)
+    if commands is None or not _only_child_processes(commands, FILE_SEARCH_BUILTINS):
+        return []
+    return [
+        (word.start, word.end)
+        for each in _printing_commands(commands)
+        for word in each.words[1:]
+        if _names_a_file(word)
+    ]
+
+
+def _joins_the_package(command: str, code: str) -> bool:
+    """Whether a word the shell gives to a command holds the package's name once its quotes and
+    backslashes are dropped (`npx @anthropic-ai/claude"-code"`): the shell joins the pieces. Each
+    word is read in `code` (the same text with its data and file names blanked), so a message or a
+    note's body is no word. Where the scanner cannot follow the text, the whole code text is read
+    that way."""
     commands = _scanned_commands(command)
     if commands is None:
-        return False
-    return all(
-        each.words[0].raw == each.words[0].value and each.words[0].value in READ_COMMANDS
+        return CLAUDE_PACKAGE in _unquoted(code)
+    return any(
+        CLAUDE_PACKAGE in _unquoted(code[word.start : word.end])
         for each in commands
-        if each.words
+        for word in each.words
     )
 
 
 def _claude_code_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
+    """The package's name in the code text, as written or joined by the shell from quotes and
+    backslashes (`_joins_the_package`); a file name set aside (`_file_name_words`) must not hide a
+    package written that way beside it."""
     command = _bash(call).command
-    code = _without_data(command)
-    if _plain_reads_only(command):
-        code = CLAUDE_CODE_FILE.sub(" ", code)
-    if CLAUDE_PACKAGE in code:
+    code = _blank(_without_data(command), _file_name_words(command))
+    if CLAUDE_PACKAGE in code or _joins_the_package(command, code):
         return Refused(
             f"{PREFIX} a '{role}' session cannot run {CLAUDE_PACKAGE}; ask the GM", "installer"
         )
     return None
 
 
+def _is_plugin_check(words: Sequence[_ShellWord]) -> bool:
+    """Whether the words of a simple command are a plugin check: a plain `time` or none, then
+    `claude`, `plugin` and `validate` or `test`, each written plainly (the raw word is the value:
+    no quote or backslash), then literal words (no expansion), none an option but `--strict`, and
+    at least one that is not an option. Any other wrapper, option or assignment before it, and any
+    other word, is none."""
+    at = 1 if words and words[0].raw == words[0].value == "time" else 0
+    head = words[at : at + len(PLUGIN_CHECK_HEAD) + 1]
+    if len(head) < len(PLUGIN_CHECK_HEAD) + 1 or any(word.raw != word.value for word in head):
+        return False
+    *names, command = (word.value for word in head)
+    if tuple(names) != PLUGIN_CHECK_HEAD or command not in PLUGIN_CHECK_COMMANDS:
+        return False
+    operands = [word.value for word in words[at + len(head) :]]
+    literal = [value for value in operands if value is not None]
+    return (
+        len(literal) == len(operands)
+        and all(not value.startswith("-") or value == PLUGIN_CHECK_OPTION for value in literal)
+        and any(value != PLUGIN_CHECK_OPTION for value in literal)
+    )
+
+
+def _closes_into_a_stream(command: str) -> bool:
+    """Whether a `)`, in a quote or not, is followed by anything but the end of the text, `;`, a
+    newline, `&&` or another `)`: `(...) | sh`, `(...) > f` and `f() {` take what a group prints or
+    runs somewhere the scanner does not follow. Quotes are not read: a quote mark in a comment or a
+    heredoc body would turn a real `)` into a quoted one."""
+    for at, char in enumerate(command):
+        if char == ")":
+            after = command[at + 1 :].lstrip(" \t")
+            if after and after[0] not in ";\n)" and not after.startswith("&&"):
+                return True
+    return False
+
+
+def _plugin_check_spans(command: str) -> list[tuple[int, int]]:
+    """The spans of the words of each plugin check (`_is_plugin_check`) in `command` that is a
+    simple command of its own, with no heredoc and no file written, and whose output goes to the
+    terminal only: every command after it in its pipeline prints (`_prints_to_the_terminal`).
+    No span where the scanner cannot follow the text, where every other command is not a child
+    process, `cd`, `pwd`, `test`, `[` or `echo` (PLUGIN_CHECK_BUILTINS: a function, an alias, an
+    assignment or `export PATH=` may make `claude` anything), where any command has a heredoc, or
+    where a group is piped or redirected (`_closes_into_a_stream`). A `$(...)` is no simple command
+    of the scanner's list, so a check in one is never set aside."""
+    commands = _scanned_commands(command)
+    if (
+        commands is None
+        or any(each.heredocs for each in commands)
+        or not _only_child_processes(commands, PLUGIN_CHECK_BUILTINS, past_time=True)
+        or _closes_into_a_stream(command)
+    ):
+        return []
+    return [
+        (word.start, word.end)
+        for run in _pipelines(commands)
+        for at, each in enumerate(run)
+        if not each.writes
+        and _is_plugin_check(each.words)
+        and all(_prints_to_the_terminal(later) for later in run[at + 1 :])
+        for word in each.words
+    ]
+
+
+def _without_plugin_checks(command: str, code: str) -> str:
+    """`code` (the same text, with its data blanked) with the plugin checks of `command` blanked."""
+    if len(code) != len(command):
+        return code
+    return _blank(code, _plugin_check_spans(command))
+
+
 def _start_claude_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
     """A claude start in the code text: data on an inert line (a note's heredoc, a commit
-    message) starts nothing, and neither does the plain version query."""
+    message) starts nothing, and neither does the plain version query or a plugin check
+    (`claude plugin validate|test`, blanked before the text is read)."""
     bash = _bash(call)
     if _is_version_query(bash.command):
         return None
-    if _starts_claude(bash.code):
+    if _starts_claude(_without_plugin_checks(bash.command, bash.code)):
         return Refused(
             f"{PREFIX} a '{role}' session cannot start claude sessions; ask the GM to start one",
             "claude-start",

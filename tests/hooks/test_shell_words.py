@@ -1007,6 +1007,36 @@ def test_quoted_heredoc_spans_finds_each_body_and_the_cat_substitution_form(
     assert [command[start:end] for start, end in spans] == bodies
 
 
+@pytest.mark.parametrize(
+    ("command", "comments"),
+    [
+        ("# it's\n(ls a) | sh", ["# it's"]),
+        ('ls # a "quote\nls', ['# a "quote']),
+        ("ls; # after a semicolon\nls", ["# after a semicolon"]),
+        ("ls && # after an and\nls", ["# after an and"]),
+        ("ls | # after a pipe\nsort", ["# after a pipe"]),
+        ("ls a#b", []),
+        ("echo 'x # y'", []),
+        ('echo "x # y"', []),
+        ("ls # one\nls # two", ["# one", "# two"]),
+        ("ls", []),
+    ],
+)
+def test_comment_spans_finds_each_comment_as_the_scanner_reads_it(
+    command: str, comments: list[str]
+) -> None:
+    spans = module.comment_spans(command)
+    assert spans is not None
+    assert [command[start:end] for start, end in spans] == comments
+
+
+@pytest.mark.parametrize(
+    "command", ["(# comment\nls)", "ls (#x)", "echo `date` # x", "ls <(a) # x"]
+)
+def test_comment_spans_gives_up_where_the_scanner_cannot_follow_the_text(command: str) -> None:
+    assert module.comment_spans(command) is None
+
+
 def test_quoted_heredoc_spans_gives_up_on_an_unquoted_heredoc():
     assert module.quoted_heredoc_spans("cat <<A\n$(x)\nA") is None
 
@@ -1226,6 +1256,7 @@ PUBLIC_CALLS: dict[str, tuple[Callable[[str], object], Variant]] = {
         (True, True),
     ),
     "quoted_heredoc_spans": (module.quoted_heredoc_spans, (True, True)),
+    "comment_spans": (module.comment_spans, (True, True)),
 }
 
 

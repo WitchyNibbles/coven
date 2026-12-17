@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+- The production guard's package rule now reads a word with its quotes and backslashes dropped, as
+  the shell joins them: `npx @anthropic-ai/claude"-code"`, `npx "@anthropic-ai/claude"-code` and
+  `sed -n '/claude\-code/p' f` are refused like `npx @anthropic-ai/claude-code`; main allowed
+  them.
+- The production guard now refuses a piped subshell after `printenv COVEN_SESSION_ROLE` that
+  follows a comment with an apostrophe (`# it's` and then `printenv COVEN_SESSION_ROLE; (ls) | sh`):
+  main took the apostrophe for a quote and allowed it. A comment with an apostrophe before a
+  harmless read (`# it's the role` and then `printenv COVEN_SESSION_ROLE`) stays allowed.
+- The production guard no longer takes `claude plugin validate` and `claude plugin test` for the
+  start of a session: `claude plugin validate --strict plugins/a; git status --porcelain` and
+  `(time claude plugin test plugins/a 2>&1 | tail -15)` are allowed, also after a `cd` into a
+  project's worktree. Still refused: any other `claude plugin` command, any other option
+  (`--json` too), a second `claude`, `| sh`, `| xargs`, a file written, `$(...)`, a heredoc, and a
+  line where `claude` may be redefined (a function, an alias, `PATH=`).
+- The production guard no longer refuses a command that only looks for or reads a local file named
+  like the Claude Code package: `find ~/.claude /tmp -name "claude-code.d.ts" 2>/dev/null | head`,
+  `cat types/claude-code.d.ts`, `test -f claude-code.js`. Still refused: running or installing the
+  package, the scoped and platform names, the tarball, and a file name that reaches a shell,
+  `xargs`, a file or a `$(...)`.
+- The production guard no longer refuses a command that only reads the session role variable
+  because `cd` or `pwd` stands beside `printenv COVEN_SESSION_ROLE`
+  (`printenv COVEN_SESSION_ROLE; cd /x && git worktree list | head -30`), or because the name is
+  only a grep pattern (`grep -n "rolePane\|COVEN_SESSION_ROLE" a.tsx | head -30`). Still refused:
+  any other shell word beside the read, and a pattern whose output is written to a file, piped to
+  a shell, `xargs` or a writer, or captured by `$(...)`.
+- The production guard no longer takes the `.claude` in a project's worktree path
+  (`<repo>/.claude/worktrees/x`) for the folder that holds Claude Code's plugins when the command
+  only moves there: `cd <repo>/.claude/worktrees/x && git add t/.opencode/plugins/a.js` and
+  `git -C <repo>/.claude/worktrees/x diff a b -- t/plugins/a.js` are allowed. Still refused: the
+  user folder's own `~/.claude/worktrees/x`, a path through a symlink to the user folder, a path
+  with `..`, a glob or a variable, `cd -`, `env -C`, `xargs`, `python3 -c`, a shell string, and a
+  line where a word can still name the plugins folder after a `cd` or through a link.
+- The production guard no longer refuses a PM running a plugin's script because a harmless git
+  query stands beside it: `bash "$S" docs/plans/a.md "$(git merge-base main HEAD)" HEAD` is
+  allowed. Still refused: the same query anywhere else on the line (an argument of `cp` or `tar`,
+  part of a path, a redirection target), and any other `$(...)`.
 - aquelarre: `/aquelarre` also answers with the list of live PMs as text, with the time of its read,
   for the surfaces that do not show the pane (Claude Desktop over Remote Control). When no surface
   places the pane, the first line carries the reason the engine gave.

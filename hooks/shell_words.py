@@ -1396,6 +1396,16 @@ def quoted_heredoc_spans(command: str) -> list[tuple[int, int]] | None:
     return None if lexed is None else list(lexed.body_spans)
 
 
+def comment_spans(command: str) -> list[tuple[int, int]] | None:
+    """Where each comment of `command` is (`text[start:end]`, from its `#` up to its newline), in
+    line order, as the scanner reads them: a `#` at the start of a word, after a blank, a newline,
+    `;`, `&` or `|`; never one in a quote or in the middle of a word (`a#b`). A quote mark in a
+    comment opens nothing. None when the scanner cannot follow the command (a `#` after `(`
+    included), so where a caller cannot tell where a quote starts."""
+    lexed = _lex(command, True, True)
+    return None if lexed is None else list(lexed.comment_spans)
+
+
 def without_patterns(command: str) -> str:
     """`command` with only the pattern words of its grep-like commands (`grep`, `egrep`, `fgrep`,
     `rg`, `git grep`) replaced by spaces (same length), or `command` unchanged when the scanner
