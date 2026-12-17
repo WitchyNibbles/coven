@@ -2,16 +2,14 @@
 
 ## Unreleased
 
-- The production guard's package rule now also reads a word with its quotes and backslashes dropped,
-  as the shell joins them: `npx @anthropic-ai/claude"-code"`, `npx "@anthropic-ai/claude"-code`
-  and a name with an escaped hyphen are refused like `npx @anthropic-ai/claude-code`, alone or
-  beside a search for a local file named like the package. A search pattern that spells the name
-  with an escape (`sed -n '/claude\-code/p' f`) is now refused too; before, it was allowed.
-- The production guard no longer lets a quote mark in a comment (`# it's`) hide what follows it:
-  `# it's` and then `(ls claude-code.js) | xargs npm i`, or a piped subshell after
-  `printenv COVEN_SESSION_ROLE`, looked quoted and was allowed. Comments and quoted heredoc bodies
-  now open no quote; where the scanner cannot follow the text, the exemption does not stand. A
-  comment with an apostrophe before a harmless read stays allowed.
+- The production guard's package rule now reads a word with its quotes and backslashes dropped, as
+  the shell joins them: `npx @anthropic-ai/claude"-code"`, `npx "@anthropic-ai/claude"-code` and
+  `sed -n '/claude\-code/p' f` are refused like `npx @anthropic-ai/claude-code`; main allowed
+  them.
+- The production guard now refuses a piped subshell after `printenv COVEN_SESSION_ROLE` that
+  follows a comment with an apostrophe (`# it's` and then `printenv COVEN_SESSION_ROLE; (ls) | sh`):
+  main took the apostrophe for a quote and allowed it. A comment with an apostrophe before a
+  harmless read (`# it's the role` and then `printenv COVEN_SESSION_ROLE`) stays allowed.
 - The production guard no longer takes `claude plugin validate` and `claude plugin test` for the
   start of a session: `claude plugin validate --strict plugins/a; git status --porcelain` and
   `(time claude plugin test plugins/a 2>&1 | tail -15)` are allowed, also after a `cd` into a
