@@ -4414,9 +4414,13 @@ def _printing_commands(commands: Sequence[_SimpleCommand]) -> Iterator[_SimpleCo
     whole pipeline prints; a command in the middle, when the rest of it does. What the command
     reads or runs before it prints is not judged here: only where its output goes."""
     for run in _pipelines(commands):
-        printing = [_prints_to_the_terminal(each) for each in run]
-        for at, each in enumerate(run):
-            if all(printing[at:]):
+        rest_prints = True  # whether every command after this one prints, found from the end
+        named = []
+        for each in reversed(run):
+            rest_prints = rest_prints and _prints_to_the_terminal(each)
+            named.append(rest_prints)
+        for each, from_here in zip(run, reversed(named), strict=True):
+            if from_here:
                 yield each
 
 
