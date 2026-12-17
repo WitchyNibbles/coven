@@ -8759,6 +8759,54 @@ def test_a_symlink_named_claude_to_the_user_folder_is_not_a_projects_worktree(st
     assert "cannot write to" in refusal
 
 
+# A long text must not make the hook slow: Claude Code lets a call through when its hook times out.
+# The link check resolves each word that may be the plugins folder from each base folder; these
+# tests count the resolutions (never a clock).
+class ResolutionCount:
+    calls = 0
+
+
+@pytest.fixture
+def resolutions(monkeypatch: pytest.MonkeyPatch) -> type[ResolutionCount]:
+    ResolutionCount.calls = 0
+    resolve = pg._in_user_folder
+
+    def counting(*args: Any) -> bool:
+        ResolutionCount.calls += 1
+        return resolve(*args)
+
+    monkeypatch.setattr(pg, "_in_user_folder", counting)
+    return ResolutionCount
+
+
+def test_the_same_word_and_base_folder_are_resolved_once_in_many_git_c_lines(
+    store: Path, resolutions: type[ResolutionCount]
+) -> None:
+    command = "\n".join(f"git -C {W} add plugins/a" for _ in range(100))
+    assert decide(bash(command, cwd=str(project_dir())), store, "pm") is None
+    assert resolutions.calls <= 4
+
+
+def test_distinct_words_beyond_the_cap_count_as_linked_and_keep_the_old_refusal(
+    store: Path, monkeypatch: pytest.MonkeyPatch, resolutions: type[ResolutionCount]
+) -> None:
+    monkeypatch.setattr(pg, "MOST_LINK_CHECKS", 8)
+    command = "\n".join(f"git -C {W} add plugins/a{n}" for n in range(20))
+    refusal = decide(bash(command, cwd=str(project_dir())), store, "pm")
+    assert refusal is not None
+    assert "cannot write to" in refusal
+    assert resolutions.calls == 0
+
+
+def test_distinct_words_under_the_cap_are_still_resolved_and_allowed(
+    store: Path, monkeypatch: pytest.MonkeyPatch, resolutions: type[ResolutionCount]
+) -> None:
+    monkeypatch.setattr(pg, "MOST_LINK_CHECKS", 40)
+    command = "\n".join(f"git -C {W} add plugins/a{n}" for n in range(10))
+    assert decide(bash(command, cwd=str(project_dir())), store, "pm") is None
+    assert 10 <= resolutions.calls <= 40
+
+
 @pytest.mark.parametrize("name", HOLDER_WRITES)
 def test_a_pm_cannot_write_in_the_folder_that_holds_the_plugins_or_settings(
     store: Path, name: str

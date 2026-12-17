@@ -367,6 +367,9 @@ FUNCTION_DEFINITION = re.compile(r"\w\s*\(\s*\)")
 RENAMED_CLAUDE = "_claude"  # the name that stands for a project's `.claude`: no folder, no parent
 MOST_WORKTREE_MOVES = 16  # more `cd`s than this are not followed
 MOST_WORKTREE_PLACES = 256  # nor are more folders than this that they can lead to
+# More (word, folder) pairs than this are not resolved through links (`_leads_into_user_folder`):
+# each costs about a tenth of a millisecond, and the line then counts as linked.
+MOST_LINK_CHECKS = 2000
 # A script operand that expands, but only to one path: `~/x`, `$S/x`, `"$CLAUDE_PLUGIN_ROOT/x"`.
 SCRIPT_PATH = re.compile(r'(?P<q>"?)(?:~|\$[A-Za-z_]\w*)(?:/[\w./@+:,%=-]*)?(?P=q)')
 # Ways the shell hands a command's words to a later one: the last argument, a trap's command.
@@ -5488,8 +5491,7 @@ def _project_worktree(value: str | None, zone: _Zone) -> bool:
     found = None if value is None else WORKTREE_PATH.fullmatch(value)
     if value is None or found is None or UP_PATH.search(value):
         return False
-    user_folders = {os.path.realpath(folder) for folder in _claude_folders()}
-    return os.path.realpath(found[1]) not in user_folders and _clear_folder(
+    return os.path.realpath(found[1]) not in _user_folders() and _clear_folder(
         os.path.realpath(value), zone
     )
 
@@ -5545,12 +5547,16 @@ def _places(moves: Sequence[_ShellWord], cwd: str) -> set[str] | None:
     return places
 
 
-def _in_user_folder(path: str, zone: _Zone) -> bool:
-    """Whether a path, symlinks resolved, is inside the zone or one of Claude Code's user folders."""
+def _user_folders() -> frozenset[str]:
+    """Claude Code's user folders (`_claude_folders`), symlinks resolved."""
+    return frozenset(os.path.realpath(folder) for folder in _claude_folders())
+
+
+def _in_user_folder(path: str, zone: _Zone, folders: Iterable[str]) -> bool:
+    """Whether a path, symlinks resolved, is inside the zone or one of the resolved user folders
+    (`_user_folders`)."""
     real = os.path.realpath(path)
-    return _in_zone(real, zone) or any(
-        _inside(real, os.path.realpath(folder)) for folder in _claude_folders()
-    )
+    return _in_zone(real, zone) or any(_inside(real, folder) for folder in folders)
 
 
 def _leads_into_user_folder(
@@ -5562,8 +5568,9 @@ def _leads_into_user_folder(
     target of a redirection. Why: `git -C W` reads its words from W and the shell writes a `>`
     target from the session's folder, and a link inside W (`cfgl` -> the user folder) makes
     `cfgl/plugins/a` the zone though no word names `.claude`. After a `cd W` the other checks
-    follow the `cd`; they do not follow `-C`."""
-    words = [
+    follow the `cd`; they do not follow `-C`. Each distinct word and base is resolved once; above
+    MOST_LINK_CHECKS pairs none is, and the answer is yes: the old refusal stands."""
+    texts = [
         text
         for each in commands
         for text in (
@@ -5575,23 +5582,25 @@ def _leads_into_user_folder(
         )
         if text is not None
     ]
-    words += [text.partition("=")[2] for text in words if text.startswith("-") and "=" in text]
+    texts += [text.partition("=")[2] for text in texts if text.startswith("-") and "=" in text]
+    words = [text for text in dict.fromkeys(texts) if _may_be_plugins(text, zone)]
+    folders = list(dict.fromkeys(bases))
+    if len(words) * len(folders) > MOST_LINK_CHECKS:
+        return True  # too many to resolve in time: the old reading stands
+    user_folders = _user_folders()
     return any(
-        _in_user_folder(os.path.join(base, text), zone)
+        _in_user_folder(os.path.join(base, text), zone, user_folders)
         for text in words
-        if _may_be_plugins(text, zone)
-        for base in bases
+        for base in folders
     )
 
 
 def _stays_off(places: Iterable[str], zone: _Zone) -> bool:
     """Whether none of the folders the `cd`s of a text can lead to (`_places`) is one of Claude
     Code's user folders or inside the zone."""
-    user_folders = {os.path.realpath(folder) for folder in _claude_folders()}
-    return not any(
-        os.path.realpath(place) in user_folders or _in_zone(os.path.realpath(place), zone)
-        for place in places
-    )
+    user_folders = _user_folders()
+    resolved = {os.path.realpath(place) for place in places}
+    return not any(place in user_folders or _in_zone(place, zone) for place in resolved)
 
 
 def _plain_command(each: _SimpleCommand, zone: _Zone) -> bool:
