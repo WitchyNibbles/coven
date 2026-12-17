@@ -469,8 +469,8 @@ FILE_SEARCH_BUILTINS = INERT_BUILTINS | {"test", "["}
 CLAUDE_VERSION_QUERIES = (("claude", "--version"), ("claude", "-v"))
 # `claude plugin validate|test PATH...` reads a plugin's folder and starts no session (the docs: it
 # needs no session, sign-in or network). Only `--strict` is let through as an option: `validate`
-# also has `--json`, which stays refused with any other option. Any other `claude plugin` command
-# (`install`, `enable`, `update`, `eval`, `marketplace`) changes state or starts sessions.
+# also has `--json`, which stays refused too. Any other `claude plugin` command (`install`,
+# `enable`, `update`, `eval`, `marketplace`) changes state or starts sessions.
 PLUGIN_CHECK_HEAD = ("claude", "plugin")
 PLUGIN_CHECK_COMMANDS = frozenset({"validate", "test"})
 PLUGIN_CHECK_OPTION = "--strict"

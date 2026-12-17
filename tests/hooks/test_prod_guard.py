@@ -10,7 +10,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
@@ -8765,7 +8764,8 @@ def test_a_symlink_named_claude_to_the_user_folder_is_not_a_projects_worktree(st
     assert "cannot write to" in refusal
 
 
-# A long text must not make the hook slow: Claude Code lets a call through when its hook times out.
+# A long text must not make the hook slow: past its deadline the guard refuses the call, a slow
+# false refusal.
 # The link check resolves each word that may be the plugins folder from each base folder; these
 # tests count the resolutions (never a clock).
 class ResolutionCount:
@@ -9557,14 +9557,20 @@ def test_the_config_helper_refuses_a_home_that_is_not_the_marked_scratch_home(
 
 
 def finishes(call: Callable[..., Any], *args: Any) -> Any:
-    """What `call(*args)` returns, or a failed test when it does not return: a loop in the hook
-    would otherwise stall the run, and a hook that times out lets the call through."""
-    box: list[Any] = []
-    worker = threading.Thread(target=lambda: box.append(call(*args)), daemon=True)
-    worker.start()
-    worker.join(10)
-    assert box, "the call does not return"
-    return box[0]
+    """What `call(*args)` returns, or a TimeoutError raised out of it after 10 s: a loop in the hook
+    ends there instead of stalling the run (the guard would refuse the call after its own
+    deadline, as a slow false refusal)."""
+
+    def give_up(*_: object) -> None:
+        raise TimeoutError("the call does not return")
+
+    previous = signal.signal(signal.SIGALRM, give_up)
+    signal.setitimer(signal.ITIMER_REAL, 10)
+    try:
+        return call(*args)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 @pytest.mark.parametrize(
@@ -9607,6 +9613,9 @@ EMPTY_BODIES = {
 }
 
 
+EMPTY_BODIES_WITH_A_NEWLINE = [name for name in EMPTY_BODIES if EMPTY_BODIES[name].endswith("\n")]
+
+
 @pytest.mark.parametrize("name", EMPTY_BODIES)
 def test_the_scanned_quote_mask_of_a_text_with_an_empty_heredoc_body_is_found(name: str) -> None:
     text = f"cat {EMPTY_BODIES[name]}" + ("echo $x\n" if EMPTY_BODIES[name].endswith("\n") else "")
@@ -9615,7 +9624,7 @@ def test_the_scanned_quote_mask_of_a_text_with_an_empty_heredoc_body_is_found(na
     assert len(mask) == len(text)
 
 
-@pytest.mark.parametrize("name", [name for name in EMPTY_BODIES if EMPTY_BODIES[name].endswith("\n")])
+@pytest.mark.parametrize("name", EMPTY_BODIES_WITH_A_NEWLINE)
 @pytest.mark.parametrize(
     "after", [f"unset {ROLE}\n", f"export {ROLE}=gm\n", f"{ROLE}=gm; echo x\n"]
 )
@@ -9645,7 +9654,7 @@ def test_a_role_change_with_an_empty_heredoc_body_in_the_text_is_refused(
     assert f"cannot change {ROLE}" in refusal
 
 
-@pytest.mark.parametrize("name", [name for name in EMPTY_BODIES if EMPTY_BODIES[name].endswith("\n")])
+@pytest.mark.parametrize("name", EMPTY_BODIES_WITH_A_NEWLINE)
 def test_a_read_of_the_role_after_an_empty_heredoc_body_stays_allowed(
     store: Path, name: str
 ) -> None:
