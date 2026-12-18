@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- The general manager now asks every decision it brings the user through Claude Code's question
+  tool (`AskUserQuestion`), not as a list in the chat: what to work on, a change in the store it
+  did not make, a production step's yes or no, a draft's choices, an open scope or ruling. The
+  chat still carries the commands, drafts, links, results and the `Waiting on you` line. The GM
+  replies to every waiting PM message before it opens a dialog, since an open dialog holds its
+  whole turn, and keeps the questions in the chat when the user may not answer soon and something
+  needs it meanwhile. Where the tool is not available, it asks in the chat as before. The
+  OpenCode manager keeps the text form.
+
 ## 0.3.0 (2026-12-17)
 
 - The production guard's package rule now reads a word with its quotes and backslashes dropped, as

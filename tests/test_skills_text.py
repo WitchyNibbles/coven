@@ -702,3 +702,171 @@ def test_project_manager_drafts_follow_their_reader_and_default_to_the_briefs_la
 def test_handoff_records_the_users_language(path: Path) -> None:
     text = " ".join(path.read_text(encoding="utf-8").split())
     assert "language the user writes in" in text
+
+
+# --- the GM asks the user's decisions through the question tool --------------------------------
+
+
+def asking_section() -> str:
+    """The manager's `## Asking the user` section with every run of whitespace as one space."""
+    return " ".join(section_of(body("manager"), "## Asking the user", "\n## ").split())
+
+
+def test_the_gm_asks_decisions_with_the_question_tool() -> None:
+    section = asking_section()
+    assert "`AskUserQuestion`" in section
+    assert "At most four questions per call." in section
+    assert "`(Recommended)`" in section
+    assert "recommended one first" in section
+    for stays in ("exact commands", "a draft's text", "PR links", "results", "`Waiting on you`"):
+        assert stays in section, stays
+    assert "The dialog carries the decision only." in section
+
+
+def test_the_gm_clears_pm_traffic_before_opening_the_dialog() -> None:
+    section = asking_section()
+    assert "An open dialog holds your whole turn until the user answers" in section
+    assert "reply to every PM message waiting on you" in section
+    assert "When the user may not answer soon" in section
+    assert "a running PM, a timer or a scheduled step needs you meanwhile" in section
+    assert "do not open it" in section
+    assert "Leave the questions in the chat" in section
+
+
+def test_the_gm_asks_in_the_chat_without_the_tool() -> None:
+    section = asking_section()
+    assert "Where the tool is not available (a background session, another harness)" in section
+    assert (
+        "ask in the chat in plain text: one short block per question, with the options and "
+        "your recommendation"
+    ) in section
+    assert 'A PM\'s question uses the form of "Answering a QUESTION", step 5' in section
+    assert "in the plain-text form of the last bullet" in section
+    # The form of a PM's question is still taught where the question is answered.
+    assert "Checked: <every source, the PM's and yours, by name>" in body("manager")
+
+
+def test_a_question_is_as_complete_as_it_needs_and_no_longer() -> None:
+    manager = " ".join(body("manager").split())
+    assert "in their language, as complete as the question needs and no longer" in manager
+    assert "what is being decided, what each answer does, and how it is undone" in manager
+
+
+def test_a_dismissed_dialog_is_asked_again_at_the_next_message() -> None:
+    section = asking_section()
+    assert (
+        "If the user closes the dialog without answering, the items stay in `Waiting on you`. "
+        "Ask them again at the user's next message, never twice in one turn."
+    ) in section
+    results = manager_results()
+    assert (
+        "An item already asked through the tool and still unanswered is not asked again unless "
+        "something changed or the user closed the dialog without answering (then at their next "
+        "message)"
+    ) in results
+    assert "same day's flow" not in results
+    assert (
+        "Items left in the chat while the user was away go to the tool at their next message."
+    ) in results
+
+
+def test_the_gm_asks_in_plain_text_when_there_are_no_options_or_no_recommendation() -> None:
+    section = asking_section()
+    assert (
+        "When an ask has no real options (session start with no waiting work, a factual "
+        "question), ask it in plain text in the chat."
+    ) in section
+    assert (
+        "When it has options but no recommendation (a `QUESTION` whose recommendation is "
+        "`none`), leave `(Recommended)` out."
+    ) in section
+    start = " ".join(section_of(body("manager"), "\n6. Ask what to work on", "\n\n").split())
+    assert "no work is waiting" in start
+    assert "plain text" in start
+
+
+def test_a_question_says_how_it_is_undone_or_that_it_cannot_be() -> None:
+    assert "how it is undone, or that it cannot be" in asking_section()
+
+
+def test_the_away_signal_is_named_and_the_standing_rule_is_the_users_to_override() -> None:
+    section = asking_section()
+    assert (
+        "the user said they are stopping or away, or `date` shows it is later than the user "
+        "usually writes"
+    ) in section
+    assert (
+        "Always, not only when the user asks; a standing rule the user gave that says "
+        "otherwise wins."
+    ) in section
+    assert "This is the user's standing rule" not in section
+
+
+def test_the_instruction_asks_stay_and_the_section_pins_its_pointers() -> None:
+    section = asking_section()
+    assert (
+        "Asks that are instructions, not decisions, stay as they are: `/rename gm`, `claude` "
+        "once to trust a workspace, `claude attach <id>`. A PM never asks the user."
+    ) in section
+    manager = " ".join(body("manager").split())
+    assert (
+        "The step stays in the chat in full; ask the yes or no with the question tool (Asking "
+        "the user), in both flows."
+    ) in manager
+    assert "with the commands in a fenced block in the chat" in manager
+    assert "a draft with no choice asks nothing" in manager
+    for anchor in ("ask the user to type `/rename gm`", "`Workspace not trusted`"):
+        holding = [unit for unit in units(body("manager")) if anchor in unit]
+        assert holding, anchor
+        assert all("Asking the user" not in unit for unit in holding), anchor
+
+
+def test_the_same_shape_question_opens_with_the_fixed_line_then_the_effect_and_the_undo() -> None:
+    manager = " ".join(body("manager").split())
+    assert (
+        "the fixed line is the question's first line; the effect and the undo follow it in the "
+        "question"
+    ) in manager
+
+
+def test_a_draft_is_answered_to_the_pm_before_its_choice_is_asked() -> None:
+    drafts = " ".join(
+        section_of(body("manager"), "## Drafts and outside actions", "## Results").split()
+    )
+    reply = drafts.index("`ANSWER <project>/<task>: draft given to the user`")
+    ask = drafts.index("with the question tool (Asking the user)")
+    assert reply < ask
+    assert "so the PM does not wait on it" in drafts
+    assert "then ask" in drafts
+
+
+def units(text: str) -> list[str]:
+    """Paragraphs and top-level list items of a Markdown text, each with its whitespace squeezed."""
+    found: list[str] = []
+    for block in re.split(r"\n\s*\n", text):
+        found.extend(" ".join(item.split()) for item in re.split(r"\n(?=(?:- |\d+\. ))", block))
+    return found
+
+
+@pytest.mark.parametrize(
+    "anchor",
+    [
+        "A file you did not write",
+        "Ask what to work on",
+        "Pick the main repo",
+        "**Not found:**",
+        "Show the system, each exact command",
+        "approve a corrected step under a new id",
+        "A write step of a kind the user approved before",
+        "`DRAFT` for a ticket",
+        "Every message that follows PM traffic",
+        "if unsure which, ask once",
+        "Ask only if the user's words leave the scope open",
+        "Decisions for the user go through",
+    ],
+)
+def test_every_decision_the_gm_asks_points_to_the_question_tool(anchor: str) -> None:
+    holding = [unit for unit in units(body("manager")) if anchor in unit]
+    assert holding, anchor
+    for unit in holding:
+        assert "Asking the user" in unit, unit
