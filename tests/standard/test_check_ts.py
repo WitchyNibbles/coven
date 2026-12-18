@@ -1180,6 +1180,65 @@ def test_vitest_counts_an_untested_changed_file(run_check, vitest_repo):
     assert "app/src/twice.ts (0.0%)" in out.stdout
 
 
+NO_CHANGED_SOURCE = "coverage: no changed source file to measure"
+
+
+@pytest.mark.node
+def test_vitest_full_with_no_changed_ts_file_gives_coverage_na(run_check, vitest_repo):
+    # Vitest's changed-file report is empty here; diff-cover must not be given it.
+    git(vitest_repo, "checkout", "-q", "-b", "feature")
+    (vitest_repo / "README.md").write_text("Notes.\n")
+    commit_all(vitest_repo)
+    out = run_check(vitest_repo, "full", "--base", "main")
+    assert out.returncode == 0, out.stdout
+    assert " coverage=n/a " in receipt(out)
+    assert NO_CHANGED_SOURCE in out.stdout.splitlines()
+
+
+@pytest.mark.node
+def test_vitest_full_with_only_a_changed_test_file_gives_coverage_na(run_check, vitest_repo):
+    git(vitest_repo, "checkout", "-q", "-b", "feature")
+    path, text = ts_test("vitest", "add", "2, 2", 4)
+    (vitest_repo / "app" / path).write_text(text.replace('"add"', '"add again"'))
+    commit_all(vitest_repo)
+    out = run_check(vitest_repo, "full", "--base", "main")
+    assert out.returncode == 0, out.stdout
+    assert " coverage=n/a " in receipt(out)
+    assert NO_CHANGED_SOURCE in out.stdout.splitlines()
+
+
+@pytest.fixture
+def empty_report(check_ts, check_repo, check_stages, tmp_path, monkeypatch):
+    """Runs `_ts_coverage_stage` on an empty lcov report; returns its outcome and diff-cover's calls."""
+    (tmp_path / "coverage").mkdir()
+    (tmp_path / "coverage" / check_ts.LCOV).write_text("")
+    calls: list[object] = []
+    monkeypatch.setattr(
+        check_stages, "changed_line_coverage", lambda *args, **kwargs: calls.append(args)
+    )
+
+    def stage(changed: list[str]) -> tuple[check_stages.Outcome, list[object]]:
+        paths = [Path(name) for name in changed]
+        monkeypatch.setattr(check_ts, "_changed_ts", lambda *_: paths)
+        monkeypatch.setattr(check_ts, "_runtime_code", lambda _root, files: files)
+        project = check_repo.Project(tmp_path, "typescript", "npm")
+        files = check_repo.TsFiles(tmp_path, [], set(), [])
+        run = check_stages.Run(tmp_path, "full", "main")
+        return check_ts._ts_coverage_stage(project, run, tmp_path, files, "vitest"), calls
+
+    return stage
+
+
+def test_an_empty_report_with_no_changed_source_file_is_na(empty_report, capsys):
+    assert empty_report(["src/a.test.ts"]) == (("n/a", True), [])
+    assert capsys.readouterr().out == NO_CHANGED_SOURCE + "\n"
+
+
+def test_an_empty_report_with_a_changed_source_file_is_not_measured(empty_report, capsys):
+    assert empty_report(["src/a.ts"]) == (("fail", False), [])
+    assert capsys.readouterr().out.startswith("coverage: not measured: src/a.ts (changed, but")
+
+
 @pytest.mark.node
 def test_each_failing_ts_stage_is_named(run_check, c8_repo):
     app = c8_repo / "app"
