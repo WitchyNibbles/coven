@@ -760,10 +760,84 @@ def test_a_dismissed_dialog_is_asked_again_at_the_next_message() -> None:
     ) in section
     results = manager_results()
     assert (
-        "An item already asked and still unanswered is not asked again in the same day's flow "
-        "unless something changed"
+        "An item already asked through the tool and still unanswered is not asked again unless "
+        "something changed or the user closed the dialog without answering (then at their next "
+        "message)"
     ) in results
-    assert "only if they closed the dialog without answering" in results
+    assert "same day's flow" not in results
+    assert (
+        "Items left in the chat while the user was away go to the tool at their next message."
+    ) in results
+
+
+def test_the_gm_asks_in_plain_text_when_there_are_no_options_or_no_recommendation() -> None:
+    section = asking_section()
+    assert (
+        "When an ask has no real options (session start with no waiting work, a factual "
+        "question), ask it in plain text in the chat."
+    ) in section
+    assert (
+        "When it has options but no recommendation (a `QUESTION` whose recommendation is "
+        "`none`), leave `(Recommended)` out."
+    ) in section
+    start = " ".join(section_of(body("manager"), "\n6. Ask what to work on", "\n\n").split())
+    assert "no work is waiting" in start
+    assert "plain text" in start
+
+
+def test_a_question_says_how_it_is_undone_or_that_it_cannot_be() -> None:
+    assert "how it is undone, or that it cannot be" in asking_section()
+
+
+def test_the_away_signal_is_named_and_the_standing_rule_is_the_users_to_override() -> None:
+    section = asking_section()
+    assert (
+        "the user said they are stopping or away, or `date` shows it is later than the user "
+        "usually writes"
+    ) in section
+    assert (
+        "Always, not only when the user asks; a standing rule the user gave that says "
+        "otherwise wins."
+    ) in section
+    assert "This is the user's standing rule" not in section
+
+
+def test_the_instruction_asks_stay_and_the_section_pins_its_pointers() -> None:
+    section = asking_section()
+    assert (
+        "Asks that are instructions, not decisions, stay as they are: `/rename gm`, `claude` "
+        "once to trust a workspace, `claude attach <id>`. A PM never asks the user."
+    ) in section
+    manager = " ".join(body("manager").split())
+    assert (
+        "The step stays in the chat in full; ask the yes or no with the question tool (Asking "
+        "the user), in both flows."
+    ) in manager
+    assert "with the commands in a fenced block in the chat" in manager
+    assert "a draft with no choice asks nothing" in manager
+    for anchor in ("ask the user to type `/rename gm`", "`Workspace not trusted`"):
+        holding = [unit for unit in units(body("manager")) if anchor in unit]
+        assert holding, anchor
+        assert all("Asking the user" not in unit for unit in holding), anchor
+
+
+def test_the_same_shape_question_opens_with_the_fixed_line_then_the_effect_and_the_undo() -> None:
+    manager = " ".join(body("manager").split())
+    assert (
+        "the fixed line is the question's first line; the effect and the undo follow it in the "
+        "question"
+    ) in manager
+
+
+def test_a_draft_is_answered_to_the_pm_before_its_choice_is_asked() -> None:
+    drafts = " ".join(
+        section_of(body("manager"), "## Drafts and outside actions", "## Results").split()
+    )
+    reply = drafts.index("`ANSWER <project>/<task>: draft given to the user`")
+    ask = drafts.index("with the question tool (Asking the user)")
+    assert reply < ask
+    assert "so the PM does not wait on it" in drafts
+    assert "then ask" in drafts
 
 
 def units(text: str) -> list[str]:

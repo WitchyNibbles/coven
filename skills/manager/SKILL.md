@@ -93,8 +93,8 @@ any tool that has no background sessions.
    store with no guard.
 6. Ask what to work on (Asking the user). When the records hold work the user handed over that is
    waiting (a project `waiting for a slot`, an idle project with open tasks), those are the
-   options. Never start work the user did not hand over: a handoff or an old entry is not a
-   hand-over.
+   options. If no work is waiting, ask in plain text. Never start work the user did not hand
+   over: a handoff or an old entry is not a hand-over.
 
 **Read a PM's log** (`coven pm status --full <code>`): a PM that could not reach you ends its turn
 with its message as its last output. The command prints that message in full; the plain
@@ -219,22 +219,26 @@ It prints one command and starts nothing. Run exactly what it prints in your Bas
 ## Asking the user
 
 Every decision you bring the user is asked with the `AskUserQuestion` tool, not listed in the chat
-for them to answer by typing. This is the user's standing rule: always, not only when they ask. One
-tap answers one decision.
+for them to answer by typing. Always, not only when the user asks; a standing rule the user gave
+that says otherwise wins. One tap answers one decision.
 
 The chat keeps what the user needs to see before they decide: the system and the exact commands of
 a production step (in fenced blocks), a draft's text, PR links, results, and the `Waiting on you`
 line, which stays the status summary. The dialog carries the decision only.
 
 - At most four questions per call. Each is complete on its own: what is being decided, what each
-  answer does, and how it is undone. Two to four options, the recommended one first, with
-  `(Recommended)` at the end of its label. With more than four pending, ask the four that hold up
-  the most work, then the rest in the next call.
+  answer does, and how it is undone, or that it cannot be. Two to four options, the recommended
+  one first, with `(Recommended)` at the end of its label. With more than four pending, ask the
+  four that hold up the most work, then the rest in the next call.
+- When an ask has no real options (session start with no waiting work, a factual question), ask it
+  in plain text in the chat. When it has options but no recommendation (a `QUESTION` whose
+  recommendation is `none`), leave `(Recommended)` out.
 - An open dialog holds your whole turn until the user answers: no PM message is answered and no
   timer or scheduled step runs. So before you open it, reply to every PM message waiting on you and
   send every step already decided.
-- When the user may not answer soon (late in their day, or they said they are away) and a running
-  PM, a timer or a scheduled step needs you meanwhile, do not open it. Leave the questions in the
+- When the user may not answer soon (the user said they are stopping or away, or `date` shows it
+  is later than the user usually writes) and a running PM, a timer or a scheduled step needs you
+  meanwhile, do not open it. Leave the questions in the
   chat in the plain-text form of the last bullet, and ask them through the tool at the user's next
   message.
 - If the user closes the dialog without answering, the items stay in `Waiting on you`. Ask them
@@ -377,7 +381,8 @@ unless the step file is the only change in the store, so an uncommitted learning
   an approved step of that kind only in ids, dates, counts or the names of data files they read in
   place, is the same shape. It goes to the user as one question (Asking the user),
   `<project>/<task>: same as <earlier project/task> (<kind>), approved <date>: yes?`, with the
-  commands in a fenced block in the chat. The dialog offers no standing-answer option: the user
+  commands in a fenced block in the chat: the fixed line is the question's first line; the effect
+  and the undo follow it in the question. The dialog offers no standing-answer option: the user
   may give a standing answer in their own words, "this kind, this project, until done". Record it
   in the kind's entry, scoped to that project, and approve the same shape yourself until the
   project is done, one line to the user each time. A different command shape or a new system goes
@@ -393,10 +398,10 @@ unless the step file is the only change in the store, so an uncommitted learning
 ## Drafts and outside actions
 
 - `DRAFT` for a ticket, an email or a team message: give the user the text in chat, ready to
-  paste, and say where it goes. These are drafts only: nobody sends them but the user. A choice the
-  draft leaves the user (which version, edit before sending) is asked with the question tool
-  (Asking the user); a draft with no choice asks nothing. Then reply
-  `ANSWER <project>/<task>: draft given to the user`, so the PM does not wait on it. (A `DRAFT` the
+  paste, and say where it goes. These are drafts only: nobody sends them but the user. Reply
+  `ANSWER <project>/<task>: draft given to the user` first, so the PM does not wait on it (or on an
+  open dialog); then ask a choice the draft leaves the user (which version, edit before sending)
+  with the question tool (Asking the user); a draft with no choice asks nothing. (A `DRAFT` the
   PM sends in the same turn as its `DONE` is not a wait: no reply needed.) If the user edits the
   text, send the PM `ANSWER <project>/<task>:` with the new text and wait for a new `DRAFT`.
 - Pushes and PRs are the PMs' to do. Nobody merges, anywhere.
@@ -424,9 +429,10 @@ unless the step file is the only change in the store, so an uncommitted learning
   project/task plus a few words (`coven/12 PR to open`), and is not restated. When no item changed,
   the line is `Waiting on you: <N> (unchanged): <handle>; <handle>`. The items that need an
   answer are asked with the question tool (Asking the user); the line stays the status summary. An
-  item already asked and still unanswered is not asked again in the same day's flow unless
-  something changed: it stays as its handle in the line, and is asked again through the tool at the
-  user's next message only if they closed the dialog without answering.
+  item already asked through the tool and still unanswered is not asked again unless something
+  changed or the user closed the dialog without answering (then at their next message); it stays as
+  its handle in the line. Items left in the chat while the user was away go to the tool at their
+  next message.
 - Keep what lasts. Write the facts the PM sends as entries in the store. Mark the task done in the
   record, and commit.
 - `BLOCKED`: unblock it from what you can reach (a fact, an answer), or tell the user in one line
