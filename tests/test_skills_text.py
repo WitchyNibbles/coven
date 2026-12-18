@@ -736,9 +736,34 @@ def test_the_gm_clears_pm_traffic_before_opening_the_dialog() -> None:
 def test_the_gm_asks_in_the_chat_without_the_tool() -> None:
     section = asking_section()
     assert "Where the tool is not available (a background session, another harness)" in section
-    assert 'text form of "Answering a QUESTION", step 5' in section
-    # The text form itself is still taught where the question is answered.
+    assert (
+        "ask in the chat in plain text: one short block per question, with the options and "
+        "your recommendation"
+    ) in section
+    assert 'A PM\'s question uses the form of "Answering a QUESTION", step 5' in section
+    assert "in the plain-text form of the last bullet" in section
+    # The form of a PM's question is still taught where the question is answered.
     assert "Checked: <every source, the PM's and yours, by name>" in body("manager")
+
+
+def test_a_question_is_as_complete_as_it_needs_and_no_longer() -> None:
+    manager = " ".join(body("manager").split())
+    assert "in their language, as complete as the question needs and no longer" in manager
+    assert "what is being decided, what each answer does, and how it is undone" in manager
+
+
+def test_a_dismissed_dialog_is_asked_again_at_the_next_message() -> None:
+    section = asking_section()
+    assert (
+        "If the user closes the dialog without answering, the items stay in `Waiting on you`. "
+        "Ask them again at the user's next message, never twice in one turn."
+    ) in section
+    results = manager_results()
+    assert (
+        "An item already asked and still unanswered is not asked again in the same day's flow "
+        "unless something changed"
+    ) in results
+    assert "only if they closed the dialog without answering" in results
 
 
 def units(text: str) -> list[str]:

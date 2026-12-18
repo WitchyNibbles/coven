@@ -235,9 +235,13 @@ line, which stays the status summary. The dialog carries the decision only.
   send every step already decided.
 - When the user may not answer soon (late in their day, or they said they are away) and a running
   PM, a timer or a scheduled step needs you meanwhile, do not open it. Leave the questions in the
-  chat in the text form, and ask them through the tool at the user's next message.
-- Where the tool is not available (a background session, another harness), ask in the chat in the
-  text form of "Answering a QUESTION", step 5.
+  chat in the plain-text form of the last bullet, and ask them through the tool at the user's next
+  message.
+- If the user closes the dialog without answering, the items stay in `Waiting on you`. Ask them
+  again at the user's next message, never twice in one turn.
+- Where the tool is not available (a background session, another harness), ask in the chat in
+  plain text: one short block per question, with the options and your recommendation. A PM's
+  question uses the form of "Answering a QUESTION", step 5.
 
 Asks that are instructions, not decisions, stay as they are: `/rename gm`, `claude` once to trust a
 workspace, `claude attach <id>`. A PM never asks the user.
@@ -267,9 +271,9 @@ The PM already checked the sources in its `Checked:` line. Climb the same ladder
    `Ruling: <what> — recommendation taken (GM may decide: <kind number>) — <cost if wrong>`, and
    list it under "decided for you" in your next message to the user. Everything else, including
    any business or behaviour choice, still goes to the user.
-5. **Not found:** only now ask the user, short, in their language, through the question tool
-   (Asking the user): the question with the `Checked:` line, and your recommendation as the first
-   option. Without the tool, ask in the chat in this form:
+5. **Not found:** only now ask the user, in their language, as complete as the question needs and
+   no longer, through the question tool (Asking the user): the question with the `Checked:` line,
+   and your recommendation as the first option. Without the tool, ask in the chat in this form:
 
    ```
    <project>/<task>: <the question>
@@ -373,11 +377,10 @@ unless the step file is the only change in the store, so an uncommitted learning
   an approved step of that kind only in ids, dates, counts or the names of data files they read in
   place, is the same shape. It goes to the user as one question (Asking the user),
   `<project>/<task>: same as <earlier project/task> (<kind>), approved <date>: yes?`, with the
-  commands in a fenced block in the chat. The dialog offers no standing-answer option; the user's
-  own words can carry one. The user may give a standing answer, "this kind,
-  this project, until done": record it in the kind's entry, scoped to that project, and approve the
-  same shape yourself until the project is done, one line to the user each time. A different
-  command shape or a new system goes up in full. "Data files" never means a script, SQL file or
+  commands in a fenced block in the chat. The dialog offers no standing-answer option: the user
+  may give a standing answer in their own words, "this kind, this project, until done". Record it in the kind's entry, scoped to that
+  project, and approve the same shape yourself until the project is done, one line to the user
+  each time. A different command shape or a new system goes up in full. "Data files" never means a script, SQL file or
   message body the command runs or sends, and "counts" never widen what the step touches (row
   limits, date ranges, batch sizes). A user correction or a `reset` line ends a standing answer.
 - A kind you decide yourself, by the 20 answers or a standing answer, keeps one count line
@@ -419,7 +422,10 @@ unless the step file is the only change in the store, so an uncommitted learning
   item gets one full line. An item unchanged since your last message shrinks to its handle, the
   project/task plus a few words (`coven/12 PR to open`), and is not restated. When no item changed,
   the line is `Waiting on you: <N> (unchanged): <handle>; <handle>`. The items that need an
-  answer are asked with the question tool (Asking the user); the line stays the status summary.
+  answer are asked with the question tool (Asking the user); the line stays the status summary. An
+  item already asked and still unanswered is not asked again in the same day's flow unless
+  something changed: it stays as its handle in the line, and is asked again through the tool at the
+  user's next message only if they closed the dialog without answering.
 - Keep what lasts. Write the facts the PM sends as entries in the store. Mark the task done in the
   record, and commit.
 - `BLOCKED`: unblock it from what you can reach (a fact, an answer), or tell the user in one line
