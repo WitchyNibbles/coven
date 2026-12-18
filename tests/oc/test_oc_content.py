@@ -340,6 +340,12 @@ def test_manager_names_the_tools_and_no_claude_code_session_commands() -> None:
     assert "coven pm " not in text
 
 
+def test_opencode_manager_keeps_the_text_form() -> None:
+    text = MANAGER.read_text()
+    assert "AskUserQuestion" not in text
+    assert "Checked: <every source" in text
+
+
 def test_the_tools_the_texts_name_exist_in_the_plugin() -> None:
     named = {
         tool

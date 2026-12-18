@@ -702,3 +702,72 @@ def test_project_manager_drafts_follow_their_reader_and_default_to_the_briefs_la
 def test_handoff_records_the_users_language(path: Path) -> None:
     text = " ".join(path.read_text(encoding="utf-8").split())
     assert "language the user writes in" in text
+
+
+# --- the GM asks the user's decisions through the question tool --------------------------------
+
+
+def asking_section() -> str:
+    """The manager's `## Asking the user` section with every run of whitespace as one space."""
+    return " ".join(section_of(body("manager"), "## Asking the user", "\n## ").split())
+
+
+def test_the_gm_asks_decisions_with_the_question_tool() -> None:
+    section = asking_section()
+    assert "`AskUserQuestion`" in section
+    assert "At most four questions per call." in section
+    assert "`(Recommended)`" in section
+    assert "recommended one first" in section
+    for stays in ("exact commands", "a draft's text", "PR links", "results", "`Waiting on you`"):
+        assert stays in section, stays
+    assert "The dialog carries the decision only." in section
+
+
+def test_the_gm_clears_pm_traffic_before_opening_the_dialog() -> None:
+    section = asking_section()
+    assert "An open dialog holds your whole turn until the user answers" in section
+    assert "reply to every PM message waiting on you" in section
+    assert "When the user may not answer soon" in section
+    assert "a running PM, a timer or a scheduled step needs you meanwhile" in section
+    assert "do not open it" in section
+    assert "Leave the questions in the chat" in section
+
+
+def test_the_gm_asks_in_the_chat_without_the_tool() -> None:
+    section = asking_section()
+    assert "Where the tool is not available (a background session, another harness)" in section
+    assert 'text form of "Answering a QUESTION", step 5' in section
+    # The text form itself is still taught where the question is answered.
+    assert "Checked: <every source, the PM's and yours, by name>" in body("manager")
+
+
+def units(text: str) -> list[str]:
+    """Paragraphs and top-level list items of a Markdown text, each with its whitespace squeezed."""
+    found: list[str] = []
+    for block in re.split(r"\n\s*\n", text):
+        found.extend(" ".join(item.split()) for item in re.split(r"\n(?=(?:- |\d+\. ))", block))
+    return found
+
+
+@pytest.mark.parametrize(
+    "anchor",
+    [
+        "A file you did not write",
+        "Ask what to work on",
+        "Pick the main repo",
+        "**Not found:**",
+        "Show the system, each exact command",
+        "approve a corrected step under a new id",
+        "A write step of a kind the user approved before",
+        "`DRAFT` for a ticket",
+        "Every message that follows PM traffic",
+        "if unsure which, ask once",
+        "Ask only if the user's words leave the scope open",
+        "Decisions for the user go through",
+    ],
+)
+def test_every_decision_the_gm_asks_points_to_the_question_tool(anchor: str) -> None:
+    holding = [unit for unit in units(body("manager")) if anchor in unit]
+    assert holding, anchor
+    for unit in holding:
+        assert "Asking the user" in unit, unit
