@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `check.py full` no longer fails the coverage stage of a TypeScript project when the branch changes
+  no source file in it (only files elsewhere, or only test files). Vitest's report is then empty,
+  and diff-cover stopped on it with `Unknown syntax in lcov report`; the receipt reads
+  `coverage=n/a` and the output says `coverage: no changed source file to measure`. A changed
+  source file the report lacks still fails the stage.
 - The general manager now asks every decision it brings the user through Claude Code's question
   tool (`AskUserQuestion`), not as a list in the chat: what to work on, a change in the store it
   did not make, a production step's yes or no, a draft's choices, an open scope or ruling. The
