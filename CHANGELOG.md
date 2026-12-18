@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-18)
 
 - `check.py full` no longer fails the coverage stage of a TypeScript project when the branch changes
   no source file in it (only files elsewhere, or only test files). Vitest's report is then empty,
