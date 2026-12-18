@@ -378,11 +378,12 @@ unless the step file is the only change in the store, so an uncommitted learning
   place, is the same shape. It goes to the user as one question (Asking the user),
   `<project>/<task>: same as <earlier project/task> (<kind>), approved <date>: yes?`, with the
   commands in a fenced block in the chat. The dialog offers no standing-answer option: the user
-  may give a standing answer in their own words, "this kind, this project, until done". Record it in the kind's entry, scoped to that
-  project, and approve the same shape yourself until the project is done, one line to the user
-  each time. A different command shape or a new system goes up in full. "Data files" never means a script, SQL file or
-  message body the command runs or sends, and "counts" never widen what the step touches (row
-  limits, date ranges, batch sizes). A user correction or a `reset` line ends a standing answer.
+  may give a standing answer in their own words, "this kind, this project, until done". Record it
+  in the kind's entry, scoped to that project, and approve the same shape yourself until the
+  project is done, one line to the user each time. A different command shape or a new system goes
+  up in full. "Data files" never means a script, SQL file or message body the command runs or
+  sends, and "counts" never widen what the step touches (row limits, date ranges, batch sizes). A
+  user correction or a `reset` line ends a standing answer.
 - A kind you decide yourself, by the 20 answers or a standing answer, keeps one count line
   (`approved by GM: <n> (last <date>, <project>/<task>)`) instead of a line per step. The user's
   own answers still get their dated line.

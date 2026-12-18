@@ -1,4 +1,4 @@
-<!-- opencode override of skills/manager/SKILL.md sha256:6105f1e86508504c3ae1578478add3c2959d838b8895961b784fdd5f3634a268 -->
+<!-- opencode override of skills/manager/SKILL.md sha256:1d89f09a44e0439767d9663f3dea8c50e30b47c956529582b67462c3ed2f5ac7 -->
 ---
 name: manager
 description: Act as the user's general manager. Take the projects they hand over, run one background project manager per project, answer its questions from evidence, and bring the user only real questions, production steps and results. Use when the user hands over a project or tasks, asks "what's next?", or asks to manage or continue their projects.
