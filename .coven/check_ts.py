@@ -896,6 +896,7 @@ def test_runner(root: Path) -> str | None:
 
 
 NO_TEST_RUNNER = "no supported test runner (vitest or c8 + node:test)"
+NO_CHANGED_SOURCE = "coverage: no changed source file to measure"
 TAP_PASS = re.compile(r"^# pass (\d+)$", re.MULTILINE)
 TAP_FAIL = re.compile(r"^# fail (\d+)$", re.MULTILINE)
 LCOV = "lcov.info"
@@ -1229,6 +1230,9 @@ def _ts_coverage_stage(
     if gap is not None:
         print(f"coverage: {gap}")
         return "fail", False
+    if not measured:  # the gap check passed, so no changed source file needed measuring
+        print(NO_CHANGED_SOURCE)
+        return "n/a", True
     return check_stages.changed_line_coverage(project.root, run.base, out / LCOV, locked=False)
 
 
