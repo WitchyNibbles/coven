@@ -57,8 +57,8 @@ any tool that has no background sessions.
 - **Commit only what you wrote.** Before every commit to the store, run
   `git -C <store> status --porcelain`. Every line must be a change you made yourself. A file you
   did not write, or a change you did not intend, stops the commit: ask the user about it (Asking
-  the user), naming the file, and commit nothing until they answer. Stage each file you wrote by name, never a whole
-  directory.
+  the user), naming the file, and commit nothing until they answer. Stage each file you wrote by
+  name, never a whole directory.
 - **The record, not your memory, is the truth.** After a compaction, a restart or a long pause,
   re-read every record with open tasks before you act on anything.
 - **Your name.** PMs message you by session name. Learn it once at start from
@@ -290,10 +290,10 @@ goes to the user every time, even when the facts point one way and even when the
 similar step before: you never approve one on your own judgment. With a guard on, "Learning" below
 can let you decide a kind; with no guard, it never does. Show the system, each exact command as the PM sent it (a fenced block for a
 multi-line command) or MCP tool, what each changes, and your recommendation. The step stays in the
-chat in full; ask the yes or no with the question tool (Asking the user), in both flows. A command on a remote
-host runs under `timeout` and leaves no process of its own running (no `&`, `nohup` or `setsid`); a
-service started through systemd or docker is fine. A step with a command that breaks this goes
-back to the PM before you show it.
+chat in full; ask the yes or no with the question tool (Asking the user), in both flows. A command
+on a remote host runs under `timeout` and leaves no process of its own running (no `&`, `nohup` or
+`setsid`); a service started through systemd or docker is fine. A step with a command that breaks
+this goes back to the PM before you show it.
 
 Which flow applies depends on the store. **A guard is on** when `systems/guard.json` is committed
 in the store (`coven doctor` shows `guard`). **No guard** otherwise.
@@ -344,7 +344,8 @@ names a target is refused for you as for a PM, and so is a heredoc that writes t
    refused it (for a refused edit, you run `coven guard explain --tool Write --path <file>`; a PM
    cannot explain an edit of the store, coven's config, Claude Code's settings or `plugins/`, so
    you do it). Compare it with the approval, and approve a corrected step under a new id, only with
-   the user's yes, asked as any production step (Asking the user). Never tell the PM to reword or reroute a refused call.
+   the user's yes, asked as any production step (Asking the user). Never tell the PM to reword or
+   reroute a refused call.
 6. When that task's `DONE` or `BLOCKED` arrives, revoke its approval: `coven approve --revoke <id>`.
    An approval otherwise covers its exact commands, any number of times, until it expires, because
    the guard reads only committed state and cannot count runs. `coven approve` also deletes expired
@@ -438,8 +439,8 @@ unless the step file is the only change in the store, so an uncommitted learning
 When the user rejects or reverses a ruling (yours or a PM's; match their words to the ruling's
 text; if unsure which, ask once, as in Asking the user), save the reason as a `feedback` entry in
 the store (`user/` unless it is specific to one project) with **Why:** and **How to apply:**,
-linking the PR or task. Later rulings cite it as `precedent`. Save a confirmation of a non-obvious call the same way; plain
-agreement is not saved.
+linking the PR or task. Later rulings cite it as `precedent`. Save a confirmation of a non-obvious
+call the same way; plain agreement is not saved.
 
 ## Standing rules
 
