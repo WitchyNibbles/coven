@@ -177,6 +177,24 @@ def test_a_line_it_cannot_read_is_an_error_with_its_number(bad: str) -> None:
     assert json.dumps(bad) in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- D1 | fixed 2026-12-18 | orders-db | 2026-12-11 | shop/2 | twice.- D2 | open | orders-db"
+        " | 2026-12-11 | shop/2 | text",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | text - D2 | open | orders-db | 2026-12-11"
+        " | shop/2 | text",
+    ],
+    ids=["glued", "spaced"],
+)
+def test_a_line_that_holds_a_second_defect_is_an_error_saying_each_needs_its_own(
+    line: str,
+) -> None:
+    with pytest.raises(CovenError, match=r"line 5\b.*two defects share the line") as caught:
+        defects.parse_list(FRONT_MATTER + line + "\n")
+    assert "its own" in str(caught.value)
+
+
 def test_a_line_it_cannot_read_is_quoted_so_no_control_character_reaches_the_terminal() -> None:
     with pytest.raises(CovenError) as caught:
         defects.parse_list("- D3 | open \x1b[31m\u202e\n")
@@ -417,16 +435,40 @@ def test_open_is_the_state_open_and_nothing_else(state: str, is_open: bool) -> N
 # --- defects that no target can match ---
 
 
-def test_unmatched_is_the_open_defects_none_of_whose_systems_a_target_has() -> None:
+def test_unmatched_is_each_open_defect_with_each_system_name_no_target_has() -> None:
     listed = listed_of(
         entry("D1"),
         entry("D2", systems="Orders-DB"),
         entry("D3", "fixed", systems="ghost-db"),
-        entry("D4", systems="orders-db, ghost-db"),
+        entry("D4", systems="orders-db, ghost-db, mail"),
         entry("D5", "accepted 2026-12-20", systems="ghost-db"),
         entry("D6", systems="ghost-db"),
+        entry("D7", systems="audit-db, orders_db"),
     )
-    assert defects.unmatched(listed, {"orders-db", "audit-db"}) == ["D2", "D6"]
+    assert defects.unmatched(listed, {"orders-db", "audit-db"}) == {
+        "D2": ["Orders-DB"],
+        "D4": ["ghost-db", "mail"],
+        "D6": ["ghost-db"],
+        "D7": ["orders_db"],
+    }
+
+
+# --- accepted defects the step does not name ---
+
+
+def test_accepted_unnamed_is_the_accepted_defects_on_the_systems_that_no_line_names() -> None:
+    listed = listed_of(
+        entry("D1", "accepted 2026-12-20"),
+        entry("D2", "accepted 2026-12-20", systems="audit-db"),
+        entry("D3", "accepted 2026-12-20", systems="orders-db, mail-send"),
+        entry("D4", "accepted 2026-12-20"),
+        entry("D5", "fixed 2026-12-20"),
+        entry("D6"),
+        entry("D10", "accepted 2026-12-20"),
+    )
+    named = [Statement("fixes", ("D4",), "fixes D4")]
+    assert defects.accepted_unnamed(named, listed, SYSTEMS) == ["D1", "D3", "D10"]
+    assert defects.accepted_unnamed([NONE], listed, SYSTEMS) == ["D1", "D3", "D4", "D10"]
 
 
 @pytest.mark.parametrize(

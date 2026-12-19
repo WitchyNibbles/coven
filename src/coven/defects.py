@@ -34,6 +34,7 @@ TASK_PATTERN = re.compile(r"[^\s/]+/[^\s/]+")
 # `1. D1`, `> - D1`, `**D1**`, `d1`) and a `|`.
 DEFECT_START = re.compile(r"\s*(?:[-*+](?:\s|$)|[Dd][0-9])")
 ID_WORD = re.compile(r"(?<![A-Za-z0-9_])[Dd][0-9]+(?![A-Za-z0-9_])")
+SECOND_DEFECT = re.compile(r"-\s*[Dd][0-9]+\s*\|")
 LONE_CARRIAGE_RETURN = re.compile(r"\r(?!\n)")
 LIST_FORM = "- D<n> | open | <system>[, <system>] | <YYYY-MM-DD> | <project>/<task> | <what it is>"
 NOTE = r"\((?P<note>.+)\)"
@@ -72,6 +73,10 @@ class Defect:
     @property
     def is_open(self) -> bool:
         return self.state == "open"
+
+    @property
+    def is_accepted(self) -> bool:
+        return self.state.startswith("accepted ")
 
 
 @dataclass(frozen=True)
@@ -133,6 +138,8 @@ def _body(lines: Sequence[str]) -> list[tuple[int, str]]:
 def _parse_defect(line: str, number: int) -> Defect:
     if not line.startswith(BULLET):
         raise _refusal(number, line, "a defect line starts with '- ' and no spaces before it")
+    if SECOND_DEFECT.search(line, len(BULLET)) is not None:
+        raise _refusal(number, line, "two defects share the line: give each defect its own line")
     fields = [field.strip() for field in line.removeprefix(BULLET).split("|", FIELD_COUNT - 1)]
     if len(fields) != FIELD_COUNT:
         raise _refusal(number, line, f"a defect line has {FIELD_COUNT} fields separated by '|'")
@@ -288,9 +295,27 @@ def compare(
         )
 
 
-def unmatched(listed: Mapping[str, Defect], systems: Collection[str]) -> list[str]:
-    """The ids of the open defects none of whose systems is in `systems`, in the list's order."""
-    return [d.ident for d in listed.values() if d.is_open and not _on_systems(d, systems)]
+def unmatched(listed: Mapping[str, Defect], systems: Collection[str]) -> dict[str, list[str]]:
+    """Each open defect with the names among its systems that no target has, in the list's order."""
+    found = {
+        d.ident: [name for name in d.systems if name not in systems]
+        for d in listed.values()
+        if d.is_open
+    }
+    return {ident: names for ident, names in found.items() if names}
+
+
+def accepted_unnamed(
+    statements: Sequence[Statement], listed: Mapping[str, Defect], systems: Collection[str]
+) -> list[str]:
+    """The ids of the accepted defects on `systems` that no statement names."""
+    named = set(_named(statements))
+    found = [
+        d.ident
+        for d in listed.values()
+        if d.is_accepted and _on_systems(d, systems) and d.ident not in named
+    ]
+    return sorted(found, key=_number)
 
 
 def refuse_misspelled(listed: Mapping[str, Defect], guard_systems: Collection[str]) -> None:

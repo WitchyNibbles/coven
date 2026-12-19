@@ -1403,8 +1403,88 @@ def test_the_report_names_open_defects_that_no_target_can_match(store: Path) -> 
     lines = approved(store, "d-15", f"{SEND}\ndefects: fixes D3, D11\n")
     assert lines[-2:] == [
         'defects: "fixes D3, D11"',
-        "open defects whose system no guard.json target has: D8"
-        " (fix the names in systems/defects.md)",
+        'open defects on a system that no guard.json target has: D8 ("ghost-db"), D11 ("ghost-db"):'
+        " compare these by reading, or correct the name in systems/defects.md",
+    ]
+
+
+def test_the_report_names_each_system_of_an_open_defect_that_no_target_has(store: Path) -> None:
+    commit_list(
+        store,
+        "- D1 | open | audit-db, orders_db | 2026-12-11 | shop/2 | text\n"
+        "- D4 | open | orders-db, mail | 2026-12-11 | shop/2 | text\n",
+    )
+    lines = approved(store, "d-15b", f"{ORDERS}\ndefects: fixes D4\n")
+    assert lines[-1] == (
+        'open defects on a system that no guard.json target has: D1 ("orders_db"), D4 ("mail"):'
+        " compare these by reading, or correct the name in systems/defects.md"
+    )
+
+
+def test_a_list_line_that_holds_a_second_defect_is_refused_with_its_number(
+    listed_store: Path,
+) -> None:
+    commit_list(
+        listed_store,
+        "- D1 | fixed 2026-12-18 | orders-db | 2026-12-11 | shop/2 | twice."
+        "- D2 | open | orders-db | 2026-12-11 | shop/2 | The audit row is written twice.\n",
+    )
+    message = refused(listed_store, "d-15c", f"{ORDERS}\n", r"systems/defects\.md line 1")
+    assert "two defects share the line" in message
+    assert approval_files(listed_store) == []
+
+
+ACCEPTED_LIST = OPEN_LIST + "- D5 | accepted 2026-12-20 | orders-db | 2026-12-11 | shop/2 | text\n"
+ACCEPTED_REPORT = (
+    "accepted defects on the systems of this step that no 'defects:' line names: D5:"
+    " check that the step does not make them reach more"
+)
+
+
+def test_the_report_names_an_accepted_defect_that_no_line_names_and_still_approves(
+    listed_store: Path,
+) -> None:
+    commit_list(listed_store, ACCEPTED_LIST)
+    lines = approved(listed_store, "d-15d", f"{ORDERS}\ndefects: fixes D1\n")
+    assert ACCEPTED_REPORT in lines
+    assert approval_files(listed_store) == ["d-15d.json"]
+
+
+def test_the_report_has_no_accepted_line_when_a_line_names_it_or_it_is_on_another_system(
+    listed_store: Path,
+) -> None:
+    commit_list(listed_store, ACCEPTED_LIST)
+    named = approved(listed_store, "d-15e", f"{ORDERS}\ndefects: fixes D1, D5\n")
+    assert not any("accepted defects" in line for line in named)
+    other = approved(listed_store, "d-15f", f"{SEND}\ndefects: fixes D3\n")
+    assert not any("accepted defects" in line for line in other)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Known defects: fixes D1",
+        "known defects: none (checked)",
+        "Defects: fixes D1",
+        "DEFECTS: none (x)",
+    ],
+    ids=["known-capital", "known-lower", "defects-capital", "defects-upper"],
+)
+def test_a_line_that_looks_like_a_defects_line_is_an_error_not_a_command(
+    listed_store: Path, line: str
+) -> None:
+    message = refused_as_written(listed_store, "d-15g", f"{ORDERS}\n{line}\n", "line 2")
+    assert "write 'defects:'" in message
+    assert json.dumps(line) in message
+
+
+def test_a_line_that_looks_like_a_defects_line_inside_a_block_is_part_of_the_command(
+    listed_store: Path,
+) -> None:
+    text = f"```sh\n{ORDERS}\nKnown defects: fixes D1\n```\ndefects: fixes D1\n"
+    approved(listed_store, "d-15h", text)
+    assert committed(listed_store, "d-15h.json")["commands"] == [
+        f"{ORDERS}\nKnown defects: fixes D1"
     ]
 
 

@@ -43,6 +43,7 @@ JSON_SUFFIX = ".json"
 FENCE = "```"
 TOOL_PREFIX = "tool:"
 DEFECTS_PREFIX = "defects:"
+DEFECTS_LOOKALIKE = re.compile(r"(?:known\s+)?defects\s*:", re.IGNORECASE)
 # `git ls-tree -z` for a regular file: the list's blob; anything else at that path is no list.
 LIST_ENTRY = re.compile(rf"100(?:644|755) blob ([0-9a-f]+)\t{re.escape(defects.LIST)}\0")
 # What git's output decoding puts in place of a byte that is not UTF-8.
@@ -123,6 +124,11 @@ class _Lines:
             self.tools.append(_tool_name(stripped, number))
         elif stripped.startswith(DEFECTS_PREFIX):
             self.statements.append(_statement(stripped, number))
+        elif DEFECTS_LOOKALIKE.match(stripped):
+            raise CovenError(
+                f"line {number}: {json.dumps(stripped, ensure_ascii=True)} is not a defects line:"
+                f" write '{DEFECTS_PREFIX}' in lower case, with the text after it"
+            )
         else:
             self.commands.append(_command(stripped, number))
 
@@ -139,7 +145,8 @@ def parse_step(text: str) -> Step:
     compares a call's command stripped, so a command is stored stripped, and a carriage return left
     inside one is an error: no shell call could carry it the way the file does. A `defects:` line
     outside a block is a statement about the known defects, in the order written; inside a block it
-    is part of the command.
+    is part of the command. Outside a block, `Known defects:` or `defects :` is an error, not a
+    command.
     """
     found = _Lines()
     block: list[str] | None = None
@@ -614,7 +621,7 @@ def approve(
     _remove_step(step_file)
     return (
         _report(files, grants, expires)
-        + _defects_report(step.defects, listed, known)
+        + _defects_report(step.defects, listed, known, set(grants))
         + [f"pruned {name}" for name in pruned]
     )
 
@@ -640,7 +647,10 @@ def _message(subject: str, statements: list[Statement]) -> str:
 
 
 def _defects_report(
-    statements: list[Statement], listed: Mapping[str, Defect] | None, known: set[str]
+    statements: list[Statement],
+    listed: Mapping[str, Defect] | None,
+    known: set[str],
+    granted: set[str],
 ) -> list[str]:
     """One line per statement (JSON-quoted, like a command), then what the list could not check."""
     lines = [f"{DEFECTS_PREFIX} {json.dumps(s.line, ensure_ascii=True)}" for s in statements]
@@ -649,11 +659,21 @@ def _defects_report(
             f"no {defects.LIST} at HEAD: the step was compared with an empty list of defects"
         )
         return lines
+    accepted = defects.accepted_unnamed(statements, listed, granted)
+    if accepted:
+        lines.append(
+            "accepted defects on the systems of this step that no 'defects:' line names:"
+            f" {', '.join(accepted)}: check that the step does not make them reach more"
+        )
     stray = defects.unmatched(listed, known)
     if stray:
+        names = ", ".join(
+            f"{ident} ({', '.join(json.dumps(name, ensure_ascii=True) for name in found)})"
+            for ident, found in stray.items()
+        )
         lines.append(
-            f"open defects whose system no guard.json target has: {', '.join(stray)}"
-            f" (fix the names in {defects.LIST})"
+            f"open defects on a system that no guard.json target has: {names}:"
+            f" compare these by reading, or correct the name in {defects.LIST}"
         )
     return lines
 
