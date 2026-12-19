@@ -968,8 +968,15 @@ def test_a_side_note_counts_as_a_defect_found(pm_path: Path) -> None:
     assert "in a role agent's report" in part
 
 
-def test_the_fix_is_prepared_in_the_same_task(pm_path: Path) -> None:
-    assert "Prepare its fix in the same task" in known_defects_part(pm_path)
+def test_the_fix_is_prepared_only_for_a_defect_the_task_or_its_step_reaches(
+    pm_path: Path,
+) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "When your task or its step reaches the defect, prepare its fix in the same task; any "
+        "other you only report"
+    ) in part
+    assert "Prepare its fix in the same task" not in part
 
 
 def test_the_spec_alone_never_settles_which_of_two_live_rules_wins(pm_path: Path) -> None:
@@ -985,7 +992,8 @@ def test_the_spec_alone_never_settles_which_of_two_live_rules_wins(pm_path: Path
 def test_a_production_step_states_its_known_defects_in_four_forms(pm_path: Path) -> None:
     part = known_defects_part(pm_path)
     assert "read the store's `systems/defects.md`" in part
-    assert "there may be no list yet" in part
+    assert "(there may be none yet)" in part
+    assert "the defects found so far, by system" not in part
     for form in (
         "`Known defects: none (<what you checked>)`",
         "`Known defects: fixes <ids>`",
@@ -1000,7 +1008,10 @@ def test_an_accepted_defect_is_the_users_answer_given_with_the_defect_in_the_que
     pm_path: Path,
 ) -> None:
     part = known_defects_part(pm_path)
-    assert "the user's answer, given after seeing the defect in the question itself" in part
+    assert (
+        "the user's answer, given after seeing the defect in the question itself; an earlier one "
+        "holds until a step makes the defect reach more"
+    ) in part
 
 
 def test_the_prod_step_bullet_points_to_the_known_defects_lines(pm_path: Path) -> None:
@@ -1023,7 +1034,8 @@ def test_a_defect_the_step_reaches_and_nobody_accepted_holds_the_step(pm_path: P
     part = known_defects_part(pm_path)
     assert (
         "A defect the step reaches that it does not fix and the user has not accepted holds the "
-        "step: send a `QUESTION`, not the step"
+        "step: send a `QUESTION`, not the step, with both ways out: fix it first, or run the step "
+        "now with the defect accepted"
     ) in part
     assert part.index("holds the step") < part.index("A defect with no id yet")
 

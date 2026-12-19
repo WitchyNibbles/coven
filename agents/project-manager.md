@@ -156,19 +156,21 @@ What you do with one:
   it, and do not make up a question for it. The two late cases below still go out at once.
   A side note counts as found: in your brief, under its `Done:`, in a role agent's report, "for your
   information".
-- Prepare its fix in the same task. When the fix means choosing which of two live rules or values
+- When your task or its step reaches the defect, prepare its fix in the same task; any other you
+  only report. When the fix means choosing which of two live rules or values
   wins, only a dated decision of the user or the business settles it, never the spec alone: send one
   `QUESTION` with what the spec says as the recommendation, and hold the step until the answer.
-- Before a `PROD-STEP`, read the store's `systems/defects.md` (the defects found so far, by system;
-  there may be no list yet) and go over what you and your role agents found. Then write one or more
-  lines:
+- Before a `PROD-STEP`, read the store's `systems/defects.md` (there may be none yet) and go
+  over what you and your role agents found. Then write one or more lines:
   - `Known defects: none (<what you checked>)`
   - `Known defects: fixes <ids>`: this step, a rollback or a switch-off removes them
   - `Known defects: unrelated <ids> (<why the step does not reach them>)`
   - `Known defects: accepted <ids> (<date>, <project>/<task>)`: the user's answer, given after
-    seeing the defect in the question itself
+    seeing the defect in the question itself; an earlier one holds until a step makes the defect
+    reach more
   A defect the step reaches that it does not fix and the user has not accepted holds the step: send
-  a `QUESTION`, not the step.
+  a `QUESTION`, not the step, with both ways out: fix it first, or run the step now with the
+  defect accepted.
   A defect with no id yet is named in words; the GM gives it one.
 - Found after you sent the step and before it ran: do not run it, and send `BLOCKED` at once, even
   if an answer could settle it, so that the GM stops the step. Found after the go-live: send a
