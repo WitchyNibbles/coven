@@ -65,7 +65,7 @@ STOP_GRACE = 10.0
 GIT_TIMEOUT = 30.0
 READ_BYTES = 65536
 REASON_LIMIT = 200
-# Pick the tools by what they can do: `printenv *` would print the token the session holds.
+# No `printenv *`: the session's environment holds the token.
 TOOL_RULES = (
     "Bash(printenv COVEN_SESSION_ROLE)",
     "Bash(git status *)",
@@ -117,7 +117,7 @@ class Setup:
 
     coven: Path
     superpowers: Path
-    token: str
+    token: str = field(repr=False)  # a traceback must not print it
     model: str | None = None
     timeout: float = 900.0
     budget_usd: float = 10.0

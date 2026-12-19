@@ -942,6 +942,18 @@ def test_a_coven_that_is_not_a_git_repo_is_refused(
     assert scene.fake.records() == []
 
 
+def test_a_coven_without_a_manifest_is_refused(
+    command: Callable[..., int], scene: Scene, capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_case(scene.tmp_path / "cases", name="late-order")
+    (scene.coven / ".claude-plugin" / "plugin.json").unlink()
+    git_in(scene.coven, "add", "-A")
+    git_in(scene.coven, "commit", "-q", "-m", "no manifest")
+    assert command() == 2
+    assert "plugin.json" in capsys.readouterr().err
+    assert scene.fake.records() == []
+
+
 def test_the_newest_superpowers_version_is_the_default(
     scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
