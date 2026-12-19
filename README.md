@@ -243,6 +243,12 @@ Already have a store in coven's format, at another path or from another machine?
 `coven memory adopt <path>` makes it coven's store in place: a backup first, every entry kept and
 counted, and the way back printed. Without `--yes` it prints the plan and changes nothing.
 
+`coven memory search WORD...` finds the entries that hold the words. It reads `user/`, `systems/`
+and the folder of the project you are in; `--all` adds every other project. A word matches anywhere
+inside another one, without case or accents. It prints the best 10 entries first: each one's
+absolute path, its description and up to three matching lines with their numbers, then the folders
+it searched.
+
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/section-dark.svg"><source media="(prefers-color-scheme: light)" srcset="docs/assets/section-light.svg"><img src="docs/assets/section-light.svg" alt="" width="120"></picture></p>
 
 ## Production guard

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- `coven memory search WORD... [--all]` finds the entries of the memory store that hold the words
+  and prints each one's path, its description and the matching lines with their numbers. A word
+  matches anywhere inside another one, without case or accents. It searches `user/`, `systems/` and
+  the project's folder; `--all` adds the other projects.
+- A project manager now looks for known traps before the first dispatch of a task, or before its own
+  first edit: it searches the store with the words of the tool, the command or the system, and
+  passes what applies to the implementer and the reviewer under `## Known traps` (at most 5 lines).
+- A project manager now runs a script once locally, the way production will run it, before the
+  script goes into a `PROD-STEP`: the same entry point, a local or fake target. When it cannot, the
+  step says it did not run.
+- A lesson that comes back is now a check, not a second note. The project manager searches with
+  `--all` before it sends a lesson. When the store holds it, it adds a test, a lint rule or a
+  wrapper, and `DONE` says which lesson came back and whether its check is in.
+- The production guard now reads the words of a lone `coven memory search` as data, so a search for
+  a live system's name is not refused as a call to it. Only when the search is written plainly (no
+  `$`, glob or `~` in it, no pipe, redirection or assignment) and the line writes no file.
+- `coven doctor` now warns about memory entries over 60,000 bytes, with their count and the three
+  largest: an agent cannot read one in one go.
+- `coven approve` no longer reads an honest defect line as two. A second defect on a line needs a
+  dash, an id, a bar, a state (`open`, `accepted` or `fixed`) and another bar, so a task or a flag
+  named like an id (`gcc -D3 | tee log`) is no longer refused.
 - `coven approve` now refuses a step file that has no `defects:` line, and one that leaves out an
   open defect on a system it touches (or says `none` while one is open, or names an id that is not
   on the list). The defects are listed in the memory store's `systems/defects.md`, one line each:
