@@ -96,6 +96,15 @@ class Count:
 
 
 @dataclass(frozen=True)
+class RoleMemory:
+    """The lookups in the memory store: searches, every other call that names it, and reads."""
+
+    searches: Count = Count()
+    other: Count = Count()
+    reads_after_search: int = 0
+
+
+@dataclass(frozen=True)
 class Report:
     window: Window
     roles: Mapping[str, RoleUsage]
@@ -106,9 +115,7 @@ class Report:
     prod_steps: int
     prod_steps_per_pm_session: float
     chores: int
-    searches: Count
-    other_store_calls: Count
-    store_reads_after_search: int
+    memory: Mapping[str, RoleMemory]
     grep_and_glob: Count
     dialogs_asked: int
     dialogs_answered: int
@@ -120,10 +127,24 @@ class Report:
     def dollars(self) -> float:
         return sum(usage.dollars for usage in self.roles.values())
 
+    @property
+    def memory_total(self) -> RoleMemory:
+        lookups = self.memory.values()
+        return RoleMemory(
+            _sum_counts(role.searches for role in lookups),
+            _sum_counts(role.other for role in lookups),
+            sum(role.reads_after_search for role in lookups),
+        )
+
 
 class Lookup(StrEnum):
     SEARCH = "search"
     OTHER = "other"
+
+
+def _sum_counts(counts: Iterable[Count]) -> Count:
+    held = list(counts)
+    return Count(sum(c.total for c in held), sum(c.failed for c in held))
 
 
 def _store_names(store: Path) -> re.Pattern[str]:
@@ -135,16 +156,17 @@ def _store_names(store: Path) -> re.Pattern[str]:
         pass
     else:
         rest = "" if inside_home == Path() else f"/{inside_home}"
-        forms += [f"~{rest}", f"$HOME{rest}"]
+        forms += [f"~{rest}", f"$HOME{rest}", f"${{HOME}}{rest}"]
     named = "|".join(re.escape(form) for form in forms)
-    return re.compile(rf"(?<![\w.-])(?:{named})(?![\w.-])")
+    # A period ends a sentence when whitespace or the end follows it; `.old` or `.md` goes on the name.
+    return re.compile(rf"(?<![\w.-])(?:{named})(?![\w-]|\.\S)")
 
 
 def _lookup(call: Call, store: re.Pattern[str]) -> Lookup | None:
     if call.tool == "Bash" and COVEN_SEARCH in call.text:
         return Lookup.SEARCH
-    if not store.search(call.text):
-        return None
+    if call.tool == "SendMessage" or not store.search(call.text):
+        return None  # a message looks nothing up
     searches = call.tool in SEARCH_TOOLS or (
         call.tool == "Bash" and SEARCH_COMMAND.search(call.text) is not None
     )
@@ -203,8 +225,8 @@ class _Tally:
         self._questions_per_pm: list[int] = []
         self._prod_steps_per_pm: list[int] = []
         self._chores = 0
-        self._lookups: Counter[tuple[Lookup, bool]] = Counter()
-        self._reads_after_search = 0
+        self._lookups: Counter[tuple[str, Lookup, bool]] = Counter()
+        self._reads_after_search: Counter[str] = Counter()
         self._grep_and_glob: Counter[bool] = Counter()
         self._dialogs: Counter[str] = Counter()
         self._unread = 0
@@ -240,9 +262,7 @@ class _Tally:
             sum(self._prod_steps_per_pm),
             _median(self._prod_steps_per_pm),
             self._chores,
-            self._count(Lookup.SEARCH),
-            self._count(Lookup.OTHER),
-            self._reads_after_search,
+            {role: self._memory_of(role) for role in ROLES},
             Count(sum(self._grep_and_glob.values()), self._grep_and_glob[True]),
             self._dialogs["asked"],
             self._dialogs["answered"],
@@ -251,9 +271,16 @@ class _Tally:
             self._unread,
         )
 
-    def _count(self, lookup: Lookup) -> Count:
-        failed = self._lookups[(lookup, True)]
-        return Count(failed + self._lookups[(lookup, False)], failed)
+    def _memory_of(self, role: str) -> RoleMemory:
+        return RoleMemory(
+            self._count(role, Lookup.SEARCH),
+            self._count(role, Lookup.OTHER),
+            self._reads_after_search[role],
+        )
+
+    def _count(self, role: str, lookup: Lookup) -> Count:
+        failed = self._lookups[(role, lookup, True)]
+        return Count(failed + self._lookups[(role, lookup, False)], failed)
 
     def _add_messages(self, session: Session) -> int:
         in_window = [m for m in session.messages if self._window.contains(m.at)]
@@ -294,8 +321,8 @@ class _Tally:
         if waited is not None:
             self._waited[role] += waited
         if lookup is not None:
-            self._lookups[(lookup, call.failed)] += 1
-        self._reads_after_search += reads_after_search
+            self._lookups[(role, lookup, call.failed)] += 1
+        self._reads_after_search[role] += reads_after_search
         if call.tool in SEARCH_TOOLS:
             self._grep_and_glob[call.failed] += 1
         for dialog in call.dialogs:
@@ -319,6 +346,13 @@ def count(sessions: Iterable[Session], window: Window, store: Path) -> Report:
 
 def _ratio(part: float, whole: float) -> float:
     return part / whole if whole else 0
+
+
+def _memory_row(label: str, memory: RoleMemory) -> str:
+    return (
+        f"  {label:<16}{memory.searches.total:>9}{memory.searches.failed:>8}"
+        f"{memory.other.total:>7}{memory.other.failed:>8}{memory.reads_after_search:>7}"
+    )
 
 
 def _calls(label: str, count_: Count) -> str:
@@ -365,10 +399,14 @@ def render(report: Report) -> str:
         f"  questions that are a chore: {report.chores} of {report.questions} "
         f"({_ratio(report.chores, report.questions):.1%})",
         "",
-        "Memory",
-        _calls("searches", report.searches),
-        _calls("other calls that name the store", report.other_store_calls),
-        f"  reads in the store after a search: {report.store_reads_after_search}",
+        "Memory (other: calls that name the store; reads: Reads in it after a search)",
+        f"  {'role':<16}{'searches':>9}{'failed':>8}{'other':>7}{'failed':>8}{'reads':>7}",
+        *(
+            _memory_row(role, lookups)
+            for role, lookups in report.memory.items()
+            if lookups != RoleMemory()
+        ),
+        _memory_row("total", report.memory_total),
         _calls("Grep and Glob calls", report.grep_and_glob),
         "",
         "Dialogs",

@@ -332,6 +332,12 @@ def test_a_chore_is_read_in_the_300_characters_from_question_only(report: Module
 # --- memory ---------------------------------------------------------------------------------------
 
 
+def memory_block(text: str) -> list[list[str]]:
+    """The rows of the Memory block of a report, each split into its words."""
+    block = text.split("\nMemory (")[1].split("\n\n")[0]
+    return [row.split() for row in block.splitlines()[2:]]  # past the heading and the columns
+
+
 def test_memory_lookups_split_searches_reads_and_failures(report: ModuleType) -> None:
     store = Path("/shop/memory")
     searching = session(
@@ -355,15 +361,43 @@ def test_memory_lookups_split_searches_reads_and_failures(report: ModuleType) ->
 
     result = counted(report, [searching, reading_only, out_of_window], store)
 
-    assert (result.searches.total, result.searches.failed) == (5, 2)
-    assert (result.other_store_calls.total, result.other_store_calls.failed) == (3, 1)
-    assert result.store_reads_after_search == 1
+    pm, gm, total = result.memory["pm"], result.memory["gm"], result.memory_total
+    assert (pm.searches, pm.other, pm.reads_after_search) == (
+        report.Count(5, 2),
+        report.Count(2, 1),
+        1,
+    )
+    assert (gm.searches, gm.other, gm.reads_after_search) == (report.Count(), report.Count(1, 0), 0)
+    assert (total.searches, total.other, total.reads_after_search) == (
+        report.Count(5, 2),
+        report.Count(3, 1),
+        1,
+    )
     assert (result.grep_and_glob.total, result.grep_and_glob.failed) == (3, 1)
-    text = report.render(result)
-    assert "  searches: 5 (failed 2)" in text
-    assert "  other calls that name the store: 3 (failed 1)" in text
-    assert "  reads in the store after a search: 1" in text
-    assert "  Grep and Glob calls: 3 (failed 1)" in text
+    rows = memory_block(report.render(result))
+    assert ["gm", "0", "0", "1", "0", "0"] in rows
+    assert ["pm", "5", "2", "2", "1", "1"] in rows
+    assert ["total", "5", "2", "3", "1", "1"] in rows
+    assert ["Grep", "and", "Glob", "calls:", "3", "(failed", "1)"] in rows
+    assert [row[0] for row in rows if row[0] in report.ROLES] == ["gm", "pm"]
+
+
+def test_two_roles_with_different_results_stay_apart(report: ModuleType) -> None:
+    broken = session("gm", *(call("Bash", "coven memory search x", failed=True) for _ in range(3)))
+    working = session("pm", *(call("Bash", "coven memory search x") for _ in range(3)))
+
+    result = counted(report, [broken, working])
+
+    assert result.memory["gm"].searches == report.Count(3, 3)
+    assert result.memory["pm"].searches == report.Count(3, 0)
+    assert result.memory_total.searches == report.Count(6, 3)
+
+
+def test_a_message_that_names_the_store_is_not_a_lookup(report: ModuleType) -> None:
+    store = Path("/shop/memory")
+    shop = session("pm", sent(f"QUESTION: may I change {store}/prices.md?"))
+
+    assert counted(report, [shop], store).memory_total.other == report.Count()
 
 
 def test_a_read_after_a_search_made_before_the_window_still_counts(report: ModuleType) -> None:
@@ -374,7 +408,7 @@ def test_a_read_after_a_search_made_before_the_window_still_counts(report: Modul
         call("Read", f"{store}/a.md"),
     )
 
-    assert counted(report, [shop], store).store_reads_after_search == 1
+    assert counted(report, [shop], store).memory_total.reads_after_search == 1
 
 
 def test_the_store_may_be_written_with_the_home_folder(
@@ -386,12 +420,27 @@ def test_the_store_may_be_written_with_the_home_folder(
         "gm",
         call("Read", "~/shop-memory/a.md"),
         call("Bash", "cat $HOME/shop-memory/b.md"),
+        call("Bash", "cat ${HOME}/shop-memory/f.md"),
         call("Read", f"{store}/c.md"),
         call("Read", "~/shop-memory-old/d.md"),
         call("Read", "~/other/shop-memory/e.md"),
     )
 
-    assert counted(report, [shop], store).other_store_calls.total == 3
+    assert counted(report, [shop], store).memory_total.other == report.Count(4)
+
+
+def test_the_store_may_end_a_sentence_but_not_start_a_file_name(report: ModuleType) -> None:
+    store = Path("/shop/memory")
+    shop = session(
+        "gm",
+        call("Bash", f"echo the notes are in {store}."),
+        call("Bash", f"echo the notes are in {store}. Next line"),
+        call("Bash", f"cat {store}.old"),
+        call("Bash", f"cat {store}.md"),
+        call("Bash", f"cat {store}.. x"),
+    )
+
+    assert counted(report, [shop], store).memory_total.other == report.Count(2)
 
 
 # --- dialogs --------------------------------------------------------------------------------------
@@ -466,7 +515,10 @@ def test_empty_window_prints_zeros(
     assert "  cost per finished task: 0.00 USD" in out
     assert "  questions that are a chore: 0 of 0 (0.0%)" in out
     assert "  QUESTION: 0, median 0" in out
-    assert "  searches: 0 (failed 0)" in out
+    rows = memory_block(out)
+    assert ["total", "0", "0", "0", "0", "0"] in rows
+    assert ["Grep", "and", "Glob", "calls:", "0", "(failed", "0)"] in rows
+    assert len(rows) == 2
     assert out.splitlines()[-1].endswith("unread lines 0")
 
 
