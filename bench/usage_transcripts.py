@@ -233,9 +233,9 @@ class _Transcript:
         self, result: Mapping[str, object], at: datetime, answers: Mapping[str, object]
     ) -> None:
         call_id = result.get("tool_use_id")
-        call = self._calls.get(call_id) if isinstance(call_id, str) else None
-        if call is None or not isinstance(call_id, str):
+        if not isinstance(call_id, str) or call_id not in self._calls:
             return
+        call = self._calls[call_id]
         questions = self._questions.pop(call_id, ())
         dialogs = tuple(_dialog(question, answers) for question in questions) or call.dialogs
         self._calls[call_id] = replace(

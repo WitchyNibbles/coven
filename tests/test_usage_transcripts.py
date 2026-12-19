@@ -117,6 +117,15 @@ def test_cost_is_the_input_and_output_price_when_nothing_is_cached(prices: Modul
     assert prices.message_cost(OPUS, usage) == pytest.approx(0.5 * 4 + 0.25 * 20)
 
 
+def test_one_hour_cache_writes_never_exceed_the_cache_creation_total(prices: ModuleType) -> None:
+    usage = {
+        "cache_creation_input_tokens": 1_000,
+        "cache_creation": {"ephemeral_1h_input_tokens": 5_000},
+    }
+
+    assert prices.message_cost(OPUS, usage) == pytest.approx(1_000 * 8 / MILLION)
+
+
 def test_haiku_costs_more_over_100k_context(prices: ModuleType) -> None:
     at_limit = {"input_tokens": 100_000, "output_tokens": MILLION}
     over_limit = {"input_tokens": 100_001, "output_tokens": MILLION}
@@ -381,7 +390,7 @@ def test_dialog_knows_the_recommended_option_and_the_answer(
             answers={
                 "Refund order 12?": "Refund (Recommended)",
                 "Ship order 13?": "Ship now",
-                "Which carrier?": "Courier",
+                "Which carrier?": "Whichever you recommend",
             },
         ),
     )
