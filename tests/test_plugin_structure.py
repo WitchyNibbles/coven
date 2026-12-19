@@ -544,7 +544,10 @@ def test_the_implementer_fixes_the_kind_of_mistake_and_counts_it() -> None:
     assert "the fix covers the kind of mistake, not the reported row" in body
     assert "report the count, zero included" in body
     assert "write a test that fails for the whole kind" in body
-    assert "change nothing there and say so in the report" in body
+    assert (
+        "When the whole fix needs files outside the task's list, change nothing there, leave the "
+        "tests green, and say in the report what is still missing"
+    ) in body
 
 
 @pytest.mark.parametrize("name", ["reviewer", "final-reviewer"])

@@ -929,10 +929,11 @@ def test_a_difference_from_the_spec_is_settled_by_who_set_it_else_one_question(
     assert "If not, it is one `QUESTION`" in part
 
 
-def test_a_defect_is_reported_when_found_and_never_first_in_done(pm_path: Path) -> None:
+def test_a_defect_is_reported_when_found_and_never_kept_back_for_done(pm_path: Path) -> None:
     part = known_defects_part(pm_path)
-    assert "Report it when you find it, never first in `DONE`" in part
-    assert "as a `QUESTION` when the step needs a decision" in part
+    assert "Report it when you find it: as a `QUESTION` when the step needs a decision" in part
+    assert "Never keep one back for `DONE`" in part
+    assert "right below the first line of that `DONE`" in part
     assert (
         "else under `Defects found:`, right below the first line of your next message, one line each"
     ) in part
@@ -961,6 +962,7 @@ def test_the_spec_alone_never_settles_which_of_two_live_rules_wins(pm_path: Path
 def test_a_production_step_states_its_known_defects_in_four_forms(pm_path: Path) -> None:
     part = known_defects_part(pm_path)
     assert "read the store's `systems/defects.md`" in part
+    assert "there may be no list yet" in part
     for form in (
         "`Known defects: none (<what you checked>)`",
         "`Known defects: fixes <ids>`",
@@ -983,17 +985,24 @@ def test_the_prod_step_bullet_points_to_the_known_defects_lines(pm_path: Path) -
     assert ("and what each changes, then its `Known defects:` lines (see Known defects).") in text
 
 
-def test_a_defect_found_after_the_approval_stops_the_run(pm_path: Path) -> None:
+def test_a_defect_found_after_the_step_was_sent_stops_it_before_it_runs(pm_path: Path) -> None:
     part = known_defects_part(pm_path)
-    claude = "Found after the approval and before the run: do not run the step, send `BLOCKED`"
-    opencode = (
-        "Found after you sent the step and before the reply says it ran: send `BLOCKED` at once"
-    )
-    assert (claude if pm_path == PM else opencode) in part
+    assert (
+        "Found after you sent the step and before it ran: do not run it, and send `BLOCKED` at "
+        "once, even if an answer could settle it, so that the GM stops the step"
+    ) in part
     assert (
         "Found after the go-live: send a `QUESTION` at once that recommends stopping or rolling back"
-        in part
-    )
+    ) in part
+
+
+def test_a_defect_the_step_reaches_and_nobody_accepted_holds_the_step(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "A defect the step reaches that it does not fix and the user has not accepted holds the "
+        "step: send a `QUESTION`, not the step"
+    ) in part
+    assert part.index("holds the step") < part.index("A defect with no id yet")
 
 
 def test_a_pr_that_deploys_on_merge_opens_with_its_known_defects_lines(pm_path: Path) -> None:

@@ -18,8 +18,8 @@ real system.
 
 When the task fixes a bug, the fix covers the kind of mistake, not the reported row: look for the
 same mistake elsewhere and report the count, zero included, and write a test that fails for the
-whole kind. When that needs files outside the task's list, change nothing there and say so in the
-report.
+whole kind. When the whole fix needs files outside the task's list, change nothing there, leave the
+tests green, and say in the report what is still missing.
 
 Every process you start ends before you report: stdin from `/dev/null`, under `timeout`, nothing
 left in the background. To run generated lines in a real shell in coven, use `python3
