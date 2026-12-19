@@ -86,8 +86,9 @@ GIT_OPTIONS = (
     "-c",
     "commit.gpgsign=false",
 )
-# Left out of coven's copy: a role that lists the plugin folder would find its own cases there.
-NOT_COPIED = ("evals", "bench")
+# Left out of coven's copy: a role that lists the plugin folder would find its own cases and the
+# cases' good and bad wordings there. The rest of tests/ stays: an installed coven has it too.
+NOT_COPIED = ("evals/", "bench/", "tests/evals/")
 GROUP_AND_OTHERS = 0o077
 VERSION = re.compile(r"\d+(\.\d+)*")
 
@@ -443,7 +444,7 @@ def _copy_coven(source: Path, target: Path) -> None:
     """The files git tracks in `source` except `NOT_COPIED`, as they are now, and no dependencies."""
     for name in _tracked_files(source):
         origin = source / name
-        if name.split("/")[0] in NOT_COPIED:
+        if name.startswith(NOT_COPIED):
             continue
         if not os.path.lexists(origin):  # tracked, and deleted in the working tree
             continue

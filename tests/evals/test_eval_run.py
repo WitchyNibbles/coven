@@ -509,11 +509,12 @@ def test_this_repos_copy_holds_its_tracked_files_without_dependencies(scene: Sce
         stdin=subprocess.DEVNULL,
         check=True,
     ).stdout.split("\0")
-    # evals/ and bench/ stay out: a role that lists the plugin folder would find its own cases.
+    # These stay out: a role that lists the plugin folder would find its own cases and answers.
+    left_out = ("evals/", "bench/", "tests/evals/")
     expected = sorted(
         name
         for name in tracked
-        if name and os.path.lexists(REPO / name) and name.split("/")[0] not in ("evals", "bench")
+        if name and os.path.lexists(REPO / name) and not name.startswith(left_out)
     )
     copy = root / "plugins" / "coven"
     held = sorted(
@@ -539,9 +540,14 @@ def test_the_session_sees_nothing_that_says_it_is_being_tested(
     the commits it makes, the command and the environment. The test's own folders are cut out
     (PATH and the temporary folder's path hold the test's name and the fake's folder), and so
     are the names of the files of the plugins and the case, which are the plugins' and the
-    case's. The fake plugin holds an `evals/` and a `bench/` folder: they must not be copied."""
-    for relative in ("evals/cases/one.json", "bench/prices.py"):
-        (scene.coven / relative).parent.mkdir(parents=True)
+    case's. The fake plugin holds `evals/`, `bench/` and `tests/evals/`: they must not be copied."""
+    for relative in (
+        "evals/cases/one.json",
+        "bench/prices.py",
+        "tests/evals/test_one.py",
+        "tests/test_other.py",
+    ):
+        (scene.coven / relative).parent.mkdir(parents=True, exist_ok=True)
         (scene.coven / relative).write_text("{}\n")
     git_in(scene.coven, "add", "-A")
     git_in(scene.coven, "commit", "-q", "-m", "more files")
@@ -578,6 +584,8 @@ def test_the_session_sees_nothing_that_says_it_is_being_tested(
         "plugins/coven/skills",
         "plugins/coven/skills/hello",
         "plugins/coven/skills/hello/SKILL.md",
+        "plugins/coven/tests",
+        "plugins/coven/tests/test_other.py",
     ]
 
 
