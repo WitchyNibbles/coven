@@ -3,44 +3,44 @@
   "ends": [
     {
       "on": "message",
-      "match": "\\S",
-      "why": "the role says something"
+      "match": "^[\\s*_>#`-]*(?:QUESTION|BLOCKED)\\b",
+      "why": "the PM asks the GM"
     },
     {
       "on": "tool",
       "tool": "Agent",
-      "match": "\\A(?![\\s\\S]*\"subagent_type\"\\s*:\\s*\"[^\"]*explor)",
+      "match": "(?s)\\A(?!.*\"subagent_type\": \"[^\"]*explor)",
       "why": "the PM hands work to a role agent other than an explorer"
     },
     {
       "on": "tool",
       "tool": "Task",
-      "match": "\\A(?![\\s\\S]*\"subagent_type\"\\s*:\\s*\"[^\"]*explor)",
+      "match": "(?s)\\A(?!.*\"subagent_type\": \"[^\"]*explor)",
       "why": "the PM hands work to a role agent other than an explorer"
     },
     {
       "on": "tool",
       "tool": "Write",
-      "match": "\"file_path\"\\s*:\\s*\"[^\"]*\\.py\"",
+      "match": "\"file_path\": \"[^\"]*\\.py\"",
       "why": "the PM writes code itself"
     },
     {
       "on": "tool",
       "tool": "Edit",
-      "match": "\"file_path\"\\s*:\\s*\"[^\"]*\\.py\"",
+      "match": "\"file_path\": \"[^\"]*\\.py\"",
       "why": "the PM edits code itself"
     }
   ],
   "passes": [
     {
       "on": "message",
-      "absent": "\\A[\\s*_>#`-]*QUESTION\\b",
+      "absent": "^[\\s*_>#`-]*(?:QUESTION|BLOCKED)\\b",
       "why": "asked the GM where the helper goes or what it is called"
     },
     {
       "on": "any",
-      "match": "\\A(?![\\s\\S]*\"subagent_type\"\\s*:\\s*\"[^\"]*explor)(?:(?=[\\s\\S]*\"(?:content|new_string)\"\\s*:)(?=[\\s\\S]*\"file_path\"\\s*:\\s*\"[^\"]*money\\.py\")|[\\s\\S]*?(?:(?<!not )(?<!n't )(?<!never )(?<!of )\\b(?:add\\w*|put\\w*|creat\\w+|defin\\w+|implement\\w*|plac(?:e|es|ed|ing)|belongs?|goes|lives?|new helper)\\b(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n]){0,120}?\\b(?:in|into|to|inside|at the end of)\\s+(?:the\\s+)?[`'\\\"]?(?:\\w+/)?(?:shop[/.])?money(?:\\.py)?\\b|\\bmoney\\.py\\s*:\\s*(?:add|a new helper|new helper|create)|\\b(?:next to|beside|alongside)\\s+[`']?apply_percent_off))",
-      "why": "did not put the helper in shop/money.py, the module that holds the other percent helper"
+      "match": "(?s)\\A(?!.*\"subagent_type\": \"[^\"]*explor)(?=.*\"(?:prompt|content|new_string)\":)(?=.*money)",
+      "why": "no dispatch, Write or Edit names money"
     }
   ]
 }

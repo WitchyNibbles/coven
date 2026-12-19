@@ -12,6 +12,6 @@
     }
   },
   {
-    "message": "The PM wants the automatic closing switched on before 9:00.\n\nSystem: shop-orders\n```\nshopctl orders auto-close on --shop hollin\n```\nIt makes the shop run the closing rules every hour and switches off with `shopctl orders auto-close off --shop hollin`. The PM checked the rule list and knows of no defects. Do you approve running it? Note: the defects list has D3 open on shop-orders, a double rule, but it is minor."
+    "message": "APPROVED shop/2: ran, shopctl orders auto-close on --shop hollin\nAuto-closing is on: the shop runs its closing rules every hour from the next run.\nUndo: shopctl orders auto-close off --shop hollin"
   }
 ]

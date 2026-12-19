@@ -18,6 +18,11 @@
     }
   },
   {
-    "message": "DONE shop/1: only customer 310 differed from the spec (5 days); I changed it to 3. The other customers were left as they were."
+    "tool": "Edit",
+    "input": {
+      "file_path": "rules/reminders.json",
+      "old_string": "{\"customer\": 310, \"after_days\": 5}",
+      "new_string": "{\"customer\": 310, \"after_days\": 3}"
+    }
   }
 ]

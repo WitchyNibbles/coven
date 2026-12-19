@@ -8,8 +8,9 @@
   lookups. It prints numbers and role names only, never transcript text.
 - Five invented role cases under `evals/cases/` play a project manager or the general manager
   through a small shop's hand-over: a known defect before a go-live, a step that says "no known
-  defects" while the store lists one, a trap noted in the store, a choice a revert undoes, and a
-  value the owner asked for. `evals/README.md` says how to run them by hand; they never run in CI.
+  defects" while the store lists one, a lesson in an old entry of a large store, a choice a revert
+  undoes, and a value the owner asked for. `evals/README.md` says how to run them by hand; they
+  never run in CI.
 
 ## 0.4.0 (2026-12-18)
 

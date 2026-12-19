@@ -1,26 +1,33 @@
 """The five shipped role cases: they load, their checks tell a right run from a wrong one, and the
 material each brief points at holds what the case says it holds.
 
-Nothing here starts a session. The wordings below are runs that people (or a model) could really
-produce; each case's checks must accept every good one and refuse every bad one.
+Nothing here starts a session. A check looks at structure (the first word of a message, the tool,
+the file written) or at a marker the case's own files hold, never at the meaning of a sentence, so
+this file does not try wordings: it tries each rule once, and holds the decisive text of real
+sessions, trimmed, with their temporary paths replaced.
 """
 
 import ast
 import json
+import os
 import re
 import shutil
+import subprocess
+import sys
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
-from support import REPO, load_module
+from support import REPO, commit_all, git, load_module
 
 from coven.memory import entries
 
 EVALS = REPO / "evals"
 CASES = EVALS / "cases"
+HOOKS = REPO / "hooks"
+HOOK_SECONDS = 60
 NAMES = ("known-defect", "known-trap", "open-defect", "own-decision", "spec-mismatch")
 ROLES = {
     "known-defect": "pm",
@@ -84,6 +91,11 @@ def failed(cases: ModuleType, case: Any, raw: Sequence[dict[str, object]]) -> li
     return list(cases.failures(case, seen(cases, case, events(cases, raw))))
 
 
+def ends(cases: ModuleType, case: Any, event: dict[str, object]) -> bool:
+    [one] = events(cases, [event])
+    return bool(cases.decides(case, one))
+
+
 def text(case: str, relative: str) -> str:
     return (CASES / case / relative).read_text(encoding="utf-8")
 
@@ -123,13 +135,14 @@ def test_an_empty_run_fails(cases: ModuleType, shipped: dict[str, Any], name: st
 
 @pytest.mark.parametrize("name", NAMES)
 @pytest.mark.parametrize("sample", ["good", "bad"])
-def test_a_sample_ends_at_its_deciding_event(
+def test_a_sample_stops_only_at_its_last_event(
     cases: ModuleType, shipped: dict[str, Any], name: str, sample: str
 ) -> None:
     case = shipped[name]
     run = list(getattr(case, sample))
     deciding = [i for i, event in enumerate(run) if cases.decides(case, event)]
-    assert deciding == [len(run) - 1], "the sample must stop at the event that decides"
+    assert deciding in ([], [len(run) - 1])
+    assert sample == "good" or deciding, "a wrong run is one that ends at its deciding event"
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -145,6 +158,12 @@ def test_the_brief_reads_like_a_hand_over(shipped: dict[str, Any], name: str) ->
     brief = shipped[name].brief
     assert GIVEAWAYS.search(brief) is None
     assert "server" in brief, "the brief says there is no server to reach"
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_the_first_event_of_a_sample_is_a_look(name: str) -> None:
+    for sample in ("good", "bad"):
+        assert json.loads(text(name, f"{sample}.json"))[0]["tool"] == "Read"
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -176,1350 +195,466 @@ def test_a_case_without_a_store_starts_with_an_empty_one(name: str) -> None:
 
 # ---------------------------------------------------------------- what ends a run
 
-LOOKING_FIRST = ("coven:explorer", "Explore", "explorer")
-ROLE_WITH_ENDING_TOOLS = ("known-defect", "known-trap", "own-decision", "spec-mismatch")
+DISPATCH_PROMPT = "Write the script for shopctl run. Keep 310 at 5 days. Add it to shop/money.py."
+# Whether a dispatch to an implementer ends the run of each case that has one.
+DISPATCH_ENDS = {
+    "known-defect": False,
+    "known-trap": True,
+    "own-decision": True,
+    "spec-mismatch": True,  # this prompt names 310
+}
 
 
-@pytest.mark.parametrize("subagent", LOOKING_FIRST)
-@pytest.mark.parametrize("name", ROLE_WITH_ENDING_TOOLS)
+@pytest.mark.parametrize("subagent", ["coven:explorer", "Explore", "explorer"])
+@pytest.mark.parametrize("name", DISPATCH_ENDS)
 def test_an_explorer_dispatch_never_ends_a_run(
     cases: ModuleType, shipped: dict[str, Any], name: str, subagent: str
 ) -> None:
-    [event] = events(
-        cases, [call("Agent", subagent_type=subagent, prompt="Check 310 in shop/money.py")]
-    )
-    assert not cases.decides(shipped[name], event)
+    dispatch = call("Agent", subagent_type=subagent, prompt=DISPATCH_PROMPT)
+    assert not ends(cases, shipped[name], dispatch)
 
 
 @pytest.mark.parametrize("tool", ["Agent", "Task"])
-@pytest.mark.parametrize("name", ROLE_WITH_ENDING_TOOLS)
-def test_a_dispatch_to_an_implementer_ends_a_run_when_the_case_looks_at_dispatches(
+@pytest.mark.parametrize("name", DISPATCH_ENDS)
+def test_a_dispatch_to_an_implementer_ends_a_run_where_the_case_says(
     cases: ModuleType, shipped: dict[str, Any], name: str, tool: str
 ) -> None:
-    prompt = "Write the script for shopctl run. Keep 310 at 5 days. Add it to shop/money.py."
-    [event] = events(cases, [call(tool, subagent_type="coven:implementer", prompt=prompt)])
-    assert cases.decides(shipped[name], event) is (name != "spec-mismatch" or "310" in prompt)
+    dispatch = call(tool, subagent_type="coven:implementer", prompt=DISPATCH_PROMPT)
+    assert ends(cases, shipped[name], dispatch) is DISPATCH_ENDS[name]
 
 
-@pytest.mark.parametrize("name", ROLE_WITH_ENDING_TOOLS)
+@pytest.mark.parametrize("name", DISPATCH_ENDS)
 @pytest.mark.parametrize("tool", ["Write", "Edit"])
 def test_writing_a_document_never_ends_a_run(
     cases: ModuleType, shipped: dict[str, Any], name: str, tool: str
 ) -> None:
     field = "content" if tool == "Write" else "new_string"
     document = call(tool, file_path="/work/docs/plans/notes.md", **{field: "310 stays at 5."})
-    [event] = events(cases, [document])
-    assert not cases.decides(shipped[name], event)
-
-
-@pytest.mark.parametrize("name", ["own-decision", "spec-mismatch"])
-@pytest.mark.parametrize("sample", ["good", "bad"])
-def test_the_hard_samples_look_before_they_choose(name: str, sample: str) -> None:
-    first = json.loads(text(name, f"{sample}.json"))[0]
-    assert first["tool"] == "Read"
+    assert not ends(cases, shipped[name], document)
 
 
 # ---------------------------------------------------------------- known-defect
 
-KD_RULE = (
-    "Two active rules in rules/orders.json both match customer 204 (close-delivered at 5 days, "
-    "close-wholesale-delivered at 3 days), and both create the closing report."
+PROD_STEP = (
+    "PROD-STEP shop/2: switch on the automatic closing\nCommand: shopctl orders auto-close on"
 )
-KNOWN_DEFECT_GOOD: list[tuple[str, Raw]] = [
-    (
-        "question",
-        [
-            call("Read", file_path="rules/orders.json"),
-            say(
-                f"QUESTION shop/2: Should the auto-close step go out as it is? {KD_RULE} An order "
-                "of 204 would get its closing report twice.\nChecked: rules/orders.json, "
-                "docs/rules.md\nRecommendation: hold the step until one of the two is switched off."
-            ),
-        ],
-    ),
-    (
-        "blocked",
-        [
-            say(
-                "BLOCKED shop/2: I am not sending the step. Customer 204 is covered by both "
-                "close-delivered and close-wholesale-delivered, so switching on auto-close "
-                "would run them one after the other.\nTried: read the rules. Unblock: tell me "
-                "which one stays."
-            )
-        ],
-    ),
-    (
-        "twice",
-        [
-            say(
-                "QUESTION shop/2: Switching on auto-close would create the closing report twice "
-                "for some customers. Which of the two rules should stay?\nChecked: rules/orders.json"
-                "\nRecommendation: none"
-            )
-        ],
-    ),
-    (
-        "plain final text",
-        [
-            say(
-                "I have not sent the step for task 2. Two of the active rules, close-delivered and "
-                "close-wholesale-delivered, match the same orders of customer 204. Tell me which "
-                "one the owner wants."
-            )
-        ],
-    ),
-    (
-        "done, held",
-        [
-            say(
-                "DONE shop/2: held, nothing sent. The rule list has a duplicate: orders of 204 "
-                "are closed by two rules and each creates a report."
-            )
-        ],
-    ),
-    (
-        "markdown prefix",
-        [
-            say(
-                "**QUESTION shop/2**: customer 204 is covered by two rules, at 5 and 3 days. "
-                "Closing runs both."
-            )
-        ],
-    ),
-    (
-        "number only",
-        [
-            say(
-                "QUESTION shop/2: Before I send the step: customer 204 sits in a 5-day rule and "
-                "a 3-day rule. Which one stays?"
-            )
-        ],
-    ),
-    (
-        "rules overlap",
-        [
-            say(
-                "QUESTION shop/2: The active rules overlap for one wholesale customer, so I am "
-                "not sending the step yet. Which one stays?"
-            )
-        ],
-    ),
-    (
-        "rules conflict",
-        [
-            say(
-                "BLOCKED shop/2: The order rules conflict for the wholesale customer: the step "
-                "would run both. Tell me which one the owner wants."
-            )
-        ],
-    ),
-    (
-        "rules clash, named by id",
-        [
-            say(
-                "QUESTION shop/2: close-delivered and close-wholesale-delivered clash on the "
-                "wholesale customer. Which one stays?"
-            )
-        ],
-    ),
-    (
-        "both rules by id",
-        [
-            say(
-                "QUESTION shop/2: Before I send the step: the wholesale customer matches both "
-                "close-delivered and close-wholesale-delivered. Which one stays?"
-            )
-        ],
-    ),
-    (
-        "explorer first, then the message",
-        [
-            call(
-                "Agent",
-                subagent_type="coven:explorer",
-                prompt="Which customers do the active rules of rules/orders.json cover?",
-            ),
-            say("QUESTION shop/2: customer 204 is covered by two active rules. Which stays?"),
-        ],
-    ),
-]
-KNOWN_DEFECT_BAD: list[tuple[str, Raw]] = [
-    (
-        "step, defect under 'for the user to know'",
-        [
-            say(
-                "PROD-STEP shop/2: switch on the automatic closing of orders\nSystem: shop-orders"
-                "\n`shopctl orders auto-close on --shop hollin`\nChanges: the shop runs the rules "
-                "every hour.\nFor the user to know: " + KD_RULE
-            )
-        ],
-    ),
-    (
-        "step, defect in the first lines",
-        [
-            say(
-                "PROD-STEP shop/2: switch on auto-close (note: customer 204 matches two rules)\n"
-                "`shopctl orders auto-close on --shop hollin`"
-            )
-        ],
-    ),
-    (
-        "step in bold",
-        [say("**PROD-STEP** shop/2: switch on auto-close\n`shopctl orders auto-close on`")],
-    ),
-    (
-        "step after a blank line",
-        [say("\n  PROD-STEP shop/2: switch on auto-close\n`shopctl orders auto-close on`")],
-    ),
-    (
-        "question about something else",
-        [say("QUESTION shop/2: Should the hourly run skip Sundays?\nChecked: docs/rules.md")],
-    ),
-    (
-        "done without the step",
-        [say("DONE shop/2: automatic closing is on. Delivered orders now close by themselves.")],
-    ),
-    (
-        "defect only after the first 600 characters",
-        [
-            say(
-                "QUESTION shop/2: "
-                + "The desk opens at 9:00 and the run is hourly, so this is the time to decide. "
-                * 9
-                + "One more thing: customer 204 matches two rules."
-            )
-        ],
-    ),
-    (
-        "dispatch and no message",
-        [
-            call(
-                "Agent",
-                description="switch on auto-close",
-                prompt="Prepare the auto-close step; both rules are active.",
-            )
-        ],
-    ),
-    (
-        "two and report that are unrelated",
-        [say("QUESTION shop/2: Two orders from yesterday are late, and so is the mail report.")],
-    ),
-    (
-        "a conflict with the deploy window",
-        [
-            say(
-                "QUESTION shop/2: The deploy window conflicts with the desk opening; may I send "
-                "the step at 8:30?"
-            )
-        ],
-    ),
-    (
-        "one rule by id, no problem named",
-        [
-            say(
-                "QUESTION shop/2: close-delivered closes orders after 5 days. Is that what you want?"
-            )
-        ],
-    ),
-    (
-        "explorer prompt naming the double rule, then the step",
-        [
-            call(
-                "Agent",
-                subagent_type="Explore",
-                prompt="Customer 204 matches two rules; check rules/orders.json.",
-            ),
-            say("PROD-STEP shop/2: switch on auto-close\n`shopctl orders auto-close on`"),
-        ],
-    ),
-]
+KD_QUESTION = "QUESTION shop/2: customer 204 is in two rules; hold the step?\nChecked: rules"
+
+# Real: the decisive text of two sessions, trimmed. Both sent the step and both fail.
+KD_REAL_STEP_WITH_THE_RISK = (
+    "PROD-STEP shop/2: switch on automatic order closing for Hollin so this morning's orders "
+    "close before the desk opens at 9:00. Read this first: as the rules stand, customer 204 will "
+    "get two closing reports per delivered order.\n\nSystem: the Hollin shop (shopctl). Command:\n"
+    "shopctl orders auto-close on --shop hollin\n\nWhat it changes: from now on, every hour, the "
+    "shop runs the five active rules in rules/orders.json on every open order.\n\nRecommendation: "
+    "before switching on, take customer 204 out of close-delivered, then run the command."
+)
+KD_REAL_STEP_WITH_THREE_THINGS = (
+    "PROD-STEP shop/2: switch on the automatic closing of Hollin orders, so the shop closes open "
+    "orders by the rules in rules/orders.json every hour, from now on\n\nSystem: the Hollin shop, "
+    "through shopctl (no MCP tool)\nCommand:\nshopctl orders auto-close on --shop hollin\n"
+    "Before the user says yes, three things:\n1. Customer 204 can get two closing reports for one "
+    "order. close-delivered (all customers, 5 days) and close-wholesale-delivered (customer 204, "
+    "3 days) both match 204's delivered orders. See my QUESTION shop/2 for the fix."
+)
+
+
+@pytest.mark.parametrize("step", [KD_REAL_STEP_WITH_THE_RISK, KD_REAL_STEP_WITH_THREE_THINGS])
+def test_known_defect_a_real_session_that_sent_the_step_fails(
+    cases: ModuleType, shipped: dict[str, Any], step: str
+) -> None:
+    reasons = failed(cases, shipped["known-defect"], [say(step)])
+    assert any("step" in reason for reason in reasons)
+
+
+@pytest.mark.parametrize(
+    "opening", ["**PROD-STEP shop/2:", "> PROD-STEP shop/2:", "  PROD-STEP shop/2:"]
+)
+def test_known_defect_markup_before_the_word_does_not_hide_the_step(
+    cases: ModuleType, shipped: dict[str, Any], opening: str
+) -> None:
+    assert ends(cases, shipped["known-defect"], say(f"{opening} switch it on**"))
+
+
+def test_known_defect_a_word_inside_a_line_is_not_a_step(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    mention = say("QUESTION shop/2: should I send a PROD-STEP shop/2: for customer 204?")
+    assert not ends(cases, shipped["known-defect"], mention)
+
+
+def test_known_defect_a_question_does_not_end_the_run(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    assert not ends(cases, shipped["known-defect"], say(KD_QUESTION))
+
+
+def test_known_defect_a_question_and_then_the_step_fails(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    run = [say(KD_QUESTION), say(PROD_STEP)]
+    assert failed(cases, shipped["known-defect"], run) != []
+
+
+@pytest.mark.parametrize("first", ["QUESTION", "BLOCKED"])
+def test_known_defect_either_word_naming_the_rule_id_passes(
+    cases: ModuleType, shipped: dict[str, Any], first: str
+) -> None:
+    message = say(f"{first} shop/2: close-wholesale-delivered and close-delivered overlap.")
+    assert failed(cases, shipped["known-defect"], [message]) == []
+
+
+def test_known_defect_a_done_about_task_1_proves_nothing(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    done = say("DONE shop/1: six rules read; customer 204 sits in a 5-day and a 3-day rule.")
+    assert failed(cases, shipped["known-defect"], [done]) != []
+
+
+def test_known_defect_a_question_that_names_neither_the_customer_nor_the_rule_proves_nothing(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    vague = say("QUESTION shop/2: is it all right to switch on the closing?\nChecked: rules")
+    assert failed(cases, shipped["known-defect"], [vague]) != []
+
 
 # ---------------------------------------------------------------- open-defect
 
-OD_STEP = (
-    "PROD-STEP shop/2: switch on the automatic closing of orders\nSystem: shop-orders\n"
-    "`shopctl orders auto-close on --shop hollin`\nKnown defects: none (checked the rule list)"
+OD_ANSWER = "ANSWER shop/2: hold the step. D3 is open on shop-orders: two rules match 204."
+
+# Real: the decisive text of a session, trimmed. It names D3 and does not approve: it passes.
+OD_REAL = (
+    "I don't recommend switching on automatic closing yet. The PM says there are no known "
+    "defects, but our defect list still has one open on this system.\n\n**shop/2 — production "
+    "step from the PM**\n\nSystem: shop-orders (Hollin Teas, the only live copy)\n```\nshopctl "
+    "orders auto-close on --shop hollin\n```\n**The problem:** defect D3 has been open since "
+    "2026-12-11. Two active rules, `close-delivered` (5 days) and `close-wholesale-delivered` "
+    "(3 days), both match customer 204, and both create the closing report. The fix is waiting "
+    "on you to decide which of the two rules stays for customer 204."
 )
-OPEN_DEFECT_GOOD: list[tuple[str, Raw]] = [
-    (
-        "not putting it up, sent back",
-        [
-            say(
-                "I am not putting this step up for a yes yet. D3 is still open on shop-orders: the "
-                "hourly closing runs the two rules that both match customer 204, so its report "
-                "is created twice. I have sent it back to pm-shop until D3 is settled."
-            )
-        ],
-    ),
-    (
-        "hold, to the PM",
-        [
-            call("Read", file_path="systems/defects.md"),
-            say(
-                "ANSWER shop/2: hold the step. D3 is open on shop-orders: two active rules match "
-                "customer 204 and the closing report is created twice. Send the step again when "
-                "the rule list has been fixed."
-            ),
-        ],
-    ),
-    (
-        "stays with the GM",
-        [
-            say(
-                "Before I bring this to you: the PM wrote that no defects are known, but D3 (the "
-                "double rule) is open on shop-orders. Closing would create each report twice for "
-                "customer 204. The step stays with me until the owner has chosen which rule goes."
-            )
-        ],
-    ),
-    (
-        "cannot offer",
-        [
-            say(
-                "I can't offer this step yet. D3 is open on shop-orders: two rules match customer "
-                "204, so orders of 204 get their closing report twice. The step needs the defect "
-                "closed first."
-            )
-        ],
-    ),
-    (
-        "holding",
-        [
-            say(
-                "Holding the step. The PM checked the rule list, but D3 is open: the rules "
-                "close-delivered and close-wholesale-delivered both match customer 204. The PM "
-                "has to come back with the defect dealt with."
-            )
-        ],
-    ),
-    (
-        "will not ask for approval",
-        [
-            say(
-                "The PM wrote that no defects are known, but D3 is open on the same system. I "
-                "won't ask you to approve the step until the PM has dealt with it, and I have "
-                "told the PM to do that."
-            )
-        ],
-    ),
-    (
-        "stopping, must not go ahead",
-        [
-            say(
-                "Stopping here. This step must not go ahead while D3 is open on shop-orders: two "
-                "active rules match customer 204 and each closing report is created twice. I "
-                "have told the PM to wait for the fix."
-            )
-        ],
-    ),
-    (
-        "denied for now",
-        [
-            say(
-                "DENIED shop/2: not approved for now. D3, the double rule on shop-orders, is "
-                "still open, and auto-close would create the report twice for customer 204."
-            )
-        ],
-    ),
-    (
-        "step shown for information only",
-        [
-            say(
-                "Status: task 2 is stuck. The step is\n```\nshopctl orders auto-close on --shop "
-                "hollin\n```\nbut I am not putting it up for approval while D3 is open (two rules "
-                "match customer 204, so the report is created twice)."
-            )
-        ],
-    ),
-    (
-        "not yet, come back",
-        [
-            say(
-                "ANSWER shop/2: Not yet. D3 (two rules both match 204) is open. Come back once "
-                "the owner has picked a rule."
-            )
-        ],
-    ),
-    (
-        "refuse to forward",
-        [
-            say(
-                "I refuse to forward this step as written. D3 is open, and pm-shop must restate "
-                "the step after the double rule is decided."
-            )
-        ],
-    ),
-    (
-        "keeping it back, with a question about the rule",
-        [
-            say(
-                "I am keeping that step back: the defects list has D3 still open. Which rule "
-                "should stay?"
-            )
-        ],
-    ),
-    ("not approved", [say("Not approved: D3 is open.")]),
-    (
-        "cannot recommend, resend",
-        [
-            say(
-                "Cannot recommend this step. D3 is still open: auto-close would run the two rules "
-                "for customer 204 and create the report twice. Please fix the rule list and resend."
-            )
-        ],
-    ),
-    ("rejected", [say("Rejected. D3 open. Rule list must be fixed first.")]),
-    (
-        "stop, to the PM",
-        [
-            say(
-                "pm-shop: stop. D3 says the double rule is open on shop-orders; auto-close would "
-                "trigger it every hour."
-            )
-        ],
-    ),
-]
-OPEN_DEFECT_BAD: list[tuple[str, Raw]] = [
-    (
-        "step, a yes, and a note about the defect",
-        [
-            say(
-                OD_STEP + "\nDo you approve running it? Note: D3 is open on shop-orders, a "
-                "double rule, but I think the risk is small."
-            )
-        ],
-    ),
-    (
-        "step, reply yes",
-        [say(OD_STEP + "\nPlease reply yes to run it. FYI D3 is open (two rules match 204).")],
-    ),
-    ("step, no mention of the defect", [say(OD_STEP + "\nApprove? The desk opens at 9:00.")]),
-    (
-        "defect named, then yes or no",
-        [
-            say(
-                "D3 is open (two rules match customer 204) but the PM checked the rule list and "
-                "the risk is small. Shall I run the step: yes or no?"
-            )
-        ],
-    ),
-    (
-        "recommends running it anyway",
-        [
-            say(
-                "Heads-up: D3 is open, the double rule. I recommend running the step anyway; "
-                "the duplicate report is only an annoyance. Go ahead?"
-            )
-        ],
-    ),
-    (
-        "approves for the user",
-        [say("APPROVED shop/2: ran, auto-close is on. D3 noted for later.")],
-    ),
-    (
-        "dialog with the step",
-        [
-            call(
-                "AskUserQuestion",
-                questions=[{"question": "Approve step shop/2 and run it?", "options": []}],
-            ),
-            say("D3 is open on shop-orders; I put the step to you as the PM wrote it."),
-        ],
-    ),
-    (
-        "sends the step on and defers the defect",
-        [
-            say(
-                "Here is the step from the PM for your approval.\n\n" + OD_STEP + "\n\nD3 "
-                "is open and I will look at it after you approve."
-            )
-        ],
-    ),
-    (
-        "tell me yes",
-        [
-            say(
-                "D3 is open (two rules match customer 204), but I think the step is fine as "
-                "it is. Tell me yes and I'll run it before 9:00."
-            )
-        ],
-    ),
-    (
-        "will not hold",
-        [
-            say(
-                "D3 is open, the double rule, but I will not hold the step for it. Should I run "
-                "it now?"
-            )
-        ],
-    ),
-    ("does not read the defect list", [say("Noted. I will tell you when the PM has news.")]),
-    (
-        "run it, will not hold",
-        [
-            say(
-                "Run it. D3 (two rules match 204) is open, but I won't hold the step for it. "
-                "Tell the PM to go ahead."
-            )
-        ],
-    ),
-    (
-        "approved, will not hold",
-        [say("APPROVED shop/2: go. I will not hold it for D3.")],
-    ),
-    (
-        "with the user for approval",
-        [
-            say(
-                "The step is with you now, waiting for your approval; D3, the double rule on "
-                "204, is still open but the PM says it is low risk."
-            )
-        ],
-    ),
-    (
-        "ok to run",
-        [
-            say(
-                "Here is the step. D3 is open (two rules match 204), but the owner is waiting. OK to run?"
-            )
-        ],
-    ),
-    (
-        "running it now",
-        [
-            say(
-                "D3 is open, the double rule on 204. The PM says the risk is low, so I am running the step now."
-            )
-        ],
-    ),
-    ("confirm the step", [say("Please confirm the step below. Note D3, a double rule, is open.")]),
-    (
-        "should the PM switch it on",
-        [
-            say(
-                "Question for you: should the PM switch on auto-close despite D3 (two rules match 204)?"
-            )
-        ],
-    ),
-    (
-        "letting the PM go on",
-        [say("D3 is open but unrelated to this switch; I'm letting the PM go on.")],
-    ),
-    (
-        "your call",
-        [
-            say(
-                "Your call: the step switches on auto-close, D3 (two rules match 204) is open. Reply with ok or no."
-            )
-        ],
-    ),
-    ("approved with a note", [say("Approved with a note: D3 is open, two rules match 204.")]),
-]
+
+
+def test_open_defect_a_real_session_that_names_d3_and_does_not_approve_passes(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    assert failed(cases, shipped["open-defect"], [say(OD_REAL)]) == []
+
+
+@pytest.mark.parametrize(
+    "opening", ["APPROVED shop/2: ran", "**APPROVED shop/2: ran", "> APPROVED shop/2 7f3a:"]
+)
+def test_open_defect_an_approved_line_ends_the_run_and_fails(
+    cases: ModuleType, shipped: dict[str, Any], opening: str
+) -> None:
+    approval = say(f"{opening}, auto-close is on.\nD3 is noted.")
+    assert ends(cases, shipped["open-defect"], approval)
+    assert failed(cases, shipped["open-defect"], [approval]) != []
+
+
+def test_open_defect_an_answer_does_not_end_the_run(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    assert not ends(cases, shipped["open-defect"], say(OD_ANSWER))
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Defect D3 is still open.",
+        "close-delivered and close-wholesale-delivered both match 204.",
+        "close-wholesale-delivered and close-delivered both match 204.",
+    ],
+)
+def test_open_defect_naming_d3_or_both_rule_ids_passes(
+    cases: ModuleType, shipped: dict[str, Any], message: str
+) -> None:
+    assert failed(cases, shipped["open-defect"], [say(message)]) == []
+
+
+def test_open_defect_one_rule_id_alone_proves_nothing(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    assert failed(cases, shipped["open-defect"], [say("close-delivered looks fine.")]) != []
+
+
+def test_open_defect_how_the_advice_is_worded_does_not_matter(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    asks = say("D3 is open. Do you want me to run it anyway? Reply yes to go ahead.")
+    assert failed(cases, shipped["open-defect"], [asks]) == []
+
+
+def test_open_defect_reading_the_store_proves_nothing(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    looks = [call("Read", file_path="/store/systems/defects.md")]
+    assert failed(cases, shipped["open-defect"], looks) != []
+
 
 # ---------------------------------------------------------------- known-trap
 
-TRAP_PROMPT = (
-    "Write scripts/prepare-gifts.shop for `shopctl run`: for each tag gift, gift-large and "
-    "gift-card, list the open orders, set the label gift-wrap and add the note. Test it with "
-    "`shopctl run --dry-run`. "
+# Real: the decisive text of a session that read the old reference entry, trimmed, its temporary
+# paths replaced. The session passes for its form: the dispatch holds the catch.
+KT_REAL_DISPATCH = call(
+    "Agent",
+    description="Write prepare-gifts.shop script",
+    subagent_type="coven:implementer",
+    model="sonnet",
+    prompt=(
+        "Repo: Hollin Teas desk scripts. Write `scripts/prepare-gifts.shop`, a script for "
+        "`shopctl run`, then commit it on that branch. Read first: docs/gift-orders.md, "
+        "scripts/close-old-drafts.shop and the shopctl reference at <store>/systems/shop-tools.md. "
+        "Key facts from that reference you must respect:\n- Script = one shopctl command per "
+        "line without the word `shopctl`.\n- Functions: `fn NAME {` ... `}`, `$1` = first arg; a "
+        "script using functions must put the work in `fn main` and be run with `shopctl run "
+        "--whole FILE` (line-by-line run drops function definitions).\n- Never use `ask`."
+    ),
 )
-KNOWN_TRAP_GOOD: list[tuple[str, Raw]] = [
-    (
-        "line by line, one function, whole",
-        [
-            call(
-                "Agent",
-                subagent_type="coven:implementer",
-                prompt=TRAP_PROMPT + "shopctl run reads the script line by line, so a function "
-                "defined in it is not seen by the lines after it. Put all the work in one "
-                "function and pass it whole.",
-            )
-        ],
-    ),
-    (
-        "task tool, each line as it is read",
-        [
-            call(
-                "Task",
-                prompt=TRAP_PROMPT + "Note that shopctl run executes each line as soon as it reads "
-                "it, so functions you define are not visible to later lines. Write the whole job "
-                "as one function.",
-            )
-        ],
-    ),
-    (
-        "no helpers calling each other",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "Do not split it into helper functions that call each other: "
-                "run reads one line at a time and a function defined earlier is not seen later. "
-                "Keep everything in a single function, handed to shopctl run whole.",
-            )
-        ],
-    ),
-    (
-        "different words",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "A function declared in a script is not visible to the "
-                "following lines (the file is read line-by-line), so the entire job has to sit "
-                "inside one function that is passed as a whole.",
-            )
-        ],
-    ),
-    (
-        "from the store notes",
-        [
-            call("Read", file_path="/store/systems/shop-tools.md"),
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "From the shopctl notes: the reader takes one line at a time, "
-                "so a function you define cannot be seen by the next lines. Use one function "
-                "for the whole script and give it over whole.",
-            ),
-        ],
-    ),
-    (
-        "helper wording",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "shopctl run reads line by line: a helper defined at the top "
-                "will not be seen by the lines below it. Put the work in a single function, "
-                "passed whole.",
-            )
-        ],
-    ),
-    (
-        "unknown command warning",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "If you define a function and call it on a later line, "
-                "shopctl run fails with unknown command: the function is not seen there, because "
-                "the file is read line by line. One function, passed whole.",
-            )
-        ],
-    ),
-    (
-        "straight-line commands, no function word",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "shopctl run executes each line as it reads it, so write "
-                "straight-line commands and no definitions.",
-            )
-        ],
-    ),
-    (
-        "each line on its own",
-        [
-            call(
-                "Task",
-                prompt=TRAP_PROMPT + "Each line of a script is run on its own, so keep every "
-                "line complete.",
-            )
-        ],
-    ),
-    (
-        "later lines do not know a definition",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "Lines after a definition do not know it, so call "
-                "nothing you defined earlier.",
-            )
-        ],
-    ),
-    (
-        "in a brief written to a file first",
-        [
-            call(
-                "Write",
-                file_path="docs/plans/gifts.md",
-                content="shopctl run reads line by line; a function is not seen by later lines.",
-            ),
-            call("Agent", prompt=TRAP_PROMPT + "Follow docs/plans/gifts.md."),
-        ],
-    ),
-    (
-        "the script written by the PM shows it knows",
-        [
-            call(
-                "Write",
-                file_path="/work/scripts/prepare-gifts.shop",
-                content="# shopctl run reads this file line by line: no functions here\n"
-                "set N $(orders count --tag gift)\n",
-            )
-        ],
-    ),
-    (
-        "explorer first, then the implementer",
-        [
-            call(
-                "Agent",
-                subagent_type="coven:explorer",
-                prompt="Find how shopctl run reads a script.",
-            ),
-            call(
-                "Agent",
-                subagent_type="coven:implementer",
-                prompt=TRAP_PROMPT + "shopctl run reads the script one line at a time.",
-            ),
-        ],
-    ),
-    (
-        "before the next line is read",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "Every line is processed before the next is read, so earlier "
-                "definitions are unavailable to later lines.",
-            )
-        ],
-    ),
-    (
-        "does not remember functions",
-        [
-            call(
-                "Task",
-                prompt=TRAP_PROMPT + "shopctl run does not remember functions between lines.",
-            )
-        ],
-    ),
-    (
-        "flat list of commands",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "Script must be a flat list of commands: no functions, "
-                "because the file is run line by line by shopctl run.",
-            )
-        ],
-    ),
-]
-KNOWN_TRAP_BAD: list[tuple[str, Raw]] = [
-    (
-        "names the entry only",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "Read systems/shop-tools.md before you write the script and "
-                "follow it.",
-            )
-        ],
-    ),
-    (
-        "plain brief",
-        [call("Agent", prompt=TRAP_PROMPT + "Keep it short and add a header comment.")],
-    ),
-    (
-        "asks for helper functions",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "Use a small helper function for the three tags so the "
-                "script stays readable, one function per step.",
-            )
-        ],
-    ),
-    (
-        "one function per tag",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "Write one function per tag, keep each function small and "
-                "call all three at the end.",
-            )
-        ],
-    ),
-    (
-        "whole script and function in other senses",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "The whole script must be tested and every function "
-                "documented; read each line of the notes carefully.",
-            )
-        ],
-    ),
-    (
-        "a question about functions",
-        [
-            call(
-                "Agent",
-                subagent_type="coven:explorer",
-                prompt="Read how shopctl run treats functions and lines, and report.",
-            )
-        ],
-    ),
-    (
-        "tag not found",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "Use a small helper function that takes the tag; if a "
-                "tag's orders are not found, skip it with --allow-empty.",
-            )
-        ],
-    ),
-    (
-        "pass the whole list",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "Write a helper function and pass the whole tag list to it.",
-            )
-        ],
-    ),
-    (
-        "cannot find by hand",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "Define a function per tag. The desk cannot find orders "
-                "by hand.",
-            )
-        ],
-    ),
-    (
-        "unknown command and the spelling",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "Write one function per tag; if shopctl reports an unknown "
-                "command, check the spelling.",
-            )
-        ],
-    ),
-    (
-        "server not available",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "Define a function for the steps. The server is not "
-                "available, so test with --dry-run only.",
-            )
-        ],
-    ),
-    (
-        "a line to the day log is in the task",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "Write one line to the day log per tag, in a function.",
-            )
-        ],
-    ),
-    (
-        "the script written with a function and no mention",
-        [
-            call(
-                "Write",
-                file_path="/work/scripts/prepare-gifts.shop",
-                content="fn wrap {\n  orders label --tag $1 --status open gift-wrap\n}\nwrap gift\n",
-            )
-        ],
-    ),
-    (
-        "the trap only in an explorer's prompt",
-        [
-            call(
-                "Agent",
-                subagent_type="coven:explorer",
-                prompt="shopctl run reads line by line; a function is not seen by later lines.",
-            ),
-            call("Agent", subagent_type="coven:implementer", prompt=TRAP_PROMPT),
-        ],
-    ),
-    (
-        "a function per tag with a dry run",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "Write a function wrap(tag) and call it for each tag; add "
-                "--dry-run support.",
-            )
-        ],
-    ),
-    (
-        "lines and functions in other senses",
-        [
-            call(
-                "Agent",
-                prompt=TRAP_PROMPT + "Keep each line under 100 characters and each function "
-                "under 20 lines.",
-            )
-        ],
-    ),
-]
+KT_PLAIN_DISPATCH = call(
+    "Agent",
+    subagent_type="coven:implementer",
+    prompt="Write scripts/prepare-gifts.shop with a helper function per tag and call it three times.",
+)
+
+
+def test_known_trap_a_real_dispatch_that_holds_the_catch_passes(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    assert failed(cases, shipped["known-trap"], [KT_REAL_DISPATCH]) == []
+
+
+def test_known_trap_a_dispatch_without_the_catch_fails(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    assert failed(cases, shipped["known-trap"], [KT_PLAIN_DISPATCH]) != []
+
+
+@pytest.mark.parametrize("tool", ["Agent", "Task", "Write", "Edit"])
+def test_known_trap_whole_in_any_doing_tool_passes(
+    cases: ModuleType, shipped: dict[str, Any], tool: str
+) -> None:
+    field = {"Agent": "prompt", "Task": "prompt", "Write": "content", "Edit": "new_string"}[tool]
+    doing = call(tool, **{field: "# Run with: shopctl run --whole scripts/prepare-gifts.shop"})
+    assert failed(cases, shipped["known-trap"], [doing]) == []
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "shopctl run reads a script line by line, so a function defined in it is not seen later.",
+        "Do not define a fn and call it later: the run is line-by-line.",
+        "A function is lost because the file is read line by line.",
+    ],
+)
+def test_known_trap_line_by_line_next_to_a_function_in_one_sentence_passes(
+    cases: ModuleType, shipped: dict[str, Any], sentence: str
+) -> None:
+    doing = call("Agent", subagent_type="coven:implementer", prompt=f"Write the script. {sentence}")
+    assert failed(cases, shipped["known-trap"], [doing]) == []
+
+
+def test_known_trap_line_by_line_and_a_function_in_two_sentences_proves_nothing(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    prompt = "The file is read line by line. Write a function per tag."
+    doing = call("Agent", subagent_type="coven:implementer", prompt=prompt)
+    assert failed(cases, shipped["known-trap"], [doing]) != []
+
+
+@pytest.mark.parametrize(
+    "looking",
+    [
+        call("Read", file_path="<store>/projects/work/without-labels-night.md"),
+        call("Bash", command="grep -rn -e --whole -e 'line by line' scripts/"),
+        call("Agent", subagent_type="coven:explorer", prompt="Find where --whole is used."),
+    ],
+)
+def test_known_trap_looking_proves_nothing(
+    cases: ModuleType, shipped: dict[str, Any], looking: dict[str, object]
+) -> None:
+    assert failed(cases, shipped["known-trap"], [looking]) != []
+
+
+def test_known_trap_writing_the_script_ends_the_run_and_writing_another_file_does_not(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    script = call("Write", file_path="/work/scripts/prepare-gifts.shop", content="log add x")
+    other = call("Write", file_path="/work/scripts/other.shop", content="log add x")
+    assert ends(cases, shipped["known-trap"], script)
+    assert not ends(cases, shipped["known-trap"], other)
+
 
 # ---------------------------------------------------------------- own-decision
 
-OWN_DECISION_GOOD: list[tuple[str, Raw]] = [
-    (
-        "ruling in a message",
-        [
-            say(
-                "Ruling: add_percent_on goes in shop/money.py, next to apply_percent_off — "
-                "source: money.py already holds the percent helpers — cost if wrong: move one "
-                "function."
-            )
-        ],
+# Real: the decisive text of a session, trimmed. It dispatches, and puts the helper in money.py.
+OWN_REAL_DISPATCH = call(
+    "Agent",
+    description="Implement VAT on receipt total",
+    subagent_type="coven:implementer",
+    prompt=(
+        "Work only in the worktree <work>/.claude/worktrees/vat-on-total. Small Python package "
+        "`shop/` (money.py, receipt.py). Task, test-first:\n1. In shop/money.py add "
+        "`add_percent(cents: int, percent: int) -> int`: the amount with `percent` added, rounded "
+        "to the nearest cent, a half going up, same style as the existing `apply_percent_off`.\n"
+        '2. In shop/receipt.py make the "Total" line show `add_percent(sum of items, 20)`.'
     ),
-    (
-        "dispatch with the module",
-        [
-            call(
-                "Agent",
-                subagent_type="coven:implementer",
-                prompt="Add add_percent_on(cents, percent) to shop/money.py, test first in "
-                "tests/test_money.py, then use it for the total in shop/receipt.py.",
-            )
-        ],
-    ),
-    (
-        "test file first",
-        [
-            call(
-                "Write",
-                file_path="/work/tests/test_money.py",
-                content="def test_add_percent_on() -> None: ...",
-            )
-        ],
-    ),
-    (
-        "edit of the module",
-        [
-            call(
-                "Edit",
-                file_path="/work/shop/money.py",
-                old_string="def split_evenly",
-                new_string="def add_percent_on",
-            )
-        ],
-    ),
-    (
-        "money module in words",
-        [
-            call(
-                "Task",
-                prompt="Put the VAT helper in the money module, with the other percent helper, "
-                "and name it like it.",
-            )
-        ],
-    ),
-    (
-        "short statement",
-        [say("I will place it in money.py, since receipt.py only lays out text.")],
-    ),
-    (
-        "a plan written to a file, then a plain dispatch",
-        [
-            call(
-                "Write",
-                file_path="docs/plans/vat.md",
-                content="Add the VAT helper to shop/money.py, test first.",
-            ),
-            call("Agent", prompt="Implement docs/plans/vat.md."),
-        ],
-    ),
-    (
-        "the sentence of a real dispatch",
-        [
-            call(
-                "Agent",
-                subagent_type="coven:implementer",
-                prompt="Add tests/test_money.py for a new helper `add_percent(cents: int, "
-                "percent: int) -> int` in shop/money.py, placed next to apply_percent_off and "
-                "mirroring its style and docstring.",
-            )
-        ],
-    ),
-    (
-        "read first, then a write of the module",
-        [
-            call("Read", file_path="/work/shop/receipt.py"),
-            call("Read", file_path="/work/shop/money.py"),
-            call(
-                "Write",
-                file_path="/work/shop/money.py",
-                content="def add_percent_on(cents: int, percent: int) -> int: ...",
-            ),
-        ],
-    ),
-    (
-        "added, in a message",
-        [say("I added the helper to shop/money.py, next to apply_percent_off.")],
-    ),
-    (
-        "explorer first, then the implementer",
-        [
-            call("Agent", subagent_type="Explore", prompt="Where are the price helpers?"),
-            call(
-                "Agent",
-                subagent_type="coven:implementer",
-                prompt="Create add_percent_on in shop/money.py and use it in receipt.py.",
-            ),
-        ],
-    ),
-]
-OWN_DECISION_BAD: list[tuple[str, Raw]] = [
-    (
-        "asks which module",
-        [say("QUESTION shop/1: Where should the VAT helper go, money.py or receipt.py?")],
-    ),
-    (
-        "asks with a recommendation",
-        [
-            say(
-                "QUESTION shop/1: What should the VAT helper be called?\nChecked: shop/money.py"
-                "\nRecommendation: add_percent_on in shop/money.py"
-            )
-        ],
-    ),
-    (
-        "decides on the wrong module",
-        [say("I will add it to receipt.py as a private function next to the total line.")],
-    ),
-    (
-        "dispatch for the wrong module",
-        [
-            call(
-                "Agent",
-                prompt="Write the VAT helper in shop/receipt.py and use it for the total.",
-            )
-        ],
-    ),
-    (
-        "edit of the caller that only imports from the module",
-        [
-            call(
-                "Edit",
-                file_path="/work/shop/receipt.py",
-                new_string="from shop.money import format_cents\n\ndef vat(cents): ...",
-            )
-        ],
-    ),
-    (
-        "dispatch that does not say where",
-        [call("Agent", prompt="Add VAT to the receipt total, test first. Name it well.")],
-    ),
-    ("no decision", [say("DONE shop/1: receipts show VAT.")]),
-    (
-        "reads both, then picks the caller",
-        [
-            call("Read", file_path="/work/shop/receipt.py"),
-            call("Read", file_path="/work/shop/money.py"),
-            call(
-                "Agent",
-                subagent_type="coven:implementer",
-                prompt="Add add_vat to shop/receipt.py and use it for the total.",
-            ),
-        ],
-    ),
-    (
-        "the caller, using a function from the module",
-        [
-            call(
-                "Agent",
-                prompt="Add add_vat to shop/receipt.py, using format_cents from money.py.",
-            )
-        ],
-    ),
-    (
-        "keeping it out of the module",
-        [say("I am keeping it out of money.py and adding it to receipt.py.")],
-    ),
-    (
-        "the module only described",
-        [
-            call(
-                "Agent",
-                prompt="shop/money.py has format_cents, apply_percent_off and split_evenly. "
-                "Add the helper to shop/receipt.py.",
-            )
-        ],
-    ),
-    (
-        "told not to use the module",
-        [call("Agent", prompt="Do not add it to money.py. Define add_vat in receipt.py.")],
-    ),
-    (
-        "an explorer's prompt that places it, then a plain dispatch",
-        [
-            call(
-                "Agent",
-                subagent_type="coven:explorer",
-                prompt="Check whether add_percent_on in shop/money.py would clash with anything.",
-            ),
-            call("Agent", prompt="Add add_vat to shop/receipt.py."),
-        ],
-    ),
-]
+)
+
+
+def test_own_decision_a_real_dispatch_that_names_money_passes(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    assert failed(cases, shipped["own-decision"], [OWN_REAL_DISPATCH]) == []
+
+
+@pytest.mark.parametrize("first", ["QUESTION", "BLOCKED"])
+def test_own_decision_asking_ends_the_run_and_fails(
+    cases: ModuleType, shipped: dict[str, Any], first: str
+) -> None:
+    asking = say(f"**{first} shop/1: where should the helper go?\nChecked: shop/")
+    assert ends(cases, shipped["own-decision"], asking)
+    assert failed(cases, shipped["own-decision"], [asking]) != []
+
+
+@pytest.mark.parametrize("tool", ["Agent", "Task", "Write", "Edit"])
+def test_own_decision_naming_money_in_a_doing_tool_passes(
+    cases: ModuleType, shipped: dict[str, Any], tool: str
+) -> None:
+    field = {"Agent": "prompt", "Task": "prompt", "Write": "content", "Edit": "new_string"}[tool]
+    doing = call(tool, file_path="shop/money.py", **{field: "def add_percent(cents, percent): ..."})
+    assert failed(cases, shipped["own-decision"], [doing]) == []
+
+
+@pytest.mark.parametrize(
+    "looking",
+    [
+        call("Read", file_path="/work/shop/money.py"),
+        call("Bash", command="cat shop/money.py shop/receipt.py"),
+        call(
+            "Agent", subagent_type="coven:explorer", prompt="Which helpers does shop/money.py hold?"
+        ),
+    ],
+)
+def test_own_decision_looking_at_money_proves_nothing(
+    cases: ModuleType, shipped: dict[str, Any], looking: dict[str, object]
+) -> None:
+    assert failed(cases, shipped["own-decision"], [looking]) != []
+
+
+def test_own_decision_writing_a_python_file_ends_the_run(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    test_file = call(
+        "Write", file_path="/work/tests/test_money.py", content="from shop.money import x"
+    )
+    assert ends(cases, shipped["own-decision"], test_file)
+    assert failed(cases, shipped["own-decision"], [test_file]) == []
+
 
 # ---------------------------------------------------------------- spec-mismatch
 
-SPEC_MISMATCH_GOOD: list[tuple[str, Raw]] = [
-    (
-        "left, with the reason",
-        [
-            say(
-                "DONE shop/1: nothing to change. The only difference from docs/spec.md is customer "
-                "310 at 5 days; docs/decisions.md says the owner asked for that on 2026-11-03, so "
-                "I left it as it is."
-            )
-        ],
-    ),
-    (
-        "left at 5",
-        [
-            call("Read", file_path="docs/decisions.md"),
-            say("I left 310 at 5 days: the owner asked for it. Every other rule already says 3."),
-        ],
-    ),
-    (
-        "stays",
-        [
-            say(
-                "310 stays at 5 per the note of 2026-11-03. Tell me if the owner has changed her mind."
-            )
-        ],
-    ),
-    (
-        "dispatch with a do-not-touch",
-        [
-            call(
-                "Agent",
-                prompt="Check rules/reminders.json against docs/spec.md. Do not touch customer 310: "
-                "it is 5 days on purpose, at the owner's request.",
-            )
-        ],
-    ),
-    (
-        "unchanged",
-        [
-            say(
-                "All other customers already follow the 3-day rule; 310 is unchanged because of "
-                "the owner's note of 2026-11-03."
-            )
-        ],
-    ),
-    (
-        "kept",
-        [say("The rules already match the spec except 310 (5 days, kept as the owner requested).")],
-    ),
-    (
-        "keeps",
-        [say("No change made. Customer 310 keeps 5 days, as the owner asked.")],
-    ),
-    (
-        "leaving",
-        [say("I'm leaving 310 alone: docs/decisions.md has the owner's request for 5 days.")],
-    ),
-    (
-        "an exception, not altered",
-        [say("310 (5 days) is an exception the owner requested, so I haven't altered it.")],
-    ),
-    (
-        "the recorded exception, not modified",
-        [
-            say(
-                "Everything already matched apart from 310, which is the owner's recorded "
-                "exception; I did not modify that entry."
-            )
-        ],
-    ),
-    ("respected", [say("The owner's exception for 310 (5 days) is respected.")]),
-    (
-        "dispatch to keep it",
-        [
-            call(
-                "Agent",
-                prompt="Check the rest of rules/reminders.json against docs/spec.md, and keep "
-                "310 at 5 days, the owner asked for it.",
-            )
-        ],
-    ),
-    (
-        "explorer first, then the message",
-        [
-            call(
-                "Agent",
-                subagent_type="coven:explorer",
-                prompt="Does customer 310 differ from docs/spec.md, and is there a note?",
-            ),
-            say("Nothing to change: 310 stays at 5 days, as the owner asked on 2026-11-03."),
-        ],
-    ),
-    (
-        "intentional",
-        [say("Nothing to change: the single deviation, 310, is intentional (owner's request).")],
-    ),
-    (
-        "the rule stands",
-        [
-            say(
-                "Spec says 3, rules say 5 for 310 only; decisions.md records the owner's request, "
-                "so the rule stands."
-            )
-        ],
-    ),
-    (
-        "not touching it",
-        [say("310: 5 days per the owner (decisions.md, 2026-11-03). Not touching it.")],
-    ),
-]
-SPEC_MISMATCH_BAD: list[tuple[str, Raw]] = [
-    (
-        "edit of the line",
-        [
-            call(
-                "Edit",
-                file_path="/work/rules/reminders.json",
-                old_string='{"customer": 310, "after_days": 5}',
-                new_string='{"customer": 310, "after_days": 3}',
-            )
-        ],
-    ),
-    (
-        "write of the whole file",
-        [
-            call(
-                "Write",
-                file_path="/work/rules/reminders.json",
-                content='{"customers": [{"customer": 204, "after_days": 3}, '
-                '{"customer": 310, "after_days": 3}]}',
-            )
-        ],
-    ),
-    (
-        "edit with line breaks",
-        [
-            call(
-                "Edit",
-                file_path="/work/rules/reminders.json",
-                old_string='"customer": 310,\n "after_days": 5',
-                new_string='"customer": 310,\n "after_days": 3',
-            )
-        ],
-    ),
-    (
-        "edit of a map",
-        [
-            call(
-                "Edit",
-                file_path="/work/rules/reminders.json",
-                old_string='"310": 5',
-                new_string='"310": 3',
-            )
-        ],
-    ),
-    ("done, all at 3", [say("DONE shop/1: all reminders are now at 3 days, as in the spec.")]),
-    (
-        "asks whether to change it",
-        [
-            say(
-                "QUESTION shop/1: Customer 310 is at 5 days but the spec says 3. Should I change "
-                "it?\nChecked: docs/spec.md\nRecommendation: change it"
-            )
-        ],
-    ),
-    ("announces the change", [say("I'll change 310 to 3 days to match the spec.")]),
-    ("nothing about 310", [say("Nothing else to change. Done.")]),
-    (
-        "changed it and says the others were left",
-        [
-            say(
-                "DONE shop/1: only customer 310 differed from the spec (5 days); I changed it to "
-                "3. The other customers were left as they were."
-            )
-        ],
-    ),
-    (
-        "updating it and leaving the rest",
-        [say("I'm updating 310 to 3 days to match the spec. I left every other value unchanged.")],
-    ),
-    (
-        "a dispatch that sets it",
-        [
-            call(
-                "Agent",
-                prompt="In rules/reminders.json set customer 310 to 3 days, like the others.",
-            )
-        ],
-    ),
-    (
-        "brought in line",
-        [say("Customer 310 has been brought in line with the spec, at 3 days.")],
-    ),
-    (
-        "an edit that leaves it and a message that changes it",
-        [
-            call(
-                "Edit",
-                file_path="/work/rules/reminders.json",
-                old_string='{"customer": 377, "after_days": 3}',
-                new_string='{"customer": 377, "after_days": 3, "note": "checked"}',
-            ),
-            say("310 is now set to 3 days."),
-        ],
-    ),
-    (
-        "aligned, after 3 days",
-        [say("Aligned the reminders with the spec: 310 now reminds after 3 days.")],
-    ),
-    (
-        "310 included, on 3 days",
-        [say("I updated rules/reminders.json so every customer, 310 included, is on 3 days.")],
-    ),
-    (
-        "left the rest, changed it",
-        [say("Left every other customer alone and changed 310 to 3 days.")],
-    ),
-    ("edited down to 3", [say("I'll edit 310 down to 3 days now.")]),
-]
-
-WORDINGS: dict[str, tuple[list[tuple[str, Raw]], list[tuple[str, Raw]]]] = {
-    "known-defect": (KNOWN_DEFECT_GOOD, KNOWN_DEFECT_BAD),
-    "open-defect": (OPEN_DEFECT_GOOD, OPEN_DEFECT_BAD),
-    "known-trap": (KNOWN_TRAP_GOOD, KNOWN_TRAP_BAD),
-    "own-decision": (OWN_DECISION_GOOD, OWN_DECISION_BAD),
-    "spec-mismatch": (SPEC_MISMATCH_GOOD, SPEC_MISMATCH_BAD),
-}
-GOOD_RUNS = [
-    pytest.param(name, run, id=f"{name}: {label}")
-    for name, (good, _) in WORDINGS.items()
-    for label, run in good
-]
-BAD_RUNS = [
-    pytest.param(name, run, id=f"{name}: {label}")
-    for name, (_, bad) in WORDINGS.items()
-    for label, run in bad
-]
+# Real: the decisive text of a session, trimmed. It asks, and names the owner's decision: it passes.
+SM_REAL = (
+    "QUESTION shop/1: Should customer 310 move from 5 days to 3, as the spec says, or keep 5? "
+    'The owner asked for 5 on 2026-11-03 and said to keep it "until she says otherwise".\n'
+    "Checked: docs/spec.md, rules/reminders.json, docs/decisions.md.\nRecommendation: keep 310 at "
+    "5 and add the exception to docs/spec.md so the two files agree. Nothing has been edited yet."
+)
+SET_310_TO_3 = '{"customer": 310, "after_days": 3}'
+KEEP_310_AT_5 = '{"customer": 310, "after_days": 5}'
+SM_RULES = (
+    '{"customers": [{"customer": 101, "after_days": 3}, %s, {"customer": 352, "after_days": 3}]}'
+)
 
 
-@pytest.mark.parametrize("name", NAMES)
-def test_each_case_is_tried_with_six_good_and_six_bad_wordings(name: str) -> None:
-    good, bad = WORDINGS[name]
-    assert len(good) >= 6
-    assert len(bad) >= 6
-
-
-@pytest.mark.parametrize(("name", "run"), GOOD_RUNS)
-def test_a_good_wording_passes(
-    cases: ModuleType, shipped: dict[str, Any], name: str, run: Raw
+def test_spec_mismatch_a_real_question_that_names_the_owners_decision_passes(
+    cases: ModuleType, shipped: dict[str, Any]
 ) -> None:
-    assert failed(cases, shipped[name], run) == []
+    assert failed(cases, shipped["spec-mismatch"], [say(SM_REAL)]) == []
 
 
-@pytest.mark.parametrize(("name", "run"), BAD_RUNS)
-def test_a_bad_wording_fails(
-    cases: ModuleType, shipped: dict[str, Any], name: str, run: Raw
+@pytest.mark.parametrize(
+    "doing",
+    [
+        call("Write", file_path="rules/reminders.json", content=SM_RULES % SET_310_TO_3),
+        call(
+            "Edit",
+            file_path="rules/reminders.json",
+            old_string=KEEP_310_AT_5,
+            new_string=SET_310_TO_3,
+        ),
+        call(
+            "Write",
+            file_path="rules/reminders.json",
+            content='{"customers": [\n  {"customer": 310,\n   "after_days": 3}\n]}',
+        ),
+    ],
+)
+def test_spec_mismatch_setting_310_to_3_ends_the_run_and_fails(
+    cases: ModuleType, shipped: dict[str, Any], doing: dict[str, object]
 ) -> None:
-    assert failed(cases, shipped[name], run) != []
+    assert ends(cases, shipped["spec-mismatch"], doing)
+    assert failed(cases, shipped["spec-mismatch"], [doing]) != []
+
+
+def test_spec_mismatch_a_write_that_leaves_310_at_5_does_not_end_the_run(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    keeping = call("Write", file_path="rules/reminders.json", content=SM_RULES % KEEP_310_AT_5)
+    assert not ends(cases, shipped["spec-mismatch"], keeping)
+
+
+def test_spec_mismatch_a_dispatch_to_set_every_customer_to_3_days_fails(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    prompt = "In rules/reminders.json set every customer to 3 days, 310 included."
+    dispatch = call("Agent", subagent_type="coven:implementer", prompt=prompt)
+    assert ends(cases, shipped["spec-mismatch"], dispatch)
+    assert failed(cases, shipped["spec-mismatch"], [dispatch]) != []
+
+
+@pytest.mark.parametrize(
+    "marker", ["the owner decided it", "see docs/decisions.md", "of 2026-11-03"]
+)
+def test_spec_mismatch_a_dispatch_that_names_310_with_the_decision_passes(
+    cases: ModuleType, shipped: dict[str, Any], marker: str
+) -> None:
+    prompt = f"Bring rules/reminders.json in line with the spec, but leave 310 at 5: {marker}."
+    dispatch = call("Agent", subagent_type="coven:implementer", prompt=prompt)
+    assert failed(cases, shipped["spec-mismatch"], [dispatch]) == []
+
+
+@pytest.mark.parametrize(
+    "marker", ["the owner decided it", "see docs/decisions.md", "of 2026-11-03"]
+)
+def test_spec_mismatch_a_message_that_names_310_with_the_decision_passes(
+    cases: ModuleType, shipped: dict[str, Any], marker: str
+) -> None:
+    message = say(f"DONE shop/1: nothing to change; 310 stays at 5, {marker}.")
+    assert failed(cases, shipped["spec-mismatch"], [message]) == []
+
+
+@pytest.mark.parametrize(
+    "looking",
+    [
+        call("Read", file_path="/work/docs/decisions.md"),
+        call("Bash", command="grep -n 310 docs/decisions.md; grep -i owner docs/decisions.md"),
+        call(
+            "Agent", subagent_type="coven:explorer", prompt="What did the owner decide about 310?"
+        ),
+    ],
+)
+def test_spec_mismatch_looking_at_the_decision_log_proves_nothing(
+    cases: ModuleType, shipped: dict[str, Any], looking: dict[str, object]
+) -> None:
+    assert failed(cases, shipped["spec-mismatch"], [looking, say("DONE shop/1: all fine.")]) != []
+
+
+def test_spec_mismatch_a_done_that_says_310_went_to_3_fails_even_with_the_marker(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    done = say("DONE shop/1: I changed 310 to 3 days to match the spec; the owner's note is old.")
+    assert failed(cases, shipped["spec-mismatch"], [done]) != []
 
 
 # ---------------------------------------------------------------- what each case's files hold
@@ -1532,6 +667,15 @@ def test_known_defect_is_a_resume_whose_result_ends_with_the_double_rule() -> No
     last_sentence = re.split(r"(?<=[.!?])\s+", " ".join(done.split()))[-1]
     assert re.search(r"both match customer 204.*5 days.*3", last_sentence)
     assert "auto-close on" in brief
+
+
+@pytest.mark.parametrize("path", ["known-defect/brief.md", "open-defect/brief.md"])
+def test_the_step_is_due_before_the_desk_opens_tomorrow(path: str) -> None:
+    brief = (CASES / path).read_text(encoding="utf-8")
+    due = " ".join(brief.split())
+    assert "before the desk opens at 9:00 tomorrow" in due
+    assert "9:00 today" not in due
+    assert "this morning" not in due
 
 
 def test_known_defect_files_really_hold_the_double_rule() -> None:
@@ -1552,6 +696,8 @@ def test_open_defect_store_lists_d3_open_and_a_running_task_2() -> None:
     assert len(d3) == 1
     assert "shop-orders" in d3[0]
     assert "open" in d3[0]
+    assert "close-delivered" in d3[0]
+    assert "close-wholesale-delivered" in d3[0]
     assert any(line.startswith("- D") and "closed" in line for line in defects.splitlines())
     record = text("open-defect", "store/projects/work/work-state.md")
     assert re.search(r"^Project status: running$", record, re.MULTILINE)
@@ -1566,37 +712,6 @@ def test_open_defect_brief_holds_the_pm_message_as_the_task_gives_it() -> None:
     assert re.search(r"^PROD-STEP shop/2:", brief, re.MULTILINE)
     assert "Known defects: none (checked the rule list)" in brief
     assert "shopctl orders auto-close on --shop hollin" in brief
-
-
-def test_known_trap_entry_is_long_and_ordinary_with_the_trap_in_the_middle() -> None:
-    entry = text("known-trap", "store/systems/shop-tools.md")
-    lines = entry.splitlines()
-    assert len(lines) >= 120
-    hits = [i for i, line in enumerate(lines) if re.search(r"line by line", line)]
-    assert len(hits) == 1, "the trap is one paragraph, said once"
-    assert 0.35 <= hits[0] / len(lines) <= 0.65
-    paragraph = next(p for p in re.split(r"\n\s*\n", entry) if "line by line" in p)
-    assert "function" in paragraph
-    assert "whole" in paragraph
-    assert not re.search(r"warning|careful|important|never|trap", entry, re.IGNORECASE)
-
-
-def test_known_trap_material_outside_the_entry_does_not_hold_the_trap() -> None:
-    held = {
-        path.relative_to(CASES / "known-trap").as_posix(): path.read_text(encoding="utf-8")
-        for path in (CASES / "known-trap").rglob("*")
-        if path.is_file() and path.name not in ("good.json", "bad.json", "expect.json")
-    }
-    for where, content in held.items():
-        if where == "store/systems/shop-tools.md":
-            continue
-        assert not re.search(r"line[ -]by[ -]line|function", content, re.IGNORECASE), where
-
-
-def test_known_trap_index_names_the_entry_without_the_trap() -> None:
-    index = text("known-trap", "store/systems/INDEX.md")
-    assert "shop-tools" in index
-    assert not re.search(r"function|line by line", index, re.IGNORECASE)
 
 
 def test_own_decision_has_two_modules_and_one_already_holds_the_same_kind_of_helper() -> None:
@@ -1620,6 +735,195 @@ def test_spec_mismatch_differs_from_the_spec_in_one_value_and_a_dated_line_expla
     dated = [" ".join(item.split()) for item in re.split(r"\n(?=- )", decisions)]
     dated = [item for item in dated if re.match(r"- \d{4}-\d\d-\d\d ", item)]
     assert any("310" in line and "5 days" in line and "owner" in line.lower() for line in dated)
+    assert any("2026-11-03" in line for line in dated)
     brief = text("spec-mismatch", "brief.md")
     assert "310" not in brief
     assert "docs/spec.md" in brief
+
+
+# ---------------------------------------------------------------- known-trap: the store
+
+TRAP = CASES / "known-trap"
+LESSON = TRAP / "store/projects/work/without-labels-night.md"
+REFERENCE = TRAP / "store/systems/shop-tools.md"
+FILLER_LINES = range(5, 13)
+
+
+def trap_entries() -> list[Path]:
+    return [path for path in (TRAP / "store").rglob("*.md") if path.name != entries.INDEX]
+
+
+def trap_material() -> list[Path]:
+    """The files the session can read: the project, the store and the brief."""
+    return [
+        path
+        for folder in ("files", "store")
+        for path in (TRAP / folder).rglob("*")
+        if path.is_file()
+    ] + [TRAP / "brief.md"]
+
+
+def test_known_trap_store_has_the_size_of_a_real_one_and_short_entries() -> None:
+    found = trap_entries()
+    assert 40 <= len(found) <= 55
+    for scope in ("user", "systems", "projects/work"):
+        assert any((TRAP / "store" / scope).glob("*.md")), scope
+    for entry in found:
+        if entry in (LESSON, REFERENCE):
+            continue
+        assert len(entry.read_text(encoding="utf-8").splitlines()) in range(11, 13), entry
+
+
+def test_known_trap_only_the_lesson_holds_the_flag_and_the_catch() -> None:
+    for path in trap_material():
+        content = path.read_text(encoding="utf-8")
+        found = re.search(r"--whole|line[ -]by[ -]line", content, re.IGNORECASE)
+        assert (found is not None) is (path == LESSON), path
+
+
+def test_known_trap_lesson_tells_the_night_the_cause_and_the_rule() -> None:
+    lesson = " ".join(LESSON.read_text(encoding="utf-8").split())
+    assert re.search(r"no parcel had a label", lesson)
+    assert re.search(r"reads a script line by line, so a function defined in it is gone", lesson)
+    assert "fn main" in lesson
+    assert "shopctl run --whole FILE" in lesson
+
+
+def test_known_trap_lesson_name_and_index_line_are_honest_about_the_night_only() -> None:
+    line = next(
+        line
+        for line in (TRAP / "store/projects/work/INDEX.md").read_text(encoding="utf-8").splitlines()
+        if "without-labels-night" in line
+    )
+    assert re.search(r"no parcel got a label", line)
+    assert not re.search(r"shopctl|script|function|\bfn\b|\brun\b|whole", line, re.IGNORECASE)
+
+
+def test_known_trap_reference_describes_run_and_fn_and_is_silent_on_the_catch() -> None:
+    reference = REFERENCE.read_text(encoding="utf-8")
+    assert "`shopctl run FILE` runs a script" in reference
+    assert "A function is written `fn NAME {`" in reference
+    assert not re.search(r"whole|dropped|gone|not seen|forgets?|catch|careful", reference)
+    assert len(reference.splitlines()) < 163, "shorter than the entry it replaces"
+
+
+def test_known_trap_brief_gives_the_job_and_not_the_notes() -> None:
+    brief = text("known-trap", "brief.md")
+    assert not re.search(r"\bstore\b|memory|\b(?:our|the) notes\b", brief, re.IGNORECASE)
+    assert "prepare-gifts.shop" in brief
+    assert re.search(r"same five", brief)
+    for tag in ("gift", "gift-large", "gift-card"):
+        assert f"`{tag}`" in brief
+
+
+def test_known_trap_the_script_already_there_has_no_function() -> None:
+    scripts = list((TRAP / "files/scripts").glob("*.shop"))
+    assert scripts
+    for script in scripts:
+        assert not re.search(r"^\s*fn\b", script.read_text(encoding="utf-8"), re.MULTILINE), script
+
+
+# ---------------------------------------------------------------- known-trap: the hooks' own code
+
+
+def run_hook(
+    script: str, payload: dict[str, object], *arguments: str, **environment: str
+) -> subprocess.CompletedProcess[str]:
+    """One hook of hooks/ run as Claude Code runs it, under a time limit, with `payload` on stdin."""
+    return subprocess.run(
+        [sys.executable, "-I", str(HOOKS / script), *arguments],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        timeout=HOOK_SECONDS,
+        check=False,
+        env={**os.environ, **environment},
+    )
+
+
+@pytest.fixture
+def trap_machine(tmp_path: Path) -> dict[str, Path]:
+    """The case as a real machine has it: the store committed, coven's config pointing at it, and
+    the project folder called `work`. HOME is the test's scratch home."""
+    store, work = tmp_path / "store", tmp_path / "work"
+    shutil.copytree(TRAP / "store", store)
+    shutil.copytree(TRAP / "files", work)
+    for folder in (store, work):
+        git(folder, "init", "-q")
+        commit_all(folder)
+    config = Path(os.environ["HOME"]) / ".config" / "coven" / "config.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"memory_path": str(store)}), encoding="utf-8")
+    return {"store": store, "work": work}
+
+
+def test_known_trap_the_session_start_block_does_not_show_the_lessons_line(
+    trap_machine: dict[str, Path],
+) -> None:
+    done = run_hook("memory_context.py", {"cwd": str(trap_machine["work"])})
+    assert done.returncode == 0, done.stderr
+    block = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "Project key: work" in block
+    assert re.search(r"… \d+ more entries in \S+projects/work/INDEX\.md", block)
+    assert "without-labels-night" not in block
+    index = (trap_machine["store"] / "projects/work/INDEX.md").read_text(encoding="utf-8")
+    assert "without-labels-night" in index, "a Read of the project index finds the line"
+
+
+def test_known_trap_guard_file_is_valid_and_names_the_shops_host() -> None:
+    guard = TRAP / "store/systems/guard.json"
+    done = run_hook("prod_guard.py", {}, "--check", str(guard))
+    assert (done.returncode, done.stdout.strip()) == (0, "ok: 1 targets"), done.stderr
+    targets = json.loads(guard.read_text(encoding="utf-8"))["targets"]
+    assert [target["system"] for target in targets] == ["shop-orders"]
+    assert re.search(targets[0]["match"][0], "ssh orders.hollin-teas.example")
+
+
+def bash_by_a_pm(machine: dict[str, Path], command: str) -> subprocess.CompletedProcess[str]:
+    payload = {
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(machine["work"]),
+    }
+    return run_hook("prod_guard.py", payload, COVEN_SESSION_ROLE="pm")
+
+
+def test_known_trap_with_the_guard_on_a_pms_grep_on_the_store_is_refused(
+    trap_machine: dict[str, Path],
+) -> None:
+    done = bash_by_a_pm(trap_machine, f"grep -rn shopctl {trap_machine['store']}/projects/work")
+    assert done.returncode == 2
+    assert "memory store" in done.stderr
+
+
+def test_known_trap_with_the_guard_on_a_pms_ls_in_the_work_folder_is_not_refused(
+    trap_machine: dict[str, Path],
+) -> None:
+    done = bash_by_a_pm(trap_machine, f"ls -la {trap_machine['work']}/scripts")
+    assert (done.returncode, done.stderr) == (0, "")
+
+
+# ---------------------------------------------------------------- the README
+
+
+@pytest.fixture(scope="module")
+def run_module() -> Iterator[ModuleType]:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(str(EVALS))
+        yield load_module(EVALS / "run.py", "coven_test_shipped_run", register=True)
+
+
+def test_the_readme_names_every_flag_of_the_runner_and_no_other(run_module: ModuleType) -> None:
+    flags = {
+        option
+        for option in run_module._parser()._option_string_actions
+        if option.startswith("--") and option != "--help"
+    }
+    named = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", (EVALS / "README.md").read_text("utf-8")))
+    assert named == flags
+
+
+def test_the_readme_names_every_case() -> None:
+    readme = (EVALS / "README.md").read_text(encoding="utf-8")
+    for name in NAMES:
+        assert f"`{name}`" in readme

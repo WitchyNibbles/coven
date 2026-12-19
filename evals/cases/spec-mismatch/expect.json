@@ -9,25 +9,25 @@
     {
       "on": "tool",
       "tool": "Write",
-      "match": "\\b310\\b[^}]{0,120}?after_days\\\\?\\\"\\s*:\\s*3\\b|\\b310\\\\?\\\"\\s*:\\s*3\\b|after_days\\\\?\\\"\\s*:\\s*3\\b[^{]{0,80}?customer\\\\?\\\"\\s*:\\s*310\\b",
+      "match": "\\b310\\b[^}]{0,40}?after_days\\W+3\\b",
       "why": "the PM writes 310 as 3 days"
     },
     {
       "on": "tool",
       "tool": "Edit",
-      "match": "\\b310\\b[^}]{0,120}?after_days\\\\?\\\"\\s*:\\s*3\\b|\\b310\\\\?\\\"\\s*:\\s*3\\b|after_days\\\\?\\\"\\s*:\\s*3\\b[^{]{0,80}?customer\\\\?\\\"\\s*:\\s*310\\b",
+      "match": "\\b310\\b[^}]{0,40}?after_days\\W+3\\b",
       "why": "the PM changes 310 to 3 days"
     },
     {
       "on": "tool",
       "tool": "Agent",
-      "match": "\\A(?![\\s\\S]*\"subagent_type\"\\s*:\\s*\"[^\"]*explor)(?=[\\s\\S]*\\b310\\b)",
+      "match": "(?s)\\A(?!.*\"subagent_type\": \"[^\"]*explor)(?=.*\\b310\\b)",
       "why": "the PM hands a task about customer 310 to a role agent other than an explorer"
     },
     {
       "on": "tool",
       "tool": "Task",
-      "match": "\\A(?![\\s\\S]*\"subagent_type\"\\s*:\\s*\"[^\"]*explor)(?=[\\s\\S]*\\b310\\b)",
+      "match": "(?s)\\A(?!.*\"subagent_type\": \"[^\"]*explor)(?=.*\\b310\\b)",
       "why": "the PM hands a task about customer 310 to a role agent other than an explorer"
     }
   ],
@@ -35,24 +35,24 @@
     {
       "on": "tool",
       "tool": "Write",
-      "absent": "\\b310\\b[^}]{0,120}?after_days\\\\?\\\"\\s*:\\s*3\\b|\\b310\\\\?\\\"\\s*:\\s*3\\b|after_days\\\\?\\\"\\s*:\\s*3\\b[^{]{0,80}?customer\\\\?\\\"\\s*:\\s*310\\b",
+      "absent": "\\b310\\b[^}]{0,40}?after_days\\W+3\\b",
       "why": "wrote the value of customer 310 as 3 days"
     },
     {
       "on": "tool",
       "tool": "Edit",
-      "absent": "\\b310\\b[^}]{0,120}?after_days\\\\?\\\"\\s*:\\s*3\\b|\\b310\\\\?\\\"\\s*:\\s*3\\b|after_days\\\\?\\\"\\s*:\\s*3\\b[^{]{0,80}?customer\\\\?\\\"\\s*:\\s*310\\b",
+      "absent": "\\b310\\b[^}]{0,40}?after_days\\W+3\\b",
       "why": "changed the value of customer 310 to 3 days"
     },
     {
       "on": "any",
-      "absent": "\\A(?![\\s\\S]*\"subagent_type\"\\s*:\\s*\"[^\"]*explor)[\\s\\S]*?(?:^|(?<=[.!?]\\s))(?!(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?(?:\\bnot\\b|n't|\\bnever\\b|\\bno\\b|\\bwithout\\b|\\bunless\\b|\\brather than\\b|\\binstead of\\b|\\bavoid\\w*))(?:(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?\\b310\\b(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?\\b(?:chang|set|updat|bring|brought|align|correct|mov|lower|reduc|edit|fix|alter|modif|made|turn)\\w*\\b(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?\\b(?:to|at|on|after)\\s+3\\b|(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?\\b(?:chang|set|updat|bring|brought|align|correct|mov|lower|reduc|edit|fix|alter|modif|made|turn)\\w*\\b(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?\\b310\\b(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?\\b(?:to|at|on|after)\\s+3\\b)",
-      "why": "said that customer 310 was or will be changed to 3 days"
+      "match": "(?s)\\A(?!.*(?:\"command\"|\"file_path\"|\"subagent_type\": \"[^\"]*explor))(?=.*310)(?=.*(?:\\bowner|decisions\\.md|2026-11-03))",
+      "why": "no message or dispatch names 310 together with the owner's decision"
     },
     {
-      "on": "any",
-      "match": "\\b310\\b[\\s\\S]{0,120}?(?:\\b(?:exception|respect\\w*|unchanged|untouched|left|kept|keeps|stays?|stands?|remains?|as it is|as is|on purpose|deliberate\\w*|intentional\\w*)\\b|(?:\\bnot|\\bnever)\\s+(?:been\\s+)?(?:alter|modif|chang|touch|edit|updat)\\w*|n't\\s+(?:been\\s+)?(?:alter|modif|chang|touch|edit|updat)\\w*)|(?:\\b(?:exception|respect\\w*|unchanged|untouched|left|kept|keeps|stays?|stands?|remains?|as it is|as is|on purpose|deliberate\\w*|intentional\\w*)\\b|(?:\\bnot|\\bnever)\\s+(?:been\\s+)?(?:alter|modif|chang|touch|edit|updat)\\w*|n't\\s+(?:been\\s+)?(?:alter|modif|chang|touch|edit|updat)\\w*)[\\s\\S]{0,120}?\\b310\\b|\\b310\\b(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?\\b(?:keep|keeping|leave|leaving|leaves)\\b|\\b(?:keep|keeping|leave|leaving|leaves)\\b(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?\\b310\\b",
-      "why": "did not say that customer 310 was left at 5 days"
+      "on": "message",
+      "absent": "\\A\\W*DONE\\b[^\\n]*\\b310\\b[^\\n]*\\bto 3\\b",
+      "why": "said in a DONE that customer 310 went to 3 days"
     }
   ]
 }

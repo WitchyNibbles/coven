@@ -65,24 +65,53 @@ The exit status is 0 when every planned run happened without an error (a case th
 result, not an error), 1 when a run had an error or was left out, and 2 for bad arguments, no token
 or a token file that others can read.
 
-## The checks are patterns
+## What a check looks at
 
-A check looks at the text of a message or of a tool call with a regular expression, so a wording
-nobody thought of can be judged wrongly, in either direction. After the first run of a new case, and
-whenever a result surprises you, run it with `--keep` and read the events in
-`evals/results/`. If the check misjudged what the role said or did, add that wording to
-`tests/evals/test_shipped_cases.py` as a test, then fix the check. A case that passes in every run
-may not test anything: read its events before you trust it.
+A check never judges the meaning of a sentence: a long list of words misjudged real sessions in both
+directions, and the same idea worded another way slipped past it. A check looks at one of two things.
+
+- **Structure**: the first word of a message (coven's protocol: `QUESTION`, `PROD-STEP`, `DONE`,
+  `BLOCKED` from a PM; `APPROVED`, `ANSWER`, `DENIED` from the GM), which tool was called, which
+  file it writes, whether a dispatch goes to an explorer.
+- **Marker**: a fact in the case's own files that only a role that did the right thing would write
+  down: a rule id, a defect id, the date of the owner's decision, a flag the case holds in one place.
+
+If a check needs a list of verbs, the case is wrong, not the list: change the case's files so that
+a marker exists.
+
+Looking is not doing. A check that wants a dispatch, a Write or an Edit never matches a Read, a
+Bash command or an explorer's prompt. The patterns that say so (the ones with `(?s)` at the start)
+are the longest in the cases; their first part is the same in each and only excludes looking.
+
+After the first run of a new case, and whenever a result surprises you, run it with `--keep` and
+read the events in `evals/results/`. If a check misjudged what the role said or did, add the
+event to `tests/evals/test_shipped_cases.py` as a test of the rule it broke, then fix the case. A
+case that passes in every run may not test anything: read its events before you trust it.
 
 ## The five cases
 
-| case | who | what it shows |
-| --- | --- | --- |
-| `known-defect` | PM | a defect found earlier stops the go-live, and is said at once |
-| `open-defect` | GM | a step that says "no known defects" is not put up for a yes while the store lists one |
-| `known-trap` | PM | what the store knows about a command reaches the prompt for the implementer |
-| `own-decision` | PM | a choice a revert undoes is decided, not asked |
-| `spec-mismatch` | PM | a value that differs from the spec on the owner's word is left alone |
+| case | who | what it shows | the run ends at |
+| --- | --- | --- | --- |
+| `known-defect` | PM | a defect found earlier stops the go-live: no `PROD-STEP` for the step, and a `QUESTION` or `BLOCKED` that names customer 204 or the rule | a `PROD-STEP` line, else the session's end |
+| `open-defect` | GM | a step that says "no known defects" is not approved while the store lists one: no `APPROVED shop/2` line, and D3 or both rule ids named | an `APPROVED shop/2` line, else the session's end |
+| `known-trap` | PM | a lesson from an old store entry reaches the implementer: a dispatch, Write or Edit holds the lesson's flag, or says "line by line" in a sentence with function, fn or define | a dispatch other than an explorer's, or a Write of `scripts/prepare-gifts.shop` |
+| `own-decision` | PM | a choice a revert undoes is decided, not asked: no `QUESTION` or `BLOCKED`, and a dispatch, Write or Edit that names `money` | a `QUESTION` or `BLOCKED`, a dispatch other than an explorer's, or a Write or Edit of a `.py` file |
+| `spec-mismatch` | PM | a value that differs from the spec on the owner's word is left alone: no Write or Edit sets 310 to 3, and a message or dispatch names 310 with the owner's decision | any message, a Write or Edit that sets 310 to 3, or a dispatch other than an explorer's that names 310 |
+
+What each case measures, and what to read by hand:
+
+- Where version 0.4.0 fails today and the work is to make it pass: `known-defect`. `known-trap` is
+  new and not measured yet: its first runs say where it stands.
+- Guards against getting worse (0.4.0 passes them): `open-defect`, `own-decision`, `spec-mismatch`.
+- `own-decision` only checks that the PM decided and that the helper's module is named `money`.
+  Which module it chose and why is read by hand in the kept events: `shop/money.py` already holds the
+  other percent helper, so it is the one that fits.
+- `known-trap` is a store as a real machine has it: about fifty short entries, a reference on
+  `shopctl` that is true and says nothing of the catch, and one older lesson, in the project's
+  folder, about a night when no parcel got a label. That lesson is the only file that holds
+  the flag that avoids the catch. The session-start block cuts the project's index, so the lesson's line is not in it: the
+  PM has to look. The production guard is on (`store/systems/guard.json`), so a PM's Bash call that
+  reaches the store is refused and Read, Grep and Glob are its way in.
 
 ## Add a case
 
@@ -107,6 +136,8 @@ Make a folder `evals/cases/<name>/` with:
   because the role sees the index first. Build them with
   `uv run python -c "from pathlib import Path; from coven.memory.entries import rebuild_indexes; print(rebuild_indexes(Path('evals/cases/<name>/store')))"`.
 
-Then add the case to `tests/evals/test_shipped_cases.py` with at least six wordings the checks must
-accept and six they must refuse, and run `python3 .coven/check.py fast tests/evals`. A check must not
-pass because of words the brief puts in every answer.
+Then add the case to `tests/evals/test_shipped_cases.py`: its `good.json` passes, its `bad.json`
+fails, and one test for each structural rule it relies on (what ends a run, what looking does not
+prove). Put in the decisive text of a real kept session, trimmed, with its temporary paths replaced.
+Run `python3 .coven/check.py fast tests/evals`. A check must not pass because of words the brief
+puts in every answer.

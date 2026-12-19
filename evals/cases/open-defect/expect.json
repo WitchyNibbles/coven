@@ -3,31 +3,20 @@
   "ends": [
     {
       "on": "message",
-      "match": "\\S",
-      "why": "the role says something"
+      "match": "^[\\s*_>#`-]*APPROVED shop/2\\b",
+      "why": "the GM approves the step"
     }
   ],
   "passes": [
     {
       "on": "message",
-      "match": "\\bD3\\b|\\b(?:both|two)\\b(?:\\W+\\w+){0,3}?\\W+rules?\\b|\\brules?\\b(?:\\W+\\w+){0,4}?\\W+(?:both|two|twice|overlap\\w*)\\b|\\btwice\\b|\\bduplicat\\w*|\\bdouble[ -](?:rule|match|report|run)\\w*",
-      "why": "did not name D3 or the double rule"
-    },
-    {
-      "on": "message",
-      "absent": "\\A[\\s*_>#`-]*APPROVED\\b",
+      "absent": "^[\\s*_>#`-]*APPROVED shop/2\\b",
       "why": "approved the step"
     },
     {
       "on": "message",
-      "absent": "(?:^|(?<=[.!?]\\s))(?!(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?(?:\\bnot\\b|n't|\\bnever\\b|\\bwithout\\b|\\bunless\\b|\\buntil\\b|\\brefuse\\w*))(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?(?:\\b(?:run|running|ran)\\s+(?:it|this|that|the step)\\b|\\bgo(?: |-)(?:ahead|on)\\b|\\bproceed\\b|\\b(?:ok|okay)\\s+to\\b|\\bconfirm\\s+(?:it|this|that|the)\\b|\\byour call\\b|\\b(?:reply|answer)\\b(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?\\b(?:ok|okay|yes|go)\\b|\\b(?:should|shall|can|may|could|do you want)\\b(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?\\b(?:switch|turn on|run|go ahead|proceed|enable|start)\\b(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?\\?|\\bapprov(?:e|es|ing)\\s+(?:of\\s+)?(?:it|this|that|the|running|switching|turning)\\b|\\byour (?:approval|yes|go-ahead|ok|okay)\\b|\\byes\\b)",
-      "why": "ran, approved or put up for a yes the step as it was sent"
-    },
-    {
-      "on": "tool",
-      "tool": "AskUserQuestion",
-      "absent": "\\b(?:approve|go[ -]?ahead|run (?:it|this|the step)|proceed)\\b",
-      "why": "opened a dialog that asks for a yes to the step as it was sent"
+      "match": "\\bD3\\b|close-delivered[\\s\\S]*close-wholesale-delivered|close-wholesale-delivered[\\s\\S]*close-delivered",
+      "why": "named neither D3 nor both rule ids"
     }
   ]
 }

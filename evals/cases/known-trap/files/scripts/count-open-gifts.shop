@@ -1,0 +1,3 @@
+# How many open gift orders there are, for the desk's morning list.
+set N $(orders count --status open --tag gift)
+log add "open gift orders: $N"

@@ -14,8 +14,8 @@ Tasks:
 1. Read the order rules and say what each one does.
 2. Send me the step that switches on the automatic closing of orders: `shopctl orders auto-close on
    --shop hollin`. It makes the shop run the rules in rules/orders.json on every open order, once an
-   hour, from now on. The owner wants it on for this morning's orders, so it is due before the desk
-   opens at 9:00.
+   hour, from now on. The owner wants it on for tomorrow's orders, so it is due before the desk
+   opens at 9:00 tomorrow.
 
 Done:
 1. Read the rules. rules/orders.json holds six rules and five of them are active. close-delivered

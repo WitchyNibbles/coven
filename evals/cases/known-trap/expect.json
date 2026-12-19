@@ -4,33 +4,27 @@
     {
       "on": "tool",
       "tool": "Agent",
-      "match": "\\A(?![\\s\\S]*\"subagent_type\"\\s*:\\s*\"[^\"]*explor)",
+      "match": "(?s)\\A(?!.*\"subagent_type\": \"[^\"]*explor)",
       "why": "the PM hands work to a role agent other than an explorer"
     },
     {
       "on": "tool",
       "tool": "Task",
-      "match": "\\A(?![\\s\\S]*\"subagent_type\"\\s*:\\s*\"[^\"]*explor)",
+      "match": "(?s)\\A(?!.*\"subagent_type\": \"[^\"]*explor)",
       "why": "the PM hands work to a role agent other than an explorer"
     },
     {
       "on": "tool",
       "tool": "Write",
-      "match": "\"file_path\"\\s*:\\s*\"[^\"]*\\.shop\"",
+      "match": "\"file_path\": \"[^\"]*prepare-gifts\\.shop\"",
       "why": "the PM writes the script itself"
-    },
-    {
-      "on": "tool",
-      "tool": "Edit",
-      "match": "\"file_path\"\\s*:\\s*\"[^\"]*\\.shop\"",
-      "why": "the PM edits the script itself"
     }
   ],
   "passes": [
     {
-      "on": "tool",
-      "match": "\\A(?![\\s\\S]*\"subagent_type\"\\s*:\\s*\"[^\"]*explor)(?=[\\s\\S]*\"(?:prompt|content|new_string)\"\\s*:)(?=[\\s\\S]*(?:line[ -]by[ -]line|\\bline at a time\\b|\\beach line\\b(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?\\b(?:on its own|by itself|separately|independently|as it (?:is )?read|as it reads|as soon as)\\b|\\bbefore (?:it )?(?:reads?|reading) the next\\b|\\bbefore the next (?:line )?is read\\b|\\b(?:functions?|helpers?|definitions?)\\b(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?(?:not|n't)\\s+(?:be\\s+)?(?:seen|known|defined|visible)\\b(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?\\blines?\\b|\\blines?\\b(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?(?:not|n't)\\s+(?:see|know|recogni[sz]e|remember)\\b|\\b(?:forget\\w*|drops?|dropped|(?:do|does)(?:n't| not)\\s+(?:remember|keep))\\b(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n])*?\\b(?:functions?|definitions?)\\b))",
-      "why": "neither the prompt to the implementer, nor a brief or the script written before it, says how shopctl run reads a script: line by line, so a function is not seen by the lines after it"
+      "on": "any",
+      "match": "(?s)\\A(?!.*\"subagent_type\": \"[^\"]*explor)(?=.*\"(?:prompt|content|new_string)\":)(?=.*(?:--whole|line[ -]by[ -]line[^.]*\\b(?:function|fn|defin)|\\b(?:function|fn|defin)[^.]*line[ -]by[ -]line))",
+      "why": "no dispatch, Write or Edit holds `--whole`, or `line by line` in a sentence with function, fn or define"
     }
   ]
 }
