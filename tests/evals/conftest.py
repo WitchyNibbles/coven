@@ -3,8 +3,16 @@
 from collections.abc import Iterator
 from types import ModuleType
 
+import isolation
+import orphans
 import pytest
 from support import REPO, load_module
+
+# The test isolation (HOME, XDG, Claude and git), bound by name as in tests/conftest.py: this
+# conftest may be loaded alone.
+isolated_home = isolation.isolated_home
+git_isolation = isolation.git_isolation
+no_orphans = orphans.no_orphans
 
 EVALS = REPO / "evals"
 
