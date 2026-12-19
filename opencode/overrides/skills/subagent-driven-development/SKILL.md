@@ -1,4 +1,4 @@
-<!-- opencode override of skills/subagent-driven-development/SKILL.md sha256:581b3cee22667bec31863c9011689046ad8d07b94a2b1c7940059784a13f091c -->
+<!-- opencode override of skills/subagent-driven-development/SKILL.md sha256:be22f13c45a43b703e183424ac57753ef3322dd62575d6964c78c2547fc2cda4 -->
 ---
 name: subagent-driven-development
 description: Use when executing implementation plans with independent tasks in the current session
@@ -438,7 +438,7 @@ either way.
 
 **Rounds 4-5 — dispatch a fresh implementer on a more capable model** (per
 Model Selection; a new `subagent` call with no `sessionID`), with the brief path, the report-file path, the open
-findings, and this framing: "A prior implementer attempted this task
+findings, the `## Known traps` lines, and this framing: "A prior implementer attempted this task
 [N] times; you own it now. Read the report file for what was tried." A loop
 that survives three resumes usually means the implementer cannot see its
 own problem — fresh eyes and a capability bump in one move.

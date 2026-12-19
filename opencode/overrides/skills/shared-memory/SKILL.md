@@ -1,4 +1,4 @@
-<!-- opencode override of skills/shared-memory/SKILL.md sha256:bb5db963ce6b54a8c1e648565aec4deb1a591f959d2cd8c78e106c8e63827e5f -->
+<!-- opencode override of skills/shared-memory/SKILL.md sha256:20455d3a9f94f7a6b851eaa4a2b06fb3e6e01ea9ceea44af792b2bf77ae2b362 -->
 ---
 name: shared-memory
 description: Use when you learn a fact worth keeping for later sessions, or the user gives a standing rule ("from now on", "for the rest of the session"); to update or delete a memory entry. Holds the entry format and the commit and sync rules.
@@ -35,7 +35,7 @@ it). Below, `<store>` is that path.
 - **The second time:** a lesson (a mistake and how to avoid it) the store already holds has failed
   once as a note, so a second note is not the answer: a check is (a test, a lint rule, a wrapper).
   Add it in the current task when it fits there. Otherwise offer it to the user as a task and start
-  nothing by yourself; a project manager says it in `DONE` and the general manager makes the offer.
+  nothing by yourself.
 - **One commit per change:**
   `git -C <store> add <files> && git -C <store> commit -m "memory: <add|update|remove> <slug>"`,
   with `<files>` relative to the store (or absolute), for example

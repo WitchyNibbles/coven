@@ -1658,7 +1658,9 @@ def test_a_lesson_is_searched_for_before_it_is_saved_and_the_second_time_is_a_ch
     assert "a second note is not the answer" in adding
     assert CHECK_KINDS in adding
     assert "in the current task when it fits there" in adding
-    assert "offer it to the user as a task and start nothing by yourself" in adding
+    assert "offer it to the user as a task and start nothing by yourself." in adding
+    assert "a project manager" not in adding
+    assert "general manager" not in adding
 
 
 @HARNESSES
@@ -1675,12 +1677,36 @@ def test_a_pm_searches_before_it_sends_a_lesson_and_names_the_one_that_came_back
     pm_path: Path,
 ) -> None:
     memory = flat(pm_path).split("Memory: never write")[1]
-    assert "Search before you send a lesson (a mistake and how to avoid it)" in memory
+    assert "Search with `--all` before you send a lesson (a mistake and how to avoid it)" in memory
     assert CHECK_KINDS in memory
     assert "when it fits in the files this task changes" in memory
     assert "say in `DONE` which lesson came back" in memory
     done = section(pm_path, "- `DONE <project>/<task>: <one line>`", "- `BLOCKED <project>/<task>:")
     assert "a lesson that came back (see Memory)" in done
+
+
+def test_a_pm_whose_search_fails_reads_the_indexes_and_names_the_error(pm_path: Path) -> None:
+    memory = flat(pm_path).split("Memory: never write")[1]
+    assert re.search(
+        r"When the search itself fails with an error, read the `INDEX.md` files of the store"
+        r" with the (?:Read|`read`) tool instead, and name the error in your next message",
+        memory,
+    )
+
+
+def test_the_known_traps_part_leaves_the_reason_for_a_lone_bash_call_to_the_routing() -> None:
+    part = known_traps_part(PM_SOURCES["claude"])
+    assert SEARCH in part
+    assert "alone in its Bash call" not in part
+    assert "alone in its Bash call" in flat(ROUTING_SOURCES["claude"])
+
+
+@HARNESSES
+def test_a_fresh_implementer_of_the_late_fix_rounds_gets_the_known_traps_too(
+    harness: str,
+) -> None:
+    late = section(SDD_SOURCES[harness], "**Rounds 4-5", "**Every round, either way:**")
+    assert "the open findings, the `## Known traps` lines, and this framing" in late
 
 
 def test_the_manager_answers_from_precedent_found_in_every_project(manager_path: Path) -> None:
