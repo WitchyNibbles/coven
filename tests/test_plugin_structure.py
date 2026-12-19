@@ -537,3 +537,21 @@ def test_aquelarre_validates_strictly(tmp_path: Path) -> None:
         env={**os.environ, "HOME": str(home), "CLAUDE_CONFIG_DIR": str(config)},
     )
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_the_implementer_fixes_the_kind_of_mistake_and_counts_it() -> None:
+    body = " ".join(split_agent("implementer")[1].split())
+    assert "the fix covers the kind of mistake, not the reported row" in body
+    assert "report the count, zero included" in body
+    assert "write a test that fails for the whole kind" in body
+    assert (
+        "When the whole fix needs files outside the task's list, change nothing there, leave the "
+        "tests green, and say in the report what is still missing"
+    ) in body
+
+
+@pytest.mark.parametrize("name", ["reviewer", "final-reviewer"])
+def test_a_reviewer_flags_a_bug_fix_that_tests_only_the_reported_row(name: str) -> None:
+    body = " ".join(split_agent(name)[1].split())
+    assert "Bug fixes: a fix whose only test is the reported row is a finding" in body
+    assert "a report without the count of the same mistake elsewhere" in body

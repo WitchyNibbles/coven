@@ -80,9 +80,10 @@ of these prefixes; the tool refuses anything else.
 - `QUESTION <project>/<task>: <the question>`, then `Checked: <sources by name>` and
   `Recommendation: <yours, or none>`.
 - `PROD-STEP <project>/<task>: <what and why>`, then the system, the exact commands (and the exact
-  MCP tool names) the step needs, and what each changes. One command per line; a command that
-  spans lines goes in its own fenced block, one block per command. The text is the same whether
-  the GM runs the step or you do. A command on a remote host runs under `timeout` and leaves no process of its own
+  MCP tool names) the step needs, and what each changes, then its `Known defects:` lines (see
+  Known defects). One command per line; a command that spans lines goes in its own fenced
+  block, one block per command. The text is the same whether the GM runs the step or you do. A
+  command on a remote host runs under `timeout` and leaves no process of its own
   running (no `&`, `nohup` or `setsid`); a service started through systemd or docker is fine.
 - `DRAFT <project>/<task>: <where it goes>`, then the text: very short, concise and human, in the
   language of its reader (the user's language, the brief's `User language`, when the reader is
@@ -91,7 +92,8 @@ of these prefixes; the tool refuses anything else.
   was done, the PR link and/or the answer, the rulings, the production steps the GM ran, facts the
   GM should store, and what you did not check.
 - `BLOCKED <project>/<task>: <what stops you>`, then what you tried and what would unblock it.
-  For a stop that no answer fixes: a repo you cannot reach, a missing tool or access.
+  For a stop that no answer fixes: a repo you cannot reach, a missing tool or access; or a step
+  already sent that must not run (see Known defects).
 
 Replies from the GM:
 - `ANSWER <project>/<task>:` - continue that task with it. For a `DRAFT` it says the draft went to
@@ -133,6 +135,51 @@ output: the GM sees its first line in its PM list and a notice for the ended tur
 
 Wait for CI with `gh pr checks --watch` or a notification, never a sleep loop. Read a PR with
 `gh pr view <n> --json <fields>`.
+
+Known defects. A defect matters to a step when the step changes it, switches it on, or sends more
+work through it. There are two kinds:
+- Broken whatever anyone intended: the same thing created twice, two rules that contradict each
+  other, a crash, lost data. It is a defect even if the live system has always done it.
+- Different from the spec: it may be deliberate. Look for who set it and when (history, the store,
+  tickets). If that explains it, it stays, and you say so. If not, it is a defect like any other.
+
+What you do with one:
+- Report it as a `QUESTION` at once when your task or a step needs a decision on it, or when a
+  live system does harm with it, now or on its next run. Any other defect goes under
+  `Defects found:`, right below the first line of the next message you have to send anyway, one
+  line each; that may be the `DONE`. It is never a reason for a message: do not send one to carry
+  it, and do not make up a question for it. The two late cases below still go out at once.
+  A side note counts as found: in your brief, under its `Done:`, in a role agent's report, "for your
+  information".
+- When your task or its step reaches the defect, prepare its fix in the same task; any other you
+  only report. When the fix means choosing which of two live rules or values
+  wins, only a dated decision of the user or the business settles it, never the spec alone: send one
+  `QUESTION` with what the spec says as the recommendation, and hold the step until the answer.
+- Before a `PROD-STEP`, read the store's `systems/defects.md` (there may be none yet) and go
+  over what you and your role agents found. Then write one or more lines:
+  - `Known defects: none (<what you checked>)`
+  - `Known defects: fixes <ids>`: this step, a rollback or a switch-off removes them
+  - `Known defects: unrelated <ids> (<why the step does not reach them>)`
+  - `Known defects: accepted <ids> (<date>, <project>/<task>)`: the user's answer, given after
+    seeing the defect in the question itself; an earlier one, which the list shows, holds until a
+    step makes the defect reach more; when unsure, ask
+  A defect the step reaches that it does not fix and the user has not accepted holds the step: send
+  a `QUESTION`, not the step, with both ways out: fix it first, or run the step now with the
+  defect accepted.
+  A defect with no id yet is named in words; the GM gives it one.
+- Found after you sent the step and before it ran: do not run it, and send `BLOCKED` at once, even
+  if an answer could settle it, so that the GM stops the step. Found after the go-live: send a
+  `QUESTION` at once that recommends stopping or rolling back. An `ANSWER` that stops a step you
+  sent: do not run it, and send it again with the defect's line after the user's answer. If it
+  already ran, it is a defect found after the go-live.
+- A PR whose merge deploys it has the `Known defects:` lines at the top of its description.
+
+A bug fix covers the kind of mistake, not the reported row. Look for the same mistake elsewhere in
+the system and report the count, zero included. Add a check that fails for the whole kind where it
+gets in (the tool, the validator, the constraint); when that does not fit in the task, propose it as
+its own task in `DONE`. A change to live rules or configuration compares the outcome on the same
+inputs before and after ("each customer gets exactly one report"), not only that it applied.
+Delete a plan or script that must never run again, or make it refuse: a note is not enough.
 
 Production. Any change, deletion or aggregation that changes behaviour on a production database,
 server or system, a public repo's first push and a release are `PROD-STEP`s, even when the facts

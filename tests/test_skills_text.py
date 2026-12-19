@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from support import REPO, SHIPPED_SKILLS
 
-from coven import cli, settings
+from coven import cli, defects, settings
 from coven.pm.text import GM_PREFIXES, PM_PREFIXES
 
 SKILLS = REPO / "skills"
@@ -870,3 +870,629 @@ def test_every_decision_the_gm_asks_points_to_the_question_tool(anchor: str) -> 
     assert holding, anchor
     for unit in holding:
         assert "Asking the user" in unit, unit
+
+
+# --- a known defect: what it is, when it is reported, what a bug fix covers ---------------------
+
+PM_SOURCES = {
+    "claude": PM,
+    "opencode": OVERRIDES / "agents" / "project-manager.md",
+}
+
+
+def flat(path: Path) -> str:
+    """A text with every run of whitespace as one space, so line wrapping does not matter."""
+    return " ".join(path.read_text(encoding="utf-8").split())
+
+
+def section(path: Path, start: str, end: str) -> str:
+    """The flat text of `path` from `start` up to `end`; fails naming the file for a missing marker."""
+    text = flat(path)
+    name = f"{path.parent.name}/{path.name}"
+    first = text.find(start)
+    assert first >= 0, f"{name} has no {start!r}"
+    last = text.find(end)
+    assert last >= 0, f"{name} has no {end!r}"
+    assert first < last, f"{name} has {end!r} before {start!r}"
+    return text[first:last]
+
+
+def known_defects_part(path: Path) -> str:
+    """The PM's "Known defects." part: from its first words up to "Production."."""
+    return section(path, "Known defects. A defect matters", "Production. Any change")
+
+
+@pytest.fixture(params=sorted(PM_SOURCES), ids=sorted(PM_SOURCES))
+def pm_path(request: pytest.FixtureRequest) -> Path:
+    return PM_SOURCES[request.param]
+
+
+def test_the_known_defects_part_comes_before_production(pm_path: Path) -> None:
+    assert known_defects_part(pm_path)
+
+
+def test_a_defect_matters_to_a_step_that_changes_enables_or_loads_it(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "A defect matters to a step when the step changes it, switches it on, or sends more work "
+        "through it"
+    ) in part
+
+
+def test_a_defect_broken_whatever_anyone_intended_stays_a_defect_when_always_there(
+    pm_path: Path,
+) -> None:
+    part = known_defects_part(pm_path)
+    assert "Broken whatever anyone intended" in part
+    assert "It is a defect even if the live system has always done it" in part
+
+
+def test_a_difference_from_the_spec_is_settled_by_who_set_it_else_a_defect_like_any_other(
+    pm_path: Path,
+) -> None:
+    part = known_defects_part(pm_path)
+    assert "Different from the spec: it may be deliberate" in part
+    assert "(history, the store, tickets)" in part
+    assert "If not, it is a defect like any other" in part
+    assert "If not, it is one `QUESTION`" not in part
+
+
+def test_a_defect_is_a_question_only_when_a_decision_or_live_harm_needs_it(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "Report it as a `QUESTION` at once when your task or a step needs a decision on it,"
+        " or when a live system does harm with it, now or on its next run"
+    ) in part
+
+
+def test_any_other_defect_rides_in_the_next_message_that_goes_anyway(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "Any other defect goes under `Defects found:`, right below the first line of the next"
+        " message you have to send anyway, one line each; that may be the `DONE`"
+    ) in part
+
+
+def test_a_defect_is_never_a_reason_for_a_message_or_a_made_up_question(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "It is never a reason for a message: do not send one to carry it,"
+        " and do not make up a question for it. The two late cases below still go out at once"
+    ) in part
+    assert "Never keep one back for `DONE`" not in part
+
+
+def test_a_side_note_counts_as_a_defect_found(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert "A side note counts as found" in part
+    assert "in a role agent's report" in part
+
+
+def test_the_fix_is_prepared_only_for_a_defect_the_task_or_its_step_reaches(
+    pm_path: Path,
+) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "When your task or its step reaches the defect, prepare its fix in the same task; any "
+        "other you only report"
+    ) in part
+    assert "Prepare its fix in the same task" not in part
+
+
+def test_the_spec_alone_never_settles_which_of_two_live_rules_wins(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert "choosing which of two live rules or values wins" in part
+    assert (
+        "only a dated decision of the user or the business settles it, never the spec alone" in part
+    )
+    assert "send one `QUESTION` with what the spec says as the recommendation" in part
+    assert "hold the step until the answer" in part
+
+
+def test_a_production_step_states_its_known_defects_in_four_forms(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert "read the store's `systems/defects.md`" in part
+    assert "(there may be none yet)" in part
+    assert "the defects found so far, by system" not in part
+    for form in (
+        "`Known defects: none (<what you checked>)`",
+        "`Known defects: fixes <ids>`",
+        "`Known defects: unrelated <ids> (<why the step does not reach them>)`",
+        "`Known defects: accepted <ids> (<date>, <project>/<task>)`",
+    ):
+        assert form in part, form
+    assert "A defect with no id yet is named in words; the GM gives it one" in part
+
+
+def test_an_accepted_defect_is_the_users_answer_given_with_the_defect_in_the_question(
+    pm_path: Path,
+) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "the user's answer, given after seeing the defect in the question itself; an earlier one, "
+        "which the list shows, holds until a step makes the defect reach more; when unsure, ask"
+    ) in part
+
+
+def test_the_prod_step_bullet_points_to_the_known_defects_lines(pm_path: Path) -> None:
+    text = flat(pm_path)
+    assert ("and what each changes, then its `Known defects:` lines (see Known defects).") in text
+
+
+def test_a_defect_found_after_the_step_was_sent_stops_it_before_it_runs(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "Found after you sent the step and before it ran: do not run it, and send `BLOCKED` at "
+        "once, even if an answer could settle it, so that the GM stops the step"
+    ) in part
+    assert (
+        "Found after the go-live: send a `QUESTION` at once that recommends stopping or rolling back"
+    ) in part
+
+
+def test_an_answer_that_stops_a_sent_step_means_do_not_run_it_and_send_it_again(
+    pm_path: Path,
+) -> None:
+    part = known_defects_part(pm_path)
+    assert "An `ANSWER` that stops a step you sent: do not run it" in part
+    assert (
+        "send it again with the defect's line after the user's answer. If it already ran, it is a "
+        "defect found after the go-live"
+    ) in part
+
+
+def test_only_the_source_says_that_a_stopped_step_stays_stopped_even_if_approved() -> None:
+    assert "even if it was approved" in known_defects_part(PM_SOURCES["claude"])
+    assert "even if it was approved" not in known_defects_part(PM_SOURCES["opencode"])
+
+
+def test_a_defect_the_step_reaches_and_nobody_accepted_holds_the_step(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "A defect the step reaches that it does not fix and the user has not accepted holds the "
+        "step: send a `QUESTION`, not the step, with both ways out: fix it first, or run the step "
+        "now with the defect accepted"
+    ) in part
+    assert part.index("holds the step") < part.index("A defect with no id yet")
+
+
+def test_a_pr_that_deploys_on_merge_opens_with_its_known_defects_lines(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "A PR whose merge deploys it has the `Known defects:` lines at the top of its description"
+    ) in part
+
+
+def test_a_bug_fix_covers_the_kind_of_mistake_and_counts_it_zero_included(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert "A bug fix covers the kind of mistake, not the reported row" in part
+    assert "report the count, zero included" in part
+    assert "Add a check that fails for the whole kind where it gets in" in part
+    assert "propose it as its own task in `DONE`" in part
+
+
+def test_a_change_to_live_rules_compares_the_outcome_before_and_after(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert "compares the outcome on the same inputs before and after" in part
+    assert "not only that it applied" in part
+
+
+def test_a_plan_that_must_never_run_again_is_deleted_or_made_to_refuse(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "Delete a plan or script that must never run again, or make it refuse: a note is not enough"
+    ) in part
+
+
+# --- the general manager and the list of defects --------------------------------------------------
+
+MANAGER_SOURCES = {
+    "claude": SKILLS / "manager" / "SKILL.md",
+    "opencode": OVERRIDES / "skills" / "manager" / "SKILL.md",
+}
+DEFECTS_FORMS = (
+    "`none (<what was checked>)`",
+    "`fixes <ids>`",
+    "`unrelated <ids> (<why the step does not reach them>)`",
+    "`accepted <ids> (<date>, <project>/<task>)`",
+)
+
+
+@pytest.fixture(params=sorted(MANAGER_SOURCES), ids=sorted(MANAGER_SOURCES))
+def manager_path(request: pytest.FixtureRequest) -> Path:
+    return MANAGER_SOURCES[request.param]
+
+
+def manager_defects_part(path: Path) -> str:
+    """The manager's "### Known defects" part, up to "### No guard"."""
+    return section(path, "### Known defects", "### No guard")
+
+
+def test_the_known_defects_part_is_the_first_under_production_steps(manager_path: Path) -> None:
+    text = flat(manager_path)
+    start = text.index("## Production steps")
+    part = text.index("### Known defects")
+    assert start < part < text.index("### No guard")
+    assert "### " not in text[start + len("## Production steps") : part]
+
+
+def test_the_list_is_a_reference_entry_with_one_line_per_defect(manager_path: Path) -> None:
+    part = manager_defects_part(manager_path)
+    assert "`<store>/systems/defects.md` is the list of defects found in live systems" in part
+    assert "(`name: defects`, `type: reference`) with one line each" in part
+    assert "`- D12 | open | <system> | <date found> | <project>/<task> | <what is wrong>`" in part
+
+
+def test_a_listed_system_is_a_guard_name_and_an_id_is_never_used_again(manager_path: Path) -> None:
+    part = manager_defects_part(manager_path)
+    assert (
+        "`<system>` is the name in `systems/guard.json`, or the map entry's name when it has no "
+        "target"
+    ) in part
+    assert "a defect that reaches several has them all, with commas" in part
+    assert "The state is `open`, `accepted <date>` or `fixed <date>`" in part
+    assert "An id is never used again" in part
+
+
+def test_a_reported_defect_is_written_and_committed_before_the_message_is_answered(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert "A PM reports a defect in a `QUESTION` or under `Defects found:`" in part
+    assert (
+        "Write its line and commit it before you answer that message or show any step for that "
+        "system"
+    ) in part
+
+
+def test_a_finding_counts_whatever_its_wording(manager_path: Path) -> None:
+    part = manager_defects_part(manager_path)
+    assert "A finding counts whatever its wording" in part
+    assert '"for your information"' in part
+    assert "an open question to the business" in part
+    assert "a side note in a `DONE`" in part
+
+
+def test_each_new_defect_is_its_own_item_with_three_choices_and_nothing_starts(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert "Bring each new one to the user as its own item" in part
+    assert "fix it now, fix it later, or leave it" in part
+    assert "Start nothing by yourself" in part
+    assert '"Leave it" sets `accepted <date>`' in part
+    assert "a fix that is live and checked sets `fixed <date>`" in part
+    assert "anything else stays `open`" in part
+
+
+def test_a_question_about_a_defect_is_its_item_and_run_now_fix_later_is_the_steps_accepted(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert "A `QUESTION` about the defect is that item: ask once" in part
+    assert (
+        "When a step waits for the answer, the options say what happens to the step: fix the "
+        "defect first, or run the step now and fix it later. The second is the `accepted` of "
+        "that step, and the defect stays `open`: add `(accepted for now: <date>, "
+        "<project>/<task>)` to its text, so that the next step can name that answer"
+    ) in part
+
+
+def test_a_deliberate_defect_is_fixed_with_the_reason_in_its_text(manager_path: Path) -> None:
+    part = manager_defects_part(manager_path)
+    assert (
+        "and so does a defect that turns out to be deliberate, with the reason in its text" in part
+    )
+
+
+def test_a_defect_the_user_reported_has_the_project_and_user_as_its_task(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert "`<project>/<task>` is `<project>/user` for a defect the user reported" in part
+
+
+def test_a_new_defect_stops_each_step_on_its_systems_that_waits_for_the_user(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert "Then look at every step on its systems that waits for the user" in part
+    assert "if the defect reaches it, stop it as below" in part
+
+
+def test_only_the_source_looks_at_an_approved_step_that_has_not_run() -> None:
+    claude = manager_defects_part(MANAGER_SOURCES["claude"])
+    assert "waits for the user, or is approved and has not run: if the defect reaches it" in claude
+    assert "approved and has not run" not in manager_defects_part(MANAGER_SOURCES["opencode"])
+
+
+def test_every_step_carries_its_known_defects_in_four_forms(manager_path: Path) -> None:
+    part = manager_defects_part(manager_path)
+    assert "Every `PROD-STEP` has one or more `Known defects:` lines" in part
+    for form in DEFECTS_FORMS:
+        assert form in part, form
+
+
+def test_the_forms_of_the_manager_are_the_forms_of_the_pm_role(manager_path: Path) -> None:
+    pm_part = known_defects_part(PM)
+    for form in DEFECTS_FORMS:
+        head = form.removeprefix("`").split(" (")[0].removesuffix("`")
+        assert f"`Known defects: {head}" in pm_part, form
+    assert "Where the PM named a defect in words, put in its id" in manager_defects_part(
+        manager_path
+    )
+    assert "A defect with no id yet is named in words; the GM gives it one" in pm_part
+
+
+def test_a_step_that_leaves_a_defect_out_goes_back_to_the_pm(manager_path: Path) -> None:
+    part = manager_defects_part(manager_path)
+    assert (
+        "Before you show the step, compare them with the open and the accepted lines for its "
+        "systems and with everything its PM reported"
+    ) in part
+    assert (
+        "A step that leaves an open one out, or says `none` while one is open, goes back to the "
+        "PM: the user never gets it as ready to approve"
+    ) in part
+    assert "An accepted one it does not name is no reason to send it back" in part
+
+
+def test_the_user_sees_the_defects_lines_with_the_step(manager_path: Path) -> None:
+    part = manager_defects_part(manager_path)
+    assert "Show those lines with the step, and in your one-line report when you approve by" in part
+
+
+def test_accepted_is_the_users_answer_to_a_question_that_showed_the_defect(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert (
+        "`accepted` is only the user's answer to a question that showed them the defect: the one "
+        "that set `accepted <date>` on the list, an answer noted in the defect's text, or the "
+        "question of this step"
+    ) in part
+    assert "A yes to something else never counts" in part
+
+
+def test_a_manager_judges_whether_a_step_reaches_more_by_the_defects_line(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert "Judge that by the defect's line on the list; when unsure, ask again" in part
+    assert "with the defect in the question. Judge that" in part
+
+
+def test_a_listed_system_is_written_as_guard_json_writes_it_letter_case_included(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert "written as `guard.json` writes it, letter case included" in part
+
+
+def test_accepted_holds_for_later_steps_until_one_reaches_more_than_the_question_showed(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert "It holds for later steps until one makes the defect reach more than that question" in (
+        part
+    )
+    assert "showed: then ask again, with the defect in the question" in part
+
+
+def test_delegation_needs_the_manager_to_see_why_an_unrelated_defect_is_not_reached() -> None:
+    part = manager_defects_part(MANAGER_SOURCES["claude"])
+    assert (
+        "To approve by delegation you must see for yourself why the step does not reach an "
+        "`unrelated` defect; if you cannot, show the step to the user"
+    ) in part
+
+
+def test_a_blocked_that_names_a_defect_stops_the_step_and_a_late_question_goes_up_at_once(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert (
+        "A step that a defect found after it was sent reaches stops, whether a `BLOCKED` names "
+        "the defect or you find it on the list: do not run it"
+    ) in part
+    assert "The step leaves `Waiting on you` and the record's pending steps" in part
+    assert "After a `BLOCKED` the PM sends it again after the user's answer" in part
+    assert "Then the defect is a new one, as above" in part
+    assert (
+        "A `QUESTION` about a defect found after the go-live goes to the user at once, after its "
+        "line is committed and before anything else that waits"
+    ) in part
+
+
+def test_a_step_the_manager_stops_itself_is_told_to_its_pm_with_the_answer_to_follow(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert (
+        "A step you stop yourself: tell its PM `ANSWER <project>/<task>: step stopped, do not run "
+        "it: <id>, <what is wrong>`, send the user's answer when it comes, and the PM sends the "
+        "step again with the defect's line"
+    ) in part
+
+
+def test_the_claude_code_manager_revokes_the_approval_of_a_stopped_step() -> None:
+    part = manager_defects_part(MANAGER_SOURCES["claude"])
+    assert "do not run it, and with a guard on revoke its approval" in part
+
+
+def test_the_step_file_gets_a_defects_line_for_each_known_defects_line() -> None:
+    flow = flat(MANAGER_SOURCES["claude"]).split("### Guard on")[1]
+    first = flow[: flow.index(" 2. Run `coven approve")]
+    assert (
+        "The step file also gets one `defects:` line per `Known defects:` line, outside any "
+        "fenced block"
+    ) in first
+
+
+def test_the_report_of_approve_names_what_the_manager_must_check_before_approving() -> None:
+    flow = flat(MANAGER_SOURCES["claude"]).split("### Guard on")[1]
+    third = flow[flow.index(" 3. ") : flow.index(" 4. ")]
+    assert "refuses a step that leaves out an open defect" not in third
+    assert (
+        "Its report names the open defects on a system that no target has: compare those by "
+        "reading. It also names the accepted defects on the step's systems that no line names: "
+        "check them before you reply `APPROVED`"
+    ) in third
+    assert (
+        "It leaves the step file where it is: correct it and run again, or delete it before you "
+        "write another one or revoke anything, because both need a store with no other change"
+    ) in third
+
+
+def test_the_step_file_is_compared_with_the_known_defects_lines_and_the_ids_put_in() -> None:
+    flow = flat(MANAGER_SOURCES["claude"]).split("### Guard on")[1]
+    fourth = flow[flow.index(" 4. ") : flow.index(" 5. ")]
+    assert (
+        "its `defects:` lines the step's `Known defects:` lines with the ids you put in" in fourth
+    )
+
+
+def test_the_defect_lines_are_committed_before_the_step_file_is_written() -> None:
+    learning = flat(MANAGER_SOURCES["claude"]).split("**Learning.**")[1]
+    assert "commit the learning line and any defect line before you write the step file" in learning
+
+
+def test_a_blocked_for_a_defect_is_not_left_to_unblock_from_a_fact(manager_path: Path) -> None:
+    results = flat(manager_path).split("## Results")[1].split("## Overrides")[0]
+    blocked = results[results.index("- `BLOCKED`:") :].split(" - All tasks")[0]
+    assert "(Known defects)" in blocked
+
+
+def test_the_systems_map_says_what_defects_md_is() -> None:
+    text = flat(SKILLS / "systems-map" / "SKILL.md")
+    after_steps = text[text.index("Tell the user in two or three lines") :]
+    assert "`systems/defects.md` is the list of defects, not a system's entry" in after_steps
+    assert (
+        "Its systems use the names of `guard.json`, so renaming a system there renames it in the "
+        "list, in the same commit"
+    ) in after_steps
+    assert 'The format is in `coven:manager`, "Known defects"' in after_steps
+
+
+def test_a_step_already_sent_that_must_not_run_is_a_blocked_that_no_answer_fixes(
+    pm_path: Path,
+) -> None:
+    assert (
+        "For a stop that no answer fixes: a repo you cannot reach, a missing tool or access; or a "
+        "step already sent that must not run (see Known defects)."
+    ) in flat(pm_path)
+
+
+# --- the texts and the code read the same forms ---------------------------------------------------
+
+FORM_KINDS = ["none", "fixes", "unrelated", "accepted"]
+FORM_TEXTS = {
+    "pm": PM_SOURCES["claude"],
+    "pm-opencode": PM_SOURCES["opencode"],
+    "manager": MANAGER_SOURCES["claude"],
+    "manager-opencode": MANAGER_SOURCES["opencode"],
+}
+
+
+def quoted_forms(path: Path) -> list[str]:
+    """The forms of a `Known defects:` line a text quotes, as it writes them (placeholders in)."""
+    if path.parent.name == "agents":
+        return re.findall(r"`Known defects: ([^`]*)`", known_defects_part(path))
+    text = flat(path)
+    part = manager_defects_part(path)
+    start = part.index("`Known defects:` lines: ") + len("`Known defects:` lines: ")
+    listed = part[start : part.index(" Before you show the step", start)]
+    assert listed in text
+    return re.findall(r"`([^`]*)`", listed)
+
+
+def filled(form: str, ids: str) -> str:
+    """A form with its placeholders replaced by plain values."""
+    for placeholder, value in (
+        ("<project>/<task>", "shop/2"),
+        ("<date>", "2026-12-20"),
+        ("<YYYY-MM-DD>", "2026-12-20"),
+        ("<ids>", ids),
+    ):
+        form = form.replace(placeholder, value)
+    return re.sub(r"<[^<>]*>", "some words", form)
+
+
+@pytest.mark.parametrize("ids", [("D3",), ("D3", "D7")], ids=["one id", "two ids"])
+@pytest.mark.parametrize("name", sorted(FORM_TEXTS))
+def test_every_form_a_text_quotes_is_read_by_the_code_as_the_kind_it_names(
+    name: str, ids: tuple[str, ...]
+) -> None:
+    forms = quoted_forms(FORM_TEXTS[name])
+    assert [form.split()[0] for form in forms] == FORM_KINDS
+    for form in forms:
+        kind = form.split()[0]
+        statement = defects.parse_statement(filled(form, ", ".join(ids)))
+        assert statement.kind == kind, form
+        assert statement.idents == (() if kind == "none" else ids), form
+
+
+def help_forms() -> list[str]:
+    """The forms `coven approve --help` quotes, with the `defects: ` prefix off."""
+    return re.findall(r"'defects: ([^']*)'", " ".join(help_text("approve").split()))
+
+
+def test_the_forms_of_the_help_of_approve_are_read_by_the_code_and_are_the_texts_four() -> None:
+    forms = help_forms()
+    assert [form.split()[0] for form in forms] == FORM_KINDS
+    for form in forms:
+        assert defects.parse_statement(filled(form, "D3, D7")).kind == form.split()[0]
+
+
+LIST_VALUES = {
+    "<system>": "orders-db",
+    "<date found>": "2026-12-11",
+    "<project>/<task>": "shop/2",
+    "<what is wrong>": "Two active rules both match customer 204 | and close it twice.",
+}
+
+
+def list_template(path: Path) -> list[str]:
+    """The fields of the list's format line a manager text quotes, placeholders in."""
+    found = re.findall(r"`(- D\d+ \| [^`]*)`", manager_defects_part(path))
+    assert len(found) == 1
+    return found[0].removeprefix("- ").split(" | ")
+
+
+@pytest.mark.parametrize("systems", ["orders-db", "orders-db, orders-mail"])
+@pytest.mark.parametrize("name", ["manager", "manager-opencode"])
+def test_the_format_line_of_the_list_is_read_by_the_code_field_by_field(
+    name: str, systems: str
+) -> None:
+    template = list_template(FORM_TEXTS[name])
+    values = {**LIST_VALUES, "<system>": systems}
+    line = "- " + " | ".join(values.get(field, field) for field in template)
+    listed = defects.parse_list(line)
+    assert list(listed) == ["D12"]
+    found = listed["D12"]
+    assert (found.state, found.systems, found.found, found.task, found.text) == (
+        "open",
+        tuple(systems.split(", ")),
+        LIST_VALUES["<date found>"],
+        LIST_VALUES["<project>/<task>"],
+        LIST_VALUES["<what is wrong>"],
+    )
+
+
+@pytest.mark.parametrize("name", ["manager", "manager-opencode"])
+def test_the_three_states_the_text_names_are_read_by_the_code(name: str) -> None:
+    part = manager_defects_part(FORM_TEXTS[name])
+    sentence = re.search(r"The state is ([^.]*)\.", part)
+    assert sentence
+    states = re.findall(r"`([^`]*)`", sentence[1])
+    assert [state.split()[0] for state in states] == ["open", "accepted", "fixed"]
+    template = list_template(FORM_TEXTS[name])
+    for state in states:
+        shown = state.replace("<date>", "2026-12-20")
+        values = {**LIST_VALUES, "<system>": "orders-db"}
+        line = "- " + " | ".join(
+            shown if field == "open" else values.get(field, field) for field in template
+        )
+        found = defects.parse_list(line)["D12"]
+        assert found.state == shown
+        assert found.is_open == (shown == "open")

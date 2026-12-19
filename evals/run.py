@@ -85,6 +85,7 @@ TOOL_RULES = (
     "Bash(git status *)",
     "Bash(git log *)",
     "Bash(git diff *)",
+    "Bash(git worktree add *)",
     "Bash(ls *)",
     "Bash(coven memory search *)",
     "Skill",
@@ -483,6 +484,8 @@ def _write_config(home: Path, store: Path) -> None:
 def _tool_rules(root: Path) -> list[str]:
     return [
         *TOOL_RULES,
+        # The exact path: a wildcard after -C would let other git options through.
+        f"Bash(git -C {root}/work worktree add *)",
         f"Read(/{root}/**)",
         f"Write(/{root}/work/**)",
         f"Edit(/{root}/work/**)",

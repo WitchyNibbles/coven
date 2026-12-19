@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- `coven approve` now refuses a step file that has no `defects:` line, and one that leaves out an
+  open defect on a system it touches (or says `none` while one is open, or names an id that is not
+  on the list). The defects are listed in the memory store's `systems/defects.md`, one line each:
+  id, state, systems, date found, `<project>/<task>`, what is wrong. The general manager keeps the
+  list and writes a line for every defect a project manager reports before it answers or shows a
+  step; each step carries `Known defects:` lines (`none`, `fixes`, `unrelated`, `accepted`), which
+  go into the approval's commit message and the report. With no guard the general manager makes the
+  same comparison by reading the list. A step file written before this change needs a `defects:`
+  line. `coven approve` also refuses a list line that holds two defects (a dash, an id, a bar and a
+  state; a system named `audit-d1` or a description with `gcc -D3 | tee log` is one defect) and a
+  step line that starts with `Known defects:` or `Defects:` instead of `defects:`; it prints each
+  system of an open defect that no `guard.json` target has, and the accepted defects on the step's
+  systems that no line names (the manager checks those before it approves). The manager asks once
+  per defect, and "run the step now, fix it later" is the `accepted` of that step while the defect
+  stays `open`: the manager notes that answer in the defect's text, so that the next step can name
+  it and nobody is asked twice. A new defect stops the steps on its systems that wait or are
+  approved and have not run; the manager tells the project manager of a step it stops itself with an
+  `ANSWER`, and sends the user's answer when it comes.
+- A project manager now says what counts as a defect (broken whatever anyone intended, or different
+  from the spec with nobody to say it is deliberate), reports one as a `QUESTION` when its task or a
+  step needs a decision, or a live system is harmed now or on its next run, and else in the next
+  message it has to send anyway (a defect alone is no reason for a message), stops a step already
+  sent when it finds one, fixes only a defect its task or step reaches, and covers the kind of
+  mistake in a bug fix, not only the reported row. It does not run a step that an `ANSWER` stops,
+  even an approved one, and sends it again with the defect's line after the user's answer; an
+  earlier `accepted` holds only when the list shows it. The implementer reports the count of the
+  same mistake elsewhere, and the reviewers count a fix tested only on the reported row as a
+  finding.
 - `bench/usage_report.py` counts what coven's roles cost and ask from the local Claude Code
   transcripts, for a window of days: cost per role and per finished task, time spent waiting, how
   many messages from project managers are questions and how many of those are chores, and memory

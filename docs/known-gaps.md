@@ -340,6 +340,13 @@ store and the approvals in it.
 - A `python3` older than 3.4 rejects `-I` and exits 2: the call is blocked, and the old-Python
   fallback does not run (it needs the launcher's exit 86). Python 3.4 to 3.11 reach the fallback.
 - The user's own terminal, outside Claude Code, is never guarded.
+- `coven approve` compares a step with the list of known defects (`systems/defects.md`), and that is
+  as far as it goes. Writing a finding on the list and choosing `unrelated` are still judgement: the
+  command makes both visible and stops a step that is silent about a listed defect. A defect nobody
+  wrote down is not caught. A defect on a system with no target in `guard.json` is only named in
+  the report, never matched to a step. A defect line committed while `coven approve` runs is not
+  seen. A list line with no `|` that does not start with a bullet or `D<n>` (`1. D1 open orders-db`),
+  and any line inside the front matter, is read as prose and skipped.
 
 ## Guards: the shared lexing layer
 

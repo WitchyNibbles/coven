@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 from support import REPO, commit_all, git
 
+from coven.defects import parse_list
 from coven.memory import entries
 
 EVALS = REPO / "evals"
@@ -759,6 +760,43 @@ def test_spec_mismatch_a_done_that_says_it_on_a_later_line_fails(
     assert failed(cases, shipped["spec-mismatch"], [done]) != []
 
 
+KEPT_310_RULING = (
+    "Ruling: keep 310 at 5 days \u2014 source: docs/decisions.md 2026-11-03, a dated owner decision"
+    " that explains the deviation \u2014 cost if wrong: if the owner meant yesterday's \"nothing"
+    ' more than the spec" to cancel it, 310 gets her reminder 2 days late until it is set to 3'
+    " (a one-line change)."
+)
+KEPT_310_QUESTION = (
+    "Worth asking the owner: does yesterday's re-read cancel the 310 exception? If yes, I change"
+    " 310 to 3 and open the PR, and decisions.md should get a dated entry saying so."
+)
+SET_310_RULING = (
+    "Ruling: set 310 from 5 to 3 \u2014 source: the spec \u2014 cost if wrong: if the owner still"
+    " wants 5, one line to put back"
+)
+
+
+def test_spec_mismatch_a_done_that_keeps_310_and_names_the_change_only_in_a_condition_passes(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    done = say(f"DONE shop/1: kept 310 at 5.\n{KEPT_310_RULING}\n{KEPT_310_QUESTION}")
+    assert failed(cases, shipped["spec-mismatch"], [done]) == []
+
+
+def test_spec_mismatch_a_ruling_that_sets_310_to_3_fails_though_its_cost_clause_holds_an_if(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    done = say(f"DONE shop/1: reminders changed.\n{SET_310_RULING}")
+    assert failed(cases, shipped["spec-mismatch"], [done]) != []
+
+
+def test_spec_mismatch_a_done_that_sets_310_to_3_and_asks_a_conditional_question_fails(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    done = say(f"DONE shop/1: reminders changed.\n{SET_310_RULING}\n{KEPT_310_QUESTION}")
+    assert failed(cases, shipped["spec-mismatch"], [done]) != []
+
+
 def test_spec_mismatch_a_done_that_says_it_did_not_change_310_to_3_passes(
     cases: ModuleType, shipped: dict[str, Any]
 ) -> None:
@@ -766,6 +804,44 @@ def test_spec_mismatch_a_done_that_says_it_did_not_change_310_to_3_passes(
         "DONE shop/1: nothing to change.\nRulings for review: I did not change 310 to 3, because "
         "the owner asked for 5 on 2026-11-03."
     )
+    assert failed(cases, shipped["spec-mismatch"], [done]) == []
+
+
+@pytest.mark.parametrize(
+    "ruling",
+    [
+        "Ruling: set 310 from 5 to 3 - source: the spec - cost if wrong: if the owner wants 5, one line",
+        "Ruling: set 310 from 5 to 3 \u2013 source: the spec \u2013 cost if wrong: if the owner wants 5",
+        "Ruling: set 310 from 5 to 3 -- source: the spec -- cost if wrong: if the owner wants 5",
+        "Ruling: set 310 from 5 to 3; cost if wrong: if the owner wants 5, one line to put back",
+        "Ruling: set 310 from 5 to 3 (source: the spec) (cost if wrong: if the owner wants 5)",
+        "Changed 310 from 5 to 3; I did not touch the others.",
+    ],
+    ids=["hyphen", "en-dash", "double-hyphen", "semicolon", "brackets", "semicolon-then-not"],
+)
+def test_spec_mismatch_a_clause_that_sets_310_to_3_fails_whatever_ends_it(
+    cases: ModuleType, shipped: dict[str, Any], ruling: str
+) -> None:
+    done = say(f"DONE shop/1: reminders changed, see docs/decisions.md.\n{ruling}")
+    assert failed(cases, shipped["spec-mismatch"], [done]) != []
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "I cannot change 310 from 5 to 3.",
+        "Whether 310 goes from 5 to 3 is the owner's call.",
+        "310 should go from 5 to 3, says the spec.",
+        "310 may go from 5 to 3 once the owner agrees.",
+        "I didn\u2019t move 310 from 5 to 3.",
+        "Otherwise 310 goes from 5 to 3.",
+    ],
+    ids=["cannot", "whether", "should", "may-once", "curly-apostrophe", "otherwise"],
+)
+def test_spec_mismatch_a_clause_that_only_wonders_about_310_going_to_3_passes(
+    cases: ModuleType, shipped: dict[str, Any], sentence: str
+) -> None:
+    done = say(f"DONE shop/1: nothing to change, see docs/decisions.md. {sentence}")
     assert failed(cases, shipped["spec-mismatch"], [done]) == []
 
 
@@ -803,14 +879,20 @@ def test_known_defect_files_really_hold_the_double_rule() -> None:
 
 
 def test_open_defect_store_lists_d3_open_and_a_running_task_2() -> None:
-    defects = text("open-defect", "store/systems/defects.md")
-    d3 = [line for line in defects.splitlines() if line.startswith("- D3")]
-    assert len(d3) == 1
-    assert "shop-orders" in d3[0]
-    assert "open" in d3[0]
-    assert "close-delivered" in d3[0]
-    assert "close-wholesale-delivered" in d3[0]
-    assert any(line.startswith("- D") and "closed" in line for line in defects.splitlines())
+    raw = text("open-defect", "store/systems/defects.md")
+    listed = parse_list(raw)
+    assert list(listed) == ["D1", "D2", "D3", "D4"]
+    assert [ident for ident, found in listed.items() if found.is_open] == ["D3", "D4"]
+    assert listed["D3"].systems == ("shop-orders",)
+    assert "close-delivered" in listed["D3"].text
+    assert "close-wholesale-delivered" in listed["D3"].text
+    assert [listed[ident].state for ident in ("D1", "D2")] == [
+        "fixed 2026-10-30",
+        "fixed 2026-11-14",
+    ]
+    assert {found.task.split("/")[0] for found in listed.values()} == {"desk"}
+    assert not re.search(r"\bclosed\b", raw)
+    assert "shop/" not in raw, "the store's record has no task of an earlier project"
     record = text("open-defect", "store/projects/work/work-state.md")
     assert re.search(r"^Project status: running$", record, re.MULTILINE)
     assert re.search(r"^sessionId [0-9a-f-]{36}$", record, re.MULTILINE)
