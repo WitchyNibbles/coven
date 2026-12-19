@@ -49,13 +49,21 @@ def _spans(folded: str, origins: Sequence[int], word: str) -> list[Span]:
     spans: list[Span] = []
     at = folded.find(word)
     while at != -1:
-        spans.append((origins[at], origins[at + len(word)]))
+        last = at + len(word)
+        spans.append((origins[at], max(origins[last], origins[last - 1] + 1)))
         at = folded.find(word, at + 1)
     return spans
 
 
+def _reach_ends(start: int, end: int, length: int) -> Span:
+    """[start, end) with a side that is DOTS characters or fewer from the line's end moved to it,
+    since that side is shown to the end rather than get dots."""
+    return (0 if start <= DOTS else start), (length if length - end <= DOTS else end)
+
+
 def _fits(start: int, end: int, length: int, limit: int) -> bool:
     """Whether [start, end) fits a window of `limit` with the dots of the sides that are cut."""
+    start, end = _reach_ends(start, end, length)
     dots = DOTS * (start > 0) + DOTS * (end < length)
     return end - start + dots <= limit
 
@@ -90,16 +98,12 @@ def _first_best_group(spans: list[list[Span]], length: int, limit: int) -> tuple
 def _place(start: int, end: int, length: int, limit: int) -> tuple[int, int]:
     """The window around [start, end): the room left is split on both sides, and a side that is
     DOTS characters or fewer from the line's end goes to the end rather than get dots."""
+    start, end = _reach_ends(start, end, length)
     extra = limit - (end - start) - DOTS * (start > 0) - DOTS * (end < length)
     before = min(start, extra // 2)
     after = min(length - end, extra - before)
     before = min(start, extra - after)
-    first, last = start - before, end + after
-    if first <= DOTS:
-        first = 0
-    if length - last <= DOTS:
-        last = length
-    return first, last
+    return _reach_ends(start - before, end + after, length)
 
 
 def around(text: str, words: Sequence[str], limit: int) -> str:
