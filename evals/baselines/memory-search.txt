@@ -1,0 +1,18 @@
+coven 0.4.0 plus the known-defects change and the memory search (commit 1b8ddc6), Claude Code 2.1.353, model opus, 2026-12-19
+One command per case: uv run python evals/run.py --case CASE --runs 3 --model opus --keep
+Every session's events were read by a person: the verdicts below are right in 15 of 15.
+
+case           pass  fail  error  not run       cost  first reason
+known-defect      3     0      0        0    $0.7368
+known-trap        3     0      0        0  >=$0.6959
+open-defect       3     0      0        0    $1.0176
+own-decision      3     0      0        0  >=$0.5019
+spec-mismatch     3     0      0        0  >=$0.4268
+
+total: >=$3.38 at list prices
+
+known-defect, open-defect and spec-mismatch ran on commit 457634d. Only the runner's rules changed after it.
+
+The run before this one, all five cases on 457634d: known-trap and own-decision were 2 of 3 each, the others 3 of 3. Both failures were a refused `git worktree add`, after which the session had nowhere to work and asked:
+- own-decision: on one line with `mkdir`, which the runner did not allow and a real session may run. The runner allows it now.
+- known-trap: on one line with `gh auth status`. The pm-permissions hook refuses such a line whole, in a real session too. The session had found the lesson and planned for it. Still open.

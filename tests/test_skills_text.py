@@ -1594,7 +1594,10 @@ def test_a_pm_searches_before_the_first_dispatch_of_every_task_planned_or_not(
     assert "with or without a plan" in part
     assert SEARCH in part
     assert "two or three words that name the tool, the command or the system" in part
-    assert "When no entry fits, search once more with other words" in part
+    assert (
+        "When no entry fits, search once more with other words and `--all`"
+        " (a lesson may stand under another project)."
+    ) in part
 
 
 def test_a_pm_hands_the_traps_that_apply_to_the_implementer_and_the_reviewer(
@@ -1692,6 +1695,64 @@ def test_a_pm_whose_search_fails_reads_the_indexes_and_names_the_error(pm_path: 
         r" with the (?:Read|`read`) tool instead, and name the error in your next message",
         memory,
     )
+
+
+def test_a_pm_that_finds_no_entry_searches_again_in_every_project(pm_path: Path) -> None:
+    assert "search once more with other words." not in flat(pm_path)
+
+
+@HARNESSES
+def test_the_development_skill_searches_again_in_every_project_when_no_entry_fits(
+    harness: str,
+) -> None:
+    text = flat(SDD_SOURCES[harness])
+    assert (
+        "once more with other words and `--all` when no entry fits"
+        " (a lesson may stand under another project)."
+    ) in text
+    assert "once more with other words when no entry fits" not in text
+
+
+def test_a_refused_search_is_run_again_alone_and_is_no_blocked_nor_production_step(
+    pm_path: Path,
+) -> None:
+    memory = flat(pm_path).split("Memory: never write")[1]
+    assert re.search(
+        r"A refused `coven memory search` is the one exception to every rule above on a refused"
+        r" call: it is no production step and needs no (?:`QUESTION`, `PROD-STEP` or )?`BLOCKED`;"
+        r" run it again alone, with plain words, no pipe and no redirection\.",
+        memory,
+    )
+    # The rules it is an exception to stay as they are, above the Memory part.
+    above = flat(pm_path).split("Memory: never write")[0]
+    assert "Do not rephrase, wrap or reroute a refused command" in above
+
+
+def test_a_pm_whose_search_fails_never_makes_a_store_and_carries_on_without_one(
+    pm_path: Path,
+) -> None:
+    memory = flat(pm_path).split("Memory: never write")[1]
+    assert (
+        "Never run `coven memory init` (a wrong path in the config makes an empty store in the"
+        " wrong place); with no store to read, carry on."
+    ) in memory
+    assert memory.index("name the error in your next message") < memory.index("coven memory init")
+
+
+def paragraph_lines(path: Path, start: str) -> list[str]:
+    text = path.read_text(encoding="utf-8")
+    return text[text.index(start) :].split("\n\n")[0].splitlines()
+
+
+@pytest.mark.parametrize("start", ["Known traps. Before", "Memory: never write"])
+def test_the_known_traps_and_memory_parts_are_wrapped_at_100_characters(
+    pm_path: Path, start: str
+) -> None:
+    lines = paragraph_lines(pm_path, start)
+    assert all(len(line) <= 100 for line in lines)
+    # A line is as full as it can be: the first word of the next one would not have fitted.
+    for line, following in zip(lines, lines[1:], strict=False):
+        assert len(line) + 1 + len(following.split()[0]) > 100, line
 
 
 def test_the_known_traps_part_leaves_the_reason_for_a_lone_bash_call_to_the_routing() -> None:

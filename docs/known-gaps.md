@@ -498,6 +498,24 @@ spliced names, short names, defaults and Grep and Glob braces). What is still op
   (`git -C <store> status` shows what).
 - Adopt was not tested on case-insensitive filesystems.
 
+## coven memory search
+
+- The search reads the entries as they are on disk, not as they are committed, so an entry that is
+  not committed yet is found.
+- It matches letters, not meaning. A lesson written in other words than the ones searched is
+  missed; search again with other words before you say there is nothing.
+- The secrets guard sees the search as a command: a word it refuses (`.env`) is refused in a search
+  too, and the search does not run.
+- `coven memory search claude-code` is refused for a project manager: the production guard reads
+  the command as written, and the package's name falls under the rule on installing Claude Code.
+- The production guard reads the words of a lone search as data, so a live system's name in it is
+  not refused. A search next to a pipe, a redirection, a `$`, a `~_` (zsh's last word), an unquoted
+  bracket (`shop[db]`; quoted, it passes) or a command that writes a file is read whole, and a live
+  system's name in it is refused. Search by itself, with plain words.
+- Under OpenCode, a session whose working folder is coven's own checkout has its search refused by
+  the server guard: `coven` is not a program that only reads, and that checkout is read-only to any
+  other line. Search from a project folder or from a worktree under `.claude/worktrees/`.
+
 ## aquelarre
 
 - The mod API is early access. aquelarre follows it as Claude Code ships it, and a release can

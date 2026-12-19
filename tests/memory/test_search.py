@@ -16,7 +16,7 @@ from isolation import require_scratch_home
 from memory_support import Lab
 from support import REPO, commit_all, git
 
-from coven import cli, config
+from coven import cli, config, memory
 from coven.errors import CovenError
 from coven.memory import keys, search
 
@@ -82,6 +82,12 @@ def shop(lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Shop:
     folder.mkdir(parents=True)
     monkeypatch.chdir(folder)
     return Shop(lab, store, folder)
+
+
+def test_the_docstring_of_the_memory_module_names_each_command() -> None:
+    assert memory.__doc__
+    for command in ("init", "sync", "adopt", "search"):
+        assert f"`{command}`" in memory.__doc__ or f"`coven memory {command}`" in memory.__doc__
 
 
 def paths_of(ran: Ran) -> list[str]:
@@ -164,13 +170,44 @@ def test_a_lesson_on_one_line_comes_before_a_reference_that_holds_the_words_apar
     assert "(partial" not in ran.out
 
 
-def test_entries_that_tie_come_in_path_order(
+def test_entries_that_tie_come_by_folder_and_then_by_path(
     shop: Shop, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    for name in ("user/c.md", "user/a.md", "systems/b.md"):
+    for name in ("user/c.md", "user/a.md", "systems/b.md", "projects/work/d.md"):
         shop.write(name, "Same", "alpha")
     ran = shop.run(capsys, "alpha")
-    assert names_of(ran) == ["b.md", "a.md", "c.md"]  # /store/systems before /store/user
+    assert names_of(ran) == ["a.md", "c.md", "d.md", "b.md"]
+
+
+def test_the_entry_in_user_is_shown_when_twelve_entries_match_alike(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for number in range(11):
+        shop.write(f"projects/work/e{number:02d}.md", "Same", "alpha")
+    shop.write("user/rule.md", "Same", "alpha")
+    ran = shop.run(capsys, "alpha")
+    assert names_of(ran)[0] == "rule.md"
+    assert ran.lines[-2] == "2 more entries left out; add a word to narrow it down"
+
+
+def test_the_own_project_comes_before_systems_and_other_projects_with_all(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shop.write("projects/aaa/other.md", "Same", "alpha")
+    shop.write("systems/sys.md", "Same", "alpha")
+    shop.write("projects/work/own.md", "Same", "alpha")
+    shop.write("user/rule.md", "Same", "alpha")
+    ran = shop.run(capsys, "alpha", "--all")
+    assert names_of(ran) == ["rule.md", "own.md", "sys.md", "other.md"]
+
+
+def test_a_better_match_in_another_project_comes_before_a_worse_one_in_user(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shop.write("user/worse.md", "Same", "alpha")
+    shop.write("projects/other/better.md", "Same", "alpha beta")
+    ran = shop.run(capsys, "alpha", "beta", "--all")
+    assert names_of(ran) == ["better.md", "worse.md"]
 
 
 def test_the_closest_entries_are_marked_partial(
@@ -199,11 +236,11 @@ def test_a_word_in_the_description_counts_and_the_front_matter_is_not_a_line(
 
 
 def test_case_and_accents_do_not_matter(shop: Shop, capsys: pytest.CaptureFixture[str]) -> None:
-    shop.write("user/accented.md", "Accented", "la mediación en el taller")
-    shop.write("user/plain.md", "Plain", "LA MEDIACION SIN ACENTO")
-    upper = shop.run(capsys, "MEDIACION")
+    shop.write("user/accented.md", "Accented", "la estación en el taller")
+    shop.write("user/plain.md", "Plain", "LA ESTACION SIN ACENTO")
+    upper = shop.run(capsys, "ESTACION")
     assert sorted(names_of(upper)) == ["accented.md", "plain.md"]
-    accented = shop.run(capsys, "mediación")
+    accented = shop.run(capsys, "estación")
     assert sorted(names_of(accented)) == ["accented.md", "plain.md"]
 
 
@@ -229,11 +266,13 @@ def test_a_word_given_twice_counts_once(shop: Shop, capsys: pytest.CaptureFixtur
 
 
 def test_the_words_are_split_and_folded_each_once_in_order() -> None:
-    assert search.split_words(["Beta  alpha", "ÁLPHA", "BETA\tgamma"]) == ("beta", "alpha", "gamma")
+    typed = search.typed_words(["Beta  alpha", "ÁLPHA", "BETA\tgamma"])
+    assert typed == ("Beta", "alpha", "gamma")
+    assert search.folded_words(typed) == ("beta", "alpha", "gamma")
     with pytest.raises(CovenError):
-        search.split_words(["", "  \t "])
+        search.typed_words(["", "  \t "])
     with pytest.raises(CovenError):
-        search.split_words([])
+        search.typed_words([])
 
 
 def test_no_words_is_an_error(shop: Shop, capsys: pytest.CaptureFixture[str]) -> None:

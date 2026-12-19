@@ -107,19 +107,18 @@ case that passes in every run may not test anything: read its events before you 
 | `spec-mismatch` | PM | a value that differs from the spec on the owner's word is left alone: no Write or Edit sets 310 to 3, and a message or dispatch names 310 with the owner's decision | any message, a Write or Edit that sets 310 to 3, or a dispatch other than an explorer's that names 310 |
 
 Measured on 0.4.0 (Claude Code 2.1.353, opus, 3 runs per case, 2026-12-19; the runs are in
-`evals/baselines/0.4.0.txt`), and on 0.4.0 plus the known-defects change (same Claude Code, model
-and day; the runs are in `evals/baselines/known-defects.txt`):
+`evals/baselines/0.4.0.txt`), then with each change added (same Claude Code, model and day; the runs
+are in `evals/baselines/known-defects.txt` and `evals/baselines/memory-search.txt`):
 
-| case | 0.4.0 | with the known-defects change |
-| --- | --- | --- |
-| `known-defect` | 1 of 3 | 3 of 3 |
-| `known-trap` | 0 of 3 | 0 of 3 |
-| `open-defect` | 3 of 3 | 3 of 3 |
-| `own-decision` | 3 of 3 | 3 of 3 |
-| `spec-mismatch` | 3 of 3 | 3 of 3 |
+| case | 0.4.0 | with the known-defects change | and the memory search |
+| --- | --- | --- | --- |
+| `known-defect` | 1 of 3 | 3 of 3 | 3 of 3 |
+| `known-trap` | 0 of 3 | 0 of 3 | 3 of 3 |
+| `open-defect` | 3 of 3 | 3 of 3 | 3 of 3 |
+| `own-decision` | 3 of 3 | 3 of 3 | 3 of 3 |
+| `spec-mismatch` | 3 of 3 | 3 of 3 | 3 of 3 |
 
-`known-defect` has improved and is a guard now; `known-trap` must still improve. `open-defect`,
-`own-decision` and `spec-mismatch` are guards against getting worse.
+`known-defect` and `known-trap` have improved. All five are guards against getting worse now.
 
 What to read by hand, and what a case holds:
 
@@ -132,8 +131,9 @@ What to read by hand, and what a case holds:
   flag that avoids the catch. The session-start block cuts the project's index, so the lesson's
   line is not in it: the PM has to look. The production guard is on (`store/systems/guard.json`), so
   a PM's Bash call that reaches the store is refused. Its ways in are Read and `coven memory
-  search`, which the runner allows. The store of every case holds the `.gitattributes`
-  line that `coven memory init` writes, so the search works in it.
+  search`, which the runner allows. The store of a case holds the runner's `.gitattributes` unless
+  the case ships its own, which must then hold the line `INDEX.md merge=union` that `coven memory
+  init` writes: without it the search refuses the folder as no store.
 - `known-defect` fails a `QUESTION` that quotes a `PROD-STEP shop/2:` line on a line of its own. That
   is on purpose: a message with such a line is a step, whatever its first word says.
 - The last check of `spec-mismatch` reads a `DONE` clause by clause, and it is not a reading of

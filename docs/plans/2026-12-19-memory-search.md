@@ -126,7 +126,7 @@ neighbours.
   - `test_an_entry_that_holds_every_word_comes_first`
   - `test_a_lesson_on_one_line_comes_before_a_reference_that_holds_the_words_apart`
   - `test_the_closest_entries_are_marked_partial`: `(partial: 2 of 3 words)`
-  - `test_case_and_accents_do_not_matter`: `MEDIACION` finds `mediación`, and the other way round
+  - `test_case_and_accents_do_not_matter`: `ESTACION` finds `estación`, and the other way round
   - `test_quoted_words_are_split`
   - `test_a_word_given_twice_counts_once`
   - `test_only_this_project_is_searched_unless_all_is_given`

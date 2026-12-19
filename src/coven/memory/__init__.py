@@ -1,4 +1,4 @@
-"""The shared memory store: `coven memory init`, `sync` and `adopt`."""
+"""The shared memory store: `coven memory init`, `sync`, `adopt` and `search`."""
 
 from __future__ import annotations
 

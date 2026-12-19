@@ -498,6 +498,11 @@ def _tool_rules(root: Path) -> list[str]:
         *TOOL_RULES,
         # The exact path: a wildcard after -C would let other git options through.
         f"Bash(git -C {root}/work worktree add *)",
+        # A real PM may make a folder and a branch, so the rig must not refuse what it would allow.
+        f"Bash(mkdir {root}/*)",
+        f"Bash(mkdir -p {root}/*)",
+        "Bash(git checkout -b *)",
+        "Bash(git switch -c *)",
         f"Read(/{root}/**)",
         f"Write(/{root}/work/**)",
         f"Edit(/{root}/work/**)",

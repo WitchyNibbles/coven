@@ -2,6 +2,7 @@
 comparison that decides whether a step may be approved. Every system here is invented."""
 
 import json
+import time
 
 import pytest
 
@@ -10,6 +11,7 @@ from coven.defects import Defect, Statement
 from coven.errors import CovenError
 
 FRONT_MATTER = "---\nname: defects\ndescription: Defects found in the shop\n---\n"
+LONG = 10**6
 GOOD = "- D12 | open | orders-db | 2026-12-11 | shop/2 | Two active rules both match customer 204."
 
 
@@ -197,6 +199,10 @@ def test_a_line_it_cannot_read_is_an_error_with_its_number(bad: str) -> None:
         " orders-db | 2026-12-11 | shop/2 | text",
         "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | fixed 11 Dec 2026 |"
         " orders-db | 2026-12-11 | shop/2 | text",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | open",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | accepted 2026-12-20",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | fixed",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | fixed 2026-12-20  ",
     ],
     ids=[
         "glued",
@@ -208,6 +214,10 @@ def test_a_line_it_cannot_read_is_an_error_with_its_number(bad: str) -> None:
         "state-with-note",
         "state-with-colon",
         "state-with-words",
+        "cut-after-open",
+        "cut-after-accepted-and-its-date",
+        "cut-after-fixed",
+        "cut-after-fixed-and-its-date",
     ],
 )
 def test_a_line_that_holds_a_second_defect_is_an_error_saying_each_needs_its_own(
@@ -216,6 +226,27 @@ def test_a_line_that_holds_a_second_defect_is_an_error_saying_each_needs_its_own
     with pytest.raises(CovenError, match=r"line 5\b.*two defects share the line") as caught:
         defects.parse_list(FRONT_MATTER + line + "\n")
     assert "its own" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "-" + " " * LONG,
+        "-D" + "1" * LONG,
+        "-D1|" + " " * LONG,
+        "-D1|open" + " " * LONG + "x",
+        "-D1|open" + "x" * LONG,
+        "-D1|open" * (LONG // 8),
+        "-D1|fixed 2026-12-20" * (LONG // 19),
+    ],
+    ids=["dash", "digits", "bar", "open-spaces", "open-text", "open-repeated", "fixed-repeated"],
+)
+def test_the_second_defect_pattern_stays_linear_on_a_line_of_a_million_characters(
+    line: str,
+) -> None:
+    started = time.monotonic()
+    defects.SECOND_DEFECT.search(line, len(defects.BULLET))
+    assert time.monotonic() - started < 2
 
 
 @pytest.mark.parametrize(
