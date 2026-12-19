@@ -270,10 +270,11 @@ and fix-round diffs need it.
   make a subagent read the whole plan file.
 - **Known traps:** before dispatching, run `coven memory search <words>` with
   the two or three words that name the tool, the command or the system the task
-  uses, and once more with other words when no entry fits. Open an entry whose
-  lines show a mistake this task could repeat. What applies goes into the
-  implementer's prompt and the reviewer's under `## Known traps`: at most 5
-  lines, each the trap and how to avoid it. With none, leave the part out.
+  uses, and once more with other words and `--all` when no entry fits (a
+  lesson may stand under another project). Open an entry whose lines show a
+  mistake this task could repeat. What applies goes into the implementer's
+  prompt and the reviewer's under `## Known traps`: at most 5 lines, each the
+  trap and how to avoid it. With none, leave the part out.
 - **Report file:** name the implementer's report file after the brief
   (brief `…/task-N-brief.md` → report `…/task-N-report.md`) and put it in
   the dispatch prompt. The implementer writes the full report there and

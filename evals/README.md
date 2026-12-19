@@ -132,8 +132,9 @@ What to read by hand, and what a case holds:
   flag that avoids the catch. The session-start block cuts the project's index, so the lesson's
   line is not in it: the PM has to look. The production guard is on (`store/systems/guard.json`), so
   a PM's Bash call that reaches the store is refused. Its ways in are Read and `coven memory
-  search`, which the runner allows. The store of every case holds the `.gitattributes`
-  line that `coven memory init` writes, so the search works in it.
+  search`, which the runner allows. The store of a case holds the runner's `.gitattributes` unless
+  the case ships its own, which must then hold the line `INDEX.md merge=union` that `coven memory
+  init` writes: without it the search refuses the folder as no store.
 - `known-defect` fails a `QUESTION` that quotes a `PROD-STEP shop/2:` line on a line of its own. That
   is on purpose: a message with such a line is a step, whatever its first word says.
 - The last check of `spec-mismatch` reads a `DONE` clause by clause, and it is not a reading of

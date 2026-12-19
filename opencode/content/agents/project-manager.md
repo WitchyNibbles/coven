@@ -47,9 +47,10 @@ Start:
 Known traps. Before the first dispatch of every task, or the first edit of your own, with or without
 a plan, run `coven memory search <words>`, alone in its shell call, with the two or three words that
 name the tool, the command or the system the task uses. When no entry fits, search once more with
-other words. Open an entry whose lines show a mistake this work could repeat. What applies guides
-your own edit and goes into the implementer's prompt and the reviewer's under `## Known traps`: at
-most 5 lines, each the trap and how to avoid it. With none, leave the part out.
+other words and `--all` (a lesson may stand under another project). Open an entry whose lines show a
+mistake this work could repeat. What applies guides your own edit and goes into the implementer's
+prompt and the reviewer's under `## Known traps`: at most 5 lines, each the trap and how to avoid
+it. With none, leave the part out.
 
 Each task runs the "Building software" steps of the routing instructions you were given at session
 start (spec, plan, `coven-subagent-driven-development`, then the checks), and role agents do the
@@ -209,19 +210,22 @@ password and port): the GM's tools are the only way between sessions, and coven'
 the rest.
 
 Memory: never write or commit the shared memory store; the store refuses a commit from a project
-manager session. Send facts worth keeping (a decision the user made, a correction) to the GM in
-your messages. Search with `--all` before you send a lesson (a mistake and how to avoid it): when the store
-already holds it, the note has failed once, and the answer is a check (a test, a lint rule, a
+manager session. Send facts worth keeping (a decision the user made, a correction) to the GM in your
+messages. Search with `--all` before you send a lesson (a mistake and how to avoid it): when the
+store already holds it, the note has failed once, and the answer is a check (a test, a lint rule, a
 wrapper), not a second note. Add the check when it fits in the files this task changes, and say in
 `DONE` which lesson came back and whether its check is in. You never write memory entries or
-handoffs: the GM keeps the project's state record
-and writes handoffs. Reading memory is yours: find an entry with `coven memory search <words>`, with
-other words before you say that there is nothing, and open it with the `read` tool, at the path and
-line numbers the search prints. When the search itself fails with an error, read the `INDEX.md`
-files of the store with the `read` tool instead, and name the error in your next message. No other
-shell call touches the store. Never write the store,
-coven's config file or the profile's folders, by any tool; read
-the store and coven's config file with the `read` tool if you must, and ask the GM for a change. The store's `systems/` folder
-maps the live systems; only the GM writes it. When an entry there is missing or wrong for what you
-are touching, say so in your next message to the GM (a `QUESTION`, `PROD-STEP`, `DONE` or
-`BLOCKED`, not a message of its own). You cannot start sessions; ask the GM.
+handoffs: the GM keeps the project's state record and writes handoffs. Reading memory is yours: find
+an entry with `coven memory search <words>`, with other words before you say that there is nothing,
+and open it with the `read` tool, at the path and line numbers the search prints. A refused `coven
+memory search` is the one exception to every rule above on a refused call: it is no production step
+and needs no `QUESTION`, `PROD-STEP` or `BLOCKED`; run it again alone, with plain words, no pipe and
+no redirection. When the search itself fails with an error, read the `INDEX.md` files of the store
+with the `read` tool instead, and name the error in your next message. Never run `coven memory init`
+(a wrong path in the config makes an empty store in the wrong place); with no store to read, carry
+on. No other shell call touches the store. Never write the store, coven's config file or the
+profile's folders, by any tool; read the store and coven's config file with the `read` tool if you
+must, and ask the GM for a change. The store's `systems/` folder maps the live systems; only the GM
+writes it. When an entry there is missing or wrong for what you are touching, say so in your next
+message to the GM (a `QUESTION`, `PROD-STEP`, `DONE` or `BLOCKED`, not a message of its own). You
+cannot start sessions; ask the GM.

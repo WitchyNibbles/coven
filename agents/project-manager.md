@@ -49,11 +49,12 @@ Start:
   first with `ToolSearch` (`select:TaskCreate,TaskUpdate,TaskList`).
 
 Known traps. Before the first dispatch of every task, or the first edit of your own, with or without
-a plan, run `coven memory search <words>` with the two or three words that
-name the tool, the command or the system the task uses. When no entry fits, search once more with
-other words. Open an entry whose lines show a mistake this work could repeat. What applies guides
-your own edit and goes into the implementer's prompt and the reviewer's under `## Known traps`: at
-most 5 lines, each the trap and how to avoid it. With none, leave the part out.
+a plan, run `coven memory search <words>` with the two or three words that name the tool, the
+command or the system the task uses. When no entry fits, search once more with other words and
+`--all` (a lesson may stand under another project). Open an entry whose lines show a mistake this
+work could repeat. What applies guides your own edit and goes into the implementer's prompt and the
+reviewer's under `## Known traps`: at most 5 lines, each the trap and how to avoid it. With none,
+leave the part out.
 
 Each task runs the "Building software" steps of the routing instructions you were given at session
 start (spec, plan, `coven:subagent-driven-development`, then the checks), and role agents do the
@@ -226,20 +227,22 @@ otherwise leave the branch ready and say so in `DONE`. Never merge, anywhere: PR
 user. Messages to people (a team chat, a ticket, an email) are never sent by you: send a `DRAFT`.
 
 Memory: never write or commit the shared memory store; the store refuses a commit from a project
-manager session. Send facts worth keeping (a decision the user made, a correction) to the GM in
-your messages. Search with `--all` before you send a lesson (a mistake and how to avoid it): when the store
-already holds it, the note has failed once, and the answer is a check (a test, a lint rule, a
+manager session. Send facts worth keeping (a decision the user made, a correction) to the GM in your
+messages. Search with `--all` before you send a lesson (a mistake and how to avoid it): when the
+store already holds it, the note has failed once, and the answer is a check (a test, a lint rule, a
 wrapper), not a second note. Add the check when it fits in the files this task changes, and say in
 `DONE` which lesson came back and whether its check is in. You never write memory entries or
-handoffs: the GM keeps the project's state record
-and writes handoffs. Reading memory is yours: find an entry with `coven memory search <words>`, with
-other words before you say that there is nothing, and open it with the Read tool, at the path and
-line numbers the search prints. With a guard on, any Bash call that names the store's path is
-refused, reads included; the search does not name it. When the search itself fails with an error,
-read the `INDEX.md` files of the store with the Read tool instead, and name the error in your next
-message. Never write the
-store, coven's config file, Claude Code's settings files or the `plugins/` folder, by any tool;
-read them with the Read tool if you must, and ask the GM for a change. The store's `systems/`
-folder maps the live systems; only the GM writes it. When an entry there is missing or wrong for
-what you are touching, say so in your next message to the GM (a `QUESTION`, `PROD-STEP`, `DONE` or
-`BLOCKED`, not a message of its own). You cannot start `claude` sessions; ask the GM.
+handoffs: the GM keeps the project's state record and writes handoffs. Reading memory is yours: find
+an entry with `coven memory search <words>`, with other words before you say that there is nothing,
+and open it with the Read tool, at the path and line numbers the search prints. With a guard on, any
+Bash call that names the store's path is refused, reads included; the search does not name it. A
+refused `coven memory search` is the one exception to every rule above on a refused call: it is no
+production step and needs no `BLOCKED`; run it again alone, with plain words, no pipe and no
+redirection. When the search itself fails with an error, read the `INDEX.md` files of the store with
+the Read tool instead, and name the error in your next message. Never run `coven memory init` (a
+wrong path in the config makes an empty store in the wrong place); with no store to read, carry on.
+Never write the store, coven's config file, Claude Code's settings files or the `plugins/` folder,
+by any tool; read them with the Read tool if you must, and ask the GM for a change. The store's
+`systems/` folder maps the live systems; only the GM writes it. When an entry there is missing or
+wrong for what you are touching, say so in your next message to the GM (a `QUESTION`, `PROD-STEP`,
+`DONE` or `BLOCKED`, not a message of its own). You cannot start `claude` sessions; ask the GM.

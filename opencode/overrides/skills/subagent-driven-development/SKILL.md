@@ -1,4 +1,4 @@
-<!-- opencode override of skills/subagent-driven-development/SKILL.md sha256:be22f13c45a43b703e183424ac57753ef3322dd62575d6964c78c2547fc2cda4 -->
+<!-- opencode override of skills/subagent-driven-development/SKILL.md sha256:dea23565c54667dd69d206d62aa52153150892469122df8e13f5e2e99381341b -->
 ---
 name: subagent-driven-development
 description: Use when executing implementation plans with independent tasks in the current session
@@ -294,10 +294,11 @@ and fix-round diffs need it.
   make a subagent read the whole plan file.
 - **Known traps:** before dispatching, run `coven memory search <words>` with
   the two or three words that name the tool, the command or the system the task
-  uses, and once more with other words when no entry fits. Open an entry whose
-  lines show a mistake this task could repeat. What applies goes into the
-  implementer's prompt and the reviewer's under `## Known traps`: at most 5
-  lines, each the trap and how to avoid it. With none, leave the part out.
+  uses, and once more with other words and `--all` when no entry fits (a
+  lesson may stand under another project). Open an entry whose lines show a
+  mistake this task could repeat. What applies goes into the implementer's
+  prompt and the reviewer's under `## Known traps`: at most 5 lines, each the
+  trap and how to avoid it. With none, leave the part out.
 - **Report file:** name the implementer's report file after the brief
   (brief `…/task-N-brief.md` → report `…/task-N-report.md`) and put it in
   the dispatch prompt. The implementer writes the full report there and

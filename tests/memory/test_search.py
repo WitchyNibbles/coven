@@ -16,7 +16,7 @@ from isolation import require_scratch_home
 from memory_support import Lab
 from support import REPO, commit_all, git
 
-from coven import cli, config
+from coven import cli, config, memory
 from coven.errors import CovenError
 from coven.memory import keys, search
 
@@ -82,6 +82,12 @@ def shop(lab: Lab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Shop:
     folder.mkdir(parents=True)
     monkeypatch.chdir(folder)
     return Shop(lab, store, folder)
+
+
+def test_the_docstring_of_the_memory_module_names_each_command() -> None:
+    assert memory.__doc__
+    for command in ("init", "sync", "adopt", "search"):
+        assert f"`{command}`" in memory.__doc__ or f"`coven memory {command}`" in memory.__doc__
 
 
 def paths_of(ran: Ran) -> list[str]:
