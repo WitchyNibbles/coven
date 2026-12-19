@@ -36,9 +36,12 @@ below: just do them.
 - Writing or reviewing Python or TypeScript -> `coven-clean-code`.
 
 ## Shared memory
-Facts that should outlive a session live in one git store. The pointer at the end of this file names
-its path. At the start of work read `user/INDEX.md` and `projects/<key>/INDEX.md` in the store.
-`<key>` is the folder name of the repo's main checkout (a worktree uses its parent repo).
+
+Facts that should outlive a session live in one git store. The pointer at the end of this file
+names its path. At the start of work read `user/INDEX.md` and `projects/<key>/INDEX.md` in the
+store. `<key>` is the folder name of the repo's
+main checkout (a worktree uses its parent repo).
+
 Find an entry with `coven memory search <words>`: the two or three words that name the tool, the
 system or the mistake, then other words before you say that there is nothing. Open it with the
 `read` tool, at the path and line numbers the search prints.

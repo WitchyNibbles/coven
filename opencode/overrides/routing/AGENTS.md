@@ -1,4 +1,4 @@
-<!-- opencode override of instructions/routing.md sha256:126ddbb019da0f4514d578a02077baa57a354069f060ec5a5dcaf3fd010e5a4b -->
+<!-- opencode override of instructions/routing.md sha256:2e65b428c75ad36d7f1fcc9fb9dcb0aca9bf08587c3ce326b65e939f63fdd8eb -->
 # coven routing
 
 Project config is off in this profile: at the start of work in a repo, read its `AGENTS.md` and
@@ -37,9 +37,12 @@ below: just do them.
 - Writing or reviewing Python or TypeScript -> `coven-clean-code`.
 
 ## Shared memory
-Facts that should outlive a session live in one git store. The pointer at the end of this file names
-its path. At the start of work read `user/INDEX.md` and `projects/<key>/INDEX.md` in the store.
-`<key>` is the folder name of the repo's main checkout (a worktree uses its parent repo).
+
+Facts that should outlive a session live in one git store. The pointer at the end of this file
+names its path. At the start of work read `user/INDEX.md` and `projects/<key>/INDEX.md` in the
+store. `<key>` is the folder name of the repo's
+main checkout (a worktree uses its parent repo).
+
 Find an entry with `coven memory search <words>`: the two or three words that name the tool, the
 system or the mistake, then other words before you say that there is nothing. Open it with the
 `read` tool, at the path and line numbers the search prints.

@@ -1,4 +1,4 @@
-<!-- opencode override of skills/manager/SKILL.md sha256:e042d3def831caa17b2f1c2ca57a63db076b074d670b8663f621ccfc923e8fa9 -->
+<!-- opencode override of skills/manager/SKILL.md sha256:8f4ade814f1f34f80ff516f5652450fdb01f52b0f53934135edbda86d50bd517 -->
 ---
 name: manager
 description: Act as the user's general manager. Take the projects they hand over, run one background project manager per project, answer its questions from evidence, and bring the user only real questions, production steps and results. Use when the user hands over a project or tasks, asks "what's next?", or asks to manage or continue their projects.
@@ -297,8 +297,9 @@ again. `<project>/<task>` is `<project>/user` for a defect the user reported.
   the step now and fix it later. The second is the `accepted` of that step, and the defect stays
   `open`: add `(accepted for now: <date>, <project>/<task>)` to its text, so that the next step can
   name that answer. Start nothing by yourself. "Leave it" sets `accepted <date>`, a fix that is live
-  and checked sets `fixed <date>`, and so does a defect that turns out to be deliberate, with the
-  reason in its text; anything else stays `open`.
+  and checked sets `fixed
+  <date>`, and so does a defect that turns out to be deliberate, with the reason in its text;
+  anything else stays `open`.
 - Every `PROD-STEP` has one or more `Known defects:` lines: `none (<what was checked>)`,
   `fixes <ids>`, `unrelated <ids> (<why the step does not reach them>)` or
   `accepted <ids> (<date>, <project>/<task>)`. Before you show the step, compare them with the open
@@ -318,8 +319,8 @@ again. `<project>/<task>` is `<project>/user` for a defect the user reported.
   yourself: tell its PM `ANSWER <project>/<task>: step stopped, do not run it: <id>, <what is
   wrong>`, send the user's answer when it comes, and the PM sends the step again with a
   `Known defects:` line for it. Then the defect is a new one, as above. A `QUESTION` about a defect
-  found after the go-live goes to the user at once, after its line is committed and before anything
-  else that waits.
+  found after the go-live
+  goes to the user at once, after its line is committed and before anything else that waits.
 
 ### No guard
 

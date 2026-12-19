@@ -296,8 +296,9 @@ again. `<project>/<task>` is `<project>/user` for a defect the user reported.
   the step now and fix it later. The second is the `accepted` of that step, and the defect stays
   `open`: add `(accepted for now: <date>, <project>/<task>)` to its text, so that the next step can
   name that answer. Start nothing by yourself. "Leave it" sets `accepted <date>`, a fix that is live
-  and checked sets `fixed <date>`, and so does a defect that turns out to be deliberate, with the
-  reason in its text; anything else stays `open`.
+  and checked sets `fixed
+  <date>`, and so does a defect that turns out to be deliberate, with the reason in its text;
+  anything else stays `open`.
 - Every `PROD-STEP` has one or more `Known defects:` lines: `none (<what was checked>)`,
   `fixes <ids>`, `unrelated <ids> (<why the step does not reach them>)` or
   `accepted <ids> (<date>, <project>/<task>)`. Before you show the step, compare them with the open
@@ -317,8 +318,8 @@ again. `<project>/<task>` is `<project>/user` for a defect the user reported.
   yourself: tell its PM `ANSWER <project>/<task>: step stopped, do not run it: <id>, <what is
   wrong>`, send the user's answer when it comes, and the PM sends the step again with a
   `Known defects:` line for it. Then the defect is a new one, as above. A `QUESTION` about a defect
-  found after the go-live goes to the user at once, after its line is committed and before anything
-  else that waits.
+  found after the go-live
+  goes to the user at once, after its line is committed and before anything else that waits.
 
 ### No guard
 

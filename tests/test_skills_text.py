@@ -1570,6 +1570,17 @@ def test_with_a_guard_on_the_search_is_the_bash_call_a_pm_may_make_for_the_store
     ) in memory
 
 
+@pytest.mark.parametrize("label", ["Known traps.", "Production.", "Memory:"])
+def test_each_labelled_part_of_the_pm_text_starts_a_paragraph(pm_path: Path, label: str) -> None:
+    assert f"\n\n{label} " in pm_path.read_text(encoding="utf-8")
+
+
+@HARNESSES
+def test_the_shared_memory_heading_of_the_routing_stands_alone(harness: str) -> None:
+    text = ROUTING_SOURCES[harness].read_text(encoding="utf-8")
+    assert "\n\n## Shared memory\n\n" in text
+
+
 def known_traps_part(path: Path) -> str:
     """The PM's own step: from its name up to the paragraph that starts the role agents' work."""
     return section(path, "Known traps. Before", "Each task runs the")
@@ -1579,7 +1590,8 @@ def test_a_pm_searches_before_the_first_dispatch_of_every_task_planned_or_not(
     pm_path: Path,
 ) -> None:
     part = known_traps_part(pm_path)
-    assert "Before the first dispatch of every task, a small one without a plan too" in part
+    assert "Before the first dispatch of every task, or the first edit of your own" in part
+    assert "with or without a plan" in part
     assert SEARCH in part
     assert "two or three words that name the tool, the command or the system" in part
     assert "When no entry fits, search once more with other words" in part
@@ -1589,6 +1601,7 @@ def test_a_pm_hands_the_traps_that_apply_to_the_implementer_and_the_reviewer(
     pm_path: Path,
 ) -> None:
     part = known_traps_part(pm_path)
+    assert "What applies guides your own edit" in part
     assert "the implementer's prompt and the reviewer's under `## Known traps`" in part
     assert "at most 5 lines, each the trap and how to avoid it" in part
     assert "With none, leave the part out" in part

@@ -38,10 +38,13 @@ below: just do them.
 - First run, or something in coven looks broken -> `coven:setup` (it runs `coven doctor`).
 
 ## Shared memory
+
 Facts that should outlive a session live in one git store. The "Shared memory" block at session
-start names its path and holds the indexes. If there is no such block, read `user/INDEX.md` and
-`projects/<key>/INDEX.md` in the store yourself. `<key>` is the folder name of the repo's main
-checkout (a worktree uses its parent repo; the block's `Project key:` line names it).
+start names its path and holds the indexes. If there is no
+such block, read `user/INDEX.md` and `projects/<key>/INDEX.md` in the store yourself. `<key>` is
+the folder name of the repo's main checkout (a worktree uses its parent repo; the block's
+`Project key:` line names it).
+
 Find an entry with `coven memory search <words>`: the two or three words that name the tool, the
 system or the mistake, then other words before you say that there is nothing. Run it alone in its
 Bash call, with no pipe, redirect, `$` or bracket: otherwise a production guard reads its words as

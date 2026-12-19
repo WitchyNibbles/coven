@@ -1,4 +1,4 @@
-<!-- opencode override of skills/subagent-driven-development/SKILL.md sha256:706c1a5230c1b3ba69139544fd67e94fd02be629a512c1dfd52cbd704039cfe2 -->
+<!-- opencode override of skills/subagent-driven-development/SKILL.md sha256:581b3cee22667bec31863c9011689046ad8d07b94a2b1c7940059784a13f091c -->
 ---
 name: subagent-driven-development
 description: Use when executing implementation plans with independent tasks in the current session
@@ -293,20 +293,20 @@ and fix-round diffs need it.
   magic strings, signatures, test cases) appear only in the brief. Never
   make a subagent read the whole plan file.
 - **Known traps:** before dispatching, run `coven memory search <words>` with
-  the two or three words that name the tool, the command or the system the
-  task uses, and once more with other words when no entry fits. Open an entry
-  whose lines show a mistake this task could repeat. What applies goes into
-  the implementer's prompt and the reviewer's under `## Known traps`: at most
-  5 lines, each the trap and how to avoid it. With none, leave the part out.
+  the two or three words that name the tool, the command or the system the task
+  uses, and once more with other words when no entry fits. Open an entry whose
+  lines show a mistake this task could repeat. What applies goes into the
+  implementer's prompt and the reviewer's under `## Known traps`: at most 5
+  lines, each the trap and how to avoid it. With none, leave the part out.
 - **Report file:** name the implementer's report file after the brief
   (brief `…/task-N-brief.md` → report `…/task-N-report.md`) and put it in
   the dispatch prompt. The implementer writes the full report there and
   returns only status, commits, a one-line test summary, and concerns.
 - A dispatch prompt describes one task, not the session's history. Do not
-  paste accumulated prior-task summaries ("state after Tasks 1-3") into later
-  dispatches — a real session's dispatch hit 42k chars of which 99% was pasted
-  history. A fresh subagent needs its task, its known traps, the interfaces it
-  touches, and the global constraints. Nothing else.
+  paste accumulated prior-task summaries ("state after Tasks 1-3") into
+  later dispatches — a real session's dispatch hit 42k chars of which 99%
+  was pasted history. A fresh subagent needs its task, its known traps, the
+  interfaces it touches, and the global constraints. Nothing else.
 - The dispatch carries the no-subagents contract (it is in the
   implementer template): the implementer never dispatches subagents —
   not helpers, and never a reviewer. Review arrives from you, after the

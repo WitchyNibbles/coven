@@ -21,7 +21,8 @@ Subagent (coven:implementer):
 
     ## Known traps
 
-    [At most 5 lines, each the trap and how to avoid it. With none, leave this part out]
+    [At most 5 lines, each the trap and how to avoid it. With none, leave this
+    part out]
 
     ## Before You Begin
 
