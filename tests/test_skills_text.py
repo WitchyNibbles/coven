@@ -885,12 +885,21 @@ def flat(path: Path) -> str:
     return " ".join(path.read_text(encoding="utf-8").split())
 
 
+def section(path: Path, start: str, end: str) -> str:
+    """The flat text of `path` from `start` up to `end`; fails naming the file for a missing marker."""
+    text = flat(path)
+    name = f"{path.parent.name}/{path.name}"
+    first = text.find(start)
+    assert first >= 0, f"{name} has no {start!r}"
+    last = text.find(end)
+    assert last >= 0, f"{name} has no {end!r}"
+    assert first < last, f"{name} has {end!r} before {start!r}"
+    return text[first:last]
+
+
 def known_defects_part(path: Path) -> str:
     """The PM's "Known defects." part: from its first words up to "Production."."""
-    text = flat(path)
-    start = text.find("Known defects. A defect matters")
-    assert start >= 0, f"{path.name} has no Known defects part"
-    return text[start : text.index("Production. Any change")]
+    return section(path, "Known defects. A defect matters", "Production. Any change")
 
 
 @pytest.fixture(params=sorted(PM_SOURCES), ids=sorted(PM_SOURCES))
@@ -899,9 +908,7 @@ def pm_path(request: pytest.FixtureRequest) -> Path:
 
 
 def test_the_known_defects_part_comes_before_production(pm_path: Path) -> None:
-    text = flat(pm_path)
-    start = text.find("Known defects. A defect matters")
-    assert 0 <= start < text.index("Production. Any change")
+    assert known_defects_part(pm_path)
 
 
 def test_a_defect_matters_to_a_step_that_changes_enables_or_loads_it(pm_path: Path) -> None:
@@ -1070,10 +1077,7 @@ def manager_path(request: pytest.FixtureRequest) -> Path:
 
 def manager_defects_part(path: Path) -> str:
     """The manager's "### Known defects" part, up to "### No guard"."""
-    text = flat(path)
-    start = text.find("### Known defects")
-    assert start >= 0, f"{path.parent.name} has no Known defects part"
-    return text[start : text.index("### No guard")]
+    return section(path, "### Known defects", "### No guard")
 
 
 def test_the_known_defects_part_is_the_first_under_production_steps(manager_path: Path) -> None:
@@ -1321,9 +1325,9 @@ FORM_TEXTS = {
 
 def quoted_forms(path: Path) -> list[str]:
     """The forms of a `Known defects:` line a text quotes, as it writes them (placeholders in)."""
-    text = flat(path)
     if path.parent.name == "agents":
         return re.findall(r"`Known defects: ([^`]*)`", known_defects_part(path))
+    text = flat(path)
     part = manager_defects_part(path)
     start = part.index("`Known defects:` lines: ") + len("`Known defects:` lines: ")
     listed = part[start : part.index(" Before you show the step", start)]

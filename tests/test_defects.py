@@ -406,10 +406,12 @@ def test_compare_refuses_with_a_message_in_one_line() -> None:
     assert "\n" not in str(caught.value)
 
 
-def test_open_is_the_state_open_and_nothing_else() -> None:
-    states = {"open": True, "fixed": False, "fixed 2026-12-18": False, "accepted 2026-12-20": False}
-    for state, is_open in states.items():
-        assert defects.parse_list(entry(state=state))["D1"].is_open is is_open
+@pytest.mark.parametrize(
+    ("state", "is_open"),
+    [("open", True), ("fixed", False), ("fixed 2026-12-18", False), ("accepted 2026-12-20", False)],
+)
+def test_open_is_the_state_open_and_nothing_else(state: str, is_open: bool) -> None:
+    assert defects.parse_list(entry(state=state))["D1"].is_open is is_open
 
 
 # --- defects that no target can match ---
