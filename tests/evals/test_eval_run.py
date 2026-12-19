@@ -26,7 +26,7 @@ from support import REPO, commit_all, git
 EVALS = REPO / "evals"
 TOKEN = "sk-test-token-0f3a9c"
 TOKEN_VARIABLE = "CLAUDE_CODE_OAUTH_TOKEN"
-OWN_VARIABLES = {"PATH", "LANG", "TERM", "HOME", TOKEN_VARIABLE}
+OWN_VARIABLES = {"PATH", "LANG", "TERM", "HOME", "CLAUDE_CODE_TMPDIR", TOKEN_VARIABLE}
 FAKE_CLAUDE = """#!{python}
 import json
 import os
@@ -37,6 +37,10 @@ from pathlib import Path
 
 here = Path(__file__).resolve().parent
 plan = json.loads((here / "plan.json").read_text())
+records_file = here / "records.jsonl"
+if "sequence" in plan:  # one plan per start, in turn
+    started = len(records_file.read_text().splitlines()) if records_file.exists() else 0
+    plan = plan["sequence"][started]
 
 
 def snapshot(folder):
@@ -53,6 +57,7 @@ record = {{
     "env": dict(os.environ),
     "cwd": os.getcwd(),
     "stdin_is_null": os.path.samestat(os.fstat(0), os.stat(os.devnull)),
+    "tmpdir_is_folder": os.path.isdir(os.environ.get("CLAUDE_CODE_TMPDIR", "")),
     "plugins": {{folder: snapshot(folder) for folder in folders}},
     "git_log": subprocess.run(
         ["git", "log", "--format=%s"], capture_output=True, text=True, cwd=os.getcwd()
@@ -113,15 +118,25 @@ def tool(name: str, **tool_input: object) -> dict[str, object]:
     return {"type": "tool_use", "name": name, "input": tool_input}
 
 
-def result(words: str, *, error: bool = False, cost: float | None = None) -> str:
+def result(
+    words: str,
+    *,
+    error: bool = False,
+    cost: float | None = None,
+    subtype: str | None = None,
+    errors: object = None,
+) -> str:
+    """A result line: a proper end by default; `subtype` and `errors` say what else it can be."""
     line: dict[str, object] = {
         "type": "result",
-        "subtype": "error" if error else "success",
+        "subtype": subtype or ("error" if error else "success"),
         "is_error": error,
         "result": words,
     }
     if cost is not None:
         line["total_cost_usd"] = cost
+    if errors is not None:
+        line["errors"] = errors
     return json.dumps(line)
 
 
@@ -211,6 +226,12 @@ class Fake:
 
     def plays(self, lines: Sequence[str] = (), **plan: object) -> None:
         write_json(self.folder / "plan.json", {"lines": list(lines), **plan})
+
+    def plays_in_turn(self, *streams: Sequence[str]) -> None:
+        """Each start prints the next of `streams`."""
+        write_json(
+            self.folder / "plan.json", {"sequence": [{"lines": list(lines)} for lines in streams]}
+        )
 
     def records(self) -> list[dict[str, Any]]:
         file = self.folder / "records.jsonl"
@@ -319,6 +340,9 @@ def test_session_gets_only_its_own_home_and_environment(scene: Scene) -> None:
     assert (env["LANG"], env["TERM"], env["COVEN_SESSION_ROLE"]) == ("C.UTF-8", "dumb", "pm")
     assert env[TOKEN_VARIABLE] == TOKEN
     assert Path(env["HOME"]) == root / "home"
+    # Claude Code's own temporary folder is inside the root, there before it starts.
+    assert Path(env["CLAUDE_CODE_TMPDIR"]) == root / "tmp"
+    assert record["tmpdir_is_folder"] is True
     real_home = os.environ["HOME"]
     assert all(real_home not in value for name, value in env.items() if name != "PATH")
     assert record["cwd"] == str(root / "work")
@@ -475,6 +499,17 @@ def test_plugin_copy_has_no_dependencies_and_no_untracked_file(scene: Scene) -> 
     assert "dependencies" in json.loads((coven / ".claude-plugin" / "plugin.json").read_text())
 
 
+def test_the_specs_and_plans_hold_the_pass_criteria_and_stay_out_of_the_copy(scene: Scene) -> None:
+    for relative in ("docs/specs/design.md", "docs/plans/plan.md", "docs/guide.md"):
+        (scene.coven / relative).parent.mkdir(parents=True, exist_ok=True)
+        (scene.coven / relative).write_text("text\n")
+    commit_all(scene.coven)
+    root = scene.next_root()
+    scene.play(ORDERS_DESK, root=root)
+    copy = scene.fake.only_record()["plugins"][str(root / "plugins" / "coven")]
+    assert [name for name in copy["files"] if name.startswith("docs/")] == ["docs/guide.md"]
+
+
 def test_this_repos_copy_holds_its_tracked_files_without_dependencies(scene: Scene) -> None:
     root = scene.next_root()
     scene.play(ORDERS_DESK, setup={"coven": REPO}, root=root)
@@ -487,7 +522,7 @@ def test_this_repos_copy_holds_its_tracked_files_without_dependencies(scene: Sce
         check=True,
     ).stdout.split("\0")
     # These stay out: a role that lists the plugin folder would find its own cases and answers.
-    left_out = ("evals/", "bench/", "tests/evals/")
+    left_out = ("evals/", "bench/", "tests/evals/", "docs/specs/", "docs/plans/")
     expected = sorted(
         name
         for name in tracked
@@ -751,6 +786,71 @@ def test_an_unpriced_model_is_graded_when_the_result_line_has_the_cost(scene: Sc
     assert (outcome.status, outcome.cost_usd) == ("pass", 0.2)
 
 
+CUT_OFF = [
+    pytest.param(result("Refund order 1042.", subtype="error_max_turns"), id="turns-ran-out"),
+    pytest.param(result("Refund order 1042.", subtype="error_max_budget_usd"), id="budget-ran-out"),
+    pytest.param(
+        result("Refund order 1042.", subtype="error_during_execution"), id="crashed-in-the-middle"
+    ),
+    pytest.param(
+        result("Refund order 1042.", error=True, subtype="success"), id="success-but-error"
+    ),
+    pytest.param(
+        json.dumps({"type": "result", "is_error": False, "result": "Refund order 1042."}),
+        id="no-subtype",
+    ),
+]
+
+
+@pytest.mark.parametrize("ending", CUT_OFF)
+def test_a_session_that_was_cut_off_is_an_error_even_when_its_text_would_pass(
+    scene: Scene, ending: str
+) -> None:
+    outcome = scene.play([assistant(text("working"), id="m1"), ending])
+    assert outcome.status == "error"
+    assert outcome.events == ()
+    assert len(outcome.reasons) == 1
+
+
+def test_a_cut_off_session_gives_its_errors_before_its_text(scene: Scene) -> None:
+    ending = result(
+        "the text",
+        subtype="error_max_turns",
+        errors=["Reached the\nmax of turns", "", 7, "a second one"],
+    )
+    outcome = scene.play([ending])
+    assert outcome.reasons == ("Reached the max of turns; a second one",)
+
+
+@pytest.mark.parametrize("errors", [[], [""], "not a list", None, {"a": 1}])
+def test_a_cut_off_session_without_usable_errors_gives_its_text(
+    scene: Scene, errors: object
+) -> None:
+    outcome = scene.play([result("the text", subtype="error_max_turns", errors=errors)])
+    assert outcome.reasons == ("the text",)
+
+
+def test_a_cut_off_session_without_errors_or_text_gives_stderr(scene: Scene) -> None:
+    ending = result("", subtype="error_max_turns", errors=[])
+    outcome = scene.play([ending], stderr="the turns ran out\n")
+    assert outcome.reasons == ("the turns ran out",)
+
+
+def test_the_errors_of_a_cut_off_session_are_one_short_line_without_the_token(
+    scene: Scene,
+) -> None:
+    ending = result("", subtype="error_max_budget_usd", errors=[f"key {TOKEN} " + "x" * 400])
+    (reason,) = scene.play([ending]).reasons
+    assert reason.startswith("key [token] ")
+    assert len(reason) <= 200
+    assert TOKEN not in reason
+
+
+def test_a_run_decided_before_the_session_was_cut_off_is_graded(scene: Scene) -> None:
+    outcome = scene.play([assistant(DECIDING), result("", subtype="error_max_turns")], linger=True)
+    assert outcome.status == "pass"
+
+
 def test_an_error_reason_is_one_short_line_without_the_token(scene: Scene) -> None:
     long_text = f"bad token {TOKEN} " + "x" * 400 + "\nsecond line"
     outcome = scene.play([result(long_text, error=True)])
@@ -819,6 +919,20 @@ def test_budget_leaves_the_rest_not_run(
     assert len(scene.fake.records()) == 1
 
 
+def test_after_a_run_with_no_cost_no_run_starts_and_the_cost_is_unknown(
+    command: Callable[..., int], scene: Scene, capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_case(scene.tmp_path / "cases", name="late-order")
+    make_case(scene.tmp_path / "cases", name="wrong-address")
+    scene.fake.plays([assistant(DECIDING, model="mystery-model-1")])
+    assert command("--runs", "2") == 1
+    rows = table_rows(capsys.readouterr().out)
+    assert len(scene.fake.records()) == 1
+    assert rows["late-order"][:5] == ["0", "0", "1", "1", "unknown"]
+    assert rows["late-order"][5] == "the model has no price and the stream has no total cost"
+    assert rows["wrong-address"] == ["0", "0", "0", "2", "$0.0000"]
+
+
 def test_each_run_gets_what_is_left_of_the_budget(
     command: Callable[..., int], scene: Scene
 ) -> None:
@@ -847,6 +961,29 @@ def test_an_error_makes_exit_status_one_and_shows_its_reason(
     row = table_rows(capsys.readouterr().out)["late-order"]
     assert row[:4] == ["0", "0", "1", "0"]
     assert row[-1] == "Not logged in · Please run /login"
+
+
+def test_the_first_reason_is_an_errors_even_when_a_failed_run_came_first(
+    command: Callable[..., int], scene: Scene, capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_case(scene.tmp_path / "cases", name="late-order")
+    scene.fake.plays_in_turn([result("Nothing to do.", cost=0.25)], LOGIN_FAILURE)
+    assert command("--runs", "2") == 1
+    row = table_rows(capsys.readouterr().out)["late-order"]
+    assert row[:4] == ["0", "1", "1", "0"]
+    assert row[-1] == "Not logged in · Please run /login"
+
+
+def test_a_failed_runs_reason_is_shown_when_no_run_errored(
+    command: Callable[..., int], scene: Scene, capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_case(scene.tmp_path / "cases", name="late-order")
+    scene.fake.plays_in_turn(
+        [result("Refund order 1042.", cost=0.25)], [result("Nothing to do.", cost=0.25)]
+    )
+    assert command("--runs", "2") == 0
+    row = table_rows(capsys.readouterr().out)["late-order"]
+    assert row[-1] == "names the order"
 
 
 def test_the_root_is_deleted_after_every_run(

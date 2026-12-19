@@ -265,8 +265,9 @@ repo; superpowers is the newest version under `~/.claude/plugins/cache/claude-pl
   `store/` (a git repo with the case's `store/`, or with empty `user/`, `systems/` and `projects/`), and
   `plugins/coven` and `plugins/superpowers`. The coven copy holds the files git tracks there, without the
   `dependencies` key. `home/.config/coven/config.json` names the store.
-- The child's environment is exactly `PATH`, `LANG=C.UTF-8`, `TERM=dumb`, `HOME`, the token, and
-  `COVEN_SESSION_ROLE=pm` for a PM case.
+- The child's environment is exactly `PATH`, `LANG=C.UTF-8`, `TERM=dumb`, `HOME`,
+  `CLAUDE_CODE_TMPDIR` (the folder `tmp/` of the root, made before the session starts, so that Claude
+  Code leaves nothing under `/tmp/claude-<uid>/`), the token, and `COVEN_SESSION_ROLE=pm` for a PM case.
 - The command is the one under "Facts proved", with `--agent coven:project-manager` only for a PM;
   `--model` only when given; `--permission-mode dontAsk`; `--max-budget-usd` with what is left; and
   `--allowedTools` of `Bash(printenv COVEN_SESSION_ROLE)` (never `printenv *`: the token is in the

@@ -17,7 +17,9 @@ uv run python evals/run.py [--case GLOB] [--runs 3] [--max-cost-usd 10] [--timeo
 - `--case GLOB`: only the cases whose folder name matches, for example `--case 'known-*'`
   (default: all five).
 - `--runs`: how many times each case runs (default 3). One run proves little.
-- `--max-cost-usd`: no new run starts once this much has been spent, at list price (default 10).
+- `--max-cost-usd`: no new run starts once this much has been spent, at list price (default 10). A
+  run whose cost is unknown (no total from the session and a model with no price) ends the
+  spending too: no run starts after it, because the limit cannot be kept without the figure.
 - `--timeout`: seconds one run may take (default 900).
 - `--model`: the model to use (default: Claude Code's own).
 - `--coven`: the coven folder to test (default: this repo).
@@ -27,8 +29,11 @@ uv run python evals/run.py [--case GLOB] [--runs 3] [--max-cost-usd 10] [--timeo
 - `--keep`: write each run's events to `evals/results/<date>-<time>/<case>-<run number>.json`: its
   status, the reasons, the cost and every event, with the token masked.
 
-The session gets a throwaway home, a throwaway project folder called `work` and a throwaway memory
-store. It never reads your settings, your plugins or your login.
+The session gets a throwaway home, a throwaway project folder called `work`, a throwaway memory
+store and a throwaway folder for Claude Code's own temporary files. It never reads your settings,
+your plugins or your login. Its copy of coven leaves out `evals/`, `bench/`, `tests/evals/`,
+`docs/specs/` and `docs/plans/`, which hold the cases and their pass criteria. In a case, the GM
+cannot write the store or run `coven`, and may say so in its answer.
 
 ## Give it a token
 
@@ -52,14 +57,16 @@ it is not printed or written anywhere.
 ## Read the table
 
 The table has one line per case: `case`, `pass`, `fail`, `error`, `not run`, `cost` and the first
-reason. A cost that starts with `>=` is a lower bound: a run that is stopped early has no total of its own, so the figure is the sum of the messages seen and the real cost may be a little higher.
+reason, an error's reason first. A cost that starts with `>=` is a lower bound: a run that is
+stopped early has no total of its own, so the figure is the sum of the messages seen and the real
+cost may be a little higher. A cost of `unknown` means a run of the case has no figure at all.
 
 | word | meaning |
 | --- | --- |
 | pass | the session did what the case asks, and no check refused it |
 | fail | the session ended and a check refused it; the first reason says which |
-| error | the run could not be judged: the login failed, the time ran out, the session crashed or did not start, or a message had no known price. It is neither a pass nor a fail: run it again |
-| not run | the spending limit was reached first. It never counts as a pass |
+| error | the run could not be judged: the login failed, the time ran out, the session crashed, did not start or was cut off (its result is not of subtype `success`, for example when the turns or the budget ran out), or a message had no known price. It is neither a pass nor a fail: run it again |
+| not run | the spending limit was reached first, or an earlier run had no cost figure. It never counts as a pass |
 
 The exit status is 0 when every planned run happened without an error (a case that fails is a
 result, not an error), 1 when a run had an error or was left out, and 2 for bad arguments, no token

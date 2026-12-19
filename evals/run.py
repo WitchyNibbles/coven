@@ -9,11 +9,13 @@ the token is in that environment and nowhere else. The runner reads the session'
 it comes, stops the session at the first event the case says decides it, and grades the events.
 
 A run is `pass` or `fail` by the case's checks, or `error` when the session did not give a result to
-grade: a login failure, a crash, the time limit, no start, or no cost figure at all.
+grade: a login failure, a crash, the time limit, no start, a session cut off before a result of
+subtype `success`, or no cost figure at all. A run with no cost figure ends the spending: the limit
+cannot be kept without it, so no run starts after it (they count as `not run`).
 
 Exit status: 0 when every planned run happened without an error (a failing case is a result), 1 when
-a run had an error or was left out for the spend limit, 2 for bad arguments, no token, or a token
-file that others can read.
+a run had an error or was left out, 2 for bad arguments, no token, or a token file that others can
+read.
 """
 
 import argparse
@@ -68,6 +70,8 @@ RESULTS = Path(__file__).resolve().parent / "results"
 
 LOGIN_VARIABLE = "CLAUDE_CODE_OAUTH_TOKEN"
 ROLE_VARIABLE = "COVEN_SESSION_ROLE"
+TEMPORARY_VARIABLE = "CLAUDE_CODE_TMPDIR"
+TEMPORARY_FOLDER = "tmp"  # under the throwaway root, so it goes with it
 PM_AGENT = "coven:project-manager"
 MASKED = "[token]"
 # The session gets this long to end its own children after the TERM; the KILL follows.
@@ -97,8 +101,9 @@ GIT_OPTIONS = (
     "commit.gpgsign=false",
 )
 # Left out of coven's copy: a role that lists the plugin folder would find its own cases and the
-# cases' good and bad wordings there. The rest of tests/ stays: an installed coven has it too.
-NOT_COPIED = ("evals/", "bench/", "tests/evals/")
+# cases' good and bad wordings there, and in the specs and plans their pass criteria. The rest of
+# tests/ stays: an installed coven has it too.
+NOT_COPIED = ("evals/", "bench/", "tests/evals/", "docs/specs/", "docs/plans/")
 GROUP_AND_OTHERS = 0o077
 VERSION = re.compile(r"\d+(\.\d+)*")
 
@@ -184,13 +189,23 @@ class _Tally:
 
     @property
     def ended_well(self) -> bool:
-        return self.result is not None and not self.result.get("is_error")
+        """Whether the session gave a proper end: a result of subtype `success` with no error."""
+        result = self.result
+        return (
+            result is not None and result.get("subtype") == "success" and not result.get("is_error")
+        )
 
     @property
     def error_text(self) -> str:
-        """The result text, when the result reports an error."""
-        if self.result is None or not self.result.get("is_error"):
+        """What a result that is not a proper end says: its `errors`, else its text."""
+        if self.result is None or self.ended_well:
             return ""
+        errors = self.result.get("errors")
+        if isinstance(errors, list):
+            flat = (" ".join(error.split()) for error in errors if isinstance(error, str))
+            listed = "; ".join(error for error in flat if error)
+            if listed:
+                return listed
         return _text_of(self.result.get("result"))
 
     def _assistant(self, line: Mapping[str, object]) -> list[Event]:
@@ -233,7 +248,8 @@ def _tool_event(block: object) -> Event | None:
 
 
 def _result_events(line: Mapping[str, object]) -> list[Event]:
-    if line.get("is_error"):
+    """The result's text as a message, when the session came to a proper end."""
+    if line.get("subtype") != "success" or line.get("is_error"):
         return []
     return [Event(Kind.MESSAGE, _text_of(line.get("result")))]
 
@@ -497,12 +513,14 @@ def _argv(case: Case, setup: Setup, root: Path) -> list[str]:
     return argv
 
 
-def _environment(case: Case, setup: Setup, home: Path) -> dict[str, str]:
+def _environment(case: Case, setup: Setup, root: Path) -> dict[str, str]:
     environment = {
         "PATH": _path(),
         "LANG": "C.UTF-8",
         "TERM": "dumb",
-        "HOME": str(home),
+        "HOME": str(root / "home"),
+        # Claude Code leaves empty folders under /tmp/claude-<uid>/ otherwise.
+        TEMPORARY_VARIABLE: str(root / TEMPORARY_FOLDER),
         LOGIN_VARIABLE: setup.token,
     }
     if case.role is Role.PM:
@@ -513,12 +531,13 @@ def _environment(case: Case, setup: Setup, home: Path) -> dict[str, str]:
 def _prepare(case: Case, setup: Setup, root: Path) -> _Command:
     """Builds what the session starts from under `root`, and says how to start it."""
     home, work, store, plugins = (root / name for name in ("home", "work", "store", "plugins"))
+    (root / TEMPORARY_FOLDER).mkdir()
     _write_config(home, store)
     _make_repo(work, case.files, ())
     _make_repo(store, case.store, EMPTY_STORE)
     _copy_coven(setup.coven, plugins / "coven")
     shutil.copytree(setup.superpowers, plugins / "superpowers", symlinks=True)
-    return _Command(_argv(case, setup, root), _environment(case, setup, home), work)
+    return _Command(_argv(case, setup, root), _environment(case, setup, root), work)
 
 
 def run_once(case: Case, setup: Setup, root: Path) -> Outcome:
@@ -690,11 +709,15 @@ def _run_all(plan: _Plan) -> Results:
     kept = RESULTS / datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     limit = plan.setup.budget_usd
     spent = 0.0
+    cost_unknown = False  # what a run cost is not known: the limit cannot be kept, so none starts
     for case, number in product(plan.cases, range(1, plan.runs + 1)):
         outcome = None
-        if spent < limit:
+        if spent < limit and not cost_unknown:
             outcome = _run_in_new_root(case, replace(plan.setup, budget_usd=limit - spent))
-            spent += outcome.cost_usd or 0.0
+            if outcome.cost_usd is None:
+                cost_unknown = True
+            else:
+                spent += outcome.cost_usd
             if plan.keep:
                 _keep(kept, case, number, outcome, plan.setup.token)
         results[case.name].append(outcome)
@@ -704,19 +727,28 @@ def _run_all(plan: _Plan) -> Results:
 HEADER = ("case", "pass", "fail", "error", "not run", "cost", "first reason")
 
 
+def _spent(ran: Sequence[Outcome]) -> str:
+    """The cost cell: `unknown` when a run has no cost, never a sum that leaves it out as $0."""
+    known = [outcome.cost_usd for outcome in ran if outcome.cost_usd is not None]
+    if len(known) < len(ran):
+        return "unknown"
+    bound = ">=" if any(outcome.lower_bound for outcome in ran) else ""
+    return f"{bound}${sum(known):.4f}"
+
+
 def _cells(name: str, outcomes: Sequence[Outcome | None]) -> tuple[str, ...]:
     ran = [outcome for outcome in outcomes if outcome is not None]
     counts = Counter(outcome.status for outcome in ran)
-    dollars = sum(outcome.cost_usd or 0.0 for outcome in ran)
-    bound = ">=" if any(outcome.lower_bound for outcome in ran) else ""
-    reason = next((outcome.reasons[0] for outcome in ran if outcome.reasons), "")
+    # An error's reason comes first: a failed run's must not hide why another one errored.
+    by_status = sorted(ran, key=lambda outcome: outcome.status is not Status.ERRORED)
+    reason = next((outcome.reasons[0] for outcome in by_status if outcome.reasons), "")
     return (
         name,
         str(counts[Status.PASSED]),
         str(counts[Status.FAILED]),
         str(counts[Status.ERRORED]),
         str(len(outcomes) - len(ran)),
-        f"{bound}${dollars:.4f}",
+        _spent(ran),
         " ".join(reason.split()),
     )
 
