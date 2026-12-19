@@ -1,4 +1,4 @@
-<!-- opencode override of instructions/routing.md sha256:e2c25fd9a7cfbe426bcc067417f79e7de29a59c827911ab905df6f9ca9f04282 -->
+<!-- opencode override of instructions/routing.md sha256:2e65b428c75ad36d7f1fcc9fb9dcb0aca9bf08587c3ce326b65e939f63fdd8eb -->
 # coven routing
 
 Project config is off in this profile: at the start of work in a repo, read its `AGENTS.md` and
@@ -40,8 +40,12 @@ below: just do them.
 
 Facts that should outlive a session live in one git store. The pointer at the end of this file
 names its path. At the start of work read `user/INDEX.md` and `projects/<key>/INDEX.md` in the
-store, then read entries with `rg` or the `read` tool. `<key>` is the folder name of the repo's
+store. `<key>` is the folder name of the repo's
 main checkout (a worktree uses its parent repo).
+
+Find an entry with `coven memory search <words>`: the two or three words that name the tool, the
+system or the mistake, then other words before you say that there is nothing. Open it with the
+`read` tool, at the path and line numbers the search prints.
 
 - Save the `user`, `feedback`, `project` and `reference` facts that will matter in later sessions.
   A rule the user gives "from now on" or "for the rest of the session" is saved at once.
@@ -102,5 +106,6 @@ whatever a tool's default says.
 - Never edit tests, fixtures, CI, or lint/type config, or add a suppression, to pass a check
   without saying so and why. In a repo with `.coven/`, suppressions and weakened rules are not
   allowed at all: stop and tell the user. Never use `--no-verify`.
-- A mistake made twice becomes a lint rule, a type or a test.
+- Before saving a lesson, search the store: one it already holds becomes a check (a lint rule, a
+  type or a test), not a second note.
 - Keep `shortcut: <limit>, <when to upgrade>` comments; never delete one without resolving it.

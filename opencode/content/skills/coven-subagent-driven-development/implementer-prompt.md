@@ -19,6 +19,11 @@ subagent (agent: implementer):
 
     [Scene-setting: where this fits, dependencies, architectural context]
 
+    ## Known traps
+
+    [At most 5 lines, each the trap and how to avoid it. With none, leave this
+    part out]
+
     ## Before You Begin
 
     If you have questions about:
