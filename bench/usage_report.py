@@ -36,7 +36,11 @@ MAX_WAIT = timedelta(hours=2)
 SECONDS_PER_HOUR = 3600
 QUESTION = "QUESTION"
 PROD_STEP = "PROD-STEP"
-FINISHED_TASK = re.compile(r"\bDONE ([\w.-]+/[\w.-]+)")
+# `DONE ` and what follows it up to the first colon or line end: the task ids are at its start.
+DONE = re.compile(r"\bDONE (?P<rest>[^:\n]*)")
+# An id ends on a word character; a dot inside it stays (`shop/26.2`), one after it does not.
+TASK_ID = r"[\w-]+/[\w-]+(?:\.[\w-]+)*"
+TASK_LIST = re.compile(rf"{TASK_ID}(?:\s*(?:,|&|\+|\band\b)\s*{TASK_ID})*")
 WAIT = re.compile(r"\bsleep \d|--watch\b|\btail -f\b|\buntil\b.*\bdo\b")
 SEARCH_COMMAND = re.compile(r"\b(?:rg|grep)\b")
 COVEN_SEARCH = "coven memory search"
@@ -158,6 +162,16 @@ def _head(call: Call) -> str:
     return call.text[:SENT_MESSAGE_HEAD]
 
 
+def _finished_tasks(call: Call) -> list[str]:
+    """The `<project>/<task>` ids a message reports done: those listed right after `DONE `."""
+    ids: list[str] = []
+    for done in DONE.finditer(_head(call)):
+        listed = TASK_LIST.match(done["rest"])
+        if listed:
+            ids += re.findall(TASK_ID, listed[0])
+    return ids
+
+
 def _is_chore(message: str) -> bool:
     """`message` holds QUESTION in its head; the question runs 300 characters from there."""
     start = message.index(QUESTION)
@@ -270,7 +284,7 @@ class _Tally:
                 questions += is_question
                 prod_steps += PROD_STEP in _head(call)
                 self._chores += is_question and _is_chore(call.text)
-                self._tasks.update(FINISHED_TASK.findall(_head(call)))
+                self._tasks.update(_finished_tasks(call))
         return _SessionCalls(in_window, questions, prod_steps)
 
     def _add_call(

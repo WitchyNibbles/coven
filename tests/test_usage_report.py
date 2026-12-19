@@ -171,6 +171,35 @@ def test_finished_task_counts_once(report: ModuleType) -> None:
     assert result.finished_tasks == 2
 
 
+@pytest.mark.parametrize(
+    ("message_text", "tasks"),
+    [
+        pytest.param("DONE a/1 and a/2: merged", 2, id="and"),
+        pytest.param("DONE a/1, a/2 and a/3: merged", 3, id="comma-and-and"),
+        pytest.param("DONE a/1 & a/2 + a/3", 3, id="ampersand-and-plus"),
+        pytest.param("DONE shop/14 and shop/14b: merged", 2, id="counted-as-written"),
+        pytest.param("DONE shop/3: see docs/plan", 1, id="path-after-the-colon"),
+        pytest.param("DONE shop/3 and then docs/plan", 1, id="id-later-in-the-sentence"),
+        pytest.param("DONE shop/3\nand shop/4", 1, id="line-end"),
+        pytest.param("STATUS DONE shop/3 and shop/4: x", 2, id="after-other-words"),
+    ],
+)
+def test_finished_tasks_are_the_ids_listed_after_done(
+    report: ModuleType, message_text: str, tasks: int
+) -> None:
+    result = counted(report, [session("pm", sent(message_text))])
+
+    assert result.finished_tasks == tasks
+
+
+def test_a_task_id_ends_on_a_word_character_and_keeps_its_inner_dots(report: ModuleType) -> None:
+    with_period = session("pm", sent("DONE shop/3."), sent("DONE shop/3"))
+    version = session("pm", sent("DONE shop/26.2: x"), sent("DONE shop/26: y"))
+
+    assert counted(report, [with_period]).finished_tasks == 1
+    assert counted(report, [version]).finished_tasks == 2
+
+
 def test_messages_without_a_price_are_reported(report: ModuleType) -> None:
     shop = session(
         "gm",
