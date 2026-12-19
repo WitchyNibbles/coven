@@ -9,6 +9,11 @@ The step comes from a file inside the store and never from the command line or a
 guard refuses a restricted session any write into the store, so a session that merely runs this
 command cannot make it approve anything. Which target a command or tool belongs to is decided by
 the guard's own `explain`, the same code the hook runs, so the two cannot disagree.
+
+A step must also say something about every open defect on the systems it will approve: the step
+file carries `defects:` lines (see `coven.defects`), compared with the list `systems/defects.md`
+as the store's HEAD holds it. A step silent about one is refused before anything is written, and
+the lines go into the commit message and the report.
 """
 
 from __future__ import annotations
@@ -25,8 +30,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from coven import guard
+from coven import defects, guard
 from coven.config import load_config
+from coven.defects import Defect, Statement
 from coven.errors import CovenError, warn
 from coven.memory import store as memory_store
 
@@ -36,6 +42,11 @@ STEP_SUFFIX = ".step"
 JSON_SUFFIX = ".json"
 FENCE = "```"
 TOOL_PREFIX = "tool:"
+DEFECTS_PREFIX = "defects:"
+# `git ls-tree -z` for a regular file: the list's blob; anything else at that path is no list.
+LIST_ENTRY = re.compile(rf"100(?:644|755) blob ([0-9a-f]+)\t{re.escape(defects.LIST)}\0")
+# What git's output decoding puts in place of a byte that is not UTF-8.
+REPLACEMENT_CHARACTER = "\ufffd"
 # What approve uses from the guard module; `_hook` checks they exist.
 GUARD_NAMES = (
     "MAX_APPROVAL",
@@ -62,6 +73,7 @@ class Step:
 
     commands: list[str]
     tools: list[str]
+    defects: list[Statement] = field(default_factory=list)
 
 
 @dataclass
@@ -99,7 +111,8 @@ def parse_duration(text: str) -> timedelta:
 
 
 def parse_step(text: str) -> Step:
-    """The commands and tools in a step file; each stored stripped, once, in order.
+    """The commands, tools and `defects:` lines in a step file; each command and tool stored
+    stripped, once, in order.
 
     Lines are split on "\\n" only (one trailing "\\r" goes), so a Unicode line separator inside a
     command stays in it. A line starting with three or more backticks opens a block; the block is
@@ -107,10 +120,13 @@ def parse_step(text: str) -> Step:
     opener's backtick run. Any other fence line inside a block is an error. Outside blocks every
     non-blank line is one command, except `tool: <exact name>`, which names an MCP tool. The guard
     compares a call's command stripped, so a command is stored stripped, and a carriage return left
-    inside one is an error: no shell call could carry it the way the file does.
+    inside one is an error: no shell call could carry it the way the file does. A `defects:` line
+    outside a block is a statement about the known defects, in the order written; inside a block it
+    is part of the command.
     """
     commands: list[str] = []
     tools: list[str] = []
+    statements: list[Statement] = []
     block: list[str] | None = None
     closer = ""
     for number, raw in enumerate(text.split("\n"), 1):
@@ -122,6 +138,8 @@ def parse_step(text: str) -> Step:
             elif stripped := line.strip():
                 if stripped.startswith(TOOL_PREFIX):
                     tools.append(_tool_name(stripped, number))
+                elif stripped.startswith(DEFECTS_PREFIX):
+                    statements.append(_statement(stripped, number))
                 else:
                     commands.append(_command(stripped, number))
         elif line.rstrip() == closer:
@@ -138,7 +156,7 @@ def parse_step(text: str) -> Step:
             block.append(line)
     if block is not None:
         raise CovenError("unclosed fenced block in the step file")
-    return Step(list(dict.fromkeys(commands)), list(dict.fromkeys(tools)))
+    return Step(list(dict.fromkeys(commands)), list(dict.fromkeys(tools)), statements)
 
 
 def _command(command: str, number: int) -> str:
@@ -154,6 +172,13 @@ def _tool_name(line: str, number: int) -> str:
     if not name or len(name.split()) > 1:
         raise CovenError(f"line {number}: 'tool:' needs one exact tool name")
     return name
+
+
+def _statement(line: str, number: int) -> Statement:
+    try:
+        return defects.parse_statement(line.removeprefix(DEFECTS_PREFIX))
+    except CovenError as error:
+        raise CovenError(f"line {number}: {error}") from error
 
 
 # --- matching, by the guard's own rules ---
@@ -230,15 +255,19 @@ def _chosen(owners: set[str], system: str | None, what: str) -> set[str]:
 
 
 def _assign(
-    hook: ModuleType, store: Path, step: Step, system: str | None, now: datetime
+    hook: ModuleType,
+    store: Path,
+    step: Step,
+    system: str | None,
+    now: datetime,
+    systems: set[str],
 ) -> dict[str, Grant]:
     """Each command and tool for every system whose target claims it.
 
     CovenError for one nothing claims. With `system`, the one system takes everything, and a command
     or tool it does not claim, or that another system claims as well, is an error: an approval for
-    one system would leave the other's check unanswered.
+    one system would leave the other's check unanswered. `systems` are the guard.json systems.
     """
-    systems = _committed_systems(hook, store)
     if system is not None and system not in systems:
         raise CovenError(f"guard.json has no target for system {system!r}")
     grants: dict[str, Grant] = {}
@@ -257,6 +286,29 @@ def _assign(
             for owner in _chosen(_owners(hook, store, payload, now, what), system, what):
                 grants.setdefault(owner, Grant()).tools.append(tool)
     return grants
+
+
+# --- the list of defects ---
+
+
+def _committed_defects(store: Path) -> dict[str, Defect] | None:
+    """The list as the store's HEAD holds it, a regular file only; None when HEAD has none."""
+    listing = _git(store, "ls-tree", "-z", "HEAD", "--", defects.LIST)
+    if not listing:
+        return None
+    entry = LIST_ENTRY.fullmatch(listing)
+    if entry is None:
+        raise CovenError(
+            f"{defects.LIST} at the HEAD of {store} is not a regular file (a link or a folder):"
+            " commit the list as a regular file"
+        )
+    text = _git(store, "cat-file", "blob", entry[1])
+    if REPLACEMENT_CHARACTER in text:
+        raise CovenError(
+            f"{defects.LIST} at the HEAD of {store} is not UTF-8 text (or holds the character"
+            " U+FFFD): save it as UTF-8 and commit it"
+        )
+    return defects.parse_list(text)
 
 
 # --- the store ---
@@ -537,17 +589,25 @@ def approve(
     _require_only(store, step_file)
     step = _read_step(step_file)
     hook = _hook()
+    known = _committed_systems(hook, store)
     grants = guard.run_with_deadline(
-        lambda: _assign(hook, store, step, system, now), PATTERN_DEADLINE
+        lambda: _assign(hook, store, step, system, now, known), PATTERN_DEADLINE
     )
+    listed = _committed_defects(store)
+    defects.compare(step.defects, listed or {}, set(grants))
     expires = (now + duration).replace(microsecond=0).isoformat(timespec="seconds")
     files = _approval_files(approval_id, grants, expires)
     _require_new(store, files)
     pruned = _expired(store, now)
     systems = ", ".join(sorted(grants))
-    _commit_change(store, Change(f"approve {approval_id}: {systems}", files, pruned))
+    message = _message(f"approve {approval_id}: {systems}", step.defects)
+    _commit_change(store, Change(message, files, pruned))
     _remove_step(step_file)
-    return _report(files, grants, expires) + [f"pruned {name}" for name in pruned]
+    return (
+        _report(files, grants, expires)
+        + _defects_report(step.defects, listed, known)
+        + [f"pruned {name}" for name in pruned]
+    )
 
 
 def revoke(approval_id: str) -> list[str]:
@@ -561,6 +621,32 @@ def revoke(approval_id: str) -> list[str]:
         raise CovenError(f"no approval files for {approval_id!r} in {store / APPROVALS_DIR}")
     _commit_change(store, Change(f"revoke {approval_id}", delete=names))
     return [f"revoked {name}" for name in names]
+
+
+def _message(subject: str, statements: list[Statement]) -> str:
+    """The commit message: the subject, then the step's `defects:` lines as its body."""
+    if not statements:
+        return subject
+    return subject + "\n\n" + "\n".join(f"{DEFECTS_PREFIX} {s.line}" for s in statements)
+
+
+def _defects_report(
+    statements: list[Statement], listed: Mapping[str, Defect] | None, known: set[str]
+) -> list[str]:
+    """One line per statement (JSON-quoted, like a command), then what the list could not check."""
+    lines = [f"{DEFECTS_PREFIX} {json.dumps(s.line, ensure_ascii=True)}" for s in statements]
+    if listed is None:
+        lines.append(
+            f"no {defects.LIST} at HEAD: the step was compared with an empty list of defects"
+        )
+        return lines
+    stray = defects.unmatched(listed, known)
+    if stray:
+        lines.append(
+            f"open defects whose system no guard.json target has: {', '.join(stray)}"
+            f" (fix the names in {defects.LIST})"
+        )
+    return lines
 
 
 def _report(files: dict[str, str], grants: dict[str, Grant], expires: str) -> list[str]:
@@ -602,7 +688,12 @@ def register(subparsers: Any) -> None:
             "Match the commands and tools in <store>/approvals/<id>.step to the committed guard.json"
             " targets, write one approval file per system, commit them, and delete the step file."
             " It refuses unless the step file is the only change in the store. Print each file with"
-            " every command and tool it approves, to compare with the PROD-STEP. Expired approval"
+            " every command and tool it approves, to compare with the PROD-STEP. The step file must"
+            " also say something about every open defect of systems/defects.md (as committed) on"
+            " the systems it approves: one or more 'defects:' lines outside a fenced block, either"
+            " 'defects: none (<what you checked>)' alone, or 'defects: fixes D3, D7', 'defects:"
+            " unrelated D4 (<why the step does not reach it>)' and 'defects: accepted D3"
+            " (<YYYY-MM-DD>, <project>/<task>)'; they go into the commit message. Expired approval"
             " files go in the same commit. Never pushes. Refuses in a session with a role set."
         ),
     )

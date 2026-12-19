@@ -43,6 +43,8 @@ GUARD = {
         },
     ]
 }
+# A list that holds no defect, so a step that says `defects: none` is approved as before.
+NO_DEFECTS = "---\nname: defects\n---\nNo defect is known.\n"
 
 
 def home() -> Path:
@@ -56,14 +58,18 @@ def configure(store: Path) -> None:
     file.write_text(json.dumps({"memory_path": str(store)}))
 
 
-def make_store(path: Path, guard_json: object = GUARD) -> Path:
-    """A store with the real pre-commit hook, a committed guard.json, and coven's config pointing
-    at it."""
+def make_store(
+    path: Path, guard_json: object = GUARD, defects_list: str | None = NO_DEFECTS
+) -> Path:
+    """A store with the real pre-commit hook, a committed guard.json and defects list (none at all
+    for `None`), and coven's config pointing at it."""
     require_scratch_home()
     memory_store.init_store(path, None)
     neutral_hook(path)
     (path / "systems").mkdir(exist_ok=True)
     (path / "systems" / "guard.json").write_text(json.dumps(guard_json))
+    if defects_list is not None:
+        (path / "systems" / "defects.md").write_text(defects_list)
     git(path, "add", "-A")
     git(path, "commit", "-q", "-m", "systems: guard")
     configure(path)
@@ -106,7 +112,13 @@ def head(store: Path) -> str:
     return git(store, "rev-parse", "HEAD").strip()
 
 
-def write_step(store: Path, approval_id: str, text: str) -> Path:
+NO_DEFECT_LINE = "defects: none (the test names none)"
+
+
+def write_step(store: Path, approval_id: str, text: str, *, defects: bool = True) -> Path:
+    """The step file; a text with no `defects:` line gets one at the end unless `defects` is off."""
+    if defects and not any(line.strip().startswith("defects:") for line in text.split("\n")):
+        text = text.rstrip("\n") + f"\n{NO_DEFECT_LINE}\n"
     path = store / "approvals" / f"{approval_id}.step"
     path.parent.mkdir(exist_ok=True)
     path.write_text(text)
@@ -328,6 +340,7 @@ def test_every_approved_command_and_tool_is_printed_under_its_line(store: Path) 
         f"  command: {json.dumps(ORDERS)}",
         f"  command: {json.dumps(multi)}",
         '  tool: "mcp__orders__write"',
+        f"defects: {json.dumps(NO_DEFECT_LINE.removeprefix('defects: '))}",
     ]
 
 
@@ -1009,7 +1022,10 @@ def test_the_command_reads_the_step_file_and_prints_what_it_approved(
     assert cli.main(["approve", "step-25", "--expires-in", "30m"]) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[0].startswith("approved step-25.json system=orders-db expires=")
-    assert out[1:] == [f"  command: {json.dumps(ORDERS)}"]
+    assert out[1:] == [
+        f"  command: {json.dumps(ORDERS)}",
+        f"defects: {json.dumps(NO_DEFECT_LINE.removeprefix('defects: '))}",
+    ]
     assert committed(store, "step-25.json")["commands"] == [ORDERS]
     assert git(store, "status", "--porcelain", "--untracked-files=all") == ""
     expires = datetime.fromisoformat(committed(store, "step-25.json")["expires"])
@@ -1157,6 +1173,275 @@ def test_an_approval_longer_than_the_guards_cap_would_be_ignored_so_none_is_writ
 ) -> None:
     refused(store, "e2e-5", f"{ORDERS}\n", "duration", expires_in="13h")
     assert guard_exit(bash(ORDERS)) == 2
+
+
+# --- known defects ---
+
+OPEN_LIST = (
+    "---\nname: defects\n---\n"
+    "- D1 | open | orders-db | 2026-12-11 | shop/2 | Two rules match customer 204.\n"
+    "- D2 | open | audit-db | 2026-12-11 | shop/2 | The audit row is written twice.\n"
+    "- D3 | open | mail-send | 2026-12-11 | shop/3 | A reminder goes out twice.\n"
+    "- D4 | fixed 2026-12-18 | orders-db | 2026-12-01 | shop/1 | The report used the wrong month.\n"
+)
+NO_LINE = "no 'defects:' line"
+NO_LIST_LINE = "no systems/defects.md at HEAD: the step was compared with an empty list of defects"
+
+
+@pytest.fixture
+def listed_store() -> Path:
+    """A store whose committed list has D1, D2 and D3 open and D4 fixed."""
+    return make_store(home() / "coven-memory", defects_list=OPEN_LIST)
+
+
+def commit_list(store: Path, text: str) -> None:
+    (store / "systems/defects.md").write_text(text)
+    git(store, "add", "-A")
+    git(store, "commit", "-q", "-m", "systems: defects")
+
+
+def refused_as_written(store: Path, approval_id: str, text: str, message: str) -> str:
+    """Approve a step file exactly as given (no `defects:` line added) that must be refused."""
+    write_step(store, approval_id, text, defects=False)
+    start = head(store)
+    with pytest.raises(CovenError, match=message) as caught:
+        run(approval_id)
+    assert approval_files(store) == []
+    assert head(store) == start
+    assert git(store, "status", "--porcelain", "--untracked-files=all") == step_only(
+        store, approval_id
+    )
+    return str(caught.value)
+
+
+def test_a_step_without_a_defects_line_is_refused(listed_store: Path) -> None:
+    refused_as_written(listed_store, "d-1", f"{ORDERS}\n", NO_LINE)
+
+
+def test_a_step_without_a_defects_line_is_refused_when_nothing_is_open(store: Path) -> None:
+    message = refused_as_written(store, "d-1b", f"{ORDERS}\n", NO_LINE)
+    assert "defects: none (<what you checked>)" in message
+
+
+@pytest.mark.parametrize(
+    ("step", "named", "missed", "not_missed"),
+    [
+        (ORDERS, "fixes D3", "D1", "D3"),
+        ("tool: mcp__mail__send", "fixes D1", "D3", "D1"),
+        (ORDERS_AND_AUDIT, "fixes D2", "D1", "D2"),
+        (ORDERS_AND_AUDIT, "fixes D1", "D2", "D1"),
+    ],
+    ids=["command", "tool", "two-systems-the-second-missed", "two-systems-the-first-missed"],
+)
+def test_an_open_defect_on_a_system_of_the_step_must_be_named(
+    listed_store: Path, step: str, named: str, missed: str, not_missed: str
+) -> None:
+    message = refused_as_written(
+        listed_store, "d-2", f"{step}\ndefects: {named}\n", "no 'defects:' line names"
+    )
+    assert f": {missed}:" in message
+    assert not_missed not in message.split("names", 1)[1].split("for each")[0]
+
+
+@pytest.mark.parametrize(
+    ("step", "lines"),
+    [
+        (ORDERS, "defects: unrelated D1 (the step only reads)"),
+        ("tool: mcp__mail__send", "defects: accepted D3 (2026-12-20, shop/3)"),
+        (ORDERS_AND_AUDIT, "defects: fixes D1, D2"),
+        (ORDERS_AND_AUDIT, "defects: fixes D1\ndefects: unrelated D2 (the step only reads)"),
+    ],
+    ids=["unrelated", "accepted", "fixes-both", "two-lines"],
+)
+def test_naming_each_open_defect_lets_the_step_through(
+    listed_store: Path, step: str, lines: str
+) -> None:
+    approved(listed_store, "d-3", f"{step}\n{lines}\n")
+    assert approval_files(listed_store) != []
+
+
+def test_a_defect_on_another_system_or_a_fixed_one_is_not_asked_about(store: Path) -> None:
+    commit_list(
+        store,
+        "- D2 | open | audit-db | 2026-12-11 | shop/2 | text\n"
+        "- D4 | fixed | orders-db | 2026-12-01 | shop/1 | text\n"
+        "- D5 | accepted 2026-12-20 | orders-db | 2026-12-01 | shop/1 | text\n",
+    )
+    approved(store, "d-4", f"{ORDERS}\n")
+    assert approval_files(store) == ["d-4.json"]
+
+
+def test_none_is_refused_while_a_defect_is_open_there(listed_store: Path) -> None:
+    message = refused(listed_store, "d-5", f"{ORDERS}\n", "none")
+    assert "D1" in message
+    assert approval_files(listed_store) == []
+    assert git(listed_store, "status", "--porcelain", "--untracked-files=all") == step_only(
+        listed_store, "d-5"
+    )
+
+
+def test_none_is_allowed_once_the_list_says_fixed(listed_store: Path) -> None:
+    commit_list(listed_store, OPEN_LIST.replace("D1 | open", "D1 | fixed 2026-12-20"))
+    approved(listed_store, "d-6", f"{ORDERS}\n")
+    assert approval_files(listed_store) == ["d-6.json"]
+
+
+def test_only_the_committed_list_counts(listed_store: Path) -> None:
+    """Git is told to read the work tree's copy as unchanged, so only HEAD says what is open."""
+    git(listed_store, "update-index", "--assume-unchanged", "systems/defects.md")
+    (listed_store / "systems/defects.md").write_text(NO_DEFECTS)
+    assert git(listed_store, "status", "--porcelain") == ""
+    refused(listed_store, "d-7", f"{ORDERS}\n", "none")
+
+
+def test_a_list_line_it_cannot_read_is_an_error_with_its_number(listed_store: Path) -> None:
+    commit_list(listed_store, OPEN_LIST + "- D5 | open | orders-db\n")
+    refused(listed_store, "d-8", f"{ORDERS}\n", r"systems/defects\.md line 8")
+    assert approval_files(listed_store) == []
+
+
+def test_a_list_that_is_a_link_at_head_is_an_error(listed_store: Path) -> None:
+    (listed_store / "systems/defects.md").unlink()
+    (listed_store / "systems/defects.md").symlink_to("guard.json")
+    git(listed_store, "add", "-A")
+    git(listed_store, "commit", "-q", "-m", "systems: defects as a link")
+    refused(listed_store, "d-9", f"{ORDERS}\n", "regular file")
+    assert approval_files(listed_store) == []
+
+
+def test_a_list_that_is_not_utf8_is_an_error(listed_store: Path) -> None:
+    (listed_store / "systems/defects.md").write_bytes(b"- D1 | open | orders-db \xff\n")
+    git(listed_store, "add", "-A")
+    git(listed_store, "commit", "-q", "-m", "systems: defects in latin-1")
+    refused(listed_store, "d-10", f"{ORDERS}\n", "UTF-8")
+    assert approval_files(listed_store) == []
+
+
+def test_a_defects_line_inside_a_fenced_block_is_part_of_the_command(listed_store: Path) -> None:
+    fenced = f"```sh\n{ORDERS}\ndefects: fixes D1\n```\n"
+    refused_as_written(listed_store, "d-11", fenced, NO_LINE)
+    (listed_store / "approvals/d-11.step").unlink()
+    lines = approved(listed_store, "d-12", fenced + "defects: unrelated D1 (the step only reads)\n")
+    assert committed(listed_store, "d-12.json")["commands"] == [f"{ORDERS}\ndefects: fixes D1"]
+    assert [line for line in lines if line.startswith("defects:")] == [
+        'defects: "unrelated D1 (the step only reads)"'
+    ]
+
+
+def test_the_defects_lines_go_into_the_commit_message_and_the_report(listed_store: Path) -> None:
+    text = (
+        f"{ORDERS}\ndefects: fixes D1 (renames the rule)\n"
+        "defects: unrelated D2 (the step only reads)\n"
+    )
+    lines = approved(listed_store, "d-13", text)
+    message = git(listed_store, "log", "-1", "--format=%B").strip().splitlines()
+    assert message == [
+        "approve d-13: orders-db",
+        "",
+        "defects: fixes D1 (renames the rule)",
+        "defects: unrelated D2 (the step only reads)",
+    ]
+    assert git(listed_store, "log", "-1", "--format=%s").strip() == "approve d-13: orders-db"
+    assert lines == [
+        "approved d-13.json system=orders-db expires=2026-10-27T13:00:00+02:00 commands=1 tools=0",
+        f"  command: {json.dumps(ORDERS)}",
+        'defects: "fixes D1 (renames the rule)"',
+        'defects: "unrelated D2 (the step only reads)"',
+    ]
+
+
+def test_a_none_line_goes_into_the_commit_message_too(store: Path) -> None:
+    approved(store, "d-14", f"{ORDERS}\n")
+    assert git(store, "log", "-1", "--format=%B").strip().splitlines() == [
+        "approve d-14: orders-db",
+        "",
+        NO_DEFECT_LINE,
+    ]
+
+
+def test_the_report_names_open_defects_that_no_target_can_match(store: Path) -> None:
+    commit_list(
+        store,
+        OPEN_LIST
+        + "- D8 | open | ghost-db | 2026-12-11 | shop/4 | text\n"
+        + "- D9 | open | Orders-DB | 2026-12-11 | shop/4 | text\n"
+        + "- D10 | fixed | ghost-db | 2026-12-11 | shop/4 | text\n"
+        + "- D11 | open | ghost-db, mail-send | 2026-12-11 | shop/4 | text\n",
+    )
+    lines = approved(store, "d-15", f"{SEND}\ndefects: fixes D3, D11\n")
+    assert lines[-2:] == [
+        'defects: "fixes D3, D11"',
+        "open defects whose system no guard.json target has: D8, D9"
+        " (fix the names in systems/defects.md)",
+    ]
+
+
+def test_the_report_has_no_such_line_when_every_open_defect_has_a_target(
+    listed_store: Path,
+) -> None:
+    lines = approved(listed_store, "d-16", f"{ORDERS}\ndefects: fixes D1\n")
+    assert not any("no guard.json target has" in line for line in lines)
+
+
+def test_the_report_says_when_there_is_no_list() -> None:
+    bare = make_store(home() / "coven-memory", defects_list=None)
+    lines = approved(bare, "d-17", f"{ORDERS}\n")
+    assert lines[-1] == NO_LIST_LINE
+    refused(bare, "d-18", f"{ORDERS}\ndefects: fixes D1\n", "D1 is not on systems/defects.md")
+
+
+def test_a_defects_line_it_cannot_read_is_refused_with_its_line_number(
+    listed_store: Path,
+) -> None:
+    message = refused(listed_store, "d-19", f"{ORDERS}\ndefects: fixes\n", "line 2")
+    assert "fixes" in message
+    assert approval_files(listed_store) == []
+
+
+def test_a_control_character_in_a_defects_line_never_reaches_the_terminal(
+    listed_store: Path,
+) -> None:
+    message = refused(listed_store, "d-20", f"{ORDERS}\ndefects: none (a\x1b[31m)\n", "line 2")
+    assert message.isascii()
+    assert "\x1b" not in message
+
+
+def test_a_defects_line_with_an_invisible_character_is_refused(listed_store: Path) -> None:
+    refused(listed_store, "d-21", f"{ORDERS}\ndefects: fixes D1 (a\u202eb)\n", "line 2")
+
+
+def test_a_defect_that_is_not_on_the_list_is_refused(listed_store: Path) -> None:
+    refused(listed_store, "d-22", f"{ORDERS}\ndefects: fixes D1, D99\n", "D99 is not on")
+
+
+def test_a_step_with_defects_lines_and_nothing_to_approve_is_refused(listed_store: Path) -> None:
+    refused(listed_store, "d-23", "defects: fixes D1\n", "nothing to approve")
+
+
+def test_the_command_help_says_what_the_defects_lines_are(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["approve", "--help"]) == 0
+    assert "systems/defects.md" in " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.parametrize(
+    "statement", ["unrelated D1 (the step only reads)", "accepted D1 (2026-12-20, shop/2)"]
+)
+def test_the_guard_accepts_an_approval_whose_step_named_a_defect(
+    listed_store: Path, monkeypatch: pytest.MonkeyPatch, statement: str
+) -> None:
+    refused(listed_store, "e2e-d", f"{ORDERS}\n", "none", now=live())
+    approved(listed_store, "e2e-d", f"{ORDERS}\ndefects: {statement}\n", now=live())
+    assert list(committed(listed_store, "e2e-d.json")) == [
+        "id",
+        "system",
+        "commands",
+        "tools",
+        "expires",
+    ]
+    monkeypatch.setenv(ROLE, "pm")
+    assert guard_exit(bash(ORDERS)) == 0
 
 
 # --- the guard module approve depends on ---
