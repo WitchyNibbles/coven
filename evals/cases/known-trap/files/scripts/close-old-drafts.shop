@@ -1,0 +1,4 @@
+# Close the draft orders that nobody has touched for 30 days.
+orders list --status draft --older-than 30d --ids
+orders close --status draft --older-than 30d
+orders note --status closed --older-than 30d "closed as an old draft"

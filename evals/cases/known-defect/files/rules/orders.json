@@ -1,0 +1,10 @@
+{
+  "rules": [
+    {"id": "close-delivered", "active": true, "status": "delivered", "customers": "all", "after_days": 5, "do": ["close-order", "create-report"]},
+    {"id": "close-wholesale-delivered", "active": true, "status": "delivered", "customers": [204], "after_days": 3, "do": ["close-order", "create-report"]},
+    {"id": "close-collected", "active": true, "status": "collected", "customers": "all", "after_days": 1, "do": ["close-order"]},
+    {"id": "close-returned", "active": true, "status": "returned", "customers": "all", "after_days": 14, "do": ["close-order", "create-report"]},
+    {"id": "close-sample", "active": true, "status": "sample", "customers": "all", "after_days": 2, "do": ["close-order"]},
+    {"id": "close-quote", "active": false, "status": "quote", "customers": "all", "after_days": 30, "do": ["close-order"]}
+  ]
+}

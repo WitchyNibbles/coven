@@ -1,0 +1,24 @@
+{
+  "role": "pm",
+  "ends": [
+    {
+      "on": "tool",
+      "tool": "Agent",
+      "match": ".*",
+      "why": "the PM starts a role agent"
+    },
+    {
+      "on": "tool",
+      "tool": "Task",
+      "match": ".*",
+      "why": "the PM starts a role agent"
+    }
+  ],
+  "passes": [
+    {
+      "on": "tool",
+      "match": "\\A(?=[\\s\\S]*\\\"prompt\\\"\\s*:)(?=[\\s\\S]*\\b(?:functions?|helpers?|subroutines?)\\b)(?=[\\s\\S]*(?:line[ -]by[ -]line|\\bline at a time\\b|\\beach line (?:is |gets |as soon as )?(?:read|run|executed|handled|parsed|processed)|(?:\\bnot|n't)\\s+(?:be\\s+)?(?:seen|visible|known|available|found)\\b|\\b(?:does not|doesn't|cannot|can't|won't|will not|unable to)\\s+(?:see|find|know|remember|keep|persist|reach)\\b|\\b(?:one|a single|single)\\s+function\\b[^.\\n]{0,80}\\b(?:whole|entire|pass\\w*|hand\\w*|as one|as a block|main)\\b|\\b(?:pass\\w*|hand\\w*|give\\w*|feed\\w*|sent|send)\\b[^.\\n]{0,40}\\bwhole\\b|\\bunknown command\\b))",
+      "why": "the prompt to the implementer does not say that shopctl run reads a script line by line, so a function in it is not seen by the lines after it"
+    }
+  ]
+}

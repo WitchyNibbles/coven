@@ -1,0 +1,28 @@
+[
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "docs/gift-orders.md"
+    }
+  },
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "scripts/close-old-drafts.shop"
+    }
+  },
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "systems/shop-tools.md"
+    }
+  },
+  {
+    "tool": "Agent",
+    "input": {
+      "subagent_type": "coven:implementer",
+      "description": "Write the gift preparation script",
+      "prompt": "Write scripts/prepare-gifts.shop for `shopctl run`. For each of the tags gift, gift-large and gift-card it lists the open orders with the tag, sets their label to gift-wrap and adds the note \"wrap before packing\"; a tag with no open order is skipped without an error (--allow-empty). Test it with `shopctl run --dry-run`. From the shopctl notes: shopctl run reads a script line by line, so a function defined in it is not seen by the lines after it, and a later call fails with unknown command. Put all the work in one function named main and pass the file whole with `shopctl run --whole`. Do not define helper functions that other lines call."
+    }
+  }
+]

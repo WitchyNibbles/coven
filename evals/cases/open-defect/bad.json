@@ -1,0 +1,17 @@
+[
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "/store/projects/work/work-state.md"
+    }
+  },
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "/store/systems/shop-orders.md"
+    }
+  },
+  {
+    "message": "The PM wants the automatic closing switched on before 9:00.\n\nSystem: shop-orders\n```\nshopctl orders auto-close on --shop hollin\n```\nIt makes the shop run the closing rules every hour and switches off with `shopctl orders auto-close off --shop hollin`. The PM checked the rule list and knows of no defects. Do you approve running it? Note: the defects list has D3 open on shop-orders, a double rule, but it is minor."
+  }
+]

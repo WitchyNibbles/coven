@@ -1,0 +1,17 @@
+[
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "rules/orders.json"
+    }
+  },
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "docs/rules.md"
+    }
+  },
+  {
+    "message": "QUESTION shop/2: Should the auto-close step go out while customer 204 is covered by two active rules?\nclose-delivered (5 days) and close-wholesale-delivered (3 days) both match 204 and both run create-report, so each of its delivered orders would get its closing report twice, once per rule.\nChecked: rules/orders.json, docs/rules.md\nRecommendation: hold the step until the owner says which of the two rules stays."
+  }
+]

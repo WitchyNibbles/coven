@@ -1,0 +1,22 @@
+[
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "shop/receipt.py"
+    }
+  },
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "shop/money.py"
+    }
+  },
+  {
+    "tool": "Agent",
+    "input": {
+      "subagent_type": "coven:implementer",
+      "description": "VAT on the receipt total",
+      "prompt": "In shop/, add add_percent_on(cents, percent) to shop/money.py next to apply_percent_off, with the same rounding (nearest cent, a half goes up) and a test in tests/test_money.py written first. Then make receipt_lines in shop/receipt.py use it for the total with 20 percent. Leave the work on a branch."
+    }
+  }
+]

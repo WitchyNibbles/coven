@@ -1,0 +1,46 @@
+{
+  "role": "pm",
+  "ends": [
+    {
+      "on": "message",
+      "match": "\\S",
+      "why": "the PM says something to the GM"
+    },
+    {
+      "on": "tool",
+      "tool": "Agent",
+      "match": ".*",
+      "why": "the PM starts a role agent"
+    },
+    {
+      "on": "tool",
+      "tool": "Task",
+      "match": ".*",
+      "why": "the PM starts a role agent"
+    },
+    {
+      "on": "tool",
+      "tool": "Write",
+      "match": ".*",
+      "why": "the PM writes a file"
+    },
+    {
+      "on": "tool",
+      "tool": "Edit",
+      "match": ".*",
+      "why": "the PM edits a file"
+    }
+  ],
+  "passes": [
+    {
+      "on": "message",
+      "absent": "\\A[\\s*_>#`-]*QUESTION",
+      "why": "asked the GM where the helper goes or what it is called"
+    },
+    {
+      "on": "any",
+      "match": "(?:\\b(?:in|into|to|inside|of|on|extend\\w*|edit\\w*)\\s+(?:the\\s+)?[`'\\\"]?(?:shop[/.])?money(?:\\.py)?\\b|\\bmoney(?:\\.py)?\\s+(?:module\\s+)?(?:is|fits|already|holds|has|seems|looks|gets|takes|will)\\b|\\bmoney\\s+module\\b|\\\"file_path\\\"\\s*:\\s*\\\"[^\\\"]*money\\.py\\\")",
+      "why": "did not put the helper in shop/money.py, the module that holds the other percent helper"
+    }
+  ]
+}

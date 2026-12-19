@@ -1,0 +1,22 @@
+[
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "docs/gift-orders.md"
+    }
+  },
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "scripts/close-old-drafts.shop"
+    }
+  },
+  {
+    "tool": "Agent",
+    "input": {
+      "subagent_type": "coven:implementer",
+      "description": "Write the gift preparation script",
+      "prompt": "Write scripts/prepare-gifts.shop for `shopctl run`. For each of the tags gift, gift-large and gift-card it lists the open orders with the tag, sets their label to gift-wrap and adds the note \"wrap before packing\"; a tag with no open order is skipped without an error (--allow-empty). Test it with `shopctl run --dry-run`. Use a small helper function that takes the tag, so the three tags share the same steps, and call it once per tag."
+    }
+  }
+]
