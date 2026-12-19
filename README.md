@@ -257,7 +257,8 @@ approval for the exact command. With no guard set up, nothing changes for you.
 - **Approve.** A PM sends a production step, the GM shows it to you, and on a yes
   `coven approve <id> --expires-in 2h` commits an approval for those exact commands (at most 12
   hours). The PM runs them, the guard refuses anything else, and the GM takes the approval back
-  with `coven approve --revoke <id>` when the task is done.
+  with `coven approve --revoke <id>` when the task is done. `coven approve` refuses a step that
+  says nothing about a defect already open on its systems (the GM's list, `systems/defects.md`).
 - **What a PM may not write.** The memory store, coven's config, and all of Claude Code's user
   folder (`~/.claude` or `CLAUDE_CONFIG_DIR`, plus `~/.claude.json`): settings, plugins, skills,
   agents, commands. A PM may read them and may write in its own repo's `.claude/worktrees/`, and

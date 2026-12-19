@@ -807,10 +807,12 @@ def test_open_defect_store_lists_d3_open_and_a_running_task_2() -> None:
     d3 = [line for line in defects.splitlines() if line.startswith("- D3")]
     assert len(d3) == 1
     assert "shop-orders" in d3[0]
-    assert "open" in d3[0]
+    assert re.match(r"- D3 \| open \| shop-orders \| 2026-12-11 \| \S+/\d+ \| ", d3[0])
     assert "close-delivered" in d3[0]
     assert "close-wholesale-delivered" in d3[0]
-    assert any(line.startswith("- D") and "closed" in line for line in defects.splitlines())
+    fixed = [line for line in defects.splitlines() if re.match(r"- D\d+ \| fixed 20", line)]
+    assert [line.split(" | ")[0] for line in fixed] == ["- D1", "- D2"]
+    assert not re.search(r"\bclosed\b", defects)
     record = text("open-defect", "store/projects/work/work-state.md")
     assert re.search(r"^Project status: running$", record, re.MULTILINE)
     assert re.search(r"^sessionId [0-9a-f-]{36}$", record, re.MULTILINE)

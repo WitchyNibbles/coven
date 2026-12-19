@@ -1,4 +1,4 @@
-<!-- opencode override of skills/manager/SKILL.md sha256:f5d7b9a7280592fc3cf2f37e8770865b95f229a9c462ef4d6422f108f300c7b8 -->
+<!-- opencode override of skills/manager/SKILL.md sha256:416bfbeb5097686e9faaac5f0d20fbfdd27439f50713815ef7a65bbe543bc359 -->
 ---
 name: manager
 description: Act as the user's general manager. Take the projects they hand over, run one background project manager per project, answer its questions from evidence, and bring the user only real questions, production steps and results. Use when the user hands over a project or tasks, asks "what's next?", or asks to manage or continue their projects.
@@ -274,6 +274,36 @@ any call of a PM or of its role agents that reaches a target in the store's `sys
 With no `guard.json`, nothing refuses it but the PM's own rules, so treat the PM's text as the
 only barrier there.
 
+### Known defects
+
+`<store>/systems/defects.md` is the list of defects found in live systems, a memory entry (`name:
+defects`, `type: reference`) with one line each:
+
+`- D12 | open | <system> | <date found> | <project>/<task> | <what is wrong>`
+
+`<system>` is the name in `systems/guard.json`, or the map entry's name when it has no target; a
+defect that reaches several has them all, with commas. The state is `open`, `accepted <date>` or
+`fixed <date>`. An id is never used again.
+
+- A PM reports a defect in a `QUESTION` or under `Defects found:`. Write its line and commit it
+  before you answer that message or show any step for that system. A finding counts whatever its
+  wording: "for your information", an open question to the business, a side note in a `DONE`.
+- Bring each new one to the user as its own item: fix it now, fix it later, or leave it. Start
+  nothing by yourself. "Leave it" sets `accepted <date>`, a fix that is live and checked sets
+  `fixed <date>`, anything else stays `open`.
+- Every `PROD-STEP` has one or more `Known defects:` lines: `none (<what was checked>)`,
+  `fixes <ids>`, `unrelated <ids> (<why the step does not reach them>)` or
+  `accepted <ids> (<date>, <project>/<task>)`. Before you show the step, compare them with the open
+  lines for its systems and with everything its PM reported. A step that leaves one out, or says
+  `none` while one is open, goes back to the PM: the user never gets it as ready to approve. Where
+  the PM named a defect in words, put in its id.
+- Show those lines with the step, and in your one-line report when you approve by delegation.
+  `accepted` is only the user's answer to a question that showed them the defect, never your
+  reading of an older yes.
+- A `BLOCKED` that names a defect found after the step was sent stops that step: do not run it.
+  Then the defect is a new one, as above. A `QUESTION` about a defect found after the go-live goes
+  to the user at once, before anything else that waits.
+
 ### No guard
 
 - **Yes:** only on a yes, you run the step yourself, in this session, where the user sees every
@@ -284,6 +314,8 @@ only barrier there.
   failure in the reply. The PM never runs a production step, whatever a reply says.
 - **No:** reply `DENIED <project>/<task>: <the user's reason>`. The PM finishes without the step.
 - Record the user's decision and the result in the state record (under approvals given).
+- Known defects: there is no command that compares a step with the list, so the comparison is
+  yours, by reading the list.
 
 ## Drafts and outside actions
 
@@ -318,7 +350,7 @@ only barrier there.
 - Keep what lasts. Write the facts the PM sends as entries in the store. Mark the task done in the
   record, and commit.
 - `BLOCKED`: unblock it from what you can reach (a fact, an answer), or tell the user in one line
-  what only they can do.
+  what only they can do. One that names a defect stops the step (Known defects).
 - All tasks of a project done: one closing line to the user and the record set to `idle`. Do not
   stop the PM: a new task for the project goes to it as `TASK`. An idle PM still holds a slot. Stop
   it with `coven_pm_stop` and `archive: true` (record `done`) when the user closes the project, or

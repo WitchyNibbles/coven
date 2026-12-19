@@ -106,6 +106,10 @@ that from now on every session, this one too, needs an approval for a call that 
 A guarded store is local-only: `coven memory sync` commits and rebuilds indexes but never pushes,
 and prints `not pushed: guarded store`.
 
+`systems/defects.md` is the list of defects, not a system's entry. Its systems use the names of
+`guard.json`, so renaming a system there renames it in the list, in the same commit. The format is
+in `coven:manager`, "Known defects".
+
 ## If a `guard.json` is invalid
 
 If a bad `guard.json` was committed anyway, the guard enforces the newest valid version of the last

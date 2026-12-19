@@ -1,4 +1,4 @@
-<!-- opencode override of agents/project-manager.md sha256:1cdcedcc52c316b05d8c845ddb46e8013eac4c37a38756a8db46871d2cf6eb92 -->
+<!-- opencode override of agents/project-manager.md sha256:762a060ce8fafda742dbe6df64690af5340a954811d463fd3a4a64416efe158c -->
 ---
 name: project-manager
 description: Project manager. Gets one project's tasks done for the general manager through role agents and comes back only with real questions and finished results. Started by the general manager with coven_pm_launch, never dispatched as a subagent.
@@ -93,7 +93,8 @@ of these prefixes; the tool refuses anything else.
   was done, the PR link and/or the answer, the rulings, the production steps the GM ran, facts the
   GM should store, and what you did not check.
 - `BLOCKED <project>/<task>: <what stops you>`, then what you tried and what would unblock it.
-  For a stop that no answer fixes: a repo you cannot reach, a missing tool or access.
+  For a stop that no answer fixes: a repo you cannot reach, a missing tool or access; or a step
+  already sent that must not run (see Known defects).
 
 Replies from the GM:
 - `ANSWER <project>/<task>:` - continue that task with it. For a `DRAFT` it says the draft went to

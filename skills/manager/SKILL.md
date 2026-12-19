@@ -306,6 +306,36 @@ this goes back to the PM before you show it.
 Which flow applies depends on the store. **A guard is on** when `systems/guard.json` is committed
 in the store (`coven doctor` shows `guard`). **No guard** otherwise.
 
+### Known defects
+
+`<store>/systems/defects.md` is the list of defects found in live systems, a memory entry (`name:
+defects`, `type: reference`) with one line each:
+
+`- D12 | open | <system> | <date found> | <project>/<task> | <what is wrong>`
+
+`<system>` is the name in `systems/guard.json`, or the map entry's name when it has no target; a
+defect that reaches several has them all, with commas. The state is `open`, `accepted <date>` or
+`fixed <date>`. An id is never used again.
+
+- A PM reports a defect in a `QUESTION` or under `Defects found:`. Write its line and commit it
+  before you answer that message or show any step for that system. A finding counts whatever its
+  wording: "for your information", an open question to the business, a side note in a `DONE`.
+- Bring each new one to the user as its own item (Asking the user): fix it now, fix it later, or
+  leave it. Start nothing by yourself. "Leave it" sets `accepted <date>`, a fix that is live and
+  checked sets `fixed <date>`, anything else stays `open`.
+- Every `PROD-STEP` has one or more `Known defects:` lines: `none (<what was checked>)`,
+  `fixes <ids>`, `unrelated <ids> (<why the step does not reach them>)` or
+  `accepted <ids> (<date>, <project>/<task>)`. Before you show the step, compare them with the open
+  lines for its systems and with everything its PM reported. A step that leaves one out, or says
+  `none` while one is open, goes back to the PM: the user never gets it as ready to approve. Where
+  the PM named a defect in words, put in its id.
+- Show those lines with the step, and in your one-line report when you approve by delegation.
+  `accepted` is only the user's answer to a question that showed them the defect, never your
+  reading of an older yes.
+- A `BLOCKED` that names a defect found after the step was sent stops that step: do not run it,
+  and with a guard on revoke its approval. Then the defect is a new one, as above. A `QUESTION`
+  about a defect found after the go-live goes to the user at once, before anything else that waits.
+
 ### No guard
 
 - **Yes:** only on a yes, you run the step yourself, in this session, where the user sees every
@@ -316,6 +346,7 @@ in the store (`coven doctor` shows `guard`). **No guard** otherwise.
   failure in the reply. With no guard the PM never runs a production step, whatever a reply says.
 - **No:** reply `DENIED <project>/<task>: <the user's reason>`. The PM finishes without the step.
 - Record the user's decision and the result in the state record (under approvals given).
+- Known defects: there is no `coven approve`, so the comparison is yours, by reading the list.
 
 ### Guard on
 
@@ -331,7 +362,8 @@ names a target is refused for you as for a PM, and so is a heredoc that writes t
 
 1. On a yes, write the commands to `<store>/approvals/<id>.step` with the Write tool, never from
    Bash: copied character for character from the `PROD-STEP`, one command per line, a multi-line
-   command in its own fenced block, and one `tool: <name>` line for each MCP tool. `<id>` is a
+   command in its own fenced block, and one `tool: <name>` line for each MCP tool. The step file
+   also gets one `defects:` line per `Known defects:` line, outside any fenced block. `<id>` is a
    short unique name (letters, digits, `.`, `_`, `-`) such as the project code, the task and a word.
 2. Run `coven approve <id> --expires-in <duration>`. `<duration>` is the shortest time the step
    needs: `90m`, `2h` or `1h30m`, at most `12h`. Add `--system <system>` only to approve for one
@@ -343,10 +375,13 @@ names a target is refused for you as for a PM, and so is a heredoc that writes t
    target matches is an error, never skipped: you decide whether it needs no approval or the map
    lacks a target (then `coven:systems-map`). It also refuses a command or tool the guard refuses a
    PM whatever is approved (a host not written out, an unquoted heredoc): ask the PM for a form the
-   guard can read. On any failure it approves nothing; read its message.
-4. Compare the printed list with the `PROD-STEP`: it must be exactly its commands and tools. If it
-   matches, reply `APPROVED <project>/<task> <id>:` plus anything the user added. If it does not,
-   run `coven approve --revoke <id>` (it removes the files in one commit) and tell the user.
+   guard can read. It refuses a step that leaves out an open defect on one of its systems, and
+   its report names the open defects that no target can match: compare those by reading. On any
+   failure it approves nothing; read its message.
+4. Compare the printed list with the `PROD-STEP`: it must be exactly its commands and tools, and
+   its `defects:` lines the step's `Known defects:` lines. If it matches, reply
+   `APPROVED <project>/<task> <id>:` plus anything the user added. If it does not, run
+   `coven approve --revoke <id>` (it removes the files in one commit) and tell the user.
 5. The PM runs each approved command as its own Bash call. A call the guard refuses comes back as
    a `BLOCKED` with the refusal. Run `coven guard explain --file <path>` on that call to see which rule
    refused it (for a refused edit, you run `coven guard explain --tool Write --path <file>`; a PM
@@ -370,8 +405,9 @@ case (for example "reprocess failed rows of a load"), then one dated line per an
 task, yes or no, the user's reason. You choose the kind: reuse one that fits, else name a new one
 and record the choice as a ruling. Never ask the user which kind a step is.
 
-Order matters: commit the learning line before you write the step file. `coven approve` refuses
-unless the step file is the only change in the store, so an uncommitted learning line stops it.
+Order matters: commit the learning line and any defect line before you write the step file.
+`coven approve` refuses unless the step file is the only change in the store, so an uncommitted
+learning line or defect line stops it.
 
 - After 20 answers of one kind since its last reset, you may approve that kind yourself: cite the
   answers in the ruling, write the approval, and tell the user in one line what you did.
@@ -382,13 +418,14 @@ unless the step file is the only change in the store, so an uncommitted learning
   place, is the same shape. It goes to the user as one question (Asking the user),
   `<project>/<task>: same as <earlier project/task> (<kind>), approved <date>: yes?`, with the
   commands in a fenced block in the chat: the fixed line is the question's first line; the effect
-  and the undo follow it in the question. The dialog offers no standing-answer option: the user
-  may give a standing answer in their own words, "this kind, this project, until done". Record it
-  in the kind's entry, scoped to that project, and approve the same shape yourself until the
-  project is done, one line to the user each time. A different command shape or a new system goes
-  up in full. "Data files" never means a script, SQL file or message body the command runs or
-  sends, and "counts" never widen what the step touches (row limits, date ranges, batch sizes). A
-  user correction or a `reset` line ends a standing answer.
+  and the undo follow it in the question. The question shows the step's `Known defects:` lines
+  too. The dialog offers no standing-answer option: the user may give a standing answer in their
+  own words, "this kind, this project, until done". Record it in the kind's entry, scoped to that
+  project, and approve the same shape yourself until the project is done, one line to the user each
+  time. A different command shape or a new system goes up in full. "Data files" never means a
+  script, SQL file or message body the command runs or sends, and "counts" never widen what the
+  step touches (row limits, date ranges, batch sizes). A user correction or a `reset` line ends a
+  standing answer.
 - A kind you decide yourself, by the 20 answers or a standing answer, keeps one count line
   (`approved by GM: <n> (last <date>, <project>/<task>)`) instead of a line per step. The user's
   own answers still get their dated line.
@@ -437,7 +474,7 @@ unless the step file is the only change in the store, so an uncommitted learning
   record, and commit.
 - `BLOCKED`: unblock it from what you can reach (a fact, an answer), or tell the user in one line
   what only they can do. With a guard on, revoke the task's approval first (Production steps,
-  step 6).
+  step 6). One that names a defect stops the step (Known defects).
 - All tasks of a project done: one closing line to the user and the record set to `idle`. Do not
   stop the PM: a new task for the project goes to it as `TASK`. An idle PM still holds a slot. Stop
   it (`claude stop <id>`, record `done`) when the user closes the project, or when a project is

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `coven approve` now refuses a step file that has no `defects:` line, and one that leaves out an
+  open defect on a system it touches (or says `none` while one is open, or names an id that is not
+  on the list). The defects are listed in the memory store's `systems/defects.md`, one line each:
+  id, state, systems, date found, `<project>/<task>`, what is wrong. The general manager keeps the
+  list and writes a line for every defect a project manager reports before it answers or shows a
+  step; each step carries `Known defects:` lines (`none`, `fixes`, `unrelated`, `accepted`), which
+  go into the approval's commit message and the report. With no guard the general manager makes the
+  same comparison by reading the list. A step file written before this change needs a `defects:`
+  line.
+- A project manager now says what counts as a defect (broken whatever anyone intended, or different
+  from the spec with nobody to say it is deliberate), reports one when it finds it and not in its
+  `DONE`, stops a step already sent when it finds one, and covers the kind of mistake in a bug fix,
+  not only the reported row. The implementer reports the count of the same mistake elsewhere, and
+  the reviewers count a fix tested only on the reported row as a finding.
 - `bench/usage_report.py` counts what coven's roles cost and ask from the local Claude Code
   transcripts, for a window of days: cost per role and per finished task, time spent waiting, how
   many messages from project managers are questions and how many of those are chores, and memory

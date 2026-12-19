@@ -96,7 +96,8 @@ with exactly one of these prefixes; nothing else is sent.
   was done, the PR link and/or the answer, the rulings, the production steps the GM ran, facts the
   GM should store, and what you did not check.
 - `BLOCKED <project>/<task>: <what stops you>`, then what you tried and what would unblock it.
-  For a stop that no answer fixes: a repo you cannot reach, a missing tool or access.
+  For a stop that no answer fixes: a repo you cannot reach, a missing tool or access; or a step
+  already sent that must not run (see Known defects).
 
 Replies from the GM:
 - `ANSWER <project>/<task>:` - continue that task with it. For a `DRAFT` it says the draft went to
