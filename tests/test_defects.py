@@ -191,8 +191,24 @@ def test_a_line_it_cannot_read_is_an_error_with_its_number(bad: str) -> None:
         " | shop/2 | text",
         "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | fixed 11.12.2026 | orders-db"
         " | 2026-12-11 | shop/2 | text",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | open (accepted for now) |"
+        " orders-db | 2026-12-11 | shop/2 | text",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | accepted: 2026-12-11 |"
+        " orders-db | 2026-12-11 | shop/2 | text",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | fixed 11 Dec 2026 |"
+        " orders-db | 2026-12-11 | shop/2 | text",
     ],
-    ids=["glued", "spaced", "glued-accepted", "tight-fixed", "any-case", "mistyped-date"],
+    ids=[
+        "glued",
+        "spaced",
+        "glued-accepted",
+        "tight-fixed",
+        "any-case",
+        "mistyped-date",
+        "state-with-note",
+        "state-with-colon",
+        "state-with-words",
+    ],
 )
 def test_a_line_that_holds_a_second_defect_is_an_error_saying_each_needs_its_own(
     line: str,
