@@ -33,7 +33,7 @@ The session gets a throwaway home, a throwaway project folder called `work`, a t
 store and a throwaway folder for Claude Code's own temporary files. It never reads your settings,
 your plugins or your login. Its copy of coven leaves out `evals/`, `bench/`, `tests/evals/`,
 `docs/specs/` and `docs/plans/`, which hold the cases and their pass criteria. In a case, the GM
-cannot write the store or run `coven`, and may say so in its answer.
+cannot write the store, and may say so in its answer.
 
 ## Give it a token
 

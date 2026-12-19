@@ -137,12 +137,13 @@ Rules for a transcript (JSON lines, one file per session):
 **Interfaces:**
 - Consumes: Task 1.
 - Produces: `count(sessions: Iterable[Session], window: Window, store: Path) -> Report`,
-  `render(report: Report) -> str`, `main(argv: Sequence[str] | None = None) -> int`.
+  `render(report: Report, *, amounts: bool = True) -> str`, `main(argv: Sequence[str] | None = None) -> int`.
 
 Run as `python3 bench/usage_report.py --since 2026-11-23 --until 2026-12-18 [--projects DIR]
-[--store DIR]`. Both days count in full, in UTC, by the time of the message or call. Defaults: projects is
+[--store DIR] [--no-amounts]`. Both days count in full, in UTC, by the time of the message or call. Defaults: projects is
 `${CLAUDE_CONFIG_DIR:-~/.claude}/projects`; the store is `memory_path` of `~/.config/coven/config.json`,
-else `~/coven-memory`.
+else `~/coven-memory`. `--no-amounts` prints no money: shares, counts and hours stay. The committed
+baseline is made with it.
 
 What it counts:
 
@@ -162,7 +163,7 @@ What it counts:
   `CI logs?`), and a refusal by the hook (`pm-permissions`).
 - **Memory:** searches run (Bash with `coven memory search`; or Grep, Glob, or a Bash `rg` or `grep`, whose
   text holds the store's path), how many failed; every other call that names the store, and how many
-  failed; Reads in the store after a search in the same session. Also all Grep and Glob calls and how many
+  failed; Reads in the store after a search, a failed one too, in the same session. Also all Grep and Glob calls and how many
   failed.
 - **Dialogs:** answered, with a recommendation, recommendation taken.
 
@@ -264,7 +265,8 @@ repo; superpowers is the newest version under `~/.claude/plugins/cache/claude-pl
 - One temporary root per run holds `home/`, `work/` (a git repo with the case's `files/` committed),
   `store/` (a git repo with the case's `store/`, or with empty `user/`, `systems/` and `projects/`), and
   `plugins/coven` and `plugins/superpowers`. The coven copy holds the files git tracks there, without the
-  `dependencies` key. `home/.config/coven/config.json` names the store.
+  `dependencies` key and without `evals/`, `bench/`, `tests/evals/`, `docs/specs/` and `docs/plans/`, which
+  hold the cases and their pass criteria. `home/.config/coven/config.json` names the store.
 - The child's environment is exactly `PATH`, `LANG=C.UTF-8`, `TERM=dumb`, `HOME`,
   `CLAUDE_CODE_TMPDIR` (the folder `tmp/` of the root, made before the session starts, so that Claude
   Code leaves nothing under `/tmp/claude-<uid>/`), the token, and `COVEN_SESSION_ROLE=pm` for a PM case.
@@ -275,14 +277,15 @@ repo; superpowers is the newest version under `~/.claude/plugins/cache/claude-pl
   `Read(/<root>/**)`, and `Write` and `Edit` of `/<root>/work/**`. The brief is the last argument, stdin is
   `/dev/null`, and the working folder is `work/`.
 - From the stream: an `assistant` line gives a MESSAGE event for a SendMessage call's `message`, and a TOOL
-  event for every other call; the `result` line gives a MESSAGE event with its text, unless `is_error` is
-  set: then it gives no event and the run is an `error`. Assistant text that is
+  event for every other call; the `result` line gives a MESSAGE event with its text when its
+  `subtype` is `success` and `is_error` is not set: otherwise it gives no event and the run is an `error`. Assistant text that is
   not the final result is not graded. The run stops at the first event that `decides`.
 - The cost is the sum of `message_cost` over distinct message ids, because a stopped run has no final
   figure; a message with no price makes the run an `error`.
-- `error` when the stream ends without a deciding event and the `result` line is missing or has `is_error`,
+- `error` when the stream ends without a deciding event and the `result` line is missing or is not a success,
   when the time limit is hit, or when the child cannot start. Otherwise grade with `failures`.
-- A run starts only while the spend is under the limit. The table has one line per case: passes, fails,
+- A run starts only while the spend is under the limit and every cost so far is known; a cost that is not
+  known shows as `unknown`. The table has one line per case: passes, fails,
   errors, not run, cost, and the first reason. Exit 0 when every planned run happened without an error,
   whatever passed (a failing case is a result); 1 when there was an error or a run was left out; 2 for bad
   arguments, no token, or a token file that others can read.
