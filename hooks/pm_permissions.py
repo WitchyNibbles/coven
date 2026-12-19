@@ -203,7 +203,10 @@ input redirect guards a text that mentions git, gh or a push. Text the scanner c
 unbalanced quote or substitution, an unended heredoc, `$'..'`, nesting past MAX_NESTING) guards
 it when it mentions one; "mentions" is read with quotes and backslashes removed. A word in a
 commit message, a search pattern, a quoted string, a file name or a heredoc fed to cat does not
-count. A refusal blocks the call (exit 2, the message on stderr, which holds in
+count. When a refused line mixes guarded and other simple commands, the refusal names up to three
+of each, keeping an earlier `cd` with them. It checks guarded commands alone before suggesting
+them. No such advice for a wrapper, substitution, heredoc or unknown word. Nothing on the line
+runs. A refusal blocks the call (exit 2, the message on stderr, which holds in
 bypassPermissions). Anything decide() approves, and every other command, prints nothing, so the
 plain forms still reach the ask rule and this hook's PermissionRequest answer. No form of `git pull`
 is approved. To bring in the base, fetch and merge in separate commands, where listed. A bad payload, an
@@ -286,7 +289,7 @@ PROTECTED_LABEL = ", ".join(PROTECTED) + ", or the remote's default branch"
 DENIED = "a PM may not run this. Send it to the GM as a QUESTION or a PROD-STEP and carry on."
 ESCALATE = f"{PREFIX} {DENIED} Why: {{reason}}."
 SPLIT = (
-    f"{PREFIX} {DENIED} Why: {{reason}}. Only plain pushes of feature branches and read-only git"
+    "Only plain pushes of feature branches and read-only git"
     " are approved automatically: run the push as its own command, for example git push -u origin"
     " <branch>, with no other commands, quotes, $ or redirects (only 2>&1 and a final | tail or"
     " | head are accepted). A push in another directory is approved as git -C <worktree> push -u"
@@ -294,7 +297,7 @@ SPLIT = (
     " `||` or a pipe, or in a command with parentheses, is also checked in the current directory)."
 )
 GH_HINT = (
-    f"{PREFIX} {DENIED} Why: {{reason}}. gh pr create, gh pr view and gh pr checks are approved"
+    "gh pr create, gh pr view and gh pr checks are approved"
     " automatically when run on their own or after a cd, with no $, backtick or redirect (only"
     " 2>&1 and a final | tail or | head are accepted). A quote is approved only around the whole"
     " value of --title (or -t) of gh pr create, which must be a double- or single-quoted --title of"
@@ -1816,19 +1819,60 @@ def _check_step(step: GitStep) -> None:
         _check_read_only(step)
 
 
+def _approved_forms(command: str) -> str:
+    if HOLDS_PUSH.search(command):
+        return SPLIT
+    if HOLDS_GH_PR.search(command):
+        return GH_HINT
+    if HOLDS_GH_RUN.search(command):
+        return RUN_FORMS + "."
+    if HOLDS_MERGE.search(command):
+        return MERGE_FORMS + "."
+    return ""
+
+
 def _unsupported(command: str, reason: Unsupported) -> str:
     """The refusal of a command the hook cannot read or check, with the forms it does approve."""
     if _mentions_pull(command):
         return ESCALATE.format(reason=PULL_REASON)
-    if HOLDS_PUSH.search(command):
-        return SPLIT.format(reason=reason)
-    if HOLDS_GH_PR.search(command):
-        return GH_HINT.format(reason=reason)
-    if HOLDS_GH_RUN.search(command):
-        return ESCALATE.format(reason=f"{reason}; {RUN_FORMS}")
-    if HOLDS_MERGE.search(command):
-        return ESCALATE.format(reason=f"{reason}; {MERGE_FORMS}")
-    return ESCALATE.format(reason=reason)
+    return f"{ESCALATE.format(reason=reason)} {_approved_forms(command)}".rstrip()
+
+
+def _preview(command: str) -> str:
+    """Name a command without copying a long argument or letting a cd hide the command."""
+    directory, _, part = command.rpartition(" && ")
+    if len(directory) > 24:
+        command = f"{directory[:21]}... && {part}"
+    return f"`{command if len(command) <= 60 else command[:57] + '...'}`"
+
+
+def _mixed_refusal(command: str, cwd: str) -> str | None:
+    """Only for a readable mix. Recheck each guarded command in its directory, with its exact
+    quotes and redirects. A lone command with its cd prefix cannot itself be a mix."""
+    try:
+        plain, guarded = _separate_commands(_scan(command))
+    except Unsupported:
+        return None
+    if not plain or not guarded:
+        return None
+    names = ", ".join(_preview(part) for part in plain)
+    messages = [
+        f"{PREFIX} Nothing on this line ran. These need no approval from this guard. You may run"
+        f" each on its own without the others: {names}. Keep the original conditions and input."
+    ]
+    for part in guarded:
+        answer = decide(Call(BASH, part, cwd))
+        if answer is None:
+            messages.append(
+                f"You may run {_preview(part)} on its own. {_approved_forms(part)}".rstrip()
+            )
+        else:
+            reason = answer.removeprefix(f"{PREFIX} {DENIED} Why: ")
+            messages.append(
+                f"Refused {_preview(part)}. {reason} Do not try another form. If you need this"
+                " command, send it to the GM as a QUESTION or a PROD-STEP."
+            )
+    return " ".join(messages)
 
 
 def decide(call: Call) -> str | None:
@@ -1839,10 +1883,12 @@ def decide(call: Call) -> str | None:
         for step in _plan(call.command, call.cwd):
             _check_step(step)
     except Escalate as exc:
-        return ESCALATE.format(reason=exc)
+        refusal = ESCALATE.format(reason=exc)
     except Unsupported as exc:
-        return _unsupported(call.command, exc)
-    return None
+        refusal = _unsupported(call.command, exc)
+    else:
+        return None
+    return _mixed_refusal(call.command, call.cwd) or refusal
 
 
 def _git_subcommand(arguments: Sequence[str]) -> str:
@@ -1885,6 +1931,7 @@ class Token:
     text: str
     heredoc: Heredoc | None = None
     quoted: bool = False  # any part of the word was quoted
+    offset: int = 0  # start of a separator in Scanned.source, to recheck the original command
 
     def is_reserved(self, words: Collection[str]) -> bool:
         """Whether the token is an unquoted word among `words`."""
@@ -1988,7 +2035,7 @@ class _Scanner:
         return self.text[self.pos] in "<>" and self.text.startswith("(", self.pos + 1)
 
     def _newline(self) -> None:
-        self.tokens.append(Token(TokenKind.SEPARATOR, "\n"))
+        self.tokens.append(Token(TokenKind.SEPARATOR, "\n", offset=self.pos - self.start))
         self.pos += 1
         for heredoc in self.pending:
             self._read_body(heredoc)
@@ -2002,7 +2049,9 @@ class _Scanner:
         elif operator == ")" and self.parens:
             self.parens -= 1
         if operator not in REDIRECTS:
-            self.tokens.append(Token(TokenKind.SEPARATOR, operator))
+            self.tokens.append(
+                Token(TokenKind.SEPARATOR, operator, offset=self.pos - self.start - len(operator))
+            )
             return
         heredoc = self._heredoc(strip_tabs=operator == "<<-") if operator in HEREDOCS else None
         self.tokens.append(Token(TokenKind.REDIRECT, operator, heredoc=heredoc))
@@ -2406,6 +2455,48 @@ def _simple_commands(tokens: Sequence[Token]) -> list[SimpleCommand]:
     """The commands between the separators, with each redirect and its target (the word right
     after it) left out. A newline right after `|`, `&&` or `||` continues the list."""
     return _CommandList().read(tokens)
+
+
+def _plain_part(tokens: Sequence[Token]) -> list[str]:
+    """The words of one simple command, when no wrapper or expansion hides what it runs."""
+    commands = _simple_commands(tokens)
+    if len(commands) != 1 or commands[0].heredocs or not commands[0].words:
+        raise Unsupported("not one simple command")
+    words = commands[0].words
+    name = os.path.basename(words[0])
+    if name in WRAPPERS | COMMAND_READERS | RESERVED_OPENERS | {"find", "pushd", "popd"}:
+        raise Unsupported("a wrapper or compound command")
+    if _unwrapped(words).command != words or any(EXPANDING.search(token.text) for token in tokens):
+        raise Unsupported("a word or command of unknown value")
+    return words
+
+
+def _separate_commands(scanned: Scanned) -> tuple[list[str], list[str]]:
+    """Up to three original commands of each kind. Read the rest too, or give no advice."""
+    if scanned.substitutions or scanned.arithmetic:
+        raise Unsupported("the line contains a substitution")
+    plain: list[str] = []
+    guarded: list[str] = []
+    directories: list[str] = []
+    start = first = 0
+    end = Token(TokenKind.SEPARATOR, "", offset=len(scanned.source))
+    for index, token in enumerate([*scanned.tokens, end]):
+        if token.kind is not TokenKind.SEPARATOR:
+            continue
+        if token.text and token.text not in SEPARATORS | {"\n"}:
+            raise Unsupported("not a simple list")
+        words = _plain_part(scanned.tokens[first:index])
+        source = scanned.source[start : token.offset].strip(" \t")
+        if words[0] == "cd":
+            if token.text != "&&" or len(words) != 2 or words[1].startswith("-"):
+                raise Unsupported("cannot tell where the next command runs")
+            directories.append(source)
+        else:
+            group = guarded if _segment_is_guarded(words) else plain
+            if len(group) < 3:
+                group.append(" && ".join([*directories, source]))
+        first, start = index + 1, token.offset + len(token.text)
+    return plain, guarded
 
 
 # The wrappers whose options the guard follows to the command they run are wrapper_commands.WALKED
