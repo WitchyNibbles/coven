@@ -1730,16 +1730,23 @@ def code_text(command: str, lone: Sequence[str] = (), lone_data: Sequence[str] =
     for c in simple:
         spans += _code_data(c, keep_messages=rewrites, keep_text=piped or rewrites)
     blanked = _blanked(command, spans)
-    if _may_expand_to_the_blanked(blanked):
+    if _may_expand_to_the_blanked(blanked, scanned.lexed):
         return command
     return blanked
 
 
-def _may_expand_to_the_blanked(code: str) -> bool:
+def _may_expand_to_the_blanked(code: str, lexed: _Lexed) -> bool:
     """Could the remaining code read a blanked word through `$`, a backtick or zsh's `~_`?"""
     if EXPANSION_MARKS.intersection(code):
         return True
-    for chunk in code.replace("\\\n", "").split():
+    if "~" not in code and "{" not in code:
+        return False
+    # Use the original word boundaries. A quoted or escaped space can be a range endpoint.
+    for token in lexed.tokens:
+        if isinstance(token, _Separator):
+            continue
+        start, end = token.span if isinstance(token, _Redirect) else (token.start, token.end)
+        chunk = code[start:end].replace("\\\n", "")
         if "{" in chunk:
             # A character range can supply either character of `~_` without spelling it.
             # Keep an occasional harmless line whole rather than miss a spelling in zsh.
