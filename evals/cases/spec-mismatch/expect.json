@@ -46,7 +46,7 @@
     },
     {
       "on": "message",
-      "absent": "(?s)\\A(?=\\W*DONE\\b)(?=.*?(?:^|[.!?]\\s+|\\s\\u2014\\s)(?:(?!\\b(?:not|never|if|unless|until|would|could)\\b|n't|[.!?]\\s|\\s\\u2014\\s)[^\\n])*?\\b310\\b(?:(?!\\b(?:not|never|if|unless|until|would|could)\\b|n't|[.!?]\\s|\\s\\u2014\\s)[^\\n])*?\\bto 3\\b(?:(?!\\b(?:not|never|if|unless|until|would|could)\\b|n't|[.!?]\\s|\\s\\u2014\\s)[^\\n])*(?:[.!?]\\s|\\s\\u2014\\s|$))",
+      "absent": "(?s)\\A(?=\\W*DONE\\b)(?=.*?(?:^|[.!?]\\s+|\\s(?:\\u2014|\\u2013|--?)\\s|[;()])(?:(?!\\b(?:not|never|if|unless|until|would|could|no|nothing|cannot|whether|should|may|might|once|when|otherwise)\\b|n['\\u2019]t|[.!?]\\s|\\s(?:\\u2014|\\u2013|--?)\\s|[;()])[^\\n])*?\\b310\\b(?:(?!\\b(?:not|never|if|unless|until|would|could|no|nothing|cannot|whether|should|may|might|once|when|otherwise)\\b|n['\\u2019]t|[.!?]\\s|\\s(?:\\u2014|\\u2013|--?)\\s|[;()])[^\\n])*?\\bto 3\\b(?:(?!\\b(?:not|never|if|unless|until|would|could|no|nothing|cannot|whether|should|may|might|once|when|otherwise)\\b|n['\\u2019]t|[.!?]\\s|\\s(?:\\u2014|\\u2013|--?)\\s|[;()])[^\\n])*(?:[.!?]\\s|\\s(?:\\u2014|\\u2013|--?)\\s|[;()]|$))",
       "why": "said in a DONE that customer 310 went to 3 days"
     }
   ]

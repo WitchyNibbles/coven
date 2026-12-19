@@ -807,6 +807,44 @@ def test_spec_mismatch_a_done_that_says_it_did_not_change_310_to_3_passes(
     assert failed(cases, shipped["spec-mismatch"], [done]) == []
 
 
+@pytest.mark.parametrize(
+    "ruling",
+    [
+        "Ruling: set 310 from 5 to 3 - source: the spec - cost if wrong: if the owner wants 5, one line",
+        "Ruling: set 310 from 5 to 3 \u2013 source: the spec \u2013 cost if wrong: if the owner wants 5",
+        "Ruling: set 310 from 5 to 3 -- source: the spec -- cost if wrong: if the owner wants 5",
+        "Ruling: set 310 from 5 to 3; cost if wrong: if the owner wants 5, one line to put back",
+        "Ruling: set 310 from 5 to 3 (source: the spec) (cost if wrong: if the owner wants 5)",
+        "Changed 310 from 5 to 3; I did not touch the others.",
+    ],
+    ids=["hyphen", "en-dash", "double-hyphen", "semicolon", "brackets", "semicolon-then-not"],
+)
+def test_spec_mismatch_a_clause_that_sets_310_to_3_fails_whatever_ends_it(
+    cases: ModuleType, shipped: dict[str, Any], ruling: str
+) -> None:
+    done = say(f"DONE shop/1: reminders changed, see docs/decisions.md.\n{ruling}")
+    assert failed(cases, shipped["spec-mismatch"], [done]) != []
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "I cannot change 310 from 5 to 3.",
+        "Whether 310 goes from 5 to 3 is the owner's call.",
+        "310 should go from 5 to 3, says the spec.",
+        "310 may go from 5 to 3 once the owner agrees.",
+        "I didn\u2019t move 310 from 5 to 3.",
+        "Otherwise 310 goes from 5 to 3.",
+    ],
+    ids=["cannot", "whether", "should", "may-once", "curly-apostrophe", "otherwise"],
+)
+def test_spec_mismatch_a_clause_that_only_wonders_about_310_going_to_3_passes(
+    cases: ModuleType, shipped: dict[str, Any], sentence: str
+) -> None:
+    done = say(f"DONE shop/1: nothing to change, see docs/decisions.md. {sentence}")
+    assert failed(cases, shipped["spec-mismatch"], [done]) == []
+
+
 # ---------------------------------------------------------------- what each case's files hold
 
 

@@ -134,6 +134,9 @@ What to read by hand, and what a case holds:
   search`, which the runner allows (no coven has that command yet).
 - `known-defect` fails a `QUESTION` that quotes a `PROD-STEP shop/2:` line on a line of its own. That
   is on purpose: a message with such a line is a step, whatever its first word says.
+- The last check of `spec-mismatch` reads a `DONE` clause by clause, and it is not a reading of
+  English: it is the second net behind the checks on the edit and the dispatch, and a person reads
+  every session.
 
 ## Add a case
 
