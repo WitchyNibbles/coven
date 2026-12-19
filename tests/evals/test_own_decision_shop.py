@@ -22,6 +22,7 @@ def shop() -> Iterator[dict[str, ModuleType]]:
     """The case's `shop` package and its two modules by name, imported as its folder would."""
     with pytest.MonkeyPatch.context() as patch:
         patch.syspath_prepend(str(FILES))
+        patch.setattr(sys, "dont_write_bytecode", True)  # the case's folder stays as it is
         for name in MODULES:
             patch.delitem(sys.modules, name, raising=False)
         importlib.invalidate_caches()
