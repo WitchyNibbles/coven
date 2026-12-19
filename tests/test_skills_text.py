@@ -1228,7 +1228,7 @@ def test_the_systems_map_says_what_defects_md_is() -> None:
         "Its systems use the names of `guard.json`, so renaming a system there renames it in the "
         "list, in the same commit"
     ) in after_steps
-    assert "The format is in `coven:manager`, \"Known defects\"" in after_steps
+    assert 'The format is in `coven:manager`, "Known defects"' in after_steps
 
 
 def test_a_step_already_sent_that_must_not_run_is_a_blocked_that_no_answer_fixes(
