@@ -9714,6 +9714,9 @@ SEARCHES = [
     "coven memory search orders-db; git -C ~/my_repo status",
     "printf '%s\\n' orders-db",
     "printf '%s\\n' orders-db; git status",
+    'cd ~/my_project && git commit --allow-empty -m "fix orders-db"',
+    "mkdir ~/a_b; coven memory search orders-db",
+    'ls part-{1..3}; git commit --allow-empty -m "orders-db"',
 ]
 
 
@@ -9794,6 +9797,11 @@ LAST_WORD_TWINS = {
     "backslash": f"coven memory search {TARGET}; cat ~\\_",
     "brace-name": f"coven memory search {TARGET}; cat ~{{_,_}}",
     "brace-tilde": f"coven memory search {TARGET}; cat {{~,a}}_",
+    "range-name": f"coven memory search {TARGET}; git -C ~{{_.._}} status",
+    "range-before": f"coven memory search {TARGET}; git -C ~{{^.._}} status",
+    "range-escaped-end": f"coven memory search {TARGET}; git -C ~{{_..\\_}} status",
+    "range-letters": f"coven memory search {TARGET}; cat ~{{A..z}}",
+    "range-over-the-tilde": f"coven memory search {TARGET}; cat {{x..~}}_",
 }
 
 
@@ -9814,6 +9822,9 @@ STORE_LAST_WORD_TWINS = {
     "quoted-empty": 'coven memory search {store}; git -C ~""_ commit --allow-empty -m x',
     "backslash": "coven memory search {store}; git -C ~\\_ commit --allow-empty -m x",
     "brace-name": "coven memory search {store}; git -C ~{{_,_}} commit --allow-empty -m x",
+    "quoted-name": "coven memory search {store}; git -C ~'_' commit --allow-empty -m x",
+    "brace-tilde": "coven memory search {store}; git -C {{~,a}}_ commit --allow-empty -m x",
+    "range-name": "coven memory search {store}; git -C ~{{_.._}} status",
 }
 
 

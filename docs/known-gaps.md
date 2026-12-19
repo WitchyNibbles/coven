@@ -511,7 +511,9 @@ spliced names, short names, defaults and Grep and Glob braces). What is still op
 - The production guard reads the words of a lone search as data, so a live system's name in it is
   not refused. A search next to a pipe, a redirection, a `$`, a `~_` (zsh's last word), an unquoted
   bracket (`shop[db]`; quoted, it passes) or a command that writes a file is read whole, and a live
-  system's name in it is refused. Search by itself, with plain words.
+  system's name in it is refused. A character range like `{A..z}` can produce the underscore in
+  `~_`, so the guard also reads lines with character ranges or names like `~user_name` whole.
+  Search by itself, with plain words.
 - Under OpenCode, a session whose working folder is coven's own checkout has its search refused by
   the server guard: `coven` is not a program that only reads, and that checkout is read-only to any
   other line. Search from a project folder or from a worktree under `.claude/worktrees/`.

@@ -29,8 +29,8 @@ search <words>`), under the same limits, those of `_is_lone_data`, and only on a
 no file. Nothing is blanked when anything left as code holds a `$`, a backtick or zsh's `~_`
 (`cd $HOME/r`, `echo $[$_]`, `git -C ~_ status`): `$_` is the last word of the previous command, a
 blanked message or the self-check's words, zsh reads `~_` as that word when it is an absolute path
-(also with a quote or a backslash between, `~""_`, and as `~{_,_}` or `{~,a}_`), and arithmetic on
-`a[$(...)]` runs it. Any other line comes back unchanged.
+(also with a quote or a backslash between, `~""_`, or with braces as in `~{_,_}`, `{~,a}_` or `~{A..z}`).
+Arithmetic on `a[$(...)]` runs it. Any other line comes back unchanged.
 
 `quoted_heredoc_spans(command)` gives where each (quoted) heredoc body of a line is, for the
 OpenCode server guard, which reads such a body as literal text.
@@ -1577,11 +1577,9 @@ TEXT_COMMANDS = frozenset({"echo", "printf"})
 # last word of the previous command (a message, the self-check's words), and arithmetic on
 # `a[$(...)]` runs it.
 EXPANSION_MARKS = frozenset("$`")
-# The same word in zsh: `~_` is the value of `$_` when that is an absolute path (a name after `~` is
-# looked up as a parameter, and no other parameter holds a word of an inert command). A quote or a
-# backslash after the `~` changes nothing (`~""_`, `~\_`), nor does a brace expansion (`~{_,_}`,
-# `{~,a}_`), and a backslash before a newline is no character at all.
-LAST_WORD_TILDE = re.compile(r"~[\"'\\]*_")
+# In zsh, a name after `~` can read a parameter. Quotes and escapes can disappear in the name.
+LAST_WORD_TILDE = re.compile(r"~[^~/;&|]*_")
+NUMBER_RANGE = re.compile(r"\{-?[0-9]+\.\.-?[0-9]+(?:\.\.-?[0-9]+)?\}")
 # `printf -v NAME` sets a variable, which may be PATH: the commands after it may then run anything.
 PRINTF_VARIABLE = "-v"
 # So does the conversion `%n` of a zsh printf: it stores the count of characters written in the
@@ -1738,16 +1736,17 @@ def code_text(command: str, lone: Sequence[str] = (), lone_data: Sequence[str] =
 
 
 def _may_expand_to_the_blanked(code: str) -> bool:
-    """Whether a word of the code left may expand to the text blanked before it: a `$` or a backtick
-    (`$_`, `$[...]`), or zsh's `~_` as it is written or once the braces of its word are expanded
-    (`LAST_WORD_TILDE`; a word whose braces cannot be told counts)."""
+    """Could the remaining code read a blanked word through `$`, a backtick or zsh's `~_`?"""
     if EXPANSION_MARKS.intersection(code):
         return True
     for chunk in code.replace("\\\n", "").split():
-        if "~" in chunk and "_" in chunk:
-            words = brace_words(chunk)
-            if words is None or any(LAST_WORD_TILDE.search(word) for word in words):
+        if "{" in chunk:
+            # A character range can supply either character of `~_` without spelling it.
+            # Keep an occasional harmless line whole rather than miss a spelling in zsh.
+            if ("~" in chunk and "_" in chunk) or ".." in NUMBER_RANGE.sub("", chunk):
                 return True
+        elif LAST_WORD_TILDE.search(chunk):
+            return True
     return False
 
 
