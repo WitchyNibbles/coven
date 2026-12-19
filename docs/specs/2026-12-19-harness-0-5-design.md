@@ -163,7 +163,9 @@ The store gets one entry, `systems/defects.md`, with one line per defect:
   the GM starts nothing by itself. "Leave it" sets `accepted` with the date, and a finished fix, or a
   defect that turns out to be deliberate (with the reason in its text), sets `fixed`; either way it
   leaves the open list. "Run the step now, fix it later" is the `accepted` of that step only: the line
-  stays `open`. So the list holds only what is still undecided or being fixed.
+  stays `open`, and the GM adds `(accepted for now: <date>, <project>/<task>)` to its text, so that the next
+  step can name that answer and nobody is asked twice. So the list holds only what is still undecided or
+  being fixed.
 
 ### The line on every step
 
@@ -174,7 +176,9 @@ Every `PROD-STEP` has one or more `Known defects:` lines, and the step file has 
 - `fixes <ids>`: this step, a rollback or a switch-off removes them
 - `unrelated <ids> (<why the step does not reach them>)`
 - `accepted <ids> (<date>, <project>/<task>)`: the user's answer, given after seeing the defect in the
-  question itself; an earlier one holds until a step makes the defect reach more
+  question itself; an earlier one, which the list shows, holds until a step makes the defect reach more; when
+  unsure, ask. The GM counts as accepted only the answer that set `accepted` on the list, one noted in the
+  defect's text, or the question of this step
 
 `coven approve` knows which systems a step touches. It reads the committed list and refuses the step
 when there is no `defects:` line, when an open defect on one of those systems is not named, when `none`
@@ -195,8 +199,11 @@ defect nobody wrote down. The two eval cases cover that part.
 ### Found late
 
 - After the approval and before the run: the PM does not run the step and sends `BLOCKED`; the GM revokes
-  the approval. A defect the GM itself lists while a step waits or is approved stops that step the same
-  way, and the PM sends it again after the user's answer.
+  the approval, and the PM sends the step again after the user's answer. A defect the GM itself lists while
+  a step waits or is approved stops that step the same way, and the GM tells that step's PM with
+  `ANSWER <project>/<task>: step stopped, do not run it: <id>, <what is wrong>`, and sends the user's
+  answer when it comes; the PM does not run the step, even an approved one, and sends it again with the
+  defect's line. If it already ran, it is a defect found after the go-live.
 - After the go-live: an immediate `QUESTION` that recommends stopping or rolling back, not a line in
   `DONE`.
 - A PR whose merge deploys it carries the `Known defects:` line at the top of its description.
@@ -402,7 +409,8 @@ the chore patterns, and how the runner isolates the session within the limits ab
   defect later in a task, and until then another project's step on that system is not compared
   with it.
 - Ruling: "run the step now, fix it later" is an answer of its own: `accepted` on that step while the
-  list stays `open` — without it a step waits for ever or the user is asked twice — cost if wrong: the
-  defect is named on each later step until it is fixed.
+  list stays `open`, and the answer is noted in the defect's text so that nobody is asked twice — without
+  it a step waits for ever or the user is asked twice — cost if wrong: the defect is named on each later
+  step until it is fixed.
 - Ruling: a PM fixes only a defect its task or its step reaches — the user chooses the work — cost if
   wrong: a side defect waits for the user's yes.

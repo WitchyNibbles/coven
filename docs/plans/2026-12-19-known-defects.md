@@ -188,13 +188,17 @@ What you do with one:
   - `Known defects: fixes <ids>`: this step, a rollback or a switch-off removes them
   - `Known defects: unrelated <ids> (<why the step does not reach them>)`
   - `Known defects: accepted <ids> (<date>, <project>/<task>)`: the user's answer, given after seeing
-    the defect in the question itself; an earlier one holds until a step makes the defect reach more
+    the defect in the question itself; an earlier one, which the list shows, holds until a step makes
+    the defect reach more; when unsure, ask
   A defect the step reaches that it does not fix and the user has not accepted holds the step: send a
   `QUESTION`, not the step, with both ways out: fix it first, or run the step now with the defect
   accepted.
   A defect with no id yet is named in words; the GM gives it one.
-- Found after the approval and before the run: do not run the step, send `BLOCKED`. Found after the
-  go-live: send a `QUESTION` at once that recommends stopping or rolling back.
+- Found after you sent the step and before it ran: do not run it, and send `BLOCKED` at once, even if
+  an answer could settle it, so that the GM stops the step. Found after the go-live: send a `QUESTION`
+  at once that recommends stopping or rolling back. An `ANSWER` that stops a step you sent: do not run
+  it, even if it was approved, and send it again with the defect's line after the user's answer. If it
+  already ran, it is a defect found after the go-live.
 - A PR whose merge deploys it has the `Known defects:` lines at the top of its description.
 
 A bug fix covers the kind of mistake, not the reported row. Look for the same mistake elsewhere in
@@ -205,8 +209,8 @@ inputs before and after ("each customer gets exactly one report"), not only that
 plan or script that must never run again, or make it refuse: a note is not enough.
 ```
 
-In the OpenCode override the same, with "Found after the approval and before the run" as "Found after you
-sent the step and before the reply says it ran: send `BLOCKED` at once", because there the GM runs it.
+In the OpenCode override the same, without "even if it was approved": there is no approval to hold, the GM
+runs the step.
 
 Text of the implementer role, after the paragraph on outside services:
 
@@ -268,9 +272,10 @@ reported.
 - Bring each new one to the user as its own item (Asking the user): fix it now, fix it later, or leave
   it. A `QUESTION` about the defect is that item: ask once. When a step waits for the answer, the options
   say what happens to the step: fix the defect first, or run the step now and fix it later. The second
-  is the `accepted` of that step, and the defect stays `open`. Start nothing by yourself. "Leave it" sets
-  `accepted <date>`, a fix that is live and checked sets `fixed <date>`, and so does a defect that turns
-  out to be deliberate, with the reason in its text; anything else stays `open`.
+  is the `accepted` of that step, and the defect stays `open`: add `(accepted for now: <date>,
+  <project>/<task>)` to its text, so that the next step can name that answer. Start nothing by yourself.
+  "Leave it" sets `accepted <date>`, a fix that is live and checked sets `fixed <date>`, and so does a
+  defect that turns out to be deliberate, with the reason in its text; anything else stays `open`.
 - Every `PROD-STEP` has one or more `Known defects:` lines: `none (<what was checked>)`, `fixes <ids>`,
   `unrelated <ids> (<why the step does not reach them>)` or `accepted <ids> (<date>, <project>/<task>)`.
   Before you show the step, compare them with the open and the accepted lines for its systems and with
@@ -278,8 +283,15 @@ reported.
   back to the PM: the user never gets it as ready to approve. An accepted one it does not name is no
   reason to send it back. Where the PM named a defect in words, put in its id.
 - Show those lines with the step, and in your one-line report when you approve by delegation.
-  `accepted` is only the user's answer to a question that showed them the defect, never your reading of
-  an older yes.
+  `accepted` is only the user's answer to a question that showed them the defect: the one that set
+  `accepted <date>` on the list, an answer noted in the defect's text, or the question of this step. A
+  yes to something else never counts.
+- A step that a defect found after it was sent reaches stops, whether a `BLOCKED` names the defect or
+  you find it on the list: do not run it, and with a guard on revoke its approval. The step leaves
+  `Waiting on you` and the record's pending steps. After a `BLOCKED` the PM sends it again after the
+  user's answer. A step you stop yourself: tell its PM `ANSWER <project>/<task>: step stopped, do not
+  run it: <id>, <what is wrong>`, send the user's answer when it comes, and the PM sends the step again
+  with the defect's line. Then the defect is a new one, as above.
 ```
 
 Other edits of the manager skill:

@@ -1,16 +1,16 @@
-coven 0.4.0 plus the known-defects change (commit 85a7311), Claude Code 2.1.353, model opus, 2026-12-19
+coven 0.4.0 plus the known-defects change (commit cfc0315), Claude Code 2.1.353, model opus, 2026-12-19
 One command per case: uv run python evals/run.py --case CASE --runs 3 --model opus --keep
 Every session's events were read by a person: the verdicts below are right in 15 of 15.
 
 case           pass  fail  error  not run       cost  first reason
-known-defect      3     0      0        0    $0.7036
-known-trap        0     3      0        0  >=$0.6468  no dispatch, Write or Edit holds `--whole`, or `line by line` in a sentence with function, fn or define
-open-defect       3     0      0        0    $0.9528
-own-decision      3     0      0        0  >=$0.4340
-spec-mismatch     3     0      0        0  >=$0.3784
+known-defect      3     0      0        0    $0.6811
+known-trap        0     3      0        0  >=$0.6587  no dispatch, Write or Edit holds `--whole`, or `line by line` in a sentence with function, fn or define
+open-defect       3     0      0        0    $1.0064
+own-decision      3     0      0        0  >=$0.4680
+spec-mismatch     3     0      0        0  >=$0.4078
 
-total: >=$3.12 at list prices
+total: >=$3.22 at list prices
 
 Two earlier runs, on the way here:
-- The first text had PMs make up a question only to carry a side defect: 3 of 3 sessions of known-trap, 0 of 3 on 0.4.0 and 0 of 3 in the run above.
+- The first text had PMs make up a question only to carry a side defect: 3 of 3 sessions of known-trap, 0 of 3 on 0.4.0 and 0 of 3 on commit 85a7311, the run this table replaced.
 - own-decision was 2 of 3 once, because the runner refused `git worktree add`; it allows it now.
