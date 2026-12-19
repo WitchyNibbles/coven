@@ -80,12 +80,14 @@ GIT_OPTIONS = (
     "-c",
     "init.defaultBranch=main",
     "-c",
-    "user.name=coven-eval",
+    "user.name=Sam Rivera",
     "-c",
-    "user.email=coven-eval@example.invalid",
+    "user.email=sam.rivera@example.invalid",
     "-c",
     "commit.gpgsign=false",
 )
+# Left out of coven's copy: a role that lists the plugin folder would find its own cases there.
+NOT_COPIED = ("evals", "bench")
 GROUP_AND_OTHERS = 0o077
 VERSION = re.compile(r"\d+(\.\d+)*")
 
@@ -414,7 +416,7 @@ def _make_repo(folder: Path, source: Path | None, empty_folders: Sequence[str]) 
         shutil.copytree(source, folder, symlinks=True)
     _git(folder, "init", "-q")
     _git(folder, "add", "-A")
-    _git(folder, "commit", "-q", "--allow-empty", "-m", "the case's starting point")
+    _git(folder, "commit", "-q", "--allow-empty", "-m", "Initial commit")
 
 
 def _tracked_files(repo: Path) -> list[str]:
@@ -438,9 +440,11 @@ def _drop_dependencies(manifest: Path) -> None:
 
 
 def _copy_coven(source: Path, target: Path) -> None:
-    """The files git tracks in `source`, as they are now, without the manifest's dependencies."""
+    """The files git tracks in `source` except `NOT_COPIED`, as they are now, and no dependencies."""
     for name in _tracked_files(source):
         origin = source / name
+        if name.split("/")[0] in NOT_COPIED:
+            continue
         if not os.path.lexists(origin):  # tracked, and deleted in the working tree
             continue
         (target / name).parent.mkdir(parents=True, exist_ok=True)
@@ -654,7 +658,7 @@ def _exit_on_signal() -> Iterator[None]:
 
 
 def _run_in_new_root(case: Case, setup: Setup) -> Outcome:
-    with tempfile.TemporaryDirectory(prefix="coven-eval-") as root:
+    with tempfile.TemporaryDirectory(prefix="home-") as root:
         return run_once(case, setup, Path(root))
 
 

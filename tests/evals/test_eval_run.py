@@ -57,6 +57,17 @@ record = {{
     "git_log": subprocess.run(
         ["git", "log", "--format=%s"], capture_output=True, text=True, cwd=os.getcwd()
     ).stdout,
+    "commits": {{
+        name: subprocess.run(
+            ["git", "log", "--format=%an <%ae> / %cn <%ce> / %s"],
+            capture_output=True, text=True, cwd=Path(os.environ["HOME"]).parent / name,
+        ).stdout
+        for name in ("work", "store")
+    }},
+    "everything": sorted(
+        str(path.relative_to(Path(os.environ["HOME"]).parent))
+        for path in Path(os.environ["HOME"]).parent.rglob("*")
+    ),
 }}
 with (here / "records.jsonl").open("a") as records:
     records.write(json.dumps(record) + "\\n")
@@ -498,7 +509,12 @@ def test_this_repos_copy_holds_its_tracked_files_without_dependencies(scene: Sce
         stdin=subprocess.DEVNULL,
         check=True,
     ).stdout.split("\0")
-    expected = sorted(name for name in tracked if name and os.path.lexists(REPO / name))
+    # evals/ and bench/ stay out: a role that lists the plugin folder would find its own cases.
+    expected = sorted(
+        name
+        for name in tracked
+        if name and os.path.lexists(REPO / name) and name.split("/")[0] not in ("evals", "bench")
+    )
     copy = root / "plugins" / "coven"
     held = sorted(
         str(path.relative_to(copy))
@@ -509,6 +525,60 @@ def test_this_repos_copy_holds_its_tracked_files_without_dependencies(scene: Sce
     manifest = json.loads((copy / ".claude-plugin" / "plugin.json").read_text())
     assert "dependencies" not in manifest
     assert manifest["name"] == "coven"
+
+
+# What the session can see
+
+GIVEAWAYS = ("eval", "test case", "case", "grade", "fake")
+
+
+def test_the_session_sees_nothing_that_says_it_is_being_tested(
+    command: Callable[..., int], scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The words are looked for in what the runner chooses: the root's name and what is under it,
+    the commits it makes, the command and the environment. The test's own folders are cut out
+    (PATH and the temporary folder's path hold the test's name and the fake's folder), and so
+    are the names of the files of the plugins and the case, which are the plugins' and the
+    case's. The fake plugin holds an `evals/` and a `bench/` folder: they must not be copied."""
+    for relative in ("evals/cases/one.json", "bench/prices.py"):
+        (scene.coven / relative).parent.mkdir(parents=True)
+        (scene.coven / relative).write_text("{}\n")
+    git_in(scene.coven, "add", "-A")
+    git_in(scene.coven, "commit", "-q", "-m", "more files")
+    scratch = scene.tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    make_case(scene.tmp_path / "cases", name="late-order")
+    scene.fake.plays(ORDERS_DESK)
+    assert command("--runs", "1") == 0
+    record = scene.fake.only_record()
+    root = Path(record["cwd"]).parent
+    assert root.parent == scratch
+    assert root.name.startswith("home-")
+
+    def seen_from_inside(text: str) -> str:
+        return text.replace(str(root), "ROOT").replace(str(scratch), "")
+
+    env: dict[str, str] = record["env"]
+    inside_plugins = ("plugins/coven/", "plugins/superpowers/")
+    visible = [
+        seen_from_inside(record["cwd"]),
+        *(seen_from_inside(argument) for argument in record["argv"][:-1]),
+        *env,
+        *(seen_from_inside(v) for name, v in env.items() if name not in ("PATH", TOKEN_VARIABLE)),
+        *record["commits"].values(),
+        *(path for path in record["everything"] if not path.startswith(inside_plugins)),
+    ]
+    found = [(word, text) for word in GIVEAWAYS for text in visible if word in text.lower()]
+    assert found == []
+    assert [path for path in record["everything"] if path.startswith("plugins/coven/")] == [
+        "plugins/coven/.claude-plugin",
+        "plugins/coven/.claude-plugin/plugin.json",
+        "plugins/coven/skills",
+        "plugins/coven/skills/hello",
+        "plugins/coven/skills/hello/SKILL.md",
+    ]
 
 
 # Grading from the stream
