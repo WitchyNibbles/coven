@@ -12,8 +12,8 @@ This hook answers instead:
 - In a PM session the hook always exits 0 and prints exactly one decision, and logs it with
   `hooklog.log_event` (the module next to this script). It approves a Bash command made only of
   `cd <dir>`, plain `git push` of a feature branch, plain `git fetch`, read-only git, `gh pr create`,
-  `gh pr view` and `gh pr checks`, and the PATCH of a pull request body with `gh api`; it refuses
-  everything else, with a message that sends the step to the GM (the user's main session).
+  `gh pr view` and `gh pr checks`, the PATCH of a pull request body with `gh api`, and `gh run view`
+  and `gh run list`; it refuses everything else, with a message that sends the step to the GM (the user's main session).
 
 Claude Code ignores exit 2 on this event and lets any other failure through to the prompt, so the
 only way to fail closed is a deny decision on stdout: a bad payload, an internal error and a check
@@ -26,8 +26,8 @@ expands `~-`, `~+`, `~N`). The one redirect accepted is the word `2>&1` (stderr 
 off by spaces or tabs) as the last word of a git or gh segment; the one pipe accepted is the last
 segment, `tail` or `head` with no option, `-n <N>` or `-<N>`, fed by a git or gh segment. The rest
 is tokenised like a shell would, split on `&&`, `||`, `;`, `|` and parentheses, and every segment
-must be `cd` with one directory, `gh pr create|view|checks ...` (options as below), the one
-`gh api` call below, or `git [-C dir] [--no-pager] <push|fetch|read-only command> ...`.
+must be `cd` with one directory, `gh pr create|view|checks ...` or `gh run view|list ...` (options
+as below), the one `gh api` call below, or `git [-C dir] [--no-pager] <push|fetch|read-only command> ...`.
 
 Quotes are refused everywhere but one place: the tokenizer cannot tell a quoted word from an
 injection, so `gh pr create --body "..."` is denied, and the message tells the PM to write the body
@@ -58,6 +58,14 @@ the hook's environment, each after realpath; a `$TMPDIR` that is relative, `/`, 
 or above it is ignored; `tempfile` is not asked) and that, when the hook decides, is a regular file
 and not a symlink, with one hard link, owned by the user running the hook, not writable by its
 group or others, and not blocked by `target_hit`.
+
+Two `gh run` commands are approved, to read CI: `gh run view <id>` with any of `--log`,
+`--log-failed`, `--json <fields>` and `--job <id>`, and `gh run list` with any of `--branch <name>`,
+`--limit <N>` and `--json <fields>`. An id and a limit are digits, the fields are letters and commas,
+each option is spelled out with its value as the next word, and `--repo` follows the rule of `gh pr`.
+Each must be its own command, after any `cd` and before a final `tail` or `head`. Every other option
+(`--web`, `--jq`, `--template`...) and command (`rerun`, `cancel`, `delete`, `download`, `watch`) is
+refused; the GM re-runs a failed check once.
 
 The read-only commands are merge-base, merge-tree, diff, log, show, status, rev-parse, rev-list,
 ls-files, cat-file and branch (listing forms only). Each has an allow-list of options
@@ -278,6 +286,7 @@ BASH = "Bash"
 HOLDS_PUSH = re.compile(r"\bgit\b.*\bpush\b", re.DOTALL)
 # The same for the gh commands that are approved.
 HOLDS_GH_PR = re.compile(r"\bgh\s+pr\s+(?:create|view|checks)\b")
+HOLDS_GH_RUN = re.compile(r"\bgh\s+run\b")
 # What the PreToolUse guard looks for in the words of a command it cannot unwrap: a push, merge or
 # send-pack word, or a gh word.
 HOLDS_GUARDED = re.compile(r"\b(?:push|merge|send-pack)\b|(?<![\w.-])gh(?![\w.-])")
@@ -330,6 +339,25 @@ COPROC = frozenset({"coproc"})
 QUOTE_CHARS = re.compile(r"['\"\\]")
 GH_PR_COMMANDS = frozenset({"create", "view", "checks"})
 PIPE_SOURCES = frozenset({"git", "gh"})
+# The two `gh run` commands that are approved: the options that take no value, and those whose value
+# is the next word, with what that word may be. `--repo` is read on its own, as for gh pr.
+RUN_ID = re.compile(r"[0-9]+")
+RUN_FIELDS = re.compile(r"[A-Za-z]+(?:,[A-Za-z]+)*")
+RUN_FLAGS = {"view": frozenset({"--log", "--log-failed"}), "list": frozenset[str]()}
+RUN_VALUED = {
+    "view": {"--json": RUN_FIELDS, "--job": RUN_ID},
+    "list": {
+        "--json": RUN_FIELDS,
+        "--limit": RUN_ID,
+        "--branch": re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*"),
+    },
+}
+RUN_FORMS = (
+    "approved are gh run view <id> (with --log, --log-failed, --json <fields> or --job <id>) and gh"
+    " run list (with --branch <name>, --limit <N> or --json <fields>), each as its own command, after"
+    " a cd <dir> && or before a final | tail or | head if need be"
+)
+RERUN_REASON = "gh run rerun is the GM's: the GM re-runs a failed check once, so report the run id and the check"
 # The one `gh api` call that is approved: the owner/repo of the endpoint is read from group 1.
 API_SHAPE = "gh api -X PATCH repos/<owner>/<repo>/pulls/<number> -F body=@<file>"
 API_ENDPOINT = re.compile(r"repos/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/pulls/[0-9]+")
@@ -337,7 +365,7 @@ API_METHOD_OPTIONS = frozenset({"-X", "--method"})
 # Only -F and --field read `@<file>` (the raw-field options send the text as it is).
 API_FIELD_OPTIONS = frozenset({"-F", "--field"})
 API_ENVIRONMENT = ("GH_HOST", "GH_CONFIG_DIR")
-REPO_REASON = "gh pr with --repo or -R would act on another repository"
+REPO_REASON = "gh with --repo or -R would act on another repository"
 TITLE_REASON = "a quote is approved only around the whole value of --title (or -t) of gh pr create"
 INTERACTIVE_REASON = (
     "gh pr with --web, -w, --editor or -e opens a browser or an editor, which would hang a"
@@ -1078,9 +1106,51 @@ def _check_gh_api(arguments: Sequence[str], cwd: str, directories: Sequence[str]
     _check_api_field(call.fields[0], cwd, directories)
 
 
+def _refuse_run(reason: str) -> NoReturn:
+    raise Escalate(f"{reason}; {RUN_FORMS}")
+
+
+def _run_operands(command: str, arguments: Sequence[str], directories: Sequence[str]) -> list[str]:
+    """The words of `gh run view` or `gh run list` that are neither an option nor its value, once
+    every option is one of RUN_FLAGS or RUN_VALUED, spelled out in full with its value as the next
+    word, or a `--repo` that passes the rule of gh pr."""
+    operands: list[str] = []
+    pending = list(arguments)
+    while pending:
+        word = pending.pop(0)
+        name, equals, value = word.partition("=")
+        if word == "-R" or name == "--repo":
+            _check_repo(value if equals else (pending.pop(0) if pending else ""), directories)
+        elif word in RUN_VALUED[command]:
+            value = pending.pop(0) if pending else ""
+            if not RUN_VALUED[command][word].fullmatch(value):
+                _refuse_run(f"gh run {command} {word} {value!r} is not a plain value")
+        elif not word.startswith("-"):
+            operands.append(word)
+        elif word not in RUN_FLAGS[command]:
+            _refuse_run(f"gh run {command} option {word} is not approved automatically")
+    return operands
+
+
+def _check_gh_run(arguments: Sequence[str], directories: Sequence[str]) -> None:
+    """A `gh run` segment (the words after `gh run`): only `view <id>` and `list`, which read."""
+    if any(TITLE_WORD in word for word in arguments):
+        raise Unsupported(TITLE_REASON)
+    command = arguments[0] if arguments else ""
+    if command == "rerun":
+        raise Escalate(RERUN_REASON)
+    if command not in RUN_FLAGS:
+        _refuse_run(f"gh run {command}".rstrip() + " is not approved automatically")
+    operands = _run_operands(command, arguments[1:], directories)
+    if command == "view" and not (len(operands) == 1 and RUN_ID.fullmatch(operands[0])):
+        _refuse_run("gh run view needs one run id, in digits")
+    if command == "list" and operands:
+        _refuse_run(f"gh run list takes no {operands[0]!r}")
+
+
 def _check_gh(arguments: Sequence[str], cwd: str, directories: Sequence[str]) -> None:
-    """A `gh` segment (the words after `gh`): only `pr create`, `pr view` and `pr checks`, and the
-    PATCH of a pull request body (`_check_gh_api`). The
+    """A `gh` segment (the words after `gh`): only `pr create`, `pr view` and `pr checks`, the
+    PATCH of a pull request body (`_check_gh_api`), and reading a CI run (`_check_gh_run`). The
     shell metacharacters were refused with the whole text, but for a quoted title, which arrives
     here as TITLE_WORD: it must be the value of `--title` or `-t` of `pr create`, and nowhere
     else. Options are free but for `--repo`/`-R` (only this directory's origin), a browser or
@@ -1088,6 +1158,9 @@ def _check_gh(arguments: Sequence[str], cwd: str, directories: Sequence[str]) ->
     `--recover`, `-F`, `-T`), which read a file the PM can post."""
     if arguments[:1] == ["api"]:
         _check_gh_api(arguments[1:], cwd, directories)
+        return
+    if arguments[:1] == ["run"]:
+        _check_gh_run(arguments[1:], directories)
         return
     if len(arguments) < 2 or arguments[0] != "pr" or arguments[1] not in GH_PR_COMMANDS:
         name = " ".join(["gh", *arguments[:2]])
@@ -1121,6 +1194,16 @@ def _chain_after(
     if separator in ("", ";"):
         return possible
     return None if separator in TAINTING else chained
+
+
+def _refuse_company(segments: Sequence[Segment]) -> None:
+    """A `gh run` command is approved only as its own command: after any `cd`, and before a final
+    `tail` or `head`."""
+    commands = [segment.words for segment in segments if segment.words[0] != "cd"]
+    if commands and segments[-1].piped:
+        commands.pop()
+    if len(commands) > 1 and any(words[:2] == ["gh", "run"] for words in commands):
+        _refuse_run("gh run next to another command is not approved automatically")
 
 
 def _plan(command: str, cwd: str) -> list[GitStep]:
@@ -1160,6 +1243,7 @@ def _plan(command: str, cwd: str) -> list[GitStep]:
             raise Unsupported(f"the command runs {words[0]}, not only git, gh pr and cd")
     if not segments:
         raise Unsupported("the command has no command")
+    _refuse_company(segments)
     return steps
 
 
@@ -1546,6 +1630,8 @@ def decide(call: Call) -> str | None:
             return SPLIT.format(reason=exc)
         if HOLDS_GH_PR.search(call.command):
             return GH_HINT.format(reason=exc)
+        if HOLDS_GH_RUN.search(call.command):
+            return ESCALATE.format(reason=f"{exc}; {RUN_FORMS}")
         return ESCALATE.format(reason=exc)
     return None
 

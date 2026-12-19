@@ -5597,3 +5597,157 @@ def test_the_module_text_says_xdg_config_home_is_not_covered():
     text = " ".join(pm.__doc__.split())
     assert "GH_CONFIG_DIR" in text
     assert "XDG_CONFIG_HOME is not checked" in text
+
+
+# --- reading CI runs -------------------------------------------------------------------------------
+
+RUN_APPROVED = [
+    "gh run view 123",
+    "gh run view 123 --log",
+    "gh run view 123 --log-failed",
+    "gh run view --log-failed 123",
+    "gh run view 123 --json status,conclusion,headBranch",
+    "gh run view 123 --job 456",
+    "gh run view 123 --job 456 --log",
+    "gh run view 123 --log-failed | tail -n 200",
+    "gh run view 123 --log-failed 2>&1 | tail -n 200",
+    "gh run view 123 --log 2>&1",
+    "gh run view 123 | head",
+    "gh run view 123 --repo Owner/Name",
+    "gh run view 123 --repo=owner/name",
+    "gh run view 123 -R Owner/Name --log-failed",
+    "gh run list",
+    "gh run list --branch feature",
+    "gh run list --branch feat/login-form --limit 5",
+    "gh run list --limit 5 --json databaseId,status",
+    "gh run list --repo Owner/Name --limit 5 | head -5",
+    "cd {repo} && gh run list",
+    "cd {repo} && gh run view 123 --log-failed | tail -n 50",
+]
+
+
+@pytest.mark.parametrize("command", RUN_APPROVED)
+def test_reading_a_ci_run_is_approved(github_repo, command):
+    assert_allowed(command, github_repo)
+    assert guard(request(fill(command, github_repo), github_repo)) == (0, "", "")
+
+
+RUN_REFUSED = [
+    "gh run",
+    "gh run view",
+    "gh run view --log",
+    "gh run view feature",
+    "gh run view 12a",
+    "gh run view 123 456",
+    "gh run view 123 --",
+    "gh run view 123 -- --log",
+    "gh run view 123 --web",
+    "gh run view 123 -w",
+    "gh run view 123 --jq .status",
+    "gh run view 123 -q .status",
+    "gh run view 123 --template x",
+    "gh run view 123 -t x",
+    "gh run view 123 --exit-status",
+    "gh run view 123 --attempt 2",
+    "gh run view 123 --verbose",
+    "gh run view 123 -v",
+    "gh run view 123 -j 456",
+    "gh run view 123 --job",
+    "gh run view 123 --job build",
+    "gh run view 123 --job=456",
+    "gh run view 123 --json",
+    "gh run view 123 --json status;conclusion",
+    "gh run view 123 --json status.name",
+    "gh run view 123 --json --web",
+    "gh run view 123 --json=status",
+    "gh run view 123 --branch feature",
+    "gh run view 123 --log=true",
+    "gh run view 123 --lo",
+    "gh run list feature",
+    "gh run list --branch",
+    "gh run list --branch --web",
+    "gh run list --branch a:b",
+    "gh run list --limit all",
+    "gh run list --limit -1",
+    "gh run list -L 5",
+    "gh run list -b feature",
+    "gh run list --workflow ci.yml",
+    "gh run list --user someone",
+    "gh run list --log",
+    "gh run list --all",
+    "gh run list --web",
+    "gh run rerun 123",
+    "gh run rerun 123 --failed",
+    "gh run cancel 123",
+    "gh run delete 123",
+    "gh run download 123",
+    "gh run download 123 --dir /tmp/x",
+    "gh run watch 123",
+    "gh run watch 123 --exit-status",
+    "gh -R Owner/Name run view 123",
+    "gh --repo Owner/Name run view 123",
+    "gh workflow run ci.yml",
+    # more than one command, another program, or a file
+    "gh run view 123 | sh",
+    "gh run view 123 --log | grep error",
+    "gh run view 123 --log | tail -n 5 | sh",
+    "gh run view 123 --log > log.txt",
+    "gh run view 123 2> err",
+    "gh run view 123 && gh run list",
+    "gh run list; gh run view 123",
+    "gh run view 123; rm -rf x",
+    "gh run view 123 && gh run rerun 123",
+    "gh run view 123 || gh pr view 12",
+    "git status && gh run list",
+    "gh run view 123\ngh run rerun 123",
+    "gh run view 123 & gh run list",
+    "gh run view $(cat id)",
+    "gh run view 123 --title 'x'",
+    "gh run list --branch 'x'",
+    "FOO=1 gh run view 123",
+    "env gh run view 123",
+    'bash -c "gh run view 123"',
+    "/usr/bin/gh run view 123",
+]
+
+
+@pytest.mark.parametrize("command", RUN_REFUSED)
+def test_any_other_gh_run_is_refused_and_by_the_guard_too(github_repo, command):
+    assert_refused(command, github_repo)
+    assert_guarded(command, github_repo)
+
+
+@pytest.mark.parametrize("value", ["Other/Name", "github.com/Owner/Name", "", "Owner"])
+@pytest.mark.parametrize("option", ["--repo ", "--repo=", "-R "])
+def test_a_run_of_another_repository_is_refused(github_repo, option, value):
+    for read in ("view 123", "list"):
+        assert "another repository" in assert_refused(f"gh run {read} {option}{value}", github_repo)
+
+
+def test_a_run_repo_is_checked_in_every_directory_the_command_may_run_in(github_repo, tmp_path):
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", str(other)], check=True, env=clean_env())
+    git(other, "remote", "add", "origin", "https://github.com/acme/two.git")
+    command = f"cd {other}; gh run view 123 --repo acme/two"
+    assert "another repository" in assert_refused(command, github_repo)
+
+
+def test_the_refusal_of_a_rerun_says_the_gm_reruns_a_failed_check_once(github_repo):
+    message = assert_refused("gh run rerun 123 --failed", github_repo)
+    assert "the GM re-runs a failed check once" in message
+
+
+@pytest.mark.parametrize(
+    "command", ["gh run watch 123", "gh run view 123 --web", "gh run view 123 | grep x", "gh run"]
+)
+def test_a_refused_gh_run_names_the_approved_forms(github_repo, command):
+    message = assert_refused(command, github_repo)
+    assert "gh run view <id>" in message
+    assert "gh run list" in message
+    assert "--body-file" not in message
+
+
+def test_the_module_text_describes_the_gh_run_forms():
+    text = " ".join(pm.__doc__.split())
+    assert "gh run view <id>" in text
+    assert "gh run list" in text
