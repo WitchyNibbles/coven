@@ -510,7 +510,8 @@ def _without_one_each(current: list[object], added: list[object]) -> list[object
 
 def _merged_list(earlier: Change, later: Change, current: list[object]) -> Change:
     """`later`, with the entries `earlier` added to the list still counted as coven's, although the
-    user edited the list (`current`) in between."""
+    user edited the list (`current`) in between. The record compares values. If the user deletes
+    an entry setup added and types it again before the next setup, undo removes it too."""
     kept = _without_one_each(current, _added_entries(earlier))
     before = MISSING if not kept and isinstance(earlier.before, _Missing) else kept
     return Change(later.file, later.key, before, later.after)
