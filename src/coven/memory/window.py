@@ -23,6 +23,8 @@ type Span = tuple[int, int]  # [start, end) in the line as printed
 
 def fold(text: str) -> str:
     """`text` as the search compares it: no accents, no case (NFKD, marks dropped, casefold)."""
+    if text.isascii():  # the same result, without a look at each character
+        return text.casefold()
     decomposed = unicodedata.normalize("NFKD", text)
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).casefold()
 
@@ -61,11 +63,15 @@ def _reach_ends(start: int, end: int, length: int) -> Span:
     return (0 if start <= DOTS else start), (length if length - end <= DOTS else end)
 
 
+def _dots(start: int, end: int, length: int) -> int:
+    """How many characters the dots of the sides that [start, end) cuts take."""
+    return DOTS * (start > 0) + DOTS * (end < length)
+
+
 def _fits(start: int, end: int, length: int, limit: int) -> bool:
     """Whether [start, end) fits a window of `limit` with the dots of the sides that are cut."""
     start, end = _reach_ends(start, end, length)
-    dots = DOTS * (start > 0) + DOTS * (end < length)
-    return end - start + dots <= limit
+    return end - start + _dots(start, end, length) <= limit
 
 
 def _first_best_group(spans: list[list[Span]], length: int, limit: int) -> tuple[int, int]:
@@ -99,7 +105,7 @@ def _place(start: int, end: int, length: int, limit: int) -> tuple[int, int]:
     """The window around [start, end): the room left is split on both sides, and a side that is
     DOTS characters or fewer from the line's end goes to the end rather than get dots."""
     start, end = _reach_ends(start, end, length)
-    extra = limit - (end - start) - DOTS * (start > 0) - DOTS * (end < length)
+    extra = limit - (end - start) - _dots(start, end, length)
     before = min(start, extra // 2)
     after = min(length - end, extra - before)
     before = min(start, extra - after)

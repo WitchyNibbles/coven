@@ -76,11 +76,6 @@ def folded_words(words: Sequence[str]) -> tuple[str, ...]:
     return tuple(fold(word) for word in words)
 
 
-def split_words(arguments: Sequence[str]) -> tuple[str, ...]:
-    """`typed_words`, folded for the comparison."""
-    return folded_words(typed_words(arguments))
-
-
 # ---- what is read -----------------------------------------------------------------------
 
 

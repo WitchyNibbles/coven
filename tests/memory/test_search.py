@@ -229,11 +229,13 @@ def test_a_word_given_twice_counts_once(shop: Shop, capsys: pytest.CaptureFixtur
 
 
 def test_the_words_are_split_and_folded_each_once_in_order() -> None:
-    assert search.split_words(["Beta  alpha", "ÁLPHA", "BETA\tgamma"]) == ("beta", "alpha", "gamma")
+    typed = search.typed_words(["Beta  alpha", "ÁLPHA", "BETA\tgamma"])
+    assert typed == ("Beta", "alpha", "gamma")
+    assert search.folded_words(typed) == ("beta", "alpha", "gamma")
     with pytest.raises(CovenError):
-        search.split_words(["", "  \t "])
+        search.typed_words(["", "  \t "])
     with pytest.raises(CovenError):
-        search.split_words([])
+        search.typed_words([])
 
 
 def test_no_words_is_an_error(shop: Shop, capsys: pytest.CaptureFixture[str]) -> None:
