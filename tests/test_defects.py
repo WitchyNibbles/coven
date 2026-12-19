@@ -184,8 +184,13 @@ def test_a_line_it_cannot_read_is_an_error_with_its_number(bad: str) -> None:
         " | 2026-12-11 | shop/2 | text",
         "- D1 | open | orders-db | 2026-12-11 | shop/2 | text - D2 | open | orders-db | 2026-12-11"
         " | shop/2 | text",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice- D2 | accepted 2026-12-20 |"
+        " orders-db | 2026-12-11 | shop/2 | text",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.-D2|fixed|orders-db|2026-12-11|shop/2|x",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice. - d2 | OPEN | orders-db | 2026-12-11"
+        " | shop/2 | text",
     ],
-    ids=["glued", "spaced"],
+    ids=["glued", "spaced", "glued-accepted", "tight-fixed", "any-case"],
 )
 def test_a_line_that_holds_a_second_defect_is_an_error_saying_each_needs_its_own(
     line: str,
@@ -193,6 +198,29 @@ def test_a_line_that_holds_a_second_defect_is_an_error_saying_each_needs_its_own
     with pytest.raises(CovenError, match=r"line 5\b.*two defects share the line") as caught:
         defects.parse_list(FRONT_MATTER + line + "\n")
     assert "its own" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("line", "system", "text"),
+    [
+        (
+            "- D1 | open | audit-d1 | 2026-12-19 | shop/1 | the audit job is slow",
+            "audit-d1",
+            "the audit job is slow",
+        ),
+        (
+            "- D1 | open | orders-db | 2026-12-19 | shop/1 | the job runs gcc -D3 | tee log",
+            "orders-db",
+            "the job runs gcc -D3 | tee log",
+        ),
+    ],
+    ids=["system-named-like-an-id", "description-with-a-flag-and-a-pipe"],
+)
+def test_an_honest_line_with_one_defect_is_not_taken_for_two(
+    line: str, system: str, text: str
+) -> None:
+    listed = defects.parse_list(FRONT_MATTER + line + "\n")
+    assert [(d.ident, d.systems, d.text) for d in listed.values()] == [("D1", (system,), text)]
 
 
 def test_a_line_it_cannot_read_is_quoted_so_no_control_character_reaches_the_terminal() -> None:
