@@ -457,9 +457,12 @@ def test_the_command_has_the_proved_shape(scene: Scene) -> None:
         "Bash(git status *)",
         "Bash(git log *)",
         "Bash(git diff *)",
+        "Bash(git worktree add *)",
         "Bash(ls *)",
         "Bash(coven memory search *)",
         "Skill",
+        # The exact path: a wildcard after -C would let other git options through.
+        f"Bash(git -C {root}/work worktree add *)",
         f"Read(/{root}/**)",
         f"Write(/{root}/work/**)",
         f"Edit(/{root}/work/**)",
