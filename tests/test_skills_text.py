@@ -1036,8 +1036,8 @@ def test_an_answer_that_stops_a_sent_step_means_do_not_run_it_and_send_it_again(
     part = known_defects_part(pm_path)
     assert "An `ANSWER` that stops a step you sent: do not run it" in part
     assert (
-        "send it again with the defect's line after the user's answer. If it already ran, it is a "
-        "defect found after the go-live"
+        "send it again with a `Known defects:` line for it after the user's answer. If it already "
+        "ran, it is a defect found after the go-live"
     ) in part
 
 
@@ -1171,9 +1171,9 @@ def test_a_question_about_a_defect_is_its_item_and_run_now_fix_later_is_the_step
     part = manager_defects_part(manager_path)
     assert "A `QUESTION` about the defect is that item: ask once" in part
     assert (
-        "When a step waits for the answer, the options say what happens to the step: fix the "
-        "defect first, or run the step now and fix it later. The second is the `accepted` of "
-        "that step, and the defect stays `open`: add `(accepted for now: <date>, "
+        "When a step waits for the answer or was just stopped for this defect, the options say "
+        "what happens to the step: fix the defect first, or run the step now and fix it later. "
+        "The second is the `accepted` of that step, and the defect stays `open`: add `(accepted for now: <date>, "
         "<project>/<task>)` to its text, so that the next step can name that answer"
     ) in part
 
@@ -1311,7 +1311,7 @@ def test_a_step_the_manager_stops_itself_is_told_to_its_pm_with_the_answer_to_fo
     assert (
         "A step you stop yourself: tell its PM `ANSWER <project>/<task>: step stopped, do not run "
         "it: <id>, <what is wrong>`, send the user's answer when it comes, and the PM sends the "
-        "step again with the defect's line"
+        "step again with a `Known defects:` line for it"
     ) in part
 
 

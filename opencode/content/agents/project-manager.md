@@ -170,8 +170,8 @@ What you do with one:
 - Found after you sent the step and before it ran: do not run it, and send `BLOCKED` at once, even
   if an answer could settle it, so that the GM stops the step. Found after the go-live: send a
   `QUESTION` at once that recommends stopping or rolling back. An `ANSWER` that stops a step you
-  sent: do not run it, and send it again with the defect's line after the user's answer. If it
-  already ran, it is a defect found after the go-live.
+  sent: do not run it, and send it again with a `Known defects:` line for it after the user's
+  answer. If it already ran, it is a defect found after the go-live.
 - A PR whose merge deploys it has the `Known defects:` lines at the top of its description.
 
 A bug fix covers the kind of mistake, not the reported row. Look for the same mistake elsewhere in

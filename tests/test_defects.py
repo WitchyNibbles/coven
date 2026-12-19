@@ -189,8 +189,10 @@ def test_a_line_it_cannot_read_is_an_error_with_its_number(bad: str) -> None:
         "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.-D2|fixed|orders-db|2026-12-11|shop/2|x",
         "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice. - d2 | OPEN | orders-db | 2026-12-11"
         " | shop/2 | text",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | fixed 11.12.2026 | orders-db"
+        " | 2026-12-11 | shop/2 | text",
     ],
-    ids=["glued", "spaced", "glued-accepted", "tight-fixed", "any-case"],
+    ids=["glued", "spaced", "glued-accepted", "tight-fixed", "any-case", "mistyped-date"],
 )
 def test_a_line_that_holds_a_second_defect_is_an_error_saying_each_needs_its_own(
     line: str,
@@ -213,8 +215,29 @@ def test_a_line_that_holds_a_second_defect_is_an_error_saying_each_needs_its_own
             "orders-db",
             "the job runs gcc -D3 | tee log",
         ),
+        (
+            "- D1 | open | a | 2026-01-01 | p/fix-d1 | open handles leak",
+            "a",
+            "open handles leak",
+        ),
+        (
+            "- D1 | open | a | 2026-01-01 | p/1 | run with -D1 | open the file",
+            "a",
+            "run with -D1 | open the file",
+        ),
+        (
+            "- D1 | open | a | 2026-01-01 | p/1 | foo -d1 | accepted values",
+            "a",
+            "foo -d1 | accepted values",
+        ),
     ],
-    ids=["system-named-like-an-id", "description-with-a-flag-and-a-pipe"],
+    ids=[
+        "system-named-like-an-id",
+        "description-with-a-flag-and-a-pipe",
+        "task-named-like-an-id",
+        "a-flag-and-open-in-prose",
+        "a-flag-and-accepted-in-prose",
+    ],
 )
 def test_an_honest_line_with_one_defect_is_not_taken_for_two(
     line: str, system: str, text: str
@@ -418,6 +441,16 @@ def test_compare_wants_whole_ids_the_other_way_round() -> None:
 )
 def test_compare_accepts_each_form(statements: list[Statement]) -> None:
     defects.compare(statements, LIST, SYSTEMS)
+
+
+def test_a_defect_accepted_for_now_stays_open_and_its_answer_may_be_named() -> None:
+    text = "Two rules match. (accepted for now: 2026-01-02, a/one)"
+    listed = listed_of(entry("D5", text=text))
+    assert listed["D5"].is_open
+    assert listed["D5"].text == text
+    with pytest.raises(CovenError, match="D5"):
+        defects.compare([NONE], listed, SYSTEMS)
+    defects.compare([defects.parse_statement("accepted D5 (2026-01-02, a/one)")], listed, SYSTEMS)
 
 
 def test_compare_does_not_require_other_systems_or_closed_defects() -> None:

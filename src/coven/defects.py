@@ -34,9 +34,12 @@ TASK_PATTERN = re.compile(r"[^\s/]+/[^\s/]+")
 # `1. D1`, `> - D1`, `**D1**`, `d1`) and a `|`.
 DEFECT_START = re.compile(r"\s*(?:[-*+](?:\s|$)|[Dd][0-9])")
 ID_WORD = re.compile(r"(?<![A-Za-z0-9_])[Dd][0-9]+(?![A-Za-z0-9_])")
-# A second defect on a line is an id, a bar and a state; the text before the dash is not judged,
-# since an append to a file with no final newline may follow a letter.
-SECOND_DEFECT = re.compile(r"-\s*[Dd][0-9]+\s*\|\s*(?:open|accepted|fixed)\b", re.IGNORECASE)
+# A second defect on a line is an id, a bar, a state (and its date, mistyped or not) and another bar;
+# the text before the dash is not judged, since an append to a file with no final newline may follow
+# a letter.
+SECOND_DEFECT = re.compile(
+    r"-\s*[Dd][0-9]+\s*\|\s*(?:open|accepted|fixed)(?:\s+[0-9][0-9./-]*)?\s*\|", re.IGNORECASE
+)
 LONE_CARRIAGE_RETURN = re.compile(r"\r(?!\n)")
 LIST_FORM = "- D<n> | open | <system>[, <system>] | <YYYY-MM-DD> | <project>/<task> | <what it is>"
 NOTE = r"\((?P<note>.+)\)"

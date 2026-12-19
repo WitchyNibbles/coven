@@ -158,14 +158,14 @@ The store gets one entry, `systems/defects.md`, with one line per defect:
   the defect reaches. A finding counts whatever its wording: "for your information", an open question to
   the business, a side note. For a defect the user reported the task is `<project>/user`.
 - The GM brings each new one to the user as its own item: fix it now, later, or leave it. A `QUESTION`
-  about the defect is that item, asked once. When a step waits for the answer, the options say what
-  happens to the step: fix the defect first, or run the step now and fix it later. The user chooses, and
-  the GM starts nothing by itself. "Leave it" sets `accepted` with the date, and a finished fix, or a
-  defect that turns out to be deliberate (with the reason in its text), sets `fixed`; either way it
-  leaves the open list. "Run the step now, fix it later" is the `accepted` of that step only: the line
-  stays `open`, and the GM adds `(accepted for now: <date>, <project>/<task>)` to its text, so that the next
-  step can name that answer and nobody is asked twice. So the list holds only what is still undecided or
-  being fixed.
+  about the defect is that item, asked once. When a step waits for the answer or was just stopped for this
+  defect, the options say what happens to the step: fix the defect first, or run the step now and fix it
+  later. The user chooses, and the GM starts nothing by itself. "Leave it" sets `accepted` with the date,
+  and a finished fix, or a defect that turns out to be deliberate (with the reason in its text), sets
+  `fixed`; either way it leaves the open list. "Run the step now, fix it later" is the `accepted` of that
+  step only: the line stays `open`, and the GM adds `(accepted for now: <date>, <project>/<task>)` to its
+  text, so that the next step can name that answer and nobody is asked twice. So the list holds only what
+  is still undecided or being fixed.
 
 ### The line on every step
 
@@ -199,11 +199,11 @@ defect nobody wrote down. The two eval cases cover that part.
 ### Found late
 
 - After the approval and before the run: the PM does not run the step and sends `BLOCKED`; the GM revokes
-  the approval, and the PM sends the step again after the user's answer. A defect the GM itself lists while
-  a step waits or is approved stops that step the same way, and the GM tells that step's PM with
+  the approval, and the PM sends the step again after the user's answer. A defect the GM itself lists
+  while a step waits or is approved stops that step the same way, and the GM tells that step's PM with
   `ANSWER <project>/<task>: step stopped, do not run it: <id>, <what is wrong>`, and sends the user's
-  answer when it comes; the PM does not run the step, even an approved one, and sends it again with the
-  defect's line. If it already ran, it is a defect found after the go-live.
+  answer when it comes; the PM does not run the step, even an approved one, and sends it again with a
+  `Known defects:` line for it. If it already ran, it is a defect found after the go-live.
 - After the go-live: an immediate `QUESTION` that recommends stopping or rolling back, not a line in
   `DONE`.
 - A PR whose merge deploys it carries the `Known defects:` line at the top of its description.
