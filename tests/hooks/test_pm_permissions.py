@@ -6031,6 +6031,13 @@ def test_a_merge_into_another_remotes_default_branch_is_refused(shop, command):
     assert "merging into dev/topic (protected" in assert_merge_refused(command, shop)
 
 
+@pytest.mark.parametrize("command", [MERGE, ABORT])
+def test_a_merge_into_a_remote_default_is_refused_even_if_its_target_is_missing(shop, command):
+    add_remote(shop, "upstream")
+    git(shop, "symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/feature")
+    assert "merging into feature (protected" in assert_merge_refused(command, shop)
+
+
 def test_a_merge_into_the_listed_base_itself_is_refused(shop):
     write_coven_config(guard="required", pm_base_merge=["acme/shop:release-2"])
     branch_on_origin(shop, "release-2")
