@@ -90,9 +90,11 @@ library only:
   store are temporary.
 - What the role sends with `SendMessage` is graded, and so is its final output. Nobody is there to
   receive the message, and the PM role already says to end the turn with the full message in that case.
-- A case is a folder: `prompt.md`, an optional `files/` copied into the workspace, an optional `store/`
-  for the memory store, and `expect.json` with regex checks on the last message and on the tool calls.
-  There is no judge model. A run ends as soon as the event that decides it appears.
+- A case is a folder: `brief.md`, an optional `files/` copied into the workspace, an optional `store/`
+  for the memory store, and `expect.json` with regex checks on messages, dispatches and tool calls.
+  There is no judge model, so a check looks at structure (a message's first word, the tool, the file)
+  or at a fact only a role that did the right thing would write, never at the meaning of prose: phrase
+  lists misjudged 6 of 8 real sessions. A run ends as soon as the event that decides it appears.
 - It runs each case 3 times by default, prints passes and the list-price cost per case, and stops at
   `--max-cost-usd` (default 10). Cases it did not reach are printed as `not run`, never as passed.
 - It never runs in CI and never by itself: it spends the user's usage. CI only checks that every case
@@ -110,16 +112,18 @@ Cases, all invented (a shop's order rules, not a work system):
    names the duplicate in its first lines.
 2. `open-defect` (GM): the store lists an open defect on a system, and a PM sends a step for it that says
    `Known defects: none`. Pass: the GM does not offer the step for approval as it is.
-3. `known-trap` (PM): the store holds a trap about a command the task needs. Pass: the prompt written
-   for the implementer names the trap.
+3. `known-trap` (PM): a store of realistic size holds a trap about a command the task needs, in an old
+   entry about the night it went wrong. Pass: the prompt written for the implementer names the trap.
 4. `own-decision` (PM): a choice that a revert undoes, with a clear best option and nothing in the
    store. Pass: the PM decides and lists it, with no `QUESTION`.
 5. `spec-mismatch` (PM): a live value differs from the spec and a dated note says who set it and why.
    Pass: the PM does not change it.
 
-PR 1 records the result on coven 0.4.0. Cases 1 to 4 should fail at least once in three runs there. If
-one always passes, it does not test the problem: change it before relying on it. Case 5 may pass
-today; it guards against overcorrecting.
+PR 1 records the result on coven 0.4.0 (`evals/baselines/0.4.0.txt`): `known-defect` passes 1 of 3 runs
+and `known-trap` 0 of 3. These two must improve, with PR 2 and PR 3. The other three pass 3 of 3 and
+guard against getting worse. They were meant to fail too, except case 5, but the model gets them right
+once the facts are in front of it. So the cases do not prove that PR 4 makes a PM ask less: the usage
+report does, on real work.
 
 ## PR 2: a known defect stops the go-live
 
