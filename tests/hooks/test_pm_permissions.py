@@ -6167,3 +6167,46 @@ def test_the_module_text_describes_the_base_merge():
     assert "git merge --no-edit <remote>/<base>" in text
     assert "git merge --abort" in text
     assert "pm_base_merge" in text
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git pull",
+        "git pull --rebase origin main",
+        "git -C . pull",
+        "env git --no-pager pull",
+        'bash -c "git pull"',
+        "bash -c 'git -C . pull'",
+        "command git pu''ll",
+        "git 2>/dev/null pull",
+        "bash -c 'echo $(git pull)'",
+        'bash -c \'git -C "some folder" pull\'',
+    ],
+)
+def test_a_pm_cannot_pull_and_is_told_how_to_bring_in_the_base(repo, command):
+    assert_guarded(command, repo)
+    message = denied(command, repo)
+    assert "a PM does not run git pull" in message
+    assert "git fetch <remote> <base>" in message
+    assert "git merge --no-edit <remote>/<base>" in message
+    assert "each as its own command" in message
+    assert "pm_base_merge" in message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker pull x",
+        "npm run pull",
+        "git log pull",
+        "git -C . show -- pull",
+        "git diff -- pull",
+        "git push origin pull",
+        'bash -c "docker pull x"',
+        'bash -c "git log pull"',
+    ],
+)
+def test_a_pull_word_that_is_not_the_git_subcommand_is_not_blocked(repo, command):
+    git(repo, "branch", "pull")
+    assert guard(request(command, repo)) == (0, "", "")

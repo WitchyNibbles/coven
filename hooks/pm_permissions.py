@@ -186,11 +186,11 @@ or `>` is a word and only unquoted text is an operator; a redirect and its targe
 descriptor only when written against the operator, `2>f`); comments are skipped; and
 `$(...)`, backticks, `<(...)`, `>(...)` (not inside single quotes) and `$((...))` are read too.
 It runs decide() when a simple command, in the command or in any substitution, is a `gh` command
-or a git `push`, `merge` or `send-pack` (after git's global options, assignments, `function NAME`
+or a git `push`, `merge`, `pull` or `send-pack` (after git's global options, assignments, `function NAME`
 and `coproc`), under any wrappers it can follow (env, nice, nohup, time, timeout, command, exec,
 builtin, sudo, xargs, with their options; xargs before git with no subcommand counts); a wrapper
 it cannot follow, a shell, eval, trap, make or an exec wrapper (setsid, stdbuf...) whose words
-hold `push`, `merge`, `send-pack` or `gh`; a find whose `-exec` command is one of these; a
+hold `push`, `merge`, `send-pack`, `gh` or a git pull; a find whose `-exec` command is one of these; a
 command name that expands (`$g`, `$(...)`) next to such a word or a git word; or a `$((...))`
 that mentions one. A heredoc or here-string body is data, but for its unquoted-delimiter
 substitutions, unless it feeds a command that reads commands (a shell, `source`, `.`, `eval`, a
@@ -205,7 +205,8 @@ it when it mentions one; "mentions" is read with quotes and backslashes removed.
 commit message, a search pattern, a quoted string, a file name or a heredoc fed to cat does not
 count. A refusal blocks the call (exit 2, the message on stderr, which holds in
 bypassPermissions). Anything decide() approves, and every other command, prints nothing, so the
-plain forms still reach the ask rule and this hook's PermissionRequest answer. A bad payload, an
+plain forms still reach the ask rule and this hook's PermissionRequest answer. No form of `git pull`
+is approved. To bring in the base, fetch and merge in separate commands, where listed. A bad payload, an
 internal error or a check past DEADLINE blocks too. It is best effort against an agent that
 follows its role: GitHub branch protection on the default branch is the real wall.
 """
@@ -260,6 +261,7 @@ except Exception as exc:
         # followed, and every receiver is read as running its stdin.
         option_words=lambda *_: None,
         unwrapped=lambda *_: None,
+        Tail=lambda words, start: words[start:],
         runs_stdin_as_commands=lambda *_: True,
         READER_SYNTAX={},
     )
@@ -328,7 +330,7 @@ HOLDS_GUARDED = re.compile(r"\b(?:push|merge|send-pack)\b|(?<![\w.-])gh(?![\w.-]
 HOLDS_GIT_OR_GH = re.compile(r"(?<![\w.-])(?:git|gh)(?![\w.-])")
 # The git subcommands the guard runs decide() for, and the characters that make a word something
 # the shell expands into an unknown one (a subcommand, or a command name). `[` and `[[` are tests.
-GUARDED_SUBCOMMANDS = frozenset({"push", "merge", "send-pack"})
+GUARDED_SUBCOMMANDS = frozenset({"push", "merge", "pull", "send-pack"})
 EXPANDING = re.compile(r"[$`{*?\[~]")
 TEST_COMMANDS = frozenset({"[", "[["})
 # git's global options that take the next word as their value.
@@ -401,6 +403,11 @@ API_FIELD_OPTIONS = frozenset({"-F", "--field"})
 API_ENVIRONMENT = ("GH_HOST", "GH_CONFIG_DIR")
 REPO_REASON = "gh with --repo or -R would act on another repository"
 TITLE_REASON = "a quote is approved only around the whole value of --title (or -t) of gh pr create"
+PULL_REASON = (
+    "a PM does not run git pull. To bring in the base, run git fetch <remote> <base> and then"
+    " git merge --no-edit <remote>/<base>, each as its own command. Merge only where the repo"
+    " and base are listed in pm_base_merge"
+)
 MERGE_FORMS = (
     "approved are git merge --no-edit <remote>/<base> and git merge --abort, each as its own command,"
     " with no pipe, on your own feature branch (in another folder: git -C <worktree> merge ... or cd"
@@ -1811,6 +1818,8 @@ def _check_step(step: GitStep) -> None:
 
 def _unsupported(command: str, reason: Unsupported) -> str:
     """The refusal of a command the hook cannot read or check, with the forms it does approve."""
+    if _mentions_pull(command):
+        return ESCALATE.format(reason=PULL_REASON)
     if HOLDS_PUSH.search(command):
         return SPLIT.format(reason=reason)
     if HOLDS_GH_PR.search(command):
@@ -2420,9 +2429,39 @@ def _expands(name: str) -> bool:
     return name not in TEST_COMMANDS and bool(EXPANDING.search(name))
 
 
+def _pull_in_words(words: Sequence[str]) -> bool:
+    """A wrapper can put its own arguments before git. Check the git subcommand in place."""
+    return any(
+        os.path.basename(word) == "git"
+        and _git_subcommand(wrapper_commands.Tail(words, index + 1)) == "pull"
+        for index, word in enumerate(words)
+    )
+
+
+def _mentions_pull(text: str, depth: int = 0) -> bool:
+    """Read command strings too. A bare pull could be docker's, or the branch in `git log pull`."""
+    plain = QUOTE_CHARS.sub("", text)
+    if "pull" not in plain or "git" not in plain:
+        return False
+    try:
+        scanned = _scan(text, depth)
+    except Unsupported:
+        return True
+    if scanned.substitutions or scanned.arithmetic:
+        return True
+    for command in _simple_commands(scanned.tokens):
+        if command.heredocs or _pull_in_words(command.words):
+            return True
+        for word in command.words:
+            if word != text and _mentions_pull(word, depth + 1):
+                return True
+    return False
+
+
 def _holds_a_guarded_word(command: Sequence[str]) -> bool:
     # The quotes inside a word (`bash -c "git pu''sh"`) are the inner shell's to resolve.
-    return bool(HOLDS_GUARDED.search(QUOTE_CHARS.sub("", " ".join(command))))
+    text = " ".join(command)
+    return bool(HOLDS_GUARDED.search(QUOTE_CHARS.sub("", text))) or _mentions_pull(text)
 
 
 def _mentions_a_guarded_word(text: str) -> bool:
@@ -2452,7 +2491,7 @@ def _find_actions(words: Sequence[str]) -> list[list[str]]:
 
 
 def _segment_is_guarded(words: Sequence[str], depth: int = 0) -> bool:
-    """A command that runs gh, or a git push, merge or send-pack, under any wrappers; a wrapper
+    """A command that runs gh, or a git push, merge, pull or send-pack, under any wrappers; a wrapper
     the guard cannot unwrap, or a shell, eval or make, whose words hold such a word; a command
     name that expands, next to such a word or a git word; xargs running git with no subcommand;
     a find whose exec action is such a command."""
@@ -2640,7 +2679,7 @@ def _text_is_guarded(text: str, depth: int) -> bool:
 
 
 def _is_guarded(command: str) -> bool:
-    """Whether the guard must run decide() on a command: a simple command that is a push, merge,
+    """Whether the guard must run decide() on a command: a simple command that is a push, merge, pull,
     send-pack or gh command (see `_segment_is_guarded`), in the command, in any substitution in
     it, or in a heredoc fed to a shell (see `_runs_its_input`); a `$((...))` with a git or gh
     word; or text the scanner cannot follow that holds a git or gh word. A word in a message, a
