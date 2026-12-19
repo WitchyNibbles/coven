@@ -5725,6 +5725,15 @@ def test_a_run_of_another_repository_is_refused(github_repo, option, value):
         assert "another repository" in assert_refused(f"gh run {read} {option}{value}", github_repo)
 
 
+@pytest.mark.parametrize("name", ["GH_REPO", "GH_HOST", "GH_CONFIG_DIR"])
+def test_a_gh_override_refuses_reading_runs_but_leaves_gh_pr_alone(github_repo, monkeypatch, name):
+    monkeypatch.setenv(name, "elsewhere")
+    for command in ("gh run view 123", "gh run list --repo Owner/Name"):
+        assert f"{name} is set" in assert_refused(command, github_repo)
+        assert_guarded(command, github_repo)
+    assert_allowed("gh pr view 12", github_repo)
+
+
 def test_a_run_repo_is_checked_in_every_directory_the_command_may_run_in(github_repo, tmp_path):
     other = tmp_path / "other"
     subprocess.run(["git", "init", "-q", str(other)], check=True, env=clean_env())

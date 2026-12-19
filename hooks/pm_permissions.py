@@ -65,7 +65,9 @@ Two `gh run` commands are approved, to read CI: `gh run view <id>` with any of `
 `--log-failed`, `--json <fields>` and `--job <id>`, and `gh run list` with any of `--branch <name>`,
 `--limit <N>` and `--json <fields>`. An id and a limit are digits, the fields are letters and commas,
 each option is spelled out with its value as the next word, and `--repo` follows the rule of `gh pr`.
-Each must be its own command, after any `cd` and before a final `tail` or `head`. Every other option
+GH_REPO, GH_HOST or GH_CONFIG_DIR in the hook's environment refuses either command, because gh
+may read a different repository. Each must be its own command, after any `cd` and before a final
+`tail` or `head`. Every other option
 (`--web`, `--jq`, `--template`...) and command (`rerun`, `cancel`, `delete`, `download`, `watch`) is
 refused; the GM re-runs a failed check once.
 
@@ -1187,6 +1189,9 @@ def _check_gh_run(arguments: Sequence[str], directories: Sequence[str]) -> None:
         raise Escalate(RERUN_REASON)
     if command not in RUN_FLAGS:
         _refuse_run(f"gh run {command}".rstrip() + " is not approved automatically")
+    for name in ("GH_REPO", *API_ENVIRONMENT):
+        if name in os.environ:
+            _refuse_run(f"{name} is set in the environment, so gh may read another repository")
     operands = _run_operands(command, arguments[1:], directories)
     if command == "view" and not (len(operands) == 1 and RUN_ID.fullmatch(operands[0])):
         _refuse_run("gh run view needs one run id, in digits")
