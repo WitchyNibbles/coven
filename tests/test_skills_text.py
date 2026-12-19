@@ -1009,8 +1009,8 @@ def test_an_accepted_defect_is_the_users_answer_given_with_the_defect_in_the_que
 ) -> None:
     part = known_defects_part(pm_path)
     assert (
-        "the user's answer, given after seeing the defect in the question itself; an earlier one "
-        "holds until a step makes the defect reach more"
+        "the user's answer, given after seeing the defect in the question itself; an earlier one, "
+        "which the list shows, holds until a step makes the defect reach more; when unsure, ask"
     ) in part
 
 
@@ -1028,6 +1028,22 @@ def test_a_defect_found_after_the_step_was_sent_stops_it_before_it_runs(pm_path:
     assert (
         "Found after the go-live: send a `QUESTION` at once that recommends stopping or rolling back"
     ) in part
+
+
+def test_an_answer_that_stops_a_sent_step_means_do_not_run_it_and_send_it_again(
+    pm_path: Path,
+) -> None:
+    part = known_defects_part(pm_path)
+    assert "An `ANSWER` that stops a step you sent: do not run it" in part
+    assert (
+        "send it again with the defect's line after the user's answer. If it already ran, it is a "
+        "defect found after the go-live"
+    ) in part
+
+
+def test_only_the_source_says_that_a_stopped_step_stays_stopped_even_if_approved() -> None:
+    assert "even if it was approved" in known_defects_part(PM_SOURCES["claude"])
+    assert "even if it was approved" not in known_defects_part(PM_SOURCES["opencode"])
 
 
 def test_a_defect_the_step_reaches_and_nobody_accepted_holds_the_step(pm_path: Path) -> None:
