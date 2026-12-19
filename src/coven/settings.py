@@ -15,17 +15,19 @@ import shlex
 import shutil
 import stat
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, Literal
 
 from coven import paths
-from coven.config import GUARD_REQUIRED, Config, config_file
+from coven.config import BASE_MERGE_FORM, GUARD_REQUIRED, Config, config_file, is_base_merge
 from coven.errors import CovenError
 
 DENY_KEY: Final = ("permissions", "deny")
 CROSS_SESSION_KEY: Final = ("crossSessionInbound",)
+BASE_MERGE_KEY: Final = ("pm_base_merge",)
 DENY_RULES: Final = (
     "Read(./.env*)",
     "Read(~/.ssh/**)",
@@ -113,6 +115,7 @@ class Choices:
     memory_path: Path = field(default_factory=lambda: Config().memory_path)
     memory_remote: str | None = None
     guard: str | None = None
+    pm_base_merge: tuple[str, ...] = ()  # entries to add to those in the config
 
 
 def settings_file() -> Path:
@@ -291,6 +294,9 @@ def _validate(choices: Choices) -> None:
     remote = choices.memory_remote
     if remote is not None and (not remote.strip() or remote.startswith("-")):
         raise CovenError("memory_remote must be a repository name or URL")
+    for entry in choices.pm_base_merge:
+        if not is_base_merge(entry):
+            raise CovenError(f"pm_base_merge: {entry!r} is not {BASE_MERGE_FORM}")
 
 
 def _want(data: JsonObject, file: Path, key: tuple[str, ...], value: object) -> Change | None:
@@ -301,17 +307,24 @@ def _want(data: JsonObject, file: Path, key: tuple[str, ...], value: object) -> 
     return Change(file, key, current, value)
 
 
+def _want_added(
+    data: JsonObject, file: Path, key: tuple[str, ...], entries: Sequence[str]
+) -> Change | None:
+    """The change that adds each of `entries` the list at `key` does not hold yet, once."""
+    current = _get(data, key)
+    if not isinstance(current, _Missing) and not isinstance(current, list):
+        raise CovenError(f"{file}: {_path(key)} must be a list")
+    existing = [] if isinstance(current, _Missing) else current
+    added = [entry for entry in dict.fromkeys(entries) if entry not in existing]
+    return _want(data, file, key, [*existing, *added])
+
+
 def _plan_settings(choices: Choices) -> list[Change]:
     file = settings_file()
     data = _load_json(file)
     changes: list[Change | None] = []
     if choices.deny_secrets:
-        current = _get(data, DENY_KEY)
-        if not isinstance(current, _Missing) and not isinstance(current, list):
-            raise CovenError(f"{file}: {_path(DENY_KEY)} must be a list")
-        existing = [] if isinstance(current, _Missing) else current
-        merged = [*existing, *(rule for rule in DENY_RULES if rule not in existing)]
-        changes.append(_want(data, file, DENY_KEY, merged))
+        changes.append(_want_added(data, file, DENY_KEY, DENY_RULES))
     if choices.cross_session_accept:
         changes.append(_want(data, file, CROSS_SESSION_KEY, "accept"))
     return [change for change in changes if change]
@@ -328,7 +341,9 @@ def _plan_config(choices: Choices) -> list[Change]:
         wanted.append(("memory_remote", choices.memory_remote))
     if choices.guard is not None:
         wanted.append(("guard", choices.guard))
-    changes = (_want(data, file, (name,), value) for name, value in wanted)
+    changes = [_want(data, file, (name,), value) for name, value in wanted]
+    if choices.pm_base_merge:
+        changes.append(_want_added(data, file, BASE_MERGE_KEY, choices.pm_base_merge))
     return [change for change in changes if change]
 
 
@@ -477,9 +492,35 @@ def _save_owned(record: _Record) -> None:
     write_atomic(file, _utf8(file, text), mode=0o600, backup=False)
 
 
+def _added_entries(change: Change) -> list[object]:
+    """What a change of a list added to it."""
+    if not isinstance(change.after, list):
+        return []
+    original = change.before if isinstance(change.before, list) else []
+    return [entry for entry in change.after if entry not in original]
+
+
+def _without_one_each(current: list[object], added: list[object]) -> list[object]:
+    kept = list(current)
+    for entry in added:
+        if entry in kept:
+            kept.remove(entry)
+    return kept
+
+
+def _merged_list(earlier: Change, later: Change, current: list[object]) -> Change:
+    """`later`, with the entries `earlier` added to the list still counted as coven's, although the
+    user edited the list (`current`) in between."""
+    kept = _without_one_each(current, _added_entries(earlier))
+    before = MISSING if not kept and isinstance(earlier.before, _Missing) else kept
+    return Change(later.file, later.key, before, later.after)
+
+
 def _merged(earlier: Change, later: Change) -> Change:
     """One change from the first `before` to the last `after`, when `later` built on `earlier`."""
     if not _same(earlier.after, later.before):
+        if isinstance(later.before, list):
+            return _merged_list(earlier, later, later.before)
         return later
     replaced = (*earlier.previously, earlier.after)
     return Change(later.file, later.key, earlier.before, later.after, replaced)
@@ -560,21 +601,11 @@ def apply(changes: list[Change]) -> None:
 Outcome = Literal["restored", "skipped", "unchanged"]
 
 
-def _without_one_each(current: list[object], added: list[object]) -> list[object]:
-    kept = list(current)
-    for entry in added:
-        if entry in kept:
-            kept.remove(entry)
-    return kept
-
-
 def _restore_list(data: JsonObject, change: Change, file: Path) -> Outcome:
     current = _get(data, change.key)
     if not isinstance(current, list) or not isinstance(change.after, list):
         return "unchanged" if _same(current, change.before) else "skipped"
-    original = change.before if isinstance(change.before, list) else []
-    added = [entry for entry in change.after if entry not in original]
-    kept = _without_one_each(current, added)
+    kept = _without_one_each(current, _added_entries(change))
     restored: object = MISSING if not kept and isinstance(change.before, _Missing) else kept
     if _same(restored, current):
         return "unchanged"

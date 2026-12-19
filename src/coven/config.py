@@ -4,14 +4,25 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from dataclasses import dataclass, field, fields
 from pathlib import Path
+from typing import Final, TypeGuard
 
 from coven import paths
 from coven.errors import CovenError
 
 GUARD_REQUIRED = "required"
+# One entry of `pm_base_merge`, `<owner>/<repo>:<base>`: a GitHub repository (not `.`, `..` or with
+# a `.git` end, which no URL names) and a plain branch name. hooks/guard_config.py holds the same
+# text, because a hook does not import coven; tests/hooks/test_guard_config.py checks they agree.
+BASE_MERGE: Final = (
+    r"[A-Za-z0-9-]+/(?!\.+:)[A-Za-z0-9._-]+(?<!\.git)"
+    r":(?!HEAD$|(?:refs|heads|tags|remotes)/)(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)))"
+    r"[A-Za-z0-9_][A-Za-z0-9._/-]*(?<![./])"
+)
+BASE_MERGE_FORM: Final = "<owner>/<repo>:<base>, for example acme/shop:main"
 
 
 def _default_memory_path() -> Path:
@@ -25,10 +36,17 @@ class Config:
     pm_cap: int = 2
     # "required" once the store holds a committed guard file; None otherwise.
     guard: str | None = None
+    # `<owner>/<repo>:<base>`: where a project manager may merge the base into its own branch.
+    pm_base_merge: tuple[str, ...] = ()
 
 
 def config_file() -> Path:
     return paths.config_dir() / "config.json"
+
+
+def is_base_merge(entry: object) -> TypeGuard[str]:
+    """Whether `entry` is one `<owner>/<repo>:<base>`."""
+    return isinstance(entry, str) and re.fullmatch(BASE_MERGE, entry) is not None
 
 
 def load_config() -> Config:
@@ -52,6 +70,15 @@ def load_config() -> Config:
     return _from_dict(data, file)
 
 
+def _base_merges(value: object, file: Path) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise CovenError(f"{file}: pm_base_merge must be a list of {BASE_MERGE_FORM}")
+    for entry in value:
+        if not is_base_merge(entry):
+            raise CovenError(f"{file}: pm_base_merge: {entry!r} is not {BASE_MERGE_FORM}")
+    return tuple(value)
+
+
 def _from_dict(data: dict[str, object], file: Path) -> Config:
     defaults = Config()
     memory_path = data.get("memory_path", str(defaults.memory_path))
@@ -69,7 +96,8 @@ def _from_dict(data: dict[str, object], file: Path) -> Config:
     store = Path(memory_path).expanduser()
     if not store.is_absolute():
         raise CovenError(f"{file}: memory_path must be an absolute path")
-    return Config(store, memory_remote, pm_cap, guard)
+    base_merges = _base_merges(data.get("pm_base_merge", []), file)
+    return Config(store, memory_remote, pm_cap, guard, base_merges)
 
 
 def save_config(config: Config) -> None:
@@ -81,6 +109,7 @@ def save_config(config: Config) -> None:
         "memory_remote": config.memory_remote,
         "pm_cap": config.pm_cap,
         "guard": config.guard,
+        "pm_base_merge": list(config.pm_base_merge),
     }
     handle, temp = tempfile.mkstemp(prefix="coven-", suffix=".tmp", dir=file.parent)
     try:
