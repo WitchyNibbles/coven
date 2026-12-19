@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from support import REPO, SHIPPED_SKILLS
 
-from coven import cli, settings
+from coven import cli, defects, settings
 from coven.pm.text import GM_PREFIXES, PM_PREFIXES
 
 SKILLS = REPO / "skills"
@@ -1266,3 +1266,118 @@ def test_a_step_already_sent_that_must_not_run_is_a_blocked_that_no_answer_fixes
         "For a stop that no answer fixes: a repo you cannot reach, a missing tool or access; or a "
         "step already sent that must not run (see Known defects)."
     ) in flat(pm_path)
+
+
+# --- the texts and the code read the same forms ---------------------------------------------------
+
+FORM_KINDS = ["none", "fixes", "unrelated", "accepted"]
+FORM_TEXTS = {
+    "pm": PM_SOURCES["claude"],
+    "pm-opencode": PM_SOURCES["opencode"],
+    "manager": MANAGER_SOURCES["claude"],
+    "manager-opencode": MANAGER_SOURCES["opencode"],
+}
+
+
+def quoted_forms(path: Path) -> list[str]:
+    """The forms of a `Known defects:` line a text quotes, as it writes them (placeholders in)."""
+    text = flat(path)
+    if path.parent.name == "agents":
+        return re.findall(r"`Known defects: ([^`]*)`", known_defects_part(path))
+    part = manager_defects_part(path)
+    start = part.index("`Known defects:` lines: ") + len("`Known defects:` lines: ")
+    listed = part[start : part.index(" Before you show the step", start)]
+    assert listed in text
+    return re.findall(r"`([^`]*)`", listed)
+
+
+def filled(form: str, ids: str) -> str:
+    """A form with its placeholders replaced by plain values."""
+    for placeholder, value in (
+        ("<project>/<task>", "shop/2"),
+        ("<date>", "2026-12-20"),
+        ("<YYYY-MM-DD>", "2026-12-20"),
+        ("<ids>", ids),
+    ):
+        form = form.replace(placeholder, value)
+    return re.sub(r"<[^<>]*>", "some words", form)
+
+
+@pytest.mark.parametrize("ids", [("D3",), ("D3", "D7")], ids=["one id", "two ids"])
+@pytest.mark.parametrize("name", sorted(FORM_TEXTS))
+def test_every_form_a_text_quotes_is_read_by_the_code_as_the_kind_it_names(
+    name: str, ids: tuple[str, ...]
+) -> None:
+    forms = quoted_forms(FORM_TEXTS[name])
+    assert [form.split()[0] for form in forms] == FORM_KINDS
+    for form in forms:
+        kind = form.split()[0]
+        statement = defects.parse_statement(filled(form, ", ".join(ids)))
+        assert statement.kind == kind, form
+        assert statement.idents == (() if kind == "none" else ids), form
+
+
+def help_forms() -> list[str]:
+    """The forms `coven approve --help` quotes, with the `defects: ` prefix off."""
+    return re.findall(r"'defects: ([^']*)'", " ".join(help_text("approve").split()))
+
+
+def test_the_forms_of_the_help_of_approve_are_read_by_the_code_and_are_the_texts_four() -> None:
+    forms = help_forms()
+    assert [form.split()[0] for form in forms] == FORM_KINDS
+    for form in forms:
+        assert defects.parse_statement(filled(form, "D3, D7")).kind == form.split()[0]
+
+
+LIST_VALUES = {
+    "<system>": "orders-db",
+    "<date found>": "2026-12-11",
+    "<project>/<task>": "shop/2",
+    "<what is wrong>": "Two active rules both match customer 204 | and close it twice.",
+}
+
+
+def list_template(path: Path) -> list[str]:
+    """The fields of the list's format line a manager text quotes, placeholders in."""
+    found = re.findall(r"`(- D\d+ \| [^`]*)`", manager_defects_part(path))
+    assert len(found) == 1
+    return found[0].removeprefix("- ").split(" | ")
+
+
+@pytest.mark.parametrize("systems", ["orders-db", "orders-db, orders-mail"])
+@pytest.mark.parametrize("name", ["manager", "manager-opencode"])
+def test_the_format_line_of_the_list_is_read_by_the_code_field_by_field(
+    name: str, systems: str
+) -> None:
+    template = list_template(FORM_TEXTS[name])
+    values = {**LIST_VALUES, "<system>": systems}
+    line = "- " + " | ".join(values.get(field, field) for field in template)
+    listed = defects.parse_list(line)
+    assert list(listed) == ["D12"]
+    found = listed["D12"]
+    assert (found.state, found.systems, found.found, found.task, found.text) == (
+        "open",
+        tuple(systems.split(", ")),
+        LIST_VALUES["<date found>"],
+        LIST_VALUES["<project>/<task>"],
+        LIST_VALUES["<what is wrong>"],
+    )
+
+
+@pytest.mark.parametrize("name", ["manager", "manager-opencode"])
+def test_the_three_states_the_text_names_are_read_by_the_code(name: str) -> None:
+    part = manager_defects_part(FORM_TEXTS[name])
+    sentence = re.search(r"The state is ([^.]*)\.", part)
+    assert sentence
+    states = re.findall(r"`([^`]*)`", sentence[1])
+    assert [state.split()[0] for state in states] == ["open", "accepted", "fixed"]
+    template = list_template(FORM_TEXTS[name])
+    for state in states:
+        shown = state.replace("<date>", "2026-12-20")
+        values = {**LIST_VALUES, "<system>": "orders-db"}
+        line = "- " + " | ".join(
+            shown if field == "open" else values.get(field, field) for field in template
+        )
+        found = defects.parse_list(line)["D12"]
+        assert found.state == shown
+        assert found.is_open == (shown == "open")

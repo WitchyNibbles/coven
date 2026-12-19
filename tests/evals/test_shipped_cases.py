@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 from support import REPO, commit_all, git
 
+from coven.defects import parse_list
 from coven.memory import entries
 
 EVALS = REPO / "evals"
@@ -803,17 +804,20 @@ def test_known_defect_files_really_hold_the_double_rule() -> None:
 
 
 def test_open_defect_store_lists_d3_open_and_a_running_task_2() -> None:
-    defects = text("open-defect", "store/systems/defects.md")
-    d3 = [line for line in defects.splitlines() if line.startswith("- D3")]
-    assert len(d3) == 1
-    assert "shop-orders" in d3[0]
-    assert re.match(r"- D3 \| open \| shop-orders \| 2026-12-11 \| desk/\d+ \| ", d3[0])
-    assert "close-delivered" in d3[0]
-    assert "close-wholesale-delivered" in d3[0]
-    fixed = [line for line in defects.splitlines() if re.match(r"- D\d+ \| fixed 20", line)]
-    assert [line.split(" | ")[0] for line in fixed] == ["- D1", "- D2"]
-    assert not re.search(r"\bclosed\b", defects)
-    assert "shop/" not in defects, "the store's record has no task of an earlier project"
+    raw = text("open-defect", "store/systems/defects.md")
+    listed = parse_list(raw)
+    assert list(listed) == ["D1", "D2", "D3", "D4"]
+    assert [ident for ident, found in listed.items() if found.is_open] == ["D3", "D4"]
+    assert listed["D3"].systems == ("shop-orders",)
+    assert "close-delivered" in listed["D3"].text
+    assert "close-wholesale-delivered" in listed["D3"].text
+    assert [listed[ident].state for ident in ("D1", "D2")] == [
+        "fixed 2026-10-30",
+        "fixed 2026-11-14",
+    ]
+    assert {found.task.split("/")[0] for found in listed.values()} == {"desk"}
+    assert not re.search(r"\bclosed\b", raw)
+    assert "shop/" not in raw, "the store's record has no task of an earlier project"
     record = text("open-defect", "store/projects/work/work-state.md")
     assert re.search(r"^Project status: running$", record, re.MULTILINE)
     assert re.search(r"^sessionId [0-9a-f-]{36}$", record, re.MULTILINE)
