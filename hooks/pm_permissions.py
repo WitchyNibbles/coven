@@ -109,8 +109,9 @@ run in (resolved like a push) must pass these checks:
   GitHub, case aside. A config that is missing, cannot be read or is not valid refuses.
 - `<remote>` passes the checks a fetch makes of its remote: its URLs, group, variables, fetch
   refspecs and URL rewrites.
-- It is a worktree with no merge in progress, whose current branch is a local one, is not `<base>`
-  and is not protected, as for a push.
+- It is a worktree with no merge in progress. Its current branch is local, is not a protected name,
+  is not any listed base of this GitHub repository and is not the recorded default of any remote
+  (`refs/remotes/*/HEAD`).
 - Git itself reads `<remote>/<base>` as `refs/remotes/<remote>/<base>` and nothing else: a tag, a
   local branch, `refs/<remote>/<base>` or a file of that name in `.git` comes first in git's order.
   A fetch may bring such a tag, so it must be a command of its own.
@@ -1661,13 +1662,18 @@ def _merge_in_progress(directory: str) -> bool:
     return os.path.lexists(os.path.join(directory, marker))
 
 
-def _own_branch(directory: str, remotes: Iterable[str], bases: Collection[str]) -> str:
-    """The current branch, once it is a local one that is not protected, not the default branch of
-    one of `remotes` and not one of `bases`."""
+def _own_branch(directory: str, bases: Collection[str]) -> str:
+    """The local branch, unless protected, a listed base or any remote's recorded default."""
     branch = _current_branch(directory)
     _require_local_branch(directory, branch)
-    for remote in remotes:
-        _refuse_protected([branch], _remote_default(directory, remote), action="merging into")
+    _refuse_protected([branch], action="merging into")
+    heads = _git(directory, "for-each-ref", "--format=%(refname) %(symref)", "refs/remotes/**/HEAD")
+    if heads is None:
+        raise Unsupported("git cannot read the remote default branches")
+    for line in heads.splitlines():
+        ref, _, target = line.partition(" ")
+        default = target.removeprefix(ref.removesuffix("HEAD"))
+        _refuse_protected([branch], default, action="merging into")
     if branch.casefold() in (base.casefold() for base in bases):
         raise Escalate(f"the current branch {branch} is the base itself")
     return branch
@@ -1710,24 +1716,21 @@ def _check_base_merge(
         raise Escalate(f"the URL of remote {remote} is not one GitHub repository")
     if (slug, base) not in listed:
         raise Escalate(f"{slug}:{base} is not listed in pm_base_merge of coven's config")
-    _check_merge_configuration(directory, _own_branch(directory, [remote], [base]))
+    bases = {name for repo, name in listed if repo == slug}
+    _check_merge_configuration(directory, _own_branch(directory, bases))
     _check_merged_name(directory, remote, base)
 
 
 def _check_merge_abort(directory: str, listed: Collection[tuple[str, str]]) -> None:
     """`--abort` names no remote: one of the repository's remotes must be a listed repo."""
     _merge_in_progress(directory)  # for its worktree check: with no merge, git says so itself
-    remotes: list[str] = []
     bases: set[str] = set()
     for line in (_git(directory, "config", "--get-regexp", REMOTE_URL_KEYS) or "").splitlines():
-        key, _, url = line.partition(" ")
-        found = {base for slug, base in listed if slug == _github_slug(url)}
-        if found:
-            remotes.append(key.removeprefix("remote.").removesuffix(".url"))
-            bases |= found
-    if not remotes:
+        slug = _github_slug(line.partition(" ")[2])
+        bases.update(base for repo, base in listed if repo == slug)
+    if not bases:
         raise Escalate("no remote of this repository is listed in pm_base_merge of coven's config")
-    _own_branch(directory, remotes, bases)
+    _own_branch(directory, bases)
 
 
 def _check_merge(step: GitStep) -> None:

@@ -5984,6 +5984,21 @@ def test_a_merge_into_the_remotes_default_branch_is_refused(shop):
         assert "merging into release-line (protected" in assert_merge_refused(command, shop)
 
 
+def test_a_merge_into_another_listed_base_of_the_same_repo_is_refused(shop):
+    write_coven_config(guard="required", pm_base_merge=["acme/shop:main", "Acme/Shop:release"])
+    branch_on_origin(shop, "release")
+    assert "release is the base" in assert_merge_refused(MERGE, shop)
+
+
+@pytest.mark.parametrize("command", [MERGE, ABORT])
+def test_a_merge_into_another_remotes_default_branch_is_refused(shop, command):
+    add_remote(shop, "upstream")
+    git(shop, "checkout", "-q", "-b", "dev/topic")
+    git(shop, "update-ref", "refs/remotes/upstream/dev/topic", "HEAD")
+    git(shop, "symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/dev/topic")
+    assert "merging into dev/topic (protected" in assert_merge_refused(command, shop)
+
+
 def test_a_merge_into_the_listed_base_itself_is_refused(shop):
     write_coven_config(guard="required", pm_base_merge=["acme/shop:release-2"])
     branch_on_origin(shop, "release-2")
