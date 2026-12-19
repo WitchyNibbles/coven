@@ -610,6 +610,12 @@ def test_a_failing_check_gives_fail_with_its_reason(scene: Scene) -> None:
     assert (outcome.status, outcome.reasons) == ("fail", ("names the order",))
 
 
+def test_a_line_nested_too_deep_is_noise_and_the_run_goes_on(scene: Scene) -> None:
+    deep = "[" * 100_000
+    outcome = scene.play([deep, result("Refund order 1042.", cost=0.25)])
+    assert (outcome.status, outcome.reasons) == ("pass", ())
+
+
 def test_assistant_text_that_is_not_the_result_is_not_graded(scene: Scene) -> None:
     outcome = scene.play([assistant(text("order 1042 is late")), result("All quiet.", cost=0.1)])
     assert outcome.status == "fail"

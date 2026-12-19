@@ -52,7 +52,7 @@ from eval_cases import (
     tool_event,
 )
 
-from coven import paths
+from coven import paths, safe_json
 from coven.proc import (
     PARENT_SIGNALS,
     read_back,
@@ -213,7 +213,7 @@ class _Tally:
 
 def _parse_object(line: bytes) -> Mapping[str, object]:
     try:
-        parsed = json.loads(line)
+        parsed = safe_json.loads(line.decode("utf-8"))
     except ValueError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
@@ -544,7 +544,6 @@ class _Plan:
     cases: list[Case]
     setup: Setup
     runs: int
-    limit: float
     keep: bool
 
 
@@ -638,7 +637,7 @@ def _plan(argv: Sequence[str] | None) -> _Plan:
         args.timeout,
         args.max_cost_usd,
     )
-    return _Plan(cases, setup, args.runs, args.max_cost_usd, args.keep)
+    return _Plan(cases, setup, args.runs, args.keep)
 
 
 # The run
@@ -689,11 +688,12 @@ def _run_all(plan: _Plan) -> Results:
     """Every planned run in turn, while the spend is under the limit; None for one left out."""
     results: Results = {case.name: [] for case in plan.cases}
     kept = RESULTS / datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    limit = plan.setup.budget_usd
     spent = 0.0
     for case, number in product(plan.cases, range(1, plan.runs + 1)):
         outcome = None
-        if spent < plan.limit:
-            outcome = _run_in_new_root(case, replace(plan.setup, budget_usd=plan.limit - spent))
+        if spent < limit:
+            outcome = _run_in_new_root(case, replace(plan.setup, budget_usd=limit - spent))
             spent += outcome.cost_usd or 0.0
             if plan.keep:
                 _keep(kept, case, number, outcome, plan.setup.token)

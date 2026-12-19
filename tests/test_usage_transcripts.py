@@ -456,6 +456,20 @@ def test_broken_lines_are_counted_and_skipped(transcripts: ModuleType, tmp_path:
     assert (empty.messages, empty.calls, empty.unread_lines) == ((), (), 0)
 
 
+def test_a_line_nested_too_deep_counts_as_one_unread_line(
+    transcripts: ModuleType, tmp_path: Path
+) -> None:
+    folder = tmp_path / "-shop"
+    folder.mkdir()
+    good = json.dumps(assistant(at(0), "m1"))
+    (folder / "main.jsonl").write_text("[" * 100_000 + "\n" + good + "\n", encoding="utf-8")
+
+    session = read_one(transcripts, tmp_path)
+
+    assert [m.id for m in session.messages] == ["m1"]
+    assert session.unread_lines == 1
+
+
 def test_invalid_bytes_do_not_stop_the_read(transcripts: ModuleType, tmp_path: Path) -> None:
     folder = tmp_path / "-shop"
     folder.mkdir()
@@ -527,6 +541,18 @@ def test_a_read_that_fails_half_way_keeps_the_lines_before_it(
 
     assert [m.id for m in session.messages] == ["m1"]
     assert session.unread_lines == 1
+
+
+def test_a_meta_file_nested_too_deep_gives_role_other(
+    transcripts: ModuleType, tmp_path: Path
+) -> None:
+    subagents = tmp_path / "-shop" / "main" / "subagents"
+    write_lines(subagents / "agent-7.jsonl", assistant(at(0), "m1"))
+    (subagents / "agent-7.meta.json").write_text("[" * 100_000, encoding="utf-8")
+
+    session = read_one(transcripts, tmp_path)
+
+    assert (session.role, [m.id for m in session.messages]) == ("other", ["m1"])
 
 
 def test_a_meta_file_that_cannot_be_read_gives_role_other_and_one_unread_line(

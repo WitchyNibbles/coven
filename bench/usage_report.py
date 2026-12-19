@@ -26,10 +26,9 @@ from enum import StrEnum
 from pathlib import Path
 from typing import NoReturn
 
-from prices import READ_ON, context_tokens, message_cost
+from prices import LONG_CONTEXT_TOKENS, READ_ON, context_tokens, message_cost
 from usage_transcripts import ROLES, Call, Session, read_sessions
 
-LONG_CONTEXT_TOKENS = 100_000
 SENT_MESSAGE_HEAD = 200
 QUESTION_LENGTH = 300
 MAX_WAIT = timedelta(hours=2)
@@ -227,8 +226,12 @@ class _Tally:
         self._chores = 0
         self._lookups: Counter[tuple[str, Lookup, bool]] = Counter()
         self._reads_after_search: Counter[str] = Counter()
-        self._grep_and_glob: Counter[bool] = Counter()
-        self._dialogs: Counter[str] = Counter()
+        self._grep_and_glob_calls = 0
+        self._grep_and_glob_failed = 0
+        self._dialogs_asked = 0
+        self._dialogs_answered = 0
+        self._dialogs_recommended = 0
+        self._recommendations_taken = 0
         self._unread = 0
 
     def add(self, session: Session) -> None:
@@ -263,11 +266,11 @@ class _Tally:
             _median(self._prod_steps_per_pm),
             self._chores,
             {role: self._memory_of(role) for role in ROLES},
-            Count(sum(self._grep_and_glob.values()), self._grep_and_glob[True]),
-            self._dialogs["asked"],
-            self._dialogs["answered"],
-            self._dialogs["recommended"],
-            self._dialogs["taken"],
+            Count(self._grep_and_glob_calls, self._grep_and_glob_failed),
+            self._dialogs_asked,
+            self._dialogs_answered,
+            self._dialogs_recommended,
+            self._recommendations_taken,
             self._unread,
         )
 
@@ -324,12 +327,13 @@ class _Tally:
             self._lookups[(role, lookup, call.failed)] += 1
         self._reads_after_search[role] += reads_after_search
         if call.tool in SEARCH_TOOLS:
-            self._grep_and_glob[call.failed] += 1
+            self._grep_and_glob_calls += 1
+            self._grep_and_glob_failed += call.failed
         for dialog in call.dialogs:
-            self._dialogs["asked"] += 1
-            self._dialogs["answered"] += dialog.answered
-            self._dialogs["recommended"] += dialog.recommended
-            self._dialogs["taken"] += dialog.took_recommendation
+            self._dialogs_asked += 1
+            self._dialogs_answered += dialog.answered
+            self._dialogs_recommended += dialog.recommended
+            self._recommendations_taken += dialog.took_recommendation
 
 
 def _median(values: Sequence[int]) -> float:

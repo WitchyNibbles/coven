@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 READ_ON = "2026-12-19"
 TOKENS_PER_PRICE = 1_000_000
-HAIKU_LONG_CONTEXT = 100_000
+LONG_CONTEXT_TOKENS = 100_000
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ def context_tokens(usage: Mapping[str, object]) -> int:
 
 def _price_of(model: str, usage: Mapping[str, object]) -> Price | None:
     if HAIKU in model:
-        long_context = context_tokens(usage) > HAIKU_LONG_CONTEXT
+        long_context = context_tokens(usage) > LONG_CONTEXT_TOKENS
         return HAIKU_LONG_CONTEXT_PRICE if long_context else HAIKU_PRICE
     return next((price for part, price in PRICES if part in model), None)
 

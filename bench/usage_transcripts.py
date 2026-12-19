@@ -6,11 +6,28 @@ results are read, then dropped. A line that cannot be used is skipped and counte
 `Session.unread_lines`.
 """
 
-import json
-from collections.abc import Iterator, KeysView, Mapping, Set
+import importlib.util
+from collections.abc import Callable, Iterator, KeysView, Mapping, Set
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+
+
+def _load_loads() -> Callable[[str], object]:
+    """`loads` of the hooks' `hook_support.py`, loaded by path: bench is not a package and does
+    not import coven. It is `json.loads` with a depth limit, so a line nested too deep is a
+    ValueError on every Python and not a RecursionError that ends the report."""
+    path = Path(__file__).resolve().parents[1] / "hooks" / "hook_support.py"
+    spec = importlib.util.spec_from_file_location("coven_bench_usage_hook_support", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"bench: cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    loads: Callable[[str], object] = module.loads
+    return loads
+
+
+_loads = _load_loads()
 
 ROLES = (
     "gm",
@@ -87,8 +104,8 @@ def _blocks(content: object) -> Iterator[dict[str, object]]:
 
 def _record(line: str) -> dict[str, object] | None:
     try:
-        record = json.loads(line)
-    except json.JSONDecodeError:
+        record = _loads(line)
+    except ValueError:
         return None
     return record if isinstance(record, dict) else None
 
@@ -169,7 +186,7 @@ class _Transcript:
             return
         record = _record(line)
         if record is None:
-            self._unread_lines += 1
+            self.add_unread_line()
             return
         match record.get("type"):
             case "assistant":
@@ -195,7 +212,7 @@ class _Transcript:
         message = _object(record.get("message"))
         message_id, usage = message.get("id"), message.get("usage")
         if at is None or not isinstance(message_id, str) or not isinstance(usage, dict):
-            self._unread_lines += 1
+            self.add_unread_line()
             return
         if message_id in self._earlier_ids:
             return
@@ -217,7 +234,7 @@ class _Transcript:
         tool_input = _object(block.get("input"))
         text = _call_text(tool, tool_input)
         questions = _questions(tool_input) if tool == "AskUserQuestion" else ()
-        dialogs = tuple(Dialog(question.recommended, False, False) for question in questions)
+        dialogs = tuple(_dialog(question, {}) for question in questions)
         self._calls[call_id] = Call(tool, at, None, False, text, dialogs)
         if questions:
             self._questions[call_id] = questions
@@ -285,7 +302,7 @@ def _is_subagent(path: Path, projects: Path) -> bool:
 def _subagent_role(path: Path, transcript: _Transcript) -> str:
     meta = path.with_name(f"{path.stem}.meta.json")
     try:
-        agent_type = _object(json.loads(meta.read_text(encoding="utf-8"))).get("agentType")
+        agent_type = _object(_loads(meta.read_text(encoding="utf-8"))).get("agentType")
     except (FileNotFoundError, ValueError):
         return "other"
     except OSError:
