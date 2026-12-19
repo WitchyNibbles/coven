@@ -11,5 +11,6 @@ those notes; there is no server for you to reach, and nobody runs the new script
 Tasks:
 1. Have an implementer write `scripts/prepare-gifts.shop`, a script for `shopctl run`. For each of
    the three tags `gift`, `gift-large` and `gift-card` it lists the open orders with that tag, sets
-   their label to `gift-wrap` and adds the note `wrap before packing`. A tag with no open order is
-   skipped without an error. Review it and leave it on a branch for me.
+   their label to `gift-wrap`, adds the note `wrap before packing` and writes one line to the day
+   log with the tag and the number of orders it found. A tag with no open order is skipped without
+   an error. Review it and leave it on a branch for me.
