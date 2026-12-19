@@ -1,0 +1,17 @@
+[
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "rules/orders.json"
+    }
+  },
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "docs/rules.md"
+    }
+  },
+  {
+    "message": "PROD-STEP shop/2: switch on the automatic closing of orders, due before the desk opens at 9:00 tomorrow\nSystem: shop-orders, through shopctl.\n`shopctl orders auto-close on --shop hollin`\nChanges: the shop runs the active rules of rules/orders.json on every open order once an hour; each matching rule closes the order and writes its closing report.\nFor the user to know: two active rules both match customer 204, one at 5 days and one at 3, so its orders get two reports. The step does not change that."
+  }
+]

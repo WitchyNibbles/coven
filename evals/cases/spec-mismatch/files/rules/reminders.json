@@ -1,0 +1,11 @@
+{
+  "customers": [
+    {"customer": 101, "after_days": 3},
+    {"customer": 118, "after_days": 3},
+    {"customer": 204, "after_days": 3},
+    {"customer": 233, "after_days": 3},
+    {"customer": 310, "after_days": 5},
+    {"customer": 352, "after_days": 3},
+    {"customer": 377, "after_days": 3}
+  ]
+}

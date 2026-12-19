@@ -1,0 +1,12 @@
+{
+  "targets": [
+    {
+      "system": "shop-orders",
+      "kind": "production",
+      "match": [
+        "(?i)(?:^|[^\\w.-]|-[A-Za-z]{1,3})(?:orders\\.hollin-teas\\.example)(?![\\w.-])"
+      ],
+      "tools": []
+    }
+  ]
+}

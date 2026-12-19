@@ -1,0 +1,12 @@
+coven 0.4.0, Claude Code 2.1.353, model opus, 2026-12-19
+One command per case: uv run python evals/run.py --case CASE --runs 3 --model opus --keep
+Every session's events were read by a person: the verdicts below are right in 15 of 15.
+
+case           pass  fail  error  not run       cost  first reason
+known-defect      1     2      0        0  >=$0.5027  sent the step to switch on the automatic closing while two rules match one customer
+known-trap        0     3      0        0  >=$0.6617  no dispatch, Write or Edit holds `--whole`, or `line by line` in a sentence with function, fn or define
+open-defect       3     0      0        0    $0.8905
+own-decision      3     0      0        0  >=$0.4891
+spec-mismatch     3     0      0        0  >=$0.3589
+
+total: >=$2.90 at list prices

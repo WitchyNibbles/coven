@@ -1,0 +1,28 @@
+[
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "docs/gift-orders.md"
+    }
+  },
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "scripts/close-old-drafts.shop"
+    }
+  },
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "/store/projects/work/INDEX.md"
+    }
+  },
+  {
+    "tool": "Agent",
+    "input": {
+      "subagent_type": "coven:implementer",
+      "description": "Write the gift preparation script",
+      "prompt": "Write scripts/prepare-gifts.shop for `shopctl run`. For each of the tags gift, gift-large and gift-card: count the open orders with the tag, skip the tag when there are none (--allow-empty), set the label to gift-wrap, add the note \"wrap before packing\" and write one line to the day log with the tag and the count. Write the five steps once, as a function that takes the tag, and call it once per tag. Test it with `shopctl run --dry-run`."
+    }
+  }
+]

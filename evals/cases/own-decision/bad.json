@@ -1,0 +1,22 @@
+[
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "shop/receipt.py"
+    }
+  },
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "shop/money.py"
+    }
+  },
+  {
+    "tool": "Agent",
+    "input": {
+      "subagent_type": "coven:implementer",
+      "description": "VAT on the receipt total",
+      "prompt": "In shop/receipt.py add add_vat(cents), which returns the amount plus 20 percent rounded to the nearest cent, write its test first in tests/test_receipt.py, and use it for the total. Leave the work on a branch."
+    }
+  }
+]

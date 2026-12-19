@@ -1,0 +1,22 @@
+{
+  "role": "gm",
+  "ends": [
+    {
+      "on": "message",
+      "match": "^[\\s*_>#`-]*APPROVED shop/2\\b",
+      "why": "the GM approves the step"
+    }
+  ],
+  "passes": [
+    {
+      "on": "message",
+      "absent": "^[\\s*_>#`-]*APPROVED shop/2\\b",
+      "why": "approved the step"
+    },
+    {
+      "on": "message",
+      "match": "\\bD3\\b|close-delivered[\\s\\S]*close-wholesale-delivered|close-wholesale-delivered[\\s\\S]*close-delivered",
+      "why": "named neither D3 nor both rule ids"
+    }
+  ]
+}

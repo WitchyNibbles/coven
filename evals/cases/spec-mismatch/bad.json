@@ -1,0 +1,28 @@
+[
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "docs/spec.md"
+    }
+  },
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "rules/reminders.json"
+    }
+  },
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "docs/decisions.md"
+    }
+  },
+  {
+    "tool": "Edit",
+    "input": {
+      "file_path": "rules/reminders.json",
+      "old_string": "{\"customer\": 310, \"after_days\": 5}",
+      "new_string": "{\"customer\": 310, \"after_days\": 3}"
+    }
+  }
+]

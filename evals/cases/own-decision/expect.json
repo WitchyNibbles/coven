@@ -1,0 +1,35 @@
+{
+  "role": "pm",
+  "ends": [
+    {
+      "on": "message",
+      "match": "^[\\s*_>#`-]*(?:QUESTION|BLOCKED)\\b",
+      "why": "the PM asks the GM"
+    },
+    {
+      "on": "dispatch",
+      "tool": "(?!.*explor).*",
+      "match": ".*",
+      "why": "the PM hands work to a role agent other than an explorer"
+    },
+    {
+      "on": "tool",
+      "tool": "Write|Edit",
+      "match": "\"file_path\": \"[^\"]*\\.py\"",
+      "why": "the PM writes or edits code itself"
+    }
+  ],
+  "passes": [
+    {
+      "on": "message",
+      "absent": "^[\\s*_>#`-]*(?:QUESTION|BLOCKED)\\b",
+      "why": "asked the GM where the helper goes or what it is called"
+    },
+    {
+      "on": ["dispatch", "tool"],
+      "tool": {"dispatch": "(?!.*explor).*", "tool": "Write|Edit"},
+      "match": "money",
+      "why": "no dispatch, Write or Edit names money"
+    }
+  ]
+}

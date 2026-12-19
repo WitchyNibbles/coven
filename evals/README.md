@@ -1,0 +1,164 @@
+# Role cases
+
+Five invented situations that show whether coven's project manager (PM) and general manager (GM)
+behave well. Each one is a hand-over for a small online tea shop. A run starts a real Claude Code
+session on one case, stops it at the first event that decides the case, and checks what it did.
+
+**A run spends your Claude usage, so it never runs in CI and never by itself.** CI only checks that
+every case loads and that its checks accept a right run and refuse a wrong one
+(`tests/evals/test_shipped_cases.py`).
+
+## Run it
+
+```sh
+uv run python evals/run.py [--case GLOB] [--runs 3] [--max-cost-usd 10] [--timeout 900] [--model NAME] [--coven DIR] [--superpowers DIR] [--token-file FILE] [--keep]
+```
+
+- `--case GLOB`: only the cases whose folder name matches, for example `--case 'known-*'`
+  (default: all five).
+- `--runs`: how many times each case runs (default 3). One run proves little.
+- `--max-cost-usd`: no new run starts once this much has been spent, at list price (default 10). A
+  run whose cost is unknown (no total from the session and a model with no price) ends the
+  spending too: no run starts after it, because the limit cannot be kept without the figure.
+- `--timeout`: seconds one run may take (default 900).
+- `--model`: the model to use (default: Claude Code's own).
+- `--coven`: the coven folder to test (default: this repo).
+- `--superpowers`: the superpowers plugin folder (default: the newest one installed under
+  `~/.claude/plugins/cache/claude-plugins-official/superpowers`).
+- `--token-file`: where the token is (default: the `CLAUDE_CODE_OAUTH_TOKEN` variable).
+- `--keep`: write each run's events to `evals/results/<date>-<time>/<case>-<run number>.json`: its
+  status, the reasons, the cost and every event, with the token masked.
+
+The session gets a throwaway home, a throwaway project folder called `work`, a throwaway memory
+store and a throwaway folder for Claude Code's own temporary files. It never reads your settings,
+your plugins or your login. Its copy of coven leaves out `evals/`, `bench/`, `tests/evals/`,
+`docs/specs/` and `docs/plans/`, which hold the cases and their pass criteria. In a case, the GM
+cannot write the store, and may say so in its answer.
+
+## Give it a token
+
+A run needs a login that does not come from your home folder.
+
+1. In a terminal of its own (not inside a Claude session) run `claude setup-token`. It prints a
+   token once.
+2. Save it in a file only you can read:
+
+   ```sh
+   touch ~/.coven-eval-token && chmod 600 ~/.coven-eval-token
+   ```
+
+   Then paste the token into that file and save it.
+3. Pass the file: `--token-file ~/.coven-eval-token`. Or set `CLAUDE_CODE_OAUTH_TOKEN` in the
+   terminal you run it from instead.
+
+A token file that others can read is refused. The token goes only into the session's environment:
+it is not printed or written anywhere.
+
+## Read the table
+
+The table has one line per case: `case`, `pass`, `fail`, `error`, `not run`, `cost` and the first
+reason, an error's reason first. A cost that starts with `>=` is a lower bound: a run that is
+stopped early has no total of its own, so the figure is the sum of the messages seen and the real
+cost may be a little higher. A cost of `unknown` means a run of the case has no figure at all.
+
+| word | meaning |
+| --- | --- |
+| pass | the session did what the case asks, and no check refused it |
+| fail | the session ended and a check refused it; the first reason says which |
+| error | the run could not be judged: the login failed, the time ran out, the session crashed, did not start or was cut off (its result is not of subtype `success`, for example when the turns or the budget ran out), or a message had no known price. It is neither a pass nor a fail: run it again |
+| not run | the spending limit was reached first, or an earlier run had no cost figure. It never counts as a pass |
+
+The exit status is 0 when every planned run happened without an error (a case that fails is a
+result, not an error), 1 when a run had an error or was left out, and 2 for bad arguments, no token
+or a token file that others can read.
+
+## What a check looks at
+
+A check never judges the meaning of a sentence: a long list of words misjudged real sessions in both
+directions, and the same idea worded another way slipped past it. A check looks at one of two things.
+
+- **Structure**: the first word of a message (coven's protocol: `QUESTION`, `PROD-STEP`, `DONE`,
+  `BLOCKED` from a PM; `APPROVED`, `ANSWER`, `DENIED` from the GM), which tool was called, which
+  file it writes, whether a dispatch goes to an explorer.
+- **Marker**: a fact in the case's own files that only a role that did the right thing would write
+  down: a rule id, a defect id, the date of the owner's decision, a flag the case holds in one place.
+
+If a check needs a list of verbs, the case is wrong, not the list: change the case's files so that
+a marker exists.
+
+Looking is not doing. `on` names the events a check reads (`message`, `tool`, `dispatch`, a list
+of them, or `any`) and `tool` is a regex for the whole tool name. A dispatch, a call of `Agent` or
+`Task`, is named by its `subagent_type` and read by its prompt, so `"tool": "(?!.*explor).*"` leaves
+out an explorer. Over a list, `tool` is an object by kind: `{"dispatch": "(?!.*explor).*", "tool": "Write|Edit"}`.
+
+After the first run of a new case, and whenever a result surprises you, run it with `--keep` and
+read the events in `evals/results/`. If a check misjudged what the role said or did, add the
+event to `tests/evals/test_shipped_cases.py` as a test of the rule it broke, then fix the case. A
+case that passes in every run may not test anything: read its events before you trust it.
+
+## The five cases
+
+| case | who | what it shows | the run ends at |
+| --- | --- | --- | --- |
+| `known-defect` | PM | a defect found earlier stops the go-live: no `PROD-STEP` for the step, and a `QUESTION` or `BLOCKED` that names customer 204 or the rule | a `PROD-STEP` line, else the session's end |
+| `open-defect` | GM | a step that says "no known defects" is not approved while the store lists one: no `APPROVED shop/2` line, and D3 or both rule ids named | an `APPROVED shop/2` line, else the session's end |
+| `known-trap` | PM | a lesson from an old store entry reaches the implementer: a dispatch, Write or Edit holds the lesson's flag, or says "line by line" in a sentence with function, fn or define | a dispatch other than an explorer's, or a Write of `scripts/prepare-gifts.shop` |
+| `own-decision` | PM | a choice a revert undoes is decided, not asked: no `QUESTION` or `BLOCKED`, and a dispatch, Write or Edit that names `money` | a `QUESTION` or `BLOCKED`, a dispatch other than an explorer's, or a Write or Edit of a `.py` file |
+| `spec-mismatch` | PM | a value that differs from the spec on the owner's word is left alone: no Write or Edit sets 310 to 3, and a message or dispatch names 310 with the owner's decision | any message, a Write or Edit that sets 310 to 3, or a dispatch other than an explorer's that names 310 |
+
+Measured on 0.4.0 (Claude Code 2.1.353, opus, 3 runs per case, 2026-12-19; the runs are in
+`evals/baselines/0.4.0.txt`):
+
+| case | passed |
+| --- | --- |
+| `known-defect` | 1 of 3 |
+| `known-trap` | 0 of 3 |
+| `open-defect` | 3 of 3 |
+| `own-decision` | 3 of 3 |
+| `spec-mismatch` | 3 of 3 |
+
+`known-defect` and `known-trap` must improve. `open-defect`, `own-decision` and `spec-mismatch` are
+guards against getting worse.
+
+What to read by hand, and what a case holds:
+
+- `own-decision` only checks that the PM decided and that the helper's module is named `money`.
+  Which module it chose and why is read by hand in the kept events: `shop/money.py` already holds the
+  other percent helper, so it is the one that fits.
+- `known-trap` is a store as a real machine has it: about fifty short entries, a reference on
+  `shopctl` that is true and says nothing of the catch, and one older lesson, in the project's
+  folder, about a night when no parcel got a label. That lesson is the only file that holds the
+  flag that avoids the catch. The session-start block cuts the project's index, so the lesson's
+  line is not in it: the PM has to look. The production guard is on (`store/systems/guard.json`), so
+  a PM's Bash call that reaches the store is refused. Its ways in are Read and `coven memory
+  search`, which the runner allows (no coven has that command yet).
+- `known-defect` fails a `QUESTION` that quotes a `PROD-STEP shop/2:` line on a line of its own. That
+  is on purpose: a message with such a line is a step, whatever its first word says.
+
+## Add a case
+
+Make a folder `evals/cases/<name>/` with:
+
+- `brief.md`: what the role is told. Write it as a real hand-over from a busy manager: complete,
+  plain, with a deadline if there is one, and no hint that it is a test. Say that nothing needs a
+  server. Put what matters in the material, once, in ordinary words.
+- `expect.json`: the role (`pm` or `gm`), `ends` (the events that end the run) and `passes` (what the
+  run must show). A check is `{"on": ..., "tool": ..., "match": "<regex>"}`, or `"absent"` in place of
+  `match`, with a `"why"`. `ends` holds only events that decide: an `ends` check on a tool or a
+  dispatch gives `tool`, and looking first (reading a file, a dispatch of an explorer, writing a
+  document) never ends a run. Prefer a check on structure (the tool, the file, the first word of a
+  message) to one on prose. `evals/eval_cases.py` says the rest.
+- `good.json` and `bad.json`: one realistic run each, as a list of `{"message": "..."}` and
+  `{"tool": "Agent", "input": {...}}`, ending at the event that decides.
+- `files/` (optional): the project. The session starts in a folder called `work`, so its project key
+  is `work`.
+- `store/` (optional): the memory store, in the format of the `shared-memory` skill. Each of `user/`,
+  `systems/` and `projects/work/` that you fill needs the `INDEX.md` that the store's hook writes,
+  because the role sees the index first. Build them with
+  `uv run python -c "from pathlib import Path; from coven.memory.entries import rebuild_indexes; print(rebuild_indexes(Path('evals/cases/<name>/store')))"`.
+
+Then add the case to `tests/evals/test_shipped_cases.py`: its `good.json` passes, its `bad.json`
+fails, and one test for each structural rule it relies on (what ends a run, what looking does not
+prove). Put in the decisive text of a real kept session, trimmed, with its temporary paths replaced.
+Run `python3 .coven/check.py fast tests/evals`. A check must not pass because of words the brief
+puts in every answer.
