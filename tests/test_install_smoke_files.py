@@ -150,7 +150,9 @@ def test_run_sh_allows_the_aquelarre_doctor_line_and_requires_it_when_installed(
 def test_smoke_accepts_only_the_missing_store_size_warning(line: str, expected: str) -> None:
     text = RUN_SH.read_text(encoding="utf-8")
     check = text.split("case $line in", 1)[1].split("esac", 1)[0]
-    script = f'log() {{ :; }}; mode=installed; bad=0; line=$1; case $line in{check}esac; echo "$bad"'
+    script = (
+        f'log() {{ :; }}; mode=installed; bad=0; line=$1; case $line in{check}esac; echo "$bad"'
+    )
     done = subprocess.run(["sh", "-ec", script, "doctor", line], capture_output=True, check=True)
     assert done.stdout.decode().strip() == expected
 
