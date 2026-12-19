@@ -9660,3 +9660,130 @@ def test_a_read_of_the_role_after_an_empty_heredoc_body_stays_allowed(
 ) -> None:
     command = f"cat > f {EMPTY_BODIES[name]}echo ${ROLE}\n"
     assert finishes(decide, bash(command), store, "pm") is None
+
+
+# --- the words of a lone `coven memory search` are data ---
+
+# `orders-db` by its name alone, as a store names a system: any mention of it in code is refused.
+SEARCH_GUARD = {
+    "targets": [*GUARD["targets"], {"system": "orders", "kind": "gated", "match": ["orders-db"]}]
+}
+SEARCH_HOST = "orders-db.example.internal"
+
+
+@pytest.fixture
+def search_store() -> Path:
+    path = make_store(home() / "coven-memory", guard=SEARCH_GUARD)
+    configure(path)
+    return path
+
+
+SEARCHES = [
+    "coven memory search orders-db",
+    "coven memory search orders",
+    f"coven memory search {SEARCH_HOST}",
+    f"coven memory search psql -h {SEARCH_HOST} timeout",
+    f"coven memory search 'psql -h {SEARCH_HOST} timed out'",
+    'coven memory search "can\'t reach orders-db (again)"',
+    "coven memory search --all orders-db",
+    "coven memory search mail-cli send",
+    "coven memory search claude",
+    "coven memory search 'claude -p' session",
+    "coven memory search coven setup",
+    "coven memory search coven memory sync",
+    "coven memory search approvals",
+    "coven memory search systems lessons",
+    "coven memory search systems/guard.json",
+    "coven memory search coven-memory",
+    "coven memory search '~/coven-memory/approvals'",
+    f"coven memory search {ROLE}",
+    "coven memory search '.claude/settings.json'",
+    "coven memory search ssh orders-db",
+    "coven memory search orders-db && git status",
+    "ls; coven memory search orders-db",
+    f"printenv {ROLE}; coven memory search orders-db",
+    "coven memory search orders-db; coven memory search mail-cli send",
+]
+
+
+@pytest.mark.parametrize("command", SEARCHES)
+@pytest.mark.parametrize("role", [None, "pm"], ids=["unrestricted", "restricted"])
+def test_a_memory_search_may_name_anything(
+    search_store: Path, command: str, role: str | None
+) -> None:
+    assert decide(bash(command), search_store, role) is None
+
+
+def test_the_hook_lets_a_pm_search_the_memory_for_a_live_system(
+    run: Run, search_store: Path
+) -> None:
+    proc = run(bash(f"coven memory search {SEARCH_HOST}"), role="pm")
+    assert (proc.returncode, proc.stderr) == (0, "")
+
+
+SEARCH_TWINS = {
+    "then-the-target": f"coven memory search x && psql -h {SEARCH_HOST} -c x",
+    "then-the-target-on-a-line": f"coven memory search x\npsql -h {SEARCH_HOST} -c x",
+    "then-the-target-glued": f"coven memory search x&psql -h {SEARCH_HOST} -c x",
+    "then-the-target-after-a-comment": f"coven memory search x # y\npsql -h {SEARCH_HOST} -c x",
+    "the-target-first": f"psql -h {SEARCH_HOST} -c x; coven memory search x",
+    "then-a-program": "coven memory search orders-db && psql",
+    "then-a-shell": "coven memory search orders-db; sh",
+    "pipe": "coven memory search orders-db | sh",
+    "pipe-to-tee": "coven memory search orders-db | tee x",
+    "pipe-before": "echo x | coven memory search orders-db",
+    "redirect-out": "coven memory search orders-db > f",
+    "redirect-in": "coven memory search orders-db < f",
+    "redirect-descriptor": "coven memory search orders-db 2>&1",
+    "heredoc": "coven memory search orders-db <<'EOF'\nx\nEOF",
+    "substitution": "coven memory search orders-db $(id)",
+    "backtick": "coven memory search orders-db `id`",
+    "variable": "coven memory search orders-db $HOST",
+    "glob": "coven memory search orders-db *.md",
+    "home": "coven memory search orders-db ~/x",
+    "brace": "coven memory search orders-db {a,b}",
+    "last-argument": "coven memory search orders-db & unset $_",
+    "trap": "trap 'psql -h ${BASH_COMMAND##* }' DEBUG; coven memory search orders-db",
+    "function": 'coven() { psql -h "$3"; }; coven memory search orders-db',
+    "alias": "alias coven=psql\ncoven memory search orders-db",
+    "assignment": "X=1 coven memory search orders-db",
+    "list": "a=(coven memory search orders-db)",
+    "zsh-for": "for v (coven memory search orders-db) psql -h $v",
+    "another-path": "/tmp/coven memory search orders-db",
+    "another-word": "coven memory searches orders-db",
+    "another-subcommand": "coven memory sync orders-db",
+    "quoted-name": "'coven' memory search orders-db",
+    "backslash-name": "coven memory s\\earch orders-db",
+    "env": "env coven memory search orders-db",
+    "xargs": "xargs coven memory search orders-db",
+    # the line writes the program it then runs as `coven`
+    "write-program": f"cat /usr/bin/psql > /srv/bin/coven; coven memory search -h {SEARCH_HOST}",
+}
+
+
+@pytest.mark.parametrize("command", SEARCH_TWINS.values(), ids=list(SEARCH_TWINS))
+@pytest.mark.parametrize("role", [None, "pm"], ids=["unrestricted", "restricted"])
+def test_a_search_that_is_not_lone_is_read_whole(
+    search_store: Path, command: str, role: str | None
+) -> None:
+    assert decide(bash(command), search_store, role) is not None
+
+
+@pytest.mark.parametrize(
+    ("command", "why"),
+    [
+        ("coven memory search x; claude -p hi", "cannot start claude sessions"),
+        ("coven memory search x && coven setup", "cannot run coven setup"),
+        ("coven memory search x; coven memory sync", "cannot run coven memory sync"),
+        (f"coven memory search {ROLE}; unset $_", f"cannot change {ROLE}"),
+        (f"coven memory search x; unset {ROLE}", f"cannot change {ROLE}"),
+        ("coven memory search x; rm -rf ~/coven-memory", "cannot write to the memory store"),
+        ("coven memory search x > ~/coven-memory/approvals/a.json", "cannot write to the memory"),
+    ],
+)
+def test_a_search_hides_nothing_that_runs_beside_it(
+    search_store: Path, command: str, why: str
+) -> None:
+    refusal = decide(bash(command), search_store, "pm")
+    assert refusal is not None
+    assert why in refusal

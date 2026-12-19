@@ -643,6 +643,178 @@ def test_lone_command_in_a_parenthesised_list_stays_code():
     assert "ROLE_X" in code_text("a=(printenv ROLE_X)", ("printenv", "ROLE_X"))
 
 
+SEARCH = ("coven", "memory", "search")
+
+
+def search_text(command: str) -> str:
+    """code_text as prod-guard asks for it: the self-check and the memory search."""
+    result: str = module.code_text(command, ("printenv", "ROLE_X"), SEARCH)
+    return result
+
+
+@pytest.mark.parametrize(
+    ("command", "data"),
+    [
+        ("coven memory search orders-db", ["coven memory search orders-db"]),
+        ("  coven memory search orders-db\n", ["coven memory search orders-db"]),
+        ("coven memory search psql -h orders-db", ["coven memory search psql -h orders-db"]),
+        ("coven memory search --all orders-db", ["coven memory search --all orders-db"]),
+        ("coven memory search orders-db && git status", ["coven memory search orders-db"]),
+        ("git status; coven memory search orders-db", ["coven memory search orders-db"]),
+        ("ls\ncoven memory search orders-db\nls", ["coven memory search orders-db"]),
+        ("coven memory search orders-db & ls", ["coven memory search orders-db"]),
+        ("coven memory search orders-db; ls 2> /dev/null", ["coven memory search orders-db"]),
+        ("coven memory search orders-db # why", ["coven memory search orders-db", "# why"]),
+        (
+            "printenv ROLE_X; coven memory search orders-db",
+            ["printenv ROLE_X", "coven memory search orders-db"],
+        ),
+        (
+            "coven memory search orders-db; coven memory search 'a b'",
+            ["coven memory search orders-db", "coven memory search 'a b'"],
+        ),
+        # quoted, these are plain characters: the shell expands nothing and runs nothing
+        (
+            "coven memory search 'orders-db (old) $HOST `id` *.md; sh'",
+            ["coven memory search 'orders-db (old) $HOST `id` *.md; sh'"],
+        ),
+        (
+            'coven memory search "can\'t reach orders-db"',
+            ['coven memory search "can\'t reach orders-db"'],
+        ),
+        # a quote or backslash in a searched word is fine: only the fixed words must be plain
+        ("coven memory search orders\\-db", ["coven memory search orders\\-db"]),
+        # bash and zsh read a carriage return as a character of the word, not as a line's end
+        ("coven memory search orders-db\rsh", ["coven memory search orders-db\rsh"]),
+    ],
+)
+def test_a_lone_search_is_blanked_whole(command, data):
+    assert search_text(command) == spaced(command, *data)
+
+
+SEARCHES_LEFT_AS_CODE = {
+    "pipe-after": "coven memory search orders-db | sh",
+    "pipe-both-after": "coven memory search orders-db |& sh",
+    "pipe-to-tee": "coven memory search orders-db | tee x",
+    "pipe-to-inert": "coven memory search orders-db | head -3",
+    "pipe-before": "echo x | coven memory search orders-db",
+    "pipe-before-across-a-newline": "echo x |\ncoven memory search orders-db",
+    "pipe-before-into-a-group": "echo x | { ls; coven memory search orders-db; }",
+    "group-piped": "{ coven memory search orders-db; } | sh",
+    "redirect-out": "coven memory search orders-db > f",
+    "redirect-in": "coven memory search orders-db < f",
+    "redirect-first": "> f coven memory search orders-db",
+    "redirect-discard": "coven memory search orders-db > /dev/null",
+    "redirect-descriptor": "coven memory search orders-db 2>&1",
+    "redirect-glued": "coven memory search orders-db>f",
+    "here-string": "coven memory search orders-db <<< x",
+    "heredoc": "coven memory search orders-db <<'EOF'\nx\nEOF",
+    "process-substitution": "coven memory search orders-db <(id)",
+    "substitution": "coven memory search orders-db $(id)",
+    "substitution-quoted": 'coven memory search "orders-db $(id)"',
+    "backtick": "coven memory search orders-db `id`",
+    "variable": "coven memory search orders-db $HOST",
+    "variable-quoted": 'coven memory search "orders-db $HOST"',
+    "arithmetic": "coven memory search orders-db $[1]",
+    "ansi-c": "coven memory search orders-db $'x'",
+    "glob": "coven memory search orders-db *.md",
+    "glob-question": "coven memory search orders-db?",
+    "glob-set": "coven memory search orders-d[b]",
+    "home": "coven memory search orders-db ~/x",
+    "brace": "coven memory search orders-db {a,b}",
+    "zsh-command-path": "coven memory search orders-db =ls",  # zsh gives it /bin/ls
+    "next-and": "coven memory search orders-db && psql",
+    "next-or": "coven memory search orders-db || psql",
+    "next-semicolon": "coven memory search orders-db; sh",
+    "next-newline": "coven memory search orders-db\nsh",
+    "next-background": "coven memory search orders-db & sh",
+    "next-glued": "coven memory search orders-db&sh",
+    "next-after-a-comment": "coven memory search orders-db # x\nsh",
+    "zsh-disown": "coven memory search orders-db &| sh",
+    "zsh-disown-bang": "coven memory search orders-db &! sh",
+    "last-argument-background": "coven memory search orders-db & unset $_",
+    "last-argument-inert": "coven memory search orders-db; echo $[$_]",
+    "last-argument-cd": "coven memory search orders-db; cd $_",
+    "command-text": 'coven memory search orders-db; echo "$BASH_COMMAND"',
+    "execution-string": 'coven memory search orders-db; echo "$ZSH_EXECUTION_STRING"',
+    "trap": "trap 'eval ${BASH_COMMAND#*h }' DEBUG; coven memory search orders-db",
+    "function": 'coven() { "$@"; }; coven memory search orders-db',
+    "function-spaced": "coven () { shift 2; sh; }\ncoven memory search orders-db",
+    "function-keyword": "function coven { shift 2; sh; }; coven memory search orders-db",
+    "function-named-by-the-words": "coven memory search orders-db () { sh; }",
+    "alias": "alias coven=psql; coven memory search orders-db",
+    "alias-newline": "alias coven=psql\ncoven memory search orders-db",
+    "hash": "hash -p /usr/bin/psql coven; coven memory search orders-db",
+    "eval": "eval coven memory search orders-db",
+    "path-set": "PATH=/tmp/x; coven memory search orders-db",
+    "path-exported": "export PATH=/tmp/x; coven memory search orders-db",
+    "assignment-before": "X=1 coven memory search orders-db",
+    "assignment-alone": "X=1; coven memory search orders-db",
+    "list": "a=(coven memory search orders-db)",
+    "list-over-lines": "a=(\ncoven memory search orders-db\n)",
+    "zsh-for": "for v (coven memory search orders-db) sh $v",
+    "zsh-for-over-lines": "for v (\ncoven memory search orders-db\n) ls",
+    "for-words": "for v in coven memory search orders-db; do ls; done",
+    "for-body": "for v in a; do coven memory search orders-db; done",
+    "subshell": "(coven memory search orders-db)",
+    "subshell-elsewhere": "(ls); coven memory search orders-db",
+    "another-path": "/tmp/coven memory search orders-db",
+    "relative-path": "./coven memory search orders-db",
+    "another-word": "coven memory searches orders-db",
+    "another-subcommand": "coven memory sync orders-db",
+    "another-case": "Coven memory search orders-db",
+    "option-between": "coven --x memory search orders-db",
+    "option-between-late": "coven memory --all search orders-db",
+    "no-word": "coven memory search",
+    "no-word-then-a-line": "coven memory search\norders-db",
+    "quoted-first-word": "'coven' memory search orders-db",
+    "quoted-last-word": 'coven memory "search" orders-db',
+    "quoted-in-part": "coven mem''ory search orders-db",
+    "quoted-together": "'coven memory search' orders-db",
+    "backslash-first-word": "\\coven memory search orders-db",
+    "backslash-inside": "coven mem\\ory search orders-db",
+    "wrapper-env": "env coven memory search orders-db",
+    "wrapper-xargs": "xargs coven memory search orders-db",
+    "wrapper-command": "command coven memory search orders-db",
+    "wrapper-time": "time coven memory search orders-db",
+    "negated": "! coven memory search orders-db",
+    "in-a-string": "sh -c 'coven memory search orders-db'",
+    # the same line may write the file that `coven` then runs
+    "write-program-heredoc": "cat > /srv/bin/coven <<'EOF'\nsh\nEOF\ncoven memory search orders-db",
+    "write-program-tee": "tee /srv/bin/coven < /usr/bin/psql; coven memory search -h orders-db",
+    "write-program-echo": "echo sh > /srv/bin/coven && coven memory search orders-db",
+    "write-after": "coven memory search orders-db; ls > f",
+}
+
+
+@pytest.mark.parametrize("command", SEARCHES_LEFT_AS_CODE.values(), ids=list(SEARCHES_LEFT_AS_CODE))
+def test_a_search_that_is_not_lone_stays_code(command):
+    assert search_text(command) == command
+
+
+def test_no_lone_search_by_default():
+    command = "coven memory search orders-db"
+    assert code_text(command) == command
+
+
+# Each line costs at most 0.2 s of CPU on a developer machine, and twice that at twice the length.
+# The limit leaves the one pass 10 times its cost.
+LONG_SEARCH_CPU_SECONDS = 2.0
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["coven memory search " + "orders-db " * 20_000, "coven memory search a;" * 8_000],
+    ids=["many-words", "many-searches"],
+)
+def test_a_long_search_is_read_in_linear_time(command):
+    module._lex.cache_clear()
+    with cpu_clock() as clock:
+        left = search_text(command)
+    assert not left.strip(" ;")
+    assert clock.seconds < LONG_SEARCH_CPU_SECONDS
+
+
 def test_simple_commands_gives_words_and_writes():
     commands = module.simple_commands("h=192.0.2.10; ssh $h uptime > out # note")
     assert [[w.value for w in c.words] for c in commands if c.words] == [
