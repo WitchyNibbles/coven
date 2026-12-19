@@ -18,6 +18,10 @@
 - The production guard now reads the words of a lone `coven memory search` as data, so a search for
   a live system's name is not refused as a call to it. Only when the search is written plainly (no
   `$`, glob or `~` in it, no pipe, redirection or assignment) and the line writes no file.
+- The production guard now reads a whole line again when it holds zsh's `~_` (the last word of the
+  command before it, when that is a path) or a `printf` with a `%n` (zsh stores a count in a
+  variable, which may be `PATH`). The first could carry a path from a commit message into the next
+  command unseen; the second could change which program a later command runs.
 - `coven doctor` now warns about memory entries over 60,000 bytes, with their count and the three
   largest: an agent cannot read one in one go.
 - `coven approve` no longer reads an honest defect line as two. A second defect on a line needs a
