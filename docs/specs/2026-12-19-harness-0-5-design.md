@@ -135,7 +135,7 @@ A defect matters to a step when the step changes it, switches it on, or sends mo
 - **Broken whatever anyone intended:** the same thing created twice, a crash, two rules that contradict
   each other, data lost. It is a defect even if the live system has always done it.
 - **Different from the spec:** may be deliberate. The PM looks for who set it and when (history, the
-  store, tickets). If that explains it, it stays, and the PM says so. If not, it is one `QUESTION`.
+  store, tickets). If that explains it, it stays, and the PM says so. If not, it is a defect like any other.
 
 The PM prepares the fix in the same task. When the fix means choosing which of two live rules or values
 wins, only a dated decision by the user or the business settles it. Otherwise it is one `QUESTION`, with
@@ -148,9 +148,10 @@ The store gets one entry, `systems/defects.md`, with one line per defect:
 
 `- D12 | open | <system> | <date> | <project>/<task> | <what is wrong>`
 
-- A PM reports a defect as a `QUESTION` at once when the step needs a decision, or when a live
-  system does harm with it now; else under `Defects found:`, as the first lines of the next message
-  it has to send anyway. A defect alone is no reason for a message.
+- A PM reports a defect as a `QUESTION` at once when its task or a step needs a decision, or when a
+  live system does harm with it, now or on its next run; else under `Defects found:`, as the first
+  lines of the next message it has to send anyway. A defect alone is no reason for a message. A defect
+  found after a step was sent, or after the go-live, still goes out at once.
 - The GM writes the line before it answers that message or shows any step for that system. A finding
   counts whatever its wording: "for your information", an open question to the business, a side note.
 - The GM brings each new one to the user as its own item: fix it now, later, or leave it. The user
@@ -388,4 +389,5 @@ the chore patterns, and how the runner isolates the session within the limits ab
   wrong: a few questions between agents, none to the user.
 - Ruling: a defect alone is no reason for a message — with "report it in the next message, not in
   `DONE`" the test PMs made up questions to carry side defects — cost if wrong: the GM hears of a side
-  defect later in a task, never after the step it reaches.
+  defect later in a task, and until then another project's step on that system is not compared
+  with it.

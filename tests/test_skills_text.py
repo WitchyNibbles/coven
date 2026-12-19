@@ -920,20 +920,21 @@ def test_a_defect_broken_whatever_anyone_intended_stays_a_defect_when_always_the
     assert "It is a defect even if the live system has always done it" in part
 
 
-def test_a_difference_from_the_spec_is_settled_by_who_set_it_else_one_question(
+def test_a_difference_from_the_spec_is_settled_by_who_set_it_else_a_defect_like_any_other(
     pm_path: Path,
 ) -> None:
     part = known_defects_part(pm_path)
     assert "Different from the spec: it may be deliberate" in part
     assert "(history, the store, tickets)" in part
-    assert "If not, it is one `QUESTION`" in part
+    assert "If not, it is a defect like any other" in part
+    assert "If not, it is one `QUESTION`" not in part
 
 
 def test_a_defect_is_a_question_only_when_a_decision_or_live_harm_needs_it(pm_path: Path) -> None:
     part = known_defects_part(pm_path)
     assert (
-        "Report it as a `QUESTION` at once when a step needs a decision on it,"
-        " or when a live system does harm with it now"
+        "Report it as a `QUESTION` at once when your task or a step needs a decision on it,"
+        " or when a live system does harm with it, now or on its next run"
     ) in part
 
 
@@ -949,7 +950,7 @@ def test_a_defect_is_never_a_reason_for_a_message_or_a_made_up_question(pm_path:
     part = known_defects_part(pm_path)
     assert (
         "It is never a reason for a message: do not send one to carry it,"
-        " and do not make up a question for it"
+        " and do not make up a question for it. The two late cases below still go out at once"
     ) in part
     assert "Never keep one back for `DONE`" not in part
 
