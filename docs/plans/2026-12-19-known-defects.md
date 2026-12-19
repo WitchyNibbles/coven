@@ -62,15 +62,17 @@ What the spec does not spell out and a person would hit first; each has its test
 - Produces, in `coven.defects`:
   - `LIST = "systems/defects.md"`
   - `Defect(ident: str, state: str, systems: tuple[str, ...], found: str, task: str, text: str)`, frozen,
-    with the property `is_open`
+    with the properties `is_open` and `is_accepted`
   - `Statement(kind: str, idents: tuple[str, ...], line: str)`, frozen; `line` is the text after
     `defects:`, stripped
   - `parse_list(text: str) -> dict[str, Defect]`, by id
   - `parse_statement(text: str) -> Statement`
   - `compare(statements: Sequence[Statement], listed: Mapping[str, Defect], systems: Collection[str]) -> None`,
     `CovenError` when the step may not be approved
-  - `unmatched(listed: Mapping[str, Defect], systems: Collection[str]) -> list[str]`: the ids of open
-    defects none of whose systems is in `systems`
+  - `unmatched(listed: Mapping[str, Defect], systems: Collection[str]) -> dict[str, list[str]]`: each
+    open defect with the names among its systems that are not in `systems`
+  - `accepted_unnamed(statements: Sequence[Statement], listed: Mapping[str, Defect], systems: Collection[str]) -> list[str]`:
+    the ids of the accepted defects on `systems` that no statement names
 - `approve.Step` gets a third field, `defects: list[Statement]`.
 
 **The list.** A memory entry with front matter, then one line per defect:
@@ -98,9 +100,12 @@ line names; `none` while one is open there; an id that is not on the list; an id
 other systems and ones that are not open may be named and are never required.
 
 **What it prints and records.** The commit message keeps its first line and gets the `defects:` lines as
-its body. The report gets one line per statement, quoted the way commands are; one line for the open
-defects that no target of `guard.json` can match (`unmatched` against every system of `guard.json`, not
-only the step's); and one line when the store has no list at HEAD.
+its body. The report gets one line per statement, quoted the way commands are; one line for the
+accepted defects on the step's systems that no line names (no refusal); one line for the open defects
+on a system that no target of `guard.json` has, each with its names (`unmatched` against every system of
+`guard.json`, not only the step's); and one line when the store has no list at HEAD. A list line that
+holds a second defect, and a step line outside a block that starts with `Known defects:` or `Defects:`
+(not `defects:`), are errors.
 
 - [ ] **Step 1: Write the failing tests of `tests/test_defects.py`**
   - `test_a_list_line_gives_its_six_fields`, and the same for several systems, for text that holds `|`,
@@ -173,16 +178,20 @@ What you do with one:
   it, and do not make up a question for it. The two late cases below still go out at once.
   A side note counts as found: in your brief, under its `Done:`, in a role agent's report, "for your
   information".
-- Prepare its fix in the same task. When the fix means choosing which of two live rules or values
+- When your task or its step reaches the defect, prepare its fix in the same task; any other you only
+  report. When the fix means choosing which of two live rules or values
   wins, only a dated decision of the user or the business settles it, never the spec alone: send one
   `QUESTION` with what the spec says as the recommendation, and hold the step until the answer.
-- Before a `PROD-STEP`, read the store's `systems/defects.md` (the defects found so far, by system)
-  and go over what you and your role agents found. Then write one or more lines:
+- Before a `PROD-STEP`, read the store's `systems/defects.md` (there may be none yet) and go
+  over what you and your role agents found. Then write one or more lines:
   - `Known defects: none (<what you checked>)`
   - `Known defects: fixes <ids>`: this step, a rollback or a switch-off removes them
   - `Known defects: unrelated <ids> (<why the step does not reach them>)`
   - `Known defects: accepted <ids> (<date>, <project>/<task>)`: the user's answer, given after seeing
-    the defect in the question itself
+    the defect in the question itself; an earlier one holds until a step makes the defect reach more
+  A defect the step reaches that it does not fix and the user has not accepted holds the step: send a
+  `QUESTION`, not the step, with both ways out: fix it first, or run the step now with the defect
+  accepted.
   A defect with no id yet is named in words; the GM gives it one.
 - Found after the approval and before the run: do not run the step, send `BLOCKED`. Found after the
   go-live: send a `QUESTION` at once that recommends stopping or rolling back.
@@ -248,19 +257,26 @@ defects`, `type: reference`) with one line each:
 
 `<system>` is the name in `systems/guard.json`, or the map entry's name when it has no target; a
 defect that reaches several has them all, with commas. The state is `open`, `accepted <date>` or
-`fixed <date>`. An id is never used again.
+`fixed <date>`. An id is never used again. `<project>/<task>` is `<project>/user` for a defect the user
+reported.
 
 - A PM reports a defect in a `QUESTION` or under `Defects found:`. Write its line and commit it before
-  you answer that message or show any step for that system. A finding counts whatever its wording: "for
-  your information", an open question to the business, a side note in a `DONE`.
+  you answer that message or show any step for that system. Then look at every step on its systems that
+  waits for the user, or is approved and has not run: if the defect reaches it, stop it. A finding counts
+  whatever its wording: "for your information", an open question to the business, a side note in a
+  `DONE`.
 - Bring each new one to the user as its own item (Asking the user): fix it now, fix it later, or leave
-  it. Start nothing by yourself. "Leave it" sets `accepted <date>`, a fix that is live and checked sets
-  `fixed <date>`, anything else stays `open`.
+  it. A `QUESTION` about the defect is that item: ask once. When a step waits for the answer, the options
+  say what happens to the step: fix the defect first, or run the step now and fix it later. The second
+  is the `accepted` of that step, and the defect stays `open`. Start nothing by yourself. "Leave it" sets
+  `accepted <date>`, a fix that is live and checked sets `fixed <date>`, and so does a defect that turns
+  out to be deliberate, with the reason in its text; anything else stays `open`.
 - Every `PROD-STEP` has one or more `Known defects:` lines: `none (<what was checked>)`, `fixes <ids>`,
   `unrelated <ids> (<why the step does not reach them>)` or `accepted <ids> (<date>, <project>/<task>)`.
-  Before you show the step, compare them with the open lines for its systems and with everything its PM
-  reported. A step that leaves one out, or says `none` while one is open, goes back to the PM: the user
-  never gets it as ready to approve. Where the PM named a defect in words, put in its id.
+  Before you show the step, compare them with the open and the accepted lines for its systems and with
+  everything its PM reported. A step that leaves an open one out, or says `none` while one is open, goes
+  back to the PM: the user never gets it as ready to approve. An accepted one it does not name is no
+  reason to send it back. Where the PM named a defect in words, put in its id.
 - Show those lines with the step, and in your one-line report when you approve by delegation.
   `accepted` is only the user's answer to a question that showed them the defect, never your reading of
   an older yes.
@@ -270,12 +286,14 @@ Other edits of the manager skill:
 
 - Guard on, step 1: the step file also gets one `defects:` line per `Known defects:` line, outside any
   fenced block.
-- Guard on, step 3: what `coven approve` refuses, in one sentence, and that its report names open defects
-  that no target can match: compare those by reading.
-- No guard: there is no `coven approve`, so the comparison is yours, by reading the list.
+- Guard on, step 3: the report names the open defects on a system that no target has (compare those by
+  reading) and the accepted defects on the step's systems that no line names (check them before you reply
+  `APPROVED`). Step 4: the printed `defects:` lines are the step's `Known defects:` lines with the ids you
+  put in.
 - Learning: the paragraph on order says "commit the learning line and any defect line before you write the
-  step file". The same-shape question shows the `Known defects:` lines too.
-- The override gets the same part and the no-guard sentence; it has no `coven approve` flow.
+  step file".
+- The override gets the same part, without the approved-and-not-run step, the revoke and the guard-on
+  steps; it has no `coven approve` flow.
 
 `skills/systems-map/SKILL.md`, after the steps, three sentences: `systems/defects.md` is the list of
 defects and not a system's entry; its systems use the names of `guard.json`, so renaming a system there

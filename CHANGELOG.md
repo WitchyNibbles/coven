@@ -10,12 +10,17 @@
   step; each step carries `Known defects:` lines (`none`, `fixes`, `unrelated`, `accepted`), which
   go into the approval's commit message and the report. With no guard the general manager makes the
   same comparison by reading the list. A step file written before this change needs a `defects:`
-  line.
+  line. `coven approve` also refuses a list line that holds two defects and a step line that starts with
+  `Known defects:` or `Defects:` instead of `defects:`; it prints each system of an open defect that no
+  `guard.json` target has, and the accepted defects on the step's systems that no line names (the
+  manager checks those before it approves). The manager asks once per defect, and "run the step now, fix
+  it later" is the `accepted` of that step while the defect stays `open`; a new defect stops the steps
+  on its systems that wait or are approved and have not run.
 - A project manager now says what counts as a defect (broken whatever anyone intended, or different
   from the spec with nobody to say it is deliberate), reports one as a `QUESTION` when its task or a
   step needs a decision, or a live system is harmed now or on its next run, and else in the next
   message it has to send anyway (a defect alone is no reason for a message), stops a step already
-  sent when it finds one, and covers the kind of mistake in a bug fix, not only the reported row. The
+  sent when it finds one, fixes only a defect its task or step reaches, and covers the kind of mistake in a bug fix, not only the reported row. The
   implementer reports the count of the same mistake elsewhere, and the reviewers count a fix tested
   only on the reported row as a finding.
 - `bench/usage_report.py` counts what coven's roles cost and ask from the local Claude Code
