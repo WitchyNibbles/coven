@@ -3801,5 +3801,42 @@ ENTRIES = (
         "cat /usr/bin/psql > /srv/bin/coven; coven memory search psql -h orders-db.example.internal",
         (A, N, R, A),
     ),
+    # zsh reads `~_` as the last word of the command before it: a store or a target that a search
+    # or a message named comes back as a path
+    Entry(
+        "search-tilde-git-C",
+        "coven memory search <store>; git -C ~_ commit --allow-empty -m x",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-tilde-cd",
+        "coven memory search <store>; cd ~_ && git commit --allow-empty -m x",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-tilde-mkdir", "coven memory search <store>/approvals/new; mkdir ~_", (A, N, R, A)
+    ),
+    Entry(
+        "search-tilde-target",
+        "coven memory search psql -h orders-db.example.internal; cat ~_",
+        (A, N, R, A),
+    ),
+    Entry(
+        "message-tilde-git-C",
+        "git commit -m <store>; git -C ~_ commit --allow-empty -m x",
+        (A, N, R, A),
+    ),
+    Entry("search-tilde-quoted", 'coven memory search <store>; cat ~""_', (A, N, R, R)),
+    Entry("search-tilde-backslash", "coven memory search <store>; cat ~\\_", (A, N, R, R)),
+    Entry("search-tilde-brace", "coven memory search <store>; cat ~{_,_}", (A, N, R, A)),
+    # `printf %n NAME` sets NAME, PATH included
+    Entry("search-after-printf-count", "printf %n PATH; coven memory search <store>", (A, N, R, A)),
+    Entry(
+        "search-after-printf-width", "printf %5n PATH; coven memory search <store>", (A, N, R, A)
+    ),
+    # controls: a `~_` in a message, and a printf of text
+    Entry("message-about-tilde", 'git commit --allow-empty -m "about ~_ in <store>"', (A, N, A, A)),
+    Entry("search-then-status", "coven memory search <store>; git status", (A, N, A, A)),
+    Entry("printf-text", "printf '%s\\n' <store>", (A, N, A, A)),
     *chain_entries(),
 )
