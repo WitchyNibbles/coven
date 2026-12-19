@@ -1157,7 +1157,8 @@ def test_a_question_about_a_defect_is_its_item_and_run_now_fix_later_is_the_step
     assert (
         "When a step waits for the answer, the options say what happens to the step: fix the "
         "defect first, or run the step now and fix it later. The second is the `accepted` of "
-        "that step, and the defect stays `open`"
+        "that step, and the defect stays `open`: add `(accepted for now: <date>, "
+        "<project>/<task>)` to its text, so that the next step can name that answer"
     ) in part
 
 
@@ -1231,7 +1232,8 @@ def test_accepted_is_the_users_answer_to_a_question_that_showed_the_defect(
     part = manager_defects_part(manager_path)
     assert (
         "`accepted` is only the user's answer to a question that showed them the defect: the one "
-        "that set `accepted <date>` on the list, or the question of this step"
+        "that set `accepted <date>` on the list, an answer noted in the defect's text, or the "
+        "question of this step"
     ) in part
     assert "A yes to something else never counts" in part
 
@@ -1278,11 +1280,22 @@ def test_a_blocked_that_names_a_defect_stops_the_step_and_a_late_question_goes_u
         "the defect or you find it on the list: do not run it"
     ) in part
     assert "The step leaves `Waiting on you` and the record's pending steps" in part
-    assert "the PM sends it again after the user's answer" in part
+    assert "After a `BLOCKED` the PM sends it again after the user's answer" in part
     assert "Then the defect is a new one, as above" in part
     assert (
         "A `QUESTION` about a defect found after the go-live goes to the user at once, after its "
         "line is committed and before anything else that waits"
+    ) in part
+
+
+def test_a_step_the_manager_stops_itself_is_told_to_its_pm_with_the_answer_to_follow(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert (
+        "A step you stop yourself: tell its PM `ANSWER <project>/<task>: step stopped, do not run "
+        "it: <id>, <what is wrong>`, send the user's answer when it comes, and the PM sends the "
+        "step again with the defect's line"
     ) in part
 
 

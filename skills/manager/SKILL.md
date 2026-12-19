@@ -326,10 +326,11 @@ used again. `<project>/<task>` is `<project>/user` for a defect the user reporte
 - Bring each new one to the user as its own item (Asking the user): fix it now, fix it later, or
   leave it. A `QUESTION` about the defect is that item: ask once. When a step waits for the answer,
   the options say what happens to the step: fix the defect first, or run the step now and fix it
-  later. The second is the `accepted` of that step, and the defect stays `open`. Start nothing by
-  yourself. "Leave it" sets `accepted <date>`, a fix that is live and checked sets `fixed <date>`,
-  and so does a defect that turns out to be deliberate, with the reason in its text; anything else
-  stays `open`.
+  later. The second is the `accepted` of that step, and the defect stays `open`: add `(accepted for
+  now: <date>, <project>/<task>)` to its text, so that the next step can name that answer. Start
+  nothing by yourself. "Leave it" sets `accepted <date>`, a fix that is live and checked sets `fixed
+  <date>`, and so does a defect that turns out to be deliberate, with the reason in its text;
+  anything else stays `open`.
 - Every `PROD-STEP` has one or more `Known defects:` lines: `none (<what was checked>)`,
   `fixes <ids>`, `unrelated <ids> (<why the step does not reach them>)` or
   `accepted <ids> (<date>, <project>/<task>)`. Before you show the step, compare them with the open
@@ -338,18 +339,20 @@ used again. `<project>/<task>` is `<project>/user` for a defect the user reporte
   ready to approve. An accepted one it does not name is no reason to send it back. Where the PM
   named a defect in words, put in its id.
 - Show those lines with the step, and in your one-line report when you approve by delegation. To
-  approve by delegation you must see for yourself why the step does not reach an `unrelated`
-  defect; if you cannot, show the step to the user. `accepted` is only the user's answer to a
-  question that showed them the defect: the one that set `accepted <date>` on the list, or the
-  question of this step. A yes to something else never counts. It holds for later steps until one
-  makes the defect reach more than that question showed: then ask again, with the defect in the
-  question. Judge that by the defect's line on the list; when unsure, ask again.
+  approve by delegation you must see for yourself why the step does not reach an `unrelated` defect;
+  if you cannot, show the step to the user. `accepted` is only the user's answer to a question that
+  showed them the defect: the one that set `accepted <date>` on the list, an answer noted in the
+  defect's text, or the question of this step. A yes to something else never counts. It holds for
+  later steps until one makes the defect reach more than that question showed: then ask again, with
+  the defect in the question. Judge that by the defect's line on the list; when unsure, ask again.
 - A step that a defect found after it was sent reaches stops, whether a `BLOCKED` names the defect
   or you find it on the list: do not run it, and with a guard on revoke its approval. The step
-  leaves `Waiting on you` and the record's pending steps, and the PM sends it again after the
-  user's answer. Then the defect is a new one, as above. A `QUESTION` about a defect found after
-  the go-live goes to the user at once, after its line is committed and before anything else that
-  waits.
+  leaves `Waiting on you` and the record's pending steps. After a `BLOCKED` the PM sends it again
+  after the user's answer. A step you stop yourself: tell its PM `ANSWER <project>/<task>: step
+  stopped, do not run it: <id>, <what is wrong>`, send the user's answer when it comes, and the PM
+  sends the step again with the defect's line. Then the defect is a new one, as above. A `QUESTION`
+  about a defect found after the go-live goes to the user at once, after its line is committed and
+  before anything else that waits.
 
 ### No guard
 
