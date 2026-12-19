@@ -22,7 +22,7 @@ from coven import claude_version, guard, paths, safe_json, settings
 from coven.claude_version import dotted
 from coven.config import load_config
 from coven.errors import CovenError
-from coven.memory import store
+from coven.memory import search, store
 from coven.text import DETAIL_LIMIT
 from coven.text import one_line as one_line
 
@@ -40,6 +40,8 @@ LOG_TAIL_BYTES: Final = (
 )  # a log rotates at 1 MB; a larger file is not ours to read whole
 GUARD_LOG: Final = "prod-guard"
 REFUSALS_SHOWN: Final = 5
+ENTRY_BYTES_LIMIT: Final = 60_000  # an agent cannot read a larger entry in one go
+LARGEST_SHOWN: Final = 3
 REFUSAL_TAIL_BYTES: Final = 64 * 1024
 REFUSAL_FIELD_LIMIT: Final = 80
 ROLE_CLASSES: Final = ("pm", "unset", "other")  # what the hook logs; never a raw role
@@ -237,6 +239,31 @@ def _memory_hook(_now: datetime) -> Outcome:
         shown = one_line(str(path))
         return Outcome("fail", f"{one_line(problem)}; run coven memory init --path {shown}")
     return _ok("current")
+
+
+def _memory_entry_sizes(_now: datetime) -> Outcome:
+    path = _store_path()
+    if missing := _store_state(path):
+        return missing
+    large = sorted(
+        (
+            (size, file)
+            for file in search.entry_paths(path, "", everywhere=True)
+            if (size := file.stat().st_size) > ENTRY_BYTES_LIMIT
+        ),
+        key=lambda item: (-item[0], str(item[1])),
+    )
+    if not large:
+        return _ok(f"no entry over {ENTRY_BYTES_LIMIT} bytes")
+    noun = "entry" if len(large) == 1 else "entries"
+    lines = tuple(
+        f"  {one_line(str(file.relative_to(path)))} ({size} bytes)"
+        for size, file in large[:LARGEST_SHOWN]
+    )
+    detail = (
+        f"{len(large)} {noun} over {ENTRY_BYTES_LIMIT} bytes: an agent cannot read one in one go"
+    )
+    return Outcome("warn", detail, lines)
 
 
 def _cross_session(_now: datetime) -> Outcome:
@@ -496,6 +523,7 @@ CHECKS: Final[tuple[tuple[str, Status, Callable[[datetime], Outcome]], ...]] = (
     ("config", "fail", _config),
     ("memory store", "fail", _memory_store),
     ("memory hook", "fail", _memory_hook),
+    ("memory entry sizes", "warn", _memory_entry_sizes),
     ("crossSessionInbound", "warn", _cross_session),
     ("owned settings", "warn", _owned),
     ("hook errors", "warn", _hook_log),

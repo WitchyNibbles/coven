@@ -34,6 +34,7 @@ NAMES = [
     "config",
     "memory store",
     "memory hook",
+    "memory entry sizes",
     "crossSessionInbound",
     "owned settings",
     "hook errors",
@@ -386,6 +387,94 @@ def test_an_outdated_store_hook_fails(world):
 def test_a_missing_store_hook_fails(world):
     (world.store / ".git" / "hooks" / "pre-commit").unlink()
     assert status("memory hook") == "fail"
+
+
+# ---- memory entries too large to read -------------------------------------------------------
+
+
+def big_entry(world: World, relative: str, size: int) -> None:
+    target = world.store / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("x" * size)
+
+
+def sizes_outcome() -> doctor.Result:
+    return next(r for r in doctor.run_checks(NOW) if r.name == "memory entry sizes")
+
+
+def test_large_entries_are_a_warning_with_the_three_largest(world):
+    big_entry(world, "user/a.md", 61_000)
+    big_entry(world, "systems/b.md", 90_000)
+    big_entry(world, "projects/shop/c.md", 70_000)
+    big_entry(world, "projects/other/d.md", 60_001)
+    big_entry(world, "user/small.md", 100)
+    big_entry(world, "handoffs/shop/h.md", 200_000)
+    big_entry(world, "user/INDEX.md", 200_000)
+    found = sizes_outcome()
+    assert found.status == "warn"
+    assert found.detail == "4 entries over 60000 bytes: an agent cannot read one in one go"
+    assert found.more == (
+        "  systems/b.md (90000 bytes)",
+        "  projects/shop/c.md (70000 bytes)",
+        "  user/a.md (61000 bytes)",
+    )
+
+
+def test_one_large_entry_is_said_in_the_singular(world):
+    big_entry(world, "user/a.md", 60_001)
+    found = sizes_outcome()
+    assert found.detail == "1 entry over 60000 bytes: an agent cannot read one in one go"
+    assert found.more == ("  user/a.md (60001 bytes)",)
+
+
+def test_an_entry_of_60000_bytes_is_fine(world):
+    big_entry(world, "user/a.md", 60_000)
+    found = sizes_outcome()
+    assert (found.status, found.more) == ("ok", ())
+    assert found.detail == "no entry over 60000 bytes"
+
+
+def test_a_large_entry_that_is_a_link_or_outside_the_folders_is_not_counted(world, tmp_path):
+    outside = tmp_path / "big-outside.md"
+    outside.write_text("x" * 70_000)
+    (world.store / "user" / "linked.md").symlink_to(outside)
+    big_entry(world, "projects/deep/er/e.md", 70_000)
+    big_entry(world, "notes.md", 70_000)
+    assert sizes_outcome().status == "ok"
+
+
+def test_a_large_entry_name_cannot_break_the_line(world):
+    big_entry(world, "user/a\x1b[31m\nb.md", 61_000)
+    [line] = sizes_outcome().more
+    assert "\n" not in line
+    assert "\x1b" not in line
+
+
+def test_no_store_gives_the_same_outcome_as_the_store_check(world):
+    shutil.rmtree(world.store)
+    found = {r.name: r for r in doctor.run_checks(NOW)}
+    assert (found["memory entry sizes"].status, found["memory entry sizes"].detail) == (
+        found["memory store"].status,
+        found["memory store"].detail,
+    )
+    world.store.mkdir()
+    found = {r.name: r for r in doctor.run_checks(NOW)}
+    assert found["memory store"].status == "fail"
+    assert (found["memory entry sizes"].status, found["memory entry sizes"].detail) == (
+        found["memory store"].status,
+        found["memory store"].detail,
+    )
+
+
+def test_an_unreadable_store_folder_is_a_warning_not_a_crash_of_doctor(world):
+    folder = world.store / "user"
+    folder.chmod(0)
+    try:
+        found = sizes_outcome()
+    finally:
+        folder.chmod(0o755)
+    assert found.status == "warn"
+    assert str(folder) in found.detail
 
 
 # ---- settings -------------------------------------------------------------------------------

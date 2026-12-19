@@ -181,7 +181,8 @@ def _rank(path: Path, text: str, words: Sequence[str]) -> _Ranked | None:
     return _Ranked(Found(path, description, len(held), _richest(matching)), best)
 
 
-def _candidates(root: Path, key: str, *, everywhere: bool) -> Iterator[Path]:
+def entry_paths(root: Path, key: str, *, everywhere: bool) -> Iterator[Path]:
+    """The entries of `user/`, `systems/` and the project `key`, or of every project."""
     for name in FLAT_FOLDERS:
         yield from _entry_files(root / name)
     for folder in _project_folders(root, key, everywhere=everywhere):
@@ -198,7 +199,7 @@ def search(root: Path, words: Sequence[str], key: str, *, everywhere: bool) -> l
     _check_store(root)
     ranked = [
         found
-        for path in _candidates(root, key, everywhere=everywhere)
+        for path in entry_paths(root, key, everywhere=everywhere)
         if (found := _rank(path, _read(path), words))
     ]
     ranked.sort(key=lambda item: (-item.found.held, -item.best_line, str(item.found.path)))
