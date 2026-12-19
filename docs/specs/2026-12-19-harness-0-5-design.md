@@ -65,7 +65,8 @@ private policy, a client name or work data in this public repo.
 Claude Code deletes transcripts after 30 days by default, so the first days of the four weeks above
 start to go on 2026-12-23. `bench/usage_report.py` is therefore the first thing built, and its output
 for 2026-11-23 to 12-18, the last full day, is committed as the baseline
-(`bench/baselines/2026-11-23_2026-12-18.txt`).
+(`bench/baselines/2026-11-23_2026-12-18.txt`). The repo is public, so the committed copy leaves the
+amounts out (`--no-amounts`): shares, counts and hours stay, and later cost changes are given in percent.
 
 It reads the local transcripts and prints, for `--since` and `--until`:
 
