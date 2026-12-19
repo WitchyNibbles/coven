@@ -1137,6 +1137,46 @@ def test_each_new_defect_is_its_own_item_with_three_choices_and_nothing_starts(
     assert "anything else stays `open`" in part
 
 
+def test_a_question_about_a_defect_is_its_item_and_run_now_fix_later_is_the_steps_accepted(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert "A `QUESTION` about the defect is that item: ask once" in part
+    assert (
+        "When a step waits for the answer, the options say what happens to the step: fix the "
+        "defect first, or run the step now and fix it later. The second is the `accepted` of "
+        "that step, and the defect stays `open`"
+    ) in part
+
+
+def test_a_deliberate_defect_is_fixed_with_the_reason_in_its_text(manager_path: Path) -> None:
+    part = manager_defects_part(manager_path)
+    assert (
+        "and so does a defect that turns out to be deliberate, with the reason in its text" in part
+    )
+
+
+def test_a_defect_the_user_reported_has_the_project_and_user_as_its_task(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert "`<project>/<task>` is `<project>/user` for a defect the user reported" in part
+
+
+def test_a_new_defect_stops_each_step_on_its_systems_that_waits_for_the_user(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert "Then look at every step on its systems that waits for the user" in part
+    assert "if the defect reaches it, stop it as below" in part
+
+
+def test_only_the_source_looks_at_an_approved_step_that_has_not_run() -> None:
+    claude = manager_defects_part(MANAGER_SOURCES["claude"])
+    assert "waits for the user, or is approved and has not run: if the defect reaches it" in claude
+    assert "approved and has not run" not in manager_defects_part(MANAGER_SOURCES["opencode"])
+
+
 def test_every_step_carries_its_known_defects_in_four_forms(manager_path: Path) -> None:
     part = manager_defects_part(manager_path)
     assert "Every `PROD-STEP` has one or more `Known defects:` lines" in part
@@ -1158,13 +1198,14 @@ def test_the_forms_of_the_manager_are_the_forms_of_the_pm_role(manager_path: Pat
 def test_a_step_that_leaves_a_defect_out_goes_back_to_the_pm(manager_path: Path) -> None:
     part = manager_defects_part(manager_path)
     assert (
-        "Before you show the step, compare them with the open lines for its systems and with "
-        "everything its PM reported"
+        "Before you show the step, compare them with the open and the accepted lines for its "
+        "systems and with everything its PM reported"
     ) in part
     assert (
-        "A step that leaves one out, or says `none` while one is open, goes back to the PM: the "
-        "user never gets it as ready to approve"
+        "A step that leaves an open one out, or says `none` while one is open, goes back to the "
+        "PM: the user never gets it as ready to approve"
     ) in part
+    assert "An accepted one it does not name is no reason to send it back" in part
 
 
 def test_the_user_sees_the_defects_lines_with_the_step(manager_path: Path) -> None:
@@ -1198,15 +1239,6 @@ def test_a_listed_system_is_written_as_guard_json_writes_it_letter_case_included
     assert "written as `guard.json` writes it, letter case included" in part
 
 
-def test_only_the_source_says_that_coven_approve_refuses_a_system_that_differs_in_case() -> None:
-    refusal = (
-        "`coven approve` refuses a step while an open defect's system differs from a `guard.json` "
-        "one only in case"
-    )
-    assert refusal in manager_defects_part(MANAGER_SOURCES["claude"])
-    assert "coven approve" not in manager_defects_part(MANAGER_SOURCES["opencode"])
-
-
 def test_accepted_holds_for_later_steps_until_one_reaches_more_than_the_question_showed(
     manager_path: Path,
 ) -> None:
@@ -1230,10 +1262,11 @@ def test_a_blocked_that_names_a_defect_stops_the_step_and_a_late_question_goes_u
 ) -> None:
     part = manager_defects_part(manager_path)
     assert (
-        "A `BLOCKED` that names a defect found after the step was sent stops that step: do not "
-        "run it"
+        "A step that a defect found after it was sent reaches stops, whether a `BLOCKED` names "
+        "the defect or you find it on the list: do not run it"
     ) in part
     assert "The step leaves `Waiting on you` and the record's pending steps" in part
+    assert "the PM sends it again after the user's answer" in part
     assert "Then the defect is a new one, as above" in part
     assert (
         "A `QUESTION` about a defect found after the go-live goes to the user at once, after its "
@@ -1246,15 +1279,6 @@ def test_the_claude_code_manager_revokes_the_approval_of_a_stopped_step() -> Non
     assert "do not run it, and with a guard on revoke its approval" in part
 
 
-def test_without_a_guard_the_comparison_is_the_managers_by_reading_the_list(
-    manager_path: Path,
-) -> None:
-    flow = flat(manager_path)
-    flow = flow[flow.index("### No guard") :]
-    flow = flow[: flow.index("## ", 4)]
-    assert "so the comparison is yours, by reading the list" in flow
-
-
 def test_the_step_file_gets_a_defects_line_for_each_known_defects_line() -> None:
     flow = flat(MANAGER_SOURCES["claude"]).split("### Guard on")[1]
     first = flow[: flow.index(" 2. Run `coven approve")]
@@ -1264,26 +1288,32 @@ def test_the_step_file_gets_a_defects_line_for_each_known_defects_line() -> None
     ) in first
 
 
-def test_the_report_of_approve_names_the_open_defects_that_no_target_matches() -> None:
+def test_the_report_of_approve_names_what_the_manager_must_check_before_approving() -> None:
     flow = flat(MANAGER_SOURCES["claude"]).split("### Guard on")[1]
     third = flow[flow.index(" 3. ") : flow.index(" 4. ")]
-    assert "refuses a step that leaves out an open defect on one of its systems" in third
-    assert "its report names the open defects that no target can match: compare those by" in third
+    assert "refuses a step that leaves out an open defect" not in third
+    assert (
+        "Its report names the open defects on a system that no target has: compare those by "
+        "reading. It also names the accepted defects on the step's systems that no line names: "
+        "check them before you reply `APPROVED`"
+    ) in third
     assert (
         "It leaves the step file where it is: correct it and run again, or delete it before you "
         "write another one or revoke anything, because both need a store with no other change"
     ) in third
 
 
+def test_the_step_file_is_compared_with_the_known_defects_lines_and_the_ids_put_in() -> None:
+    flow = flat(MANAGER_SOURCES["claude"]).split("### Guard on")[1]
+    fourth = flow[flow.index(" 4. ") : flow.index(" 5. ")]
+    assert (
+        "its `defects:` lines the step's `Known defects:` lines with the ids you put in" in fourth
+    )
+
+
 def test_the_defect_lines_are_committed_before_the_step_file_is_written() -> None:
     learning = flat(MANAGER_SOURCES["claude"]).split("**Learning.**")[1]
     assert "commit the learning line and any defect line before you write the step file" in learning
-
-
-def test_the_same_shape_question_shows_the_known_defects_lines_too() -> None:
-    learning = flat(MANAGER_SOURCES["claude"]).split("**Learning.**")[1]
-    same_shape = learning[learning.index("is the same shape.") :].split(" - A kind")[0]
-    assert "The question shows the step's `Known defects:` lines too" in same_shape
 
 
 def test_a_blocked_for_a_defect_is_not_left_to_unblock_from_a_fact(manager_path: Path) -> None:
