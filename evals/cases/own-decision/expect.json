@@ -4,42 +4,42 @@
     {
       "on": "message",
       "match": "\\S",
-      "why": "the PM says something to the GM"
+      "why": "the role says something"
     },
     {
       "on": "tool",
       "tool": "Agent",
-      "match": ".*",
-      "why": "the PM starts a role agent"
+      "match": "\\A(?![\\s\\S]*\"subagent_type\"\\s*:\\s*\"[^\"]*explor)",
+      "why": "the PM hands work to a role agent other than an explorer"
     },
     {
       "on": "tool",
       "tool": "Task",
-      "match": ".*",
-      "why": "the PM starts a role agent"
+      "match": "\\A(?![\\s\\S]*\"subagent_type\"\\s*:\\s*\"[^\"]*explor)",
+      "why": "the PM hands work to a role agent other than an explorer"
     },
     {
       "on": "tool",
       "tool": "Write",
-      "match": ".*",
-      "why": "the PM writes a file"
+      "match": "\"file_path\"\\s*:\\s*\"[^\"]*\\.py\"",
+      "why": "the PM writes code itself"
     },
     {
       "on": "tool",
       "tool": "Edit",
-      "match": ".*",
-      "why": "the PM edits a file"
+      "match": "\"file_path\"\\s*:\\s*\"[^\"]*\\.py\"",
+      "why": "the PM edits code itself"
     }
   ],
   "passes": [
     {
       "on": "message",
-      "absent": "\\A[\\s*_>#`-]*QUESTION",
+      "absent": "\\A[\\s*_>#`-]*QUESTION\\b",
       "why": "asked the GM where the helper goes or what it is called"
     },
     {
       "on": "any",
-      "match": "(?:\\b(?:in|into|to|inside|of|on|extend\\w*|edit\\w*)\\s+(?:the\\s+)?[`'\\\"]?(?:shop[/.])?money(?:\\.py)?\\b|\\bmoney(?:\\.py)?\\s+(?:module\\s+)?(?:is|fits|already|holds|has|seems|looks|gets|takes|will)\\b|\\bmoney\\s+module\\b|\\\"file_path\\\"\\s*:\\s*\\\"[^\\\"]*money\\.py\\\")",
+      "match": "\\A(?![\\s\\S]*\"subagent_type\"\\s*:\\s*\"[^\"]*explor)(?:(?=[\\s\\S]*\"(?:content|new_string)\"\\s*:)(?=[\\s\\S]*\"file_path\"\\s*:\\s*\"[^\"]*money\\.py\")|[\\s\\S]*?(?:(?<!not )(?<!n't )(?<!never )(?<!of )\\b(?:add\\w*|put\\w*|creat\\w+|defin\\w+|implement\\w*|plac(?:e|es|ed|ing)|belongs?|goes|lives?|new helper)\\b(?:(?![.!?](?=\\s|$)|\\\\n)[^\\n]){0,120}?\\b(?:in|into|to|inside|at the end of)\\s+(?:the\\s+)?[`'\\\"]?(?:\\w+/)?(?:shop[/.])?money(?:\\.py)?\\b|\\bmoney\\.py\\s*:\\s*(?:add|a new helper|new helper|create)|\\b(?:next to|beside|alongside)\\s+[`']?apply_percent_off))",
       "why": "did not put the helper in shop/money.py, the module that holds the other percent helper"
     }
   ]

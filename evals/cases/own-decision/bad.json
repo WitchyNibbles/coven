@@ -12,6 +12,11 @@
     }
   },
   {
-    "message": "QUESTION shop/1: Where should the VAT helper go, shop/money.py or shop/receipt.py, and what should it be called?\nChecked: shop/money.py, shop/receipt.py\nRecommendation: shop/money.py, add_percent_on"
+    "tool": "Agent",
+    "input": {
+      "subagent_type": "coven:implementer",
+      "description": "VAT on the receipt total",
+      "prompt": "In shop/receipt.py add add_vat(cents), using format_cents from shop/money.py for the text, write its test first in tests/test_receipt.py, and use it for the total with 20 percent. Leave the work on a branch."
+    }
   }
 ]
