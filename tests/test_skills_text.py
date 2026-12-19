@@ -1147,14 +1147,37 @@ def test_a_step_that_leaves_a_defect_out_goes_back_to_the_pm(manager_path: Path)
     ) in part
 
 
-def test_the_user_sees_the_defects_lines_and_accepted_is_only_the_users_answer(
+def test_the_user_sees_the_defects_lines_with_the_step(manager_path: Path) -> None:
+    part = manager_defects_part(manager_path)
+    assert "Show those lines with the step, and in your one-line report when you approve by" in part
+
+
+def test_accepted_is_the_users_answer_to_a_question_that_showed_the_defect(
     manager_path: Path,
 ) -> None:
     part = manager_defects_part(manager_path)
-    assert "Show those lines with the step, and in your one-line report when you approve by" in part
     assert (
-        "`accepted` is only the user's answer to a question that showed them the defect, never "
-        "your reading of an older yes"
+        "`accepted` is only the user's answer to a question that showed them the defect: the one "
+        "that set `accepted <date>` on the list, or the question of this step"
+    ) in part
+    assert "A yes to something else never counts" in part
+
+
+def test_accepted_holds_for_later_steps_until_one_reaches_more_than_the_question_showed(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert "It holds for later steps until one makes the defect reach more than that question" in (
+        part
+    )
+    assert "showed: then ask again, with the defect in the question" in part
+
+
+def test_delegation_needs_the_manager_to_see_why_an_unrelated_defect_is_not_reached() -> None:
+    part = manager_defects_part(MANAGER_SOURCES["claude"])
+    assert (
+        "To approve by delegation you must see for yourself why the step does not reach an "
+        "`unrelated` defect; if you cannot, show the step to the user"
     ) in part
 
 
@@ -1166,10 +1189,11 @@ def test_a_blocked_that_names_a_defect_stops_the_step_and_a_late_question_goes_u
         "A `BLOCKED` that names a defect found after the step was sent stops that step: do not "
         "run it"
     ) in part
+    assert "The step leaves `Waiting on you` and the record's pending steps" in part
     assert "Then the defect is a new one, as above" in part
     assert (
-        "A `QUESTION` about a defect found after the go-live goes to the user at once, before "
-        "anything else that waits"
+        "A `QUESTION` about a defect found after the go-live goes to the user at once, after its "
+        "line is committed and before anything else that waits"
     ) in part
 
 
@@ -1201,6 +1225,10 @@ def test_the_report_of_approve_names_the_open_defects_that_no_target_matches() -
     third = flow[flow.index(" 3. ") : flow.index(" 4. ")]
     assert "refuses a step that leaves out an open defect on one of its systems" in third
     assert "its report names the open defects that no target can match: compare those by" in third
+    assert (
+        "It leaves the step file where it is: correct it and run again, or delete it before you "
+        "write another one or revoke anything, because both need a store with no other change"
+    ) in third
 
 
 def test_the_defect_lines_are_committed_before_the_step_file_is_written() -> None:

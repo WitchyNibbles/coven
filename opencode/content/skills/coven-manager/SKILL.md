@@ -297,11 +297,14 @@ defect that reaches several has them all, with commas. The state is `open`, `acc
   `none` while one is open, goes back to the PM: the user never gets it as ready to approve. Where
   the PM named a defect in words, put in its id.
 - Show those lines with the step, and in your one-line report when you approve by delegation.
-  `accepted` is only the user's answer to a question that showed them the defect, never your
-  reading of an older yes.
+  `accepted` is only the user's answer to a question that showed them the defect: the one that set
+  `accepted <date>` on the list, or the question of this step. A yes to something else never
+  counts. It holds for later steps until one makes the defect reach more than that question
+  showed: then ask again, with the defect in the question.
 - A `BLOCKED` that names a defect found after the step was sent stops that step: do not run it.
-  Then the defect is a new one, as above. A `QUESTION` about a defect found after the go-live goes
-  to the user at once, before anything else that waits.
+  The step leaves `Waiting on you` and the record's pending steps. Then the defect is a new one, as
+  above. A `QUESTION` about a defect found after the go-live goes to the user at once, after its
+  line is committed and before anything else that waits.
 
 ### No guard
 

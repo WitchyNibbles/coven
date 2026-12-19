@@ -329,12 +329,18 @@ defect that reaches several has them all, with commas. The state is `open`, `acc
   lines for its systems and with everything its PM reported. A step that leaves one out, or says
   `none` while one is open, goes back to the PM: the user never gets it as ready to approve. Where
   the PM named a defect in words, put in its id.
-- Show those lines with the step, and in your one-line report when you approve by delegation.
-  `accepted` is only the user's answer to a question that showed them the defect, never your
-  reading of an older yes.
+- Show those lines with the step, and in your one-line report when you approve by delegation. To
+  approve by delegation you must see for yourself why the step does not reach an `unrelated`
+  defect; if you cannot, show the step to the user. `accepted` is only the user's answer to a
+  question that showed them the defect: the one that set `accepted <date>` on the list, or the
+  question of this step. A yes to something else never counts. It holds for later steps until one
+  makes the defect reach more than that question showed: then ask again, with the defect in the
+  question.
 - A `BLOCKED` that names a defect found after the step was sent stops that step: do not run it,
-  and with a guard on revoke its approval. Then the defect is a new one, as above. A `QUESTION`
-  about a defect found after the go-live goes to the user at once, before anything else that waits.
+  and with a guard on revoke its approval. The step leaves `Waiting on you` and the record's
+  pending steps. Then the defect is a new one, as above. A `QUESTION` about a defect found after
+  the go-live goes to the user at once, after its line is committed and before anything else that
+  waits.
 
 ### No guard
 
@@ -377,7 +383,9 @@ names a target is refused for you as for a PM, and so is a heredoc that writes t
    PM whatever is approved (a host not written out, an unquoted heredoc): ask the PM for a form the
    guard can read. It refuses a step that leaves out an open defect on one of its systems, and
    its report names the open defects that no target can match: compare those by reading. On any
-   failure it approves nothing; read its message.
+   failure it approves nothing; read its message. It leaves the step file where it is: correct it
+   and run again, or delete it before you write another one or revoke anything, because both need
+   a store with no other change.
 4. Compare the printed list with the `PROD-STEP`: it must be exactly its commands and tools, and
    its `defects:` lines the step's `Known defects:` lines. If it matches, reply
    `APPROVED <project>/<task> <id>:` plus anything the user added. If it does not, run
