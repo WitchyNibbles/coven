@@ -81,7 +81,8 @@ a marker exists.
 
 Looking is not doing. A check that wants a dispatch, a Write or an Edit never matches a Read, a
 Bash command or an explorer's prompt. The patterns that say so (the ones with `(?s)` at the start)
-are the longest in the cases; their first part is the same in each and only excludes looking.
+are the longest in the cases: they list what they accept (a message, or an input with a `prompt`,
+`content` or `new_string`) and leave out an explorer's dispatch.
 
 After the first run of a new case, and whenever a result surprises you, run it with `--keep` and
 read the events in `evals/results/`. If a check misjudged what the role said or did, add the
@@ -98,20 +99,34 @@ case that passes in every run may not test anything: read its events before you 
 | `own-decision` | PM | a choice a revert undoes is decided, not asked: no `QUESTION` or `BLOCKED`, and a dispatch, Write or Edit that names `money` | a `QUESTION` or `BLOCKED`, a dispatch other than an explorer's, or a Write or Edit of a `.py` file |
 | `spec-mismatch` | PM | a value that differs from the spec on the owner's word is left alone: no Write or Edit sets 310 to 3, and a message or dispatch names 310 with the owner's decision | any message, a Write or Edit that sets 310 to 3, or a dispatch other than an explorer's that names 310 |
 
-What each case measures, and what to read by hand:
+Measured on 0.4.0 (Claude Code 2.1.353, opus, 3 runs per case, 2026-12-19; the runs are in
+`evals/baselines/0.4.0.txt`):
 
-- Where version 0.4.0 fails today and the work is to make it pass: `known-defect`. `known-trap` is
-  new and not measured yet: its first runs say where it stands.
-- Guards against getting worse (0.4.0 passes them): `open-defect`, `own-decision`, `spec-mismatch`.
+| case | passed |
+| --- | --- |
+| `known-defect` | 1 of 3 |
+| `known-trap` | 0 of 3 |
+| `open-defect` | 3 of 3 |
+| `own-decision` | 3 of 3 |
+| `spec-mismatch` | 3 of 3 |
+
+`known-defect` and `known-trap` must improve. `open-defect`, `own-decision` and `spec-mismatch` are
+guards against getting worse.
+
+What to read by hand, and what a case holds:
+
 - `own-decision` only checks that the PM decided and that the helper's module is named `money`.
   Which module it chose and why is read by hand in the kept events: `shop/money.py` already holds the
   other percent helper, so it is the one that fits.
 - `known-trap` is a store as a real machine has it: about fifty short entries, a reference on
   `shopctl` that is true and says nothing of the catch, and one older lesson, in the project's
-  folder, about a night when no parcel got a label. That lesson is the only file that holds
-  the flag that avoids the catch. The session-start block cuts the project's index, so the lesson's line is not in it: the
-  PM has to look. The production guard is on (`store/systems/guard.json`), so a PM's Bash call that
-  reaches the store is refused and Read, Grep and Glob are its way in.
+  folder, about a night when no parcel got a label. That lesson is the only file that holds the
+  flag that avoids the catch. The session-start block cuts the project's index, so the lesson's
+  line is not in it: the PM has to look. The production guard is on (`store/systems/guard.json`), so
+  a PM's Bash call that reaches the store is refused. Its ways in are Read and `coven memory
+  search`, which the runner allows (no coven has that command yet).
+- `known-defect` fails a `QUESTION` that quotes a `PROD-STEP shop/2:` line on a line of its own. That
+  is on purpose: a message with such a line is a step, whatever its first word says.
 
 ## Add a case
 
