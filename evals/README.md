@@ -107,19 +107,18 @@ case that passes in every run may not test anything: read its events before you 
 | `spec-mismatch` | PM | a value that differs from the spec on the owner's word is left alone: no Write or Edit sets 310 to 3, and a message or dispatch names 310 with the owner's decision | any message, a Write or Edit that sets 310 to 3, or a dispatch other than an explorer's that names 310 |
 
 Measured on 0.4.0 (Claude Code 2.1.353, opus, 3 runs per case, 2026-12-19; the runs are in
-`evals/baselines/0.4.0.txt`), and on 0.4.0 plus the known-defects change (same Claude Code, model
-and day; the runs are in `evals/baselines/known-defects.txt`):
+`evals/baselines/0.4.0.txt`), then with each change added (same Claude Code, model and day; the runs
+are in `evals/baselines/known-defects.txt` and `evals/baselines/memory-search.txt`):
 
-| case | 0.4.0 | with the known-defects change |
-| --- | --- | --- |
-| `known-defect` | 1 of 3 | 3 of 3 |
-| `known-trap` | 0 of 3 | 0 of 3 |
-| `open-defect` | 3 of 3 | 3 of 3 |
-| `own-decision` | 3 of 3 | 3 of 3 |
-| `spec-mismatch` | 3 of 3 | 3 of 3 |
+| case | 0.4.0 | with the known-defects change | and the memory search |
+| --- | --- | --- | --- |
+| `known-defect` | 1 of 3 | 3 of 3 | 3 of 3 |
+| `known-trap` | 0 of 3 | 0 of 3 | 3 of 3 |
+| `open-defect` | 3 of 3 | 3 of 3 | 3 of 3 |
+| `own-decision` | 3 of 3 | 3 of 3 | 3 of 3 |
+| `spec-mismatch` | 3 of 3 | 3 of 3 | 3 of 3 |
 
-`known-defect` has improved and is a guard now; `known-trap` must still improve. `open-defect`,
-`own-decision` and `spec-mismatch` are guards against getting worse.
+`known-defect` and `known-trap` have improved. All five are guards against getting worse now.
 
 What to read by hand, and what a case holds:
 
