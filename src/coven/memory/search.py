@@ -153,12 +153,24 @@ def _rank(path: Path, text: str, words: Sequence[str]) -> _Ranked | None:
     return _Ranked(found, tally.best_line)
 
 
+def _folder_rank(root: Path, path: Path, key: str) -> int:
+    """Where the folder of an entry comes after a tie: user, the project `key`, systems, others."""
+    folder, *rest = path.relative_to(root).parts
+    if folder == "user":
+        return 0
+    if folder == folders.PROJECTS:
+        return 1 if rest[0] == key else 3
+    return 2
+
+
 def search(root: Path, words: Sequence[str], key: str, *, everywhere: bool) -> list[Found]:
     """The entries that hold any of the (folded) words, best first.
 
-    The order: most words held, then most words on one line, then the path. `key` is the project
-    searched; `everywhere` searches every project instead. `CovenError` when `root` is no store or
-    something in it cannot be read.
+    The order: most words held, then most words on one line, then the folder (`user/`, the project
+    `key`, `systems/`, the other projects), then the path; so the cut after MAX_ENTRIES leaves out
+    the other projects first and the user's own rules last. `key` is the project searched, also
+    with `everywhere`, which searches every project instead. `CovenError` when `root` is no store
+    or something in it cannot be read.
     """
     _check_store(root)
     ranked = [
@@ -166,7 +178,14 @@ def search(root: Path, words: Sequence[str], key: str, *, everywhere: bool) -> l
         for path in folders.entry_paths(root, key, everywhere=everywhere)
         if (found := _rank(path, _read(path), words))
     ]
-    ranked.sort(key=lambda item: (-item.found.held, -item.best_line, str(item.found.path)))
+    ranked.sort(
+        key=lambda item: (
+            -item.found.held,
+            -item.best_line,
+            _folder_rank(root, item.found.path, key),
+            str(item.found.path),
+        )
+    )
     return [item.found for item in ranked]
 
 

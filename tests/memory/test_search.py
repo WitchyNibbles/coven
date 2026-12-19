@@ -164,13 +164,44 @@ def test_a_lesson_on_one_line_comes_before_a_reference_that_holds_the_words_apar
     assert "(partial" not in ran.out
 
 
-def test_entries_that_tie_come_in_path_order(
+def test_entries_that_tie_come_by_folder_and_then_by_path(
     shop: Shop, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    for name in ("user/c.md", "user/a.md", "systems/b.md"):
+    for name in ("user/c.md", "user/a.md", "systems/b.md", "projects/work/d.md"):
         shop.write(name, "Same", "alpha")
     ran = shop.run(capsys, "alpha")
-    assert names_of(ran) == ["b.md", "a.md", "c.md"]  # /store/systems before /store/user
+    assert names_of(ran) == ["a.md", "c.md", "d.md", "b.md"]
+
+
+def test_the_entry_in_user_is_shown_when_twelve_entries_match_alike(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for number in range(11):
+        shop.write(f"projects/work/e{number:02d}.md", "Same", "alpha")
+    shop.write("user/rule.md", "Same", "alpha")
+    ran = shop.run(capsys, "alpha")
+    assert names_of(ran)[0] == "rule.md"
+    assert ran.lines[-2] == "2 more entries left out; add a word to narrow it down"
+
+
+def test_the_own_project_comes_before_systems_and_other_projects_with_all(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shop.write("projects/aaa/other.md", "Same", "alpha")
+    shop.write("systems/sys.md", "Same", "alpha")
+    shop.write("projects/work/own.md", "Same", "alpha")
+    shop.write("user/rule.md", "Same", "alpha")
+    ran = shop.run(capsys, "alpha", "--all")
+    assert names_of(ran) == ["rule.md", "own.md", "sys.md", "other.md"]
+
+
+def test_a_better_match_in_another_project_comes_before_a_worse_one_in_user(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shop.write("user/worse.md", "Same", "alpha")
+    shop.write("projects/other/better.md", "Same", "alpha beta")
+    ran = shop.run(capsys, "alpha", "beta", "--all")
+    assert names_of(ran) == ["better.md", "worse.md"]
 
 
 def test_the_closest_entries_are_marked_partial(
