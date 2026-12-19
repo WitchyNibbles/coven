@@ -9132,6 +9132,7 @@ NON_WRITERS = frozenset(
         "doctor",  # read-only
         "guard check",  # reads the file it is given
         "guard explain",  # runs the guard's decision on a command, writes nothing
+        "memory search",  # reads the store's entries, writes nothing
         "pm status",  # reads sessions
         "pm launch",  # prints the command to run
         "pm resume",  # writes a prompt file under the cache folder, never the store or config
