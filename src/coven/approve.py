@@ -601,8 +601,9 @@ def approve(
         lambda: _assign(hook, store, step, system, now), PATTERN_DEADLINE
     )
     listed = _committed_defects(store)
-    defects.refuse_misspelled(listed or {}, known)
-    defects.compare(step.defects, listed or {}, set(grants))
+    known_defects = listed or {}
+    defects.refuse_misspelled(known_defects, known)
+    defects.compare(step.defects, known_defects, set(grants))
     expires = (now + duration).replace(microsecond=0).isoformat(timespec="seconds")
     files = _approval_files(approval_id, grants, expires)
     _require_new(store, files)
@@ -698,10 +699,9 @@ def register(subparsers: Any) -> None:
             " It refuses unless the step file is the only change in the store. Print each file with"
             " every command and tool it approves, to compare with the PROD-STEP. The step file must"
             " also say something about every open defect of systems/defects.md (as committed) on"
-            " the systems it approves: one or more 'defects:' lines outside a fenced block, either"
-            " 'defects: none (<what you checked>)' alone, or 'defects: fixes D3, D7', 'defects:"
-            " unrelated D4 (<why the step does not reach it>)' and 'defects: accepted D3, D7"
-            " (<YYYY-MM-DD>, <project>/<task>)'; they go into the commit message. Expired approval"
+            " the systems it approves: one or more 'defects:' lines outside a fenced block, "
+            + defects.STEP_FORMS_HELP
+            + "; they go into the commit message. Expired approval"
             " files go in the same commit. Never pushes. Refuses in a session with a role set."
         ),
     )

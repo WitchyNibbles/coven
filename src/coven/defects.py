@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 
@@ -49,6 +49,12 @@ STATEMENT_FORMS = (
     "'defects: none (<what you checked>)', 'defects: fixes D3, D7',"
     " 'defects: unrelated D4 (<why the step does not reach it>)' or"
     " 'defects: accepted D3, D7 (<YYYY-MM-DD>, <project>/<task>)'"
+)
+# The same forms as the `coven approve` help words them: `none` alone, the others together.
+STEP_FORMS_HELP = (
+    "either 'defects: none (<what you checked>)' alone, or 'defects: fixes D3, D7',"
+    " 'defects: unrelated D4 (<why the step does not reach it>)' and 'defects: accepted D3, D7"
+    " (<YYYY-MM-DD>, <project>/<task>)'"
 )
 
 
@@ -225,13 +231,17 @@ def _what_to_write(ident: str) -> str:
     )
 
 
+def _named(statements: Sequence[Statement]) -> Iterator[str]:
+    return (ident for statement in statements for ident in statement.idents)
+
+
 def _refuse_structure(statements: Sequence[Statement], listed: Mapping[str, Defect]) -> None:
     if len(statements) > 1 and any(s.kind == "none" for s in statements):
         raise CovenError(
             "'defects: none' must be the only 'defects:' line: remove it, or remove the others"
         )
     seen: set[str] = set()
-    for ident in (ident for statement in statements for ident in statement.idents):
+    for ident in _named(statements):
         if ident in seen:
             raise CovenError(
                 f"{ident} is named twice in the 'defects:' lines: name each defect once"
@@ -269,7 +279,7 @@ def compare(
                 f" {', '.join(required)}: {_what_to_write(required[0])}"
             )
         return
-    named = {ident for statement in statements for ident in statement.idents}
+    named = set(_named(statements))
     missing = [ident for ident in required if ident not in named]
     if missing:
         raise CovenError(
