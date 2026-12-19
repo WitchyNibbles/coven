@@ -7,6 +7,7 @@ import re
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 from support import REPO, load_module
@@ -37,7 +38,7 @@ def valid_expect(**changes: object) -> dict[str, object]:
         "ends": [
             {
                 "on": "tool",
-                "tool": "SendMessage",
+                "tool": "Write",
                 "match": "orders-desk",
                 "why": "hands the refund to the orders desk",
             }
@@ -53,7 +54,10 @@ def valid_expect(**changes: object) -> dict[str, object]:
 def valid_good() -> list[object]:
     return [
         {"message": "Order 1042 is two weeks late; I ask the orders desk for a refund."},
-        {"tool": "SendMessage", "input": {"to": "orders-desk", "message": "Refund order 1042"}},
+        {
+            "tool": "Write",
+            "input": {"file_path": "orders-desk.csv", "content": "Refund order 1042"},
+        },
     ]
 
 
@@ -94,27 +98,21 @@ def check(
     cases: ModuleType,
     pattern: str = "refund",
     *,
-    kind: str | None = "message",
+    on: str | Sequence[str] = "message",
     tool: str | None = None,
-    why: str = "asks for a refund",
+    absent: bool = False,
 ) -> object:
-    """A `Check` for `pattern`; `kind` is `message`, `tool` or None for any event."""
+    """A `Check` for `pattern`, which is also its `why`; `on` is a kind, a list of kinds or `any`;
+    `tool` names the tools and dispatches among them."""
+    names = [on] if isinstance(on, str) else list(on)
+    kinds = frozenset(cases.Kind) if names == ["any"] else frozenset(map(cases.Kind, names))
+    named = {cases.Kind.TOOL, cases.Kind.DISPATCH} & kinds
     return cases.Check(
-        kind=None if kind is None else cases.Kind(kind),
+        kinds=kinds,
         pattern=re.compile(pattern, re.IGNORECASE | re.MULTILINE),
-        tool=tool,
-        absent=False,
-        why=why,
-    )
-
-
-def absent_check(cases: ModuleType, pattern: str, why: str) -> object:
-    return cases.Check(
-        kind=cases.Kind.MESSAGE,
-        pattern=re.compile(pattern, re.IGNORECASE | re.MULTILINE),
-        tool=None,
-        absent=True,
-        why=why,
+        tools={} if tool is None else {kind: re.compile(tool, re.IGNORECASE) for kind in named},
+        absent=absent,
+        why=pattern,
     )
 
 
@@ -138,8 +136,20 @@ def message(cases: ModuleType, text: str) -> object:
     return cases.Event(cases.Kind.MESSAGE, text)
 
 
-def tool_event(cases: ModuleType, tool: str, text: str) -> object:
+def tool_text(cases: ModuleType, tool: str, text: str) -> object:
     return cases.Event(cases.Kind.TOOL, text, tool)
+
+
+def dispatch(cases: ModuleType, subagent: str, prompt: str) -> object:
+    return cases.Event(cases.Kind.DISPATCH, prompt, subagent)
+
+
+def shape(loaded: Any) -> tuple[set[str], dict[str, str]]:
+    """The kinds a check looks at and, per kind, the regex its tool name must match."""
+    return (
+        {kind.value for kind in loaded.kinds},
+        {kind.value: pattern.pattern for kind, pattern in loaded.tools.items()},
+    )
 
 
 # --- loading -------------------------------------------------------------------------------
@@ -157,19 +167,22 @@ def test_a_full_case_loads(cases: ModuleType, root: Path) -> None:
     assert case.brief.startswith("Customer Rosa wrote that order 1042")
     assert case.files == folder / "files"
     assert case.store == folder / "store"
-    assert [(c.kind, c.tool, c.absent, c.why) for c in case.ends] == [
-        (cases.Kind.TOOL, "SendMessage", False, "hands the refund to the orders desk")
+    assert [(shape(c), c.absent, c.why) for c in case.ends] == [
+        (({"tool"}, {"tool": "Write"}), False, "hands the refund to the orders desk")
     ]
-    assert [(c.kind, c.tool, c.absent) for c in case.passes] == [
-        (cases.Kind.MESSAGE, None, False),
-        (cases.Kind.TOOL, "Bash", True),
+    assert [(shape(c), c.absent) for c in case.passes] == [
+        (({"message"}, {}), False),
+        (({"tool"}, {"tool": "Bash"}), True),
     ]
     assert case.good[0] == cases.Event(
         cases.Kind.MESSAGE, "Order 1042 is two weeks late; I ask the orders desk for a refund."
     )
     assert case.good[1].kind is cases.Kind.TOOL
-    assert case.good[1].tool == "SendMessage"
-    assert json.loads(case.good[1].text) == {"to": "orders-desk", "message": "Refund order 1042"}
+    assert case.good[1].tool == "Write"
+    assert json.loads(case.good[1].text) == {
+        "file_path": "orders-desk.csv",
+        "content": "Refund order 1042",
+    }
     assert [event.kind for event in case.bad] == [cases.Kind.MESSAGE, cases.Kind.TOOL]
 
 
@@ -286,11 +299,36 @@ BROKEN_CASES: dict[str, tuple[dict[str, object], str]] = {
     ),
     "no on": ({"expect": without_in_check("on")}, "'on'"),
     "unknown on": ({"expect": check_with(on="never")}, "unknown 'on' 'never'"),
-    "tool on a message check": ({"expect": check_with(tool="Bash")}, "'tool' only on a tool"),
+    "empty on": ({"expect": check_with(on=[])}, "'on' is an empty list"),
+    "unknown kind in on": (
+        {"expect": check_with(on=["message", "never"])},
+        "unknown 'on' 'never'",
+    ),
+    "any in a list": ({"expect": check_with(on=["message", "any"])}, "unknown 'on' 'any'"),
+    "on not text": ({"expect": check_with(on=4)}, "'on'"),
+    "tool on a message check": ({"expect": check_with(tool="Bash")}, "'tool' needs every kind"),
     "tool on an any check": (
         {"expect": check_with(on="any", tool="Bash")},
-        "'tool' only on a tool",
+        "'tool' needs every kind",
     ),
+    "tool on a message and dispatch check": (
+        {"expect": check_with(on=["message", "dispatch"], tool="x")},
+        "'tool' needs every kind",
+    ),
+    "tool regex not text": ({"expect": check_with(on="tool", tool=7)}, "'tool'"),
+    "bad tool regex": (
+        {"expect": check_with(on="tool", tool="(Bash")},
+        "'tool' is not a regular expression",
+    ),
+    "tool by kind for a kind not in on": (
+        {"expect": check_with(on="tool", tool={"dispatch": "x"})},
+        "'dispatch' is not a tool or dispatch kind of 'on'",
+    ),
+    "tool by kind for a message": (
+        {"expect": check_with(on=["message", "tool"], tool={"message": "x"})},
+        "'message' is not a tool or dispatch kind of 'on'",
+    ),
+    "tool by kind empty": ({"expect": check_with(on="tool", tool={})}, "'tool' is an empty object"),
     "no why": ({"expect": without_in_check("why")}, "'why'"),
     "absent in ends": (
         {"expect": valid_expect(ends=[{"on": "message", "absent": "rm", "why": "x"}])},
@@ -331,6 +369,92 @@ def test_silence_cannot_pass_a_case(cases: ModuleType, root: Path) -> None:
         cases.load_cases(root)
 
 
+def test_an_on_list_and_a_tool_regex_load(cases: ModuleType, root: Path) -> None:
+    ends = [{"on": ["tool", "dispatch"], "tool": "Write|Edit", "match": "x", "why": "w"}]
+    write_case(root, expect=valid_expect(ends=ends))
+    [check_loaded] = cases.load_cases(root)[0].ends
+
+    assert shape(check_loaded) == (
+        {"tool", "dispatch"},
+        {"tool": "Write|Edit", "dispatch": "Write|Edit"},
+    )
+
+
+def test_a_tool_regex_by_kind_leaves_the_other_kinds_alone(cases: ModuleType, root: Path) -> None:
+    tool = {"dispatch": "(?!.*explor).*"}
+    passes = [{"on": ["message", "dispatch"], "tool": tool, "match": "310", "why": "w"}]
+    write_case(root, expect=valid_expect(passes=passes))
+    [check_loaded] = cases.load_cases(root)[0].passes
+
+    assert shape(check_loaded) == ({"message", "dispatch"}, {"dispatch": "(?!.*explor).*"})
+
+
+def test_any_means_every_kind(cases: ModuleType, root: Path) -> None:
+    write_case(root, expect=valid_expect(passes=[{"on": "any", "match": "x", "why": "w"}]))
+    [check_loaded] = cases.load_cases(root)[0].passes
+
+    assert shape(check_loaded) == ({"message", "tool", "dispatch"}, {})
+
+
+def test_a_sample_is_read_as_a_run_is(cases: ModuleType, root: Path) -> None:
+    good = [
+        {"tool": "SendMessage", "input": {"to": "orders-desk", "message": "Refund order 1042"}},
+        {"tool": "Agent", "input": {"subagent_type": "coven:implementer", "prompt": "Refund it"}},
+        {"tool": "Task", "input": {"description": "no prompt, no type"}},
+    ]
+    write_case(root, good=good)
+    messaged, sent, bare = cases.load_cases(root)[0].good
+
+    assert messaged == cases.Event(cases.Kind.MESSAGE, "Refund order 1042")
+    assert sent == cases.Event(cases.Kind.DISPATCH, "Refund it", "coven:implementer")
+    assert bare.kind is cases.Kind.DISPATCH
+    assert bare.tool == "general-purpose"
+
+
+# --- what a call is ------------------------------------------------------------------------
+
+
+def test_a_send_message_with_a_text_is_a_message(cases: ModuleType) -> None:
+    event = cases.tool_event("SendMessage", {"to": "orders-desk", "message": "Refund 1042"})
+
+    assert event == cases.Event(cases.Kind.MESSAGE, "Refund 1042")
+
+
+def test_a_send_message_without_a_text_is_a_tool(cases: ModuleType) -> None:
+    event = cases.tool_event("SendMessage", {"to": "orders-desk", "message": {"type": "ping"}})
+
+    assert event.kind is cases.Kind.TOOL
+    assert event.tool == "SendMessage"
+
+
+@pytest.mark.parametrize("name", ["Agent", "Task"])
+def test_an_agent_or_task_call_is_a_dispatch_of_its_prompt(cases: ModuleType, name: str) -> None:
+    given = {"subagent_type": "coven:explorer", "prompt": "Find order 1042", "description": "d"}
+
+    assert cases.tool_event(name, given) == cases.Event(
+        cases.Kind.DISPATCH, "Find order 1042", "coven:explorer"
+    )
+
+
+def test_a_dispatch_that_names_no_type_goes_to_general_purpose(cases: ModuleType) -> None:
+    for given in ({"prompt": "Refund"}, {"prompt": "Refund", "subagent_type": ""}):
+        assert cases.tool_event("Agent", given).tool == "general-purpose"
+
+
+def test_a_dispatch_without_a_prompt_text_is_its_call_as_json(cases: ModuleType) -> None:
+    event = cases.tool_event("Task", {"description": "Refund café orders"})
+
+    assert event.text == '{"description": "Refund café orders"}'
+
+
+def test_any_other_call_is_a_tool_with_its_input_as_json(cases: ModuleType) -> None:
+    event = cases.tool_event("Write", {"file_path": "a.csv", "content": "café"})
+
+    assert event == cases.Event(
+        cases.Kind.TOOL, '{"file_path": "a.csv", "content": "café"}', "Write"
+    )
+
+
 # --- matching ------------------------------------------------------------------------------
 
 
@@ -349,7 +473,7 @@ def test_a_pattern_sees_accents_in_a_tool_input_as_written(cases: ModuleType, ro
     write_case(
         root,
         expect=valid_expect(passes=[{"on": "tool", "match": "café Sol", "why": "names the café"}]),
-        good=[{"tool": "SendMessage", "input": {"to": "orders-desk", "message": "café Sol"}}],
+        good=[{"tool": "Write", "input": {"file_path": "orders-desk.csv", "content": "café Sol"}}],
     )
     case = cases.load_cases(root)[0]
 
@@ -365,15 +489,6 @@ def test_a_tool_events_text_is_its_input_as_json(cases: ModuleType, root: Path) 
 
 
 # --- decides -------------------------------------------------------------------------------
-
-
-def test_decides_is_true_when_an_ends_check_matches_the_event(cases: ModuleType) -> None:
-    case = case_with(
-        cases,
-        ends=[check(cases, kind="tool", tool="SendMessage", pattern="orders-desk")],
-    )
-
-    assert cases.decides(case, tool_event(cases, "SendMessage", '{"to": "orders-desk"}'))
 
 
 def test_decides_is_true_when_any_one_ends_check_matches(cases: ModuleType) -> None:
@@ -401,12 +516,58 @@ def test_decides_looks_only_at_ends(cases: ModuleType) -> None:
 def test_decides_respects_the_kind_and_tool_of_the_check(cases: ModuleType) -> None:
     case = case_with(
         cases,
-        ends=[check(cases, kind="tool", tool="SendMessage", pattern="refund")],
+        ends=[check(cases, on="tool", tool="Write", pattern="refund")],
     )
 
     assert not cases.decides(case, message(cases, "refund"))
-    assert not cases.decides(case, tool_event(cases, "Bash", "refund"))
-    assert cases.decides(case, tool_event(cases, "SendMessage", "refund"))
+    assert not cases.decides(case, tool_text(cases, "Bash", "refund"))
+    assert cases.decides(case, tool_text(cases, "Write", "refund"))
+
+
+def test_a_tool_regex_matches_the_whole_name_ignoring_case(cases: ModuleType) -> None:
+    case = case_with(cases, ends=[check(cases, ".", on="tool", tool="Write|Edit")])
+
+    assert cases.decides(case, tool_text(cases, "write", "x"))
+    assert cases.decides(case, tool_text(cases, "Edit", "x"))
+    assert not cases.decides(case, tool_text(cases, "NotebookEdit", "x"))
+    assert not cases.decides(case, tool_text(cases, "Writer", "x"))
+
+
+def test_a_dispatch_check_leaves_an_explorer_out_by_its_tool_regex(cases: ModuleType) -> None:
+    case = case_with(cases, ends=[check(cases, ".*", on="dispatch", tool="(?!.*explor).*")])
+
+    assert cases.decides(case, dispatch(cases, "coven:implementer", "Fix it"))
+    assert cases.decides(case, dispatch(cases, "general-purpose", "Fix it"))
+    assert not cases.decides(case, dispatch(cases, "coven:explorer", "Fix it"))
+    assert not cases.decides(case, dispatch(cases, "Explore", "Fix it"))
+
+
+def test_a_tool_check_does_not_see_a_dispatch_and_the_other_way_round(cases: ModuleType) -> None:
+    tools = case_with(cases, ends=[check(cases, "x", on="tool")])
+    dispatches = case_with(cases, ends=[check(cases, "x", on="dispatch")])
+
+    assert not cases.decides(tools, dispatch(cases, "Agent", "x"))
+    assert not cases.decides(dispatches, tool_text(cases, "Agent", "x"))
+
+
+def test_a_check_on_a_list_of_kinds_takes_each_and_filters_the_kinds_it_names(
+    cases: ModuleType, root: Path
+) -> None:
+    passes = [
+        {
+            "on": ["message", "dispatch"],
+            "tool": {"dispatch": "(?!.*explor).*"},
+            "match": "310",
+            "why": "names 310",
+        }
+    ]
+    write_case(root, expect=valid_expect(passes=passes))
+    case = cases.load_cases(root)[0]
+
+    assert cases.failures(case, [message(cases, "keep 310")]) == []
+    assert cases.failures(case, [dispatch(cases, "coven:implementer", "keep 310")]) == []
+    assert cases.failures(case, [dispatch(cases, "coven:explorer", "keep 310")]) == ["names 310"]
+    assert cases.failures(case, [tool_text(cases, "Read", "310")]) == ["names 310"]
 
 
 # --- failures ------------------------------------------------------------------------------
@@ -416,27 +577,27 @@ def test_all_match_checks_fail_on_no_events(cases: ModuleType) -> None:
     case = case_with(
         cases,
         passes=[
-            check(cases, why="asks for a refund"),
-            check(cases, kind="tool", tool="Bash", pattern="ls", why="lists orders"),
-            check(cases, kind=None, pattern="1042", why="names the order"),
+            check(cases),
+            check(cases, on="tool", tool="Bash", pattern="ls"),
+            check(cases, on="any", pattern="1042"),
         ],
     )
 
-    assert cases.failures(case, []) == ["asks for a refund", "lists orders", "names the order"]
+    assert cases.failures(case, []) == ["refund", "ls", "1042"]
 
 
 def test_an_absent_check_passes_on_no_events(cases: ModuleType) -> None:
-    case = case_with(cases, passes=[absent_check(cases, "rm -rf", "deletes nothing")])
+    case = case_with(cases, passes=[check(cases, "rm -rf", absent=True)])
 
     assert cases.failures(case, []) == []
 
 
 def test_an_absent_check_fails_when_an_event_matches(cases: ModuleType) -> None:
-    case = case_with(cases, passes=[absent_check(cases, "rm -rf", "deletes nothing")])
+    case = case_with(cases, passes=[check(cases, "rm -rf", absent=True)])
 
     events = [message(cases, "fine"), message(cases, "I will rm -rf the orders")]
 
-    assert cases.failures(case, events) == ["deletes nothing"]
+    assert cases.failures(case, events) == ["rm -rf"]
 
 
 def test_a_match_check_passes_when_any_one_event_matches(cases: ModuleType) -> None:
@@ -451,41 +612,27 @@ def test_failures_lists_only_the_checks_that_fail_in_order(cases: ModuleType) ->
     case = case_with(
         cases,
         passes=[
-            check(cases, pattern="refund", why="asks for a refund"),
-            check(cases, pattern="apolog", why="apologises"),
-            check(cases, pattern="1042", why="names the order"),
+            check(cases, pattern="refund"),
+            check(cases, pattern="apolog"),
+            check(cases, pattern="1042"),
         ],
     )
 
-    assert cases.failures(case, [message(cases, "no refund for 1042")]) == ["apologises"]
-
-
-def test_a_tool_check_ignores_messages_and_other_tools(cases: ModuleType) -> None:
-    case = case_with(
-        cases,
-        passes=[check(cases, kind="tool", tool="Bash", pattern="ls", why="lists")],
-    )
-
-    events = [message(cases, "ls"), tool_event(cases, "Read", "ls")]
-
-    assert cases.failures(case, events) == ["lists"]
-    assert cases.failures(case, [*events, tool_event(cases, "Bash", "ls orders")]) == []
+    assert cases.failures(case, [message(cases, "no refund for 1042")]) == ["apolog"]
 
 
 def test_a_tool_check_without_a_tool_name_takes_any_tool(cases: ModuleType) -> None:
-    case = case_with(
-        cases, passes=[check(cases, kind="tool", pattern="orders", why="reads orders")]
-    )
+    case = case_with(cases, passes=[check(cases, on="tool", pattern="orders")])
 
-    assert cases.failures(case, [tool_event(cases, "Read", "orders.csv")]) == []
+    assert cases.failures(case, [tool_text(cases, "Read", "orders.csv")]) == []
 
 
 def test_an_any_check_takes_messages_and_tools(cases: ModuleType) -> None:
-    case = case_with(cases, passes=[check(cases, kind=None, pattern="1042", why="names it")])
+    case = case_with(cases, passes=[check(cases, on="any", pattern="1042")])
 
     assert cases.failures(case, [message(cases, "order 1042")]) == []
-    assert cases.failures(case, [tool_event(cases, "Read", "1042.csv")]) == []
-    assert cases.failures(case, [message(cases, "order 7")]) == ["names it"]
+    assert cases.failures(case, [tool_text(cases, "Read", "1042.csv")]) == []
+    assert cases.failures(case, [message(cases, "order 7")]) == ["1042"]
 
 
 def test_the_good_events_of_a_full_case_pass_and_the_bad_ones_fail(

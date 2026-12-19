@@ -40,7 +40,17 @@ from pathlib import Path
 from types import FrameType
 from typing import IO, NoReturn
 
-from eval_cases import Case, CaseError, Event, Kind, Role, decides, failures, load_cases
+from eval_cases import (
+    Case,
+    CaseError,
+    Event,
+    Kind,
+    Role,
+    decides,
+    failures,
+    load_cases,
+    tool_event,
+)
 
 from coven import paths
 from coven.proc import (
@@ -219,12 +229,7 @@ def _tool_event(block: object) -> Event | None:
     name, given = block.get("name"), block.get("input")
     if not isinstance(name, str):
         return None
-    arguments = given if isinstance(given, dict) else {}
-    message = arguments.get("message")
-    if name == "SendMessage" and isinstance(message, str):
-        return Event(Kind.MESSAGE, message)
-    # ensure_ascii=False: a pattern sees "café" as written, as the case files' events are read.
-    return Event(Kind.TOOL, json.dumps(arguments, ensure_ascii=False), name)
+    return tool_event(name, given if isinstance(given, dict) else {})
 
 
 def _result_events(line: Mapping[str, object]) -> list[Event]:

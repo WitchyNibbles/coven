@@ -615,7 +615,7 @@ def test_assistant_text_that_is_not_the_result_is_not_graded(scene: Scene) -> No
     assert outcome.status == "fail"
 
 
-def test_a_send_message_gives_a_message_event_and_every_other_call_a_tool_event(
+def test_a_call_is_a_message_a_dispatch_or_a_tool_event_as_the_cases_module_says(
     scene: Scene,
 ) -> None:
     call = assistant(
@@ -623,6 +623,8 @@ def test_a_send_message_gives_a_message_event_and_every_other_call_a_tool_event(
         tool("Bash", command="git status café"),
         tool("SendMessage", to="orders-desk"),
         tool("SendMessage", to="orders-desk", message="Refund order 1042."),
+        tool("Agent", subagent_type="coven:explorer", prompt="Find order 1042."),
+        tool("Task", description="Refund it"),
     )
     never = [{"on": "any", "match": "zzz-never", "why": "never"}]
     outcome = scene.play([call, result("done", cost=0.1)], case={"ends": never})
@@ -631,6 +633,8 @@ def test_a_send_message_gives_a_message_event_and_every_other_call_a_tool_event(
         ("tool", "Bash", '{"command": "git status café"}'),
         ("tool", "SendMessage", '{"to": "orders-desk"}'),
         ("message", "", "Refund order 1042."),
+        ("dispatch", "coven:explorer", "Find order 1042."),
+        ("dispatch", "general-purpose", '{"description": "Refund it"}'),
         ("message", "", "done"),
     ]
 

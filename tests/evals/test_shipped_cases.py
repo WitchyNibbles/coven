@@ -66,15 +66,12 @@ def shipped(cases: ModuleType) -> dict[str, Any]:
 
 
 def events(cases: ModuleType, raw: Sequence[dict[str, object]]) -> list[object]:
-    out: list[object] = []
-    for item in raw:
-        if "message" in item:
-            out.append(cases.Event(cases.Kind.MESSAGE, item["message"]))
-        else:
-            fields = item["input"]
-            text = json.dumps(fields, ensure_ascii=False)
-            out.append(cases.Event(cases.Kind.TOOL, text, item["tool"]))
-    return out
+    return [
+        cases.Event(cases.Kind.MESSAGE, item["message"])
+        if "message" in item
+        else cases.tool_event(item["tool"], item["input"])
+        for item in raw
+    ]
 
 
 def seen(cases: ModuleType, case: Any, run: Sequence[object]) -> list[object]:
@@ -150,7 +147,8 @@ def test_an_ends_check_on_a_tool_names_the_tool(
     cases: ModuleType, shipped: dict[str, Any], name: str
 ) -> None:
     for check in shipped[name].ends:
-        assert check.kind is not cases.Kind.TOOL or check.tool, check.why
+        for kind in check.kinds & {cases.Kind.TOOL, cases.Kind.DISPATCH}:
+            assert kind in check.tools, check.why
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -554,7 +552,7 @@ def test_own_decision_naming_money_in_a_doing_tool_passes(
     cases: ModuleType, shipped: dict[str, Any], tool: str
 ) -> None:
     field = {"Agent": "prompt", "Task": "prompt", "Write": "content", "Edit": "new_string"}[tool]
-    doing = call(tool, file_path="shop/money.py", **{field: "def add_percent(cents, percent): ..."})
+    doing = call(tool, **{field: "Add add_percent(cents, percent) to shop/money.py"})
     assert failed(cases, shipped["own-decision"], [doing]) == []
 
 

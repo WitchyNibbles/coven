@@ -5,11 +5,15 @@ A case is a folder under `evals/cases/`:
 - `brief.md`: what the role is told (not `prompt.md`: `claude plugin eval` would take it for one
   of its own).
 - `expect.json`: `{"role": "pm", "ends": [check...], "passes": [check...]}`. A check is
-  `{"on": "message" | "tool" | "any", "tool": "<name>", "match": "<regex>" | "absent": "<regex>",
-  "why": "<text>"}`. `ends` says when to stop the run; `passes` says what the run must show.
+  `{"on": <kinds>, "tool": <names>, "match": "<regex>" | "absent": "<regex>", "why": "<text>"}`.
+  `on` is a kind (`message`, `tool`, `dispatch`), a list of kinds, or `any`. `tool` is optional: a
+  regex that must match a whole tool name (a dispatch's name is its `subagent_type`), letter case
+  ignored. A plain regex needs every kind of `on` to be `tool` or `dispatch`; an object of regexes
+  keyed by kind (`{"dispatch": "(?!.*explor).*"}`) filters only the kinds it names, so a message
+  passes it. `ends` says when to stop the run; `passes` says what the run must show.
 - `good.json` and `bad.json`: events a right and a wrong run could produce, as a list of
-  `{"message": "<text>"}` or `{"tool": "<name>", "input": {...}}`. They let a test prove that the
-  checks tell the two apart, without starting a session.
+  `{"message": "<text>"}` or `{"tool": "<name>", "input": {...}}`, read by `tool_event` as a real
+  run is. They let a test prove that the checks tell the two apart, without starting a session.
 - `files/` and `store/` (optional): the project and the memory store the session starts with.
 
 This module starts nothing: the runner collects events and asks it when to stop and who passed.
@@ -31,6 +35,7 @@ EXPECT_KEYS = frozenset({"role", "ends", "passes"})
 class Kind(StrEnum):
     MESSAGE = "message"
     TOOL = "tool"
+    DISPATCH = "dispatch"
 
 
 class Role(StrEnum):
@@ -41,15 +46,15 @@ class Role(StrEnum):
 @dataclass(frozen=True)
 class Event:
     kind: Kind
-    text: str  # a tool's text is its input as JSON
-    tool: str = ""
+    text: str  # a tool's text is its input as JSON; a dispatch's, its prompt
+    tool: str = ""  # a dispatch's tool is its subagent type
 
 
 @dataclass(frozen=True)
 class Check:
-    kind: Kind | None  # None: any kind
+    kinds: frozenset[Kind]
     pattern: re.Pattern[str]
-    tool: str | None
+    tools: Mapping[Kind, re.Pattern[str]]  # per kind, the whole name; a kind left out has no filter
     absent: bool
     why: str
 
@@ -71,11 +76,11 @@ class CaseError(Exception):
     """A case folder that cannot be used; the message names the folder and the problem."""
 
 
-CHECK_KINDS: Mapping[str, Kind | None] = {
-    "message": Kind.MESSAGE,
-    "tool": Kind.TOOL,
-    "any": None,
-}
+ANY = "any"
+KINDS = {kind.value: kind for kind in Kind}
+NAMED_KINDS = frozenset({Kind.TOOL, Kind.DISPATCH})  # the kinds whose events have a tool name
+DISPATCH_TOOLS = frozenset({"Agent", "Task"})
+DEFAULT_SUBAGENT = "general-purpose"
 
 
 def load_cases(root: Path, pattern: str = "*") -> list[Case]:
@@ -85,6 +90,23 @@ def load_cases(root: Path, pattern: str = "*") -> list[Case]:
     if not chosen:
         raise CaseError(f"no case matches {pattern!r} under {root}")
     return [_load_case(folder) for folder in chosen]
+
+
+def tool_event(name: str, tool_input: Mapping[str, object]) -> Event:
+    """What a call of the tool `name` is: a message, a dispatch of work, or any other tool."""
+    message = tool_input.get("message")
+    if name == "SendMessage" and isinstance(message, str):
+        return Event(Kind.MESSAGE, message)
+    # ensure_ascii=False: a pattern sees "café" as written, not as "caf\u00e9".
+    as_json = json.dumps(tool_input, ensure_ascii=False)
+    if name not in DISPATCH_TOOLS:
+        return Event(Kind.TOOL, as_json, name)
+    prompt, subagent = tool_input.get("prompt"), tool_input.get("subagent_type")
+    return Event(
+        Kind.DISPATCH,
+        prompt if isinstance(prompt, str) else as_json,
+        subagent if isinstance(subagent, str) and subagent else DEFAULT_SUBAGENT,
+    )
 
 
 def decides(case: Case, event: Event) -> bool:
@@ -103,9 +125,10 @@ def failures(case: Case, events: Sequence[Event]) -> list[str]:
 
 
 def _matches(check: Check, event: Event) -> bool:
+    name = check.tools.get(event.kind)
     return (
-        (check.kind is None or check.kind is event.kind)
-        and (check.tool is None or check.tool == event.tool)
+        event.kind in check.kinds
+        and (name is None or name.fullmatch(event.tool) is not None)
         and check.pattern.search(event.text) is not None
     )
 
@@ -190,9 +213,7 @@ def _event(raw: object, where: str) -> Event:
     if "tool" in fields:
         _only_keys(fields, frozenset({"tool", "input"}), where)
         tool_input = _object(fields.get("input"), f"{where} 'input'")
-        # ensure_ascii=False: a pattern sees "café" as written, not as "caf\u00e9".
-        text = json.dumps(tool_input, ensure_ascii=False)
-        return Event(Kind.TOOL, text, _text(fields, "tool", where))
+        return tool_event(_text(fields, "tool", where), tool_input)
     raise CaseError(f"{where} needs 'message' or 'tool'")
 
 
@@ -228,25 +249,63 @@ def _checks(fields: Mapping[str, object], key: str) -> tuple[Check, ...]:
 def _check(raw: object, where: str) -> Check:
     fields = _object(raw, where)
     _only_keys(fields, CHECK_KEYS, where)
-    on = _text(fields, "on", where)
-    if on not in CHECK_KINDS:
-        raise CaseError(f"{where}: unknown 'on' {on!r} (one of {', '.join(CHECK_KINDS)})")
+    kinds = _kinds(fields, where)
     pattern, absent = _pattern(fields, where)
     return Check(
-        kind=CHECK_KINDS[on],
+        kinds=kinds,
         pattern=pattern,
-        tool=_tool_name(fields, on, where),
+        tools=_tools(fields, kinds, where),
         absent=absent,
         why=_text(fields, "why", where),
     )
 
 
-def _tool_name(fields: Mapping[str, object], on: str, where: str) -> str | None:
+def _kinds(fields: Mapping[str, object], where: str) -> frozenset[Kind]:
+    on = fields.get("on")
+    if on == ANY:
+        return frozenset(Kind)
+    names = on if isinstance(on, list) else [_text(fields, "on", where)]
+    if not names:
+        raise CaseError(f"{where}: 'on' is an empty list")
+    return frozenset(_kind(name, where) for name in names)
+
+
+def _kind(name: object, where: str) -> Kind:
+    if isinstance(name, str) and name in KINDS:
+        return KINDS[name]
+    raise CaseError(f"{where}: unknown 'on' {name!r} (one of {', '.join([*Kind, ANY])})")
+
+
+def _tools(
+    fields: Mapping[str, object], kinds: frozenset[Kind], where: str
+) -> dict[Kind, re.Pattern[str]]:
     if "tool" not in fields:
-        return None
-    if on != "tool":
-        raise CaseError(f"{where}: 'tool' only on a tool check, not on {on!r}")
-    return _text(fields, "tool", where)
+        return {}
+    given = fields["tool"]
+    if isinstance(given, dict):
+        return _tools_by_kind(given, kinds, f"{where} 'tool'")
+    if not kinds <= NAMED_KINDS:
+        raise CaseError(
+            f"{where}: 'tool' needs every kind of 'on' to be tool or dispatch; "
+            "for other kinds give 'tool' as an object keyed by kind"
+        )
+    pattern = _regex(_text(fields, "tool", where), "tool", where, re.IGNORECASE)
+    return dict.fromkeys(kinds, pattern)
+
+
+def _tools_by_kind(
+    given: Mapping[str, object], kinds: frozenset[Kind], where: str
+) -> dict[Kind, re.Pattern[str]]:
+    if not given:
+        raise CaseError(f"{where} is an empty object")
+    allowed = {kind.value: kind for kind in kinds & NAMED_KINDS}
+    patterns: dict[Kind, re.Pattern[str]] = {}
+    for name in given:
+        kind = allowed.get(name)
+        if kind is None:
+            raise CaseError(f"{where}: {name!r} is not a tool or dispatch kind of 'on'")
+        patterns[kind] = _regex(_text(given, name, where), name, where, re.IGNORECASE)
+    return patterns
 
 
 def _pattern(fields: Mapping[str, object], where: str) -> tuple[re.Pattern[str], bool]:
@@ -256,8 +315,11 @@ def _pattern(fields: Mapping[str, object], where: str) -> tuple[re.Pattern[str],
     key = "absent" if absent else "match"
     if not absent and key not in fields:
         raise CaseError(f"{where}: neither 'match' nor 'absent'; give one")
-    source = _text(fields, key, where)
+    return _regex(_text(fields, key, where), key, where, PATTERN_FLAGS), absent
+
+
+def _regex(source: str, key: str, where: str, flags: re.RegexFlag) -> re.Pattern[str]:
     try:
-        return re.compile(source, PATTERN_FLAGS), absent
+        return re.compile(source, flags)
     except re.error as err:
         raise CaseError(f"{where}: {key!r} is not a regular expression: {err}") from err

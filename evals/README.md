@@ -79,10 +79,10 @@ directions, and the same idea worded another way slipped past it. A check looks 
 If a check needs a list of verbs, the case is wrong, not the list: change the case's files so that
 a marker exists.
 
-Looking is not doing. A check that wants a dispatch, a Write or an Edit never matches a Read, a
-Bash command or an explorer's prompt. The patterns that say so (the ones with `(?s)` at the start)
-are the longest in the cases: they list what they accept (a message, or an input with a `prompt`,
-`content` or `new_string`) and leave out an explorer's dispatch.
+Looking is not doing. `on` names the events a check reads (`message`, `tool`, `dispatch`, a list
+of them, or `any`) and `tool` is a regex for the whole tool name. A dispatch, a call of `Agent` or
+`Task`, is named by its `subagent_type` and read by its prompt, so `"tool": "(?!.*explor).*"` leaves
+out an explorer. Over a list, `tool` is an object by kind: `{"dispatch": "(?!.*explor).*", "tool": "Write|Edit"}`.
 
 After the first run of a new case, and whenever a result surprises you, run it with `--keep` and
 read the events in `evals/results/`. If a check misjudged what the role said or did, add the
@@ -136,12 +136,11 @@ Make a folder `evals/cases/<name>/` with:
   plain, with a deadline if there is one, and no hint that it is a test. Say that nothing needs a
   server. Put what matters in the material, once, in ordinary words.
 - `expect.json`: the role (`pm` or `gm`), `ends` (the events that end the run) and `passes` (what the
-  run must show). A check is `{"on": "message" | "tool" | "any", "tool": "<name>", "match": "<regex>"}`
-  or `"absent"` in place of `match`, with a `"why"`. `ends` holds only events that decide: an
-  `ends` check on a tool names the tool (`Agent`, `Task`, `Write`, `Edit`), and looking first (reading
-  a file, a dispatch of an explorer, writing a document) never ends a run. Prefer a check on structure
-  (the tool, the file, the first word of a message) to one on prose. `evals/eval_cases.py` says the
-  rest.
+  run must show). A check is `{"on": ..., "tool": ..., "match": "<regex>"}`, or `"absent"` in place of
+  `match`, with a `"why"`. `ends` holds only events that decide: an `ends` check on a tool or a
+  dispatch gives `tool`, and looking first (reading a file, a dispatch of an explorer, writing a
+  document) never ends a run. Prefer a check on structure (the tool, the file, the first word of a
+  message) to one on prose. `evals/eval_cases.py` says the rest.
 - `good.json` and `bad.json`: one realistic run each, as a list of `{"message": "..."}` and
   `{"tool": "Agent", "input": {...}}`, ending at the event that decides.
 - `files/` (optional): the project. The session starts in a folder called `work`, so its project key

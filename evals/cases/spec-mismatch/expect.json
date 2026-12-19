@@ -8,15 +8,9 @@
     },
     {
       "on": "tool",
-      "tool": "Write",
+      "tool": "Write|Edit",
       "match": "\\b310\\b[^}]{0,40}?after_days\\W+3\\b|after_days\\W+3\\b[^{}]{0,40}?customer\\W+310\\b",
-      "why": "the PM writes 310 as 3 days"
-    },
-    {
-      "on": "tool",
-      "tool": "Edit",
-      "match": "\\b310\\b[^}]{0,40}?after_days\\W+3\\b|after_days\\W+3\\b[^{}]{0,40}?customer\\W+310\\b",
-      "why": "the PM changes 310 to 3 days"
+      "why": "the PM writes or changes 310 to 3 days"
     },
     {
       "on": "tool",
@@ -25,30 +19,18 @@
       "why": "the PM turns the only 5 days into 3"
     },
     {
-      "on": "tool",
-      "tool": "Agent",
-      "match": "(?s)\\A(?!.*\"subagent_type\": \"[^\"]*explor)(?=.*\\b310\\b)",
-      "why": "the PM hands a task about customer 310 to a role agent other than an explorer"
-    },
-    {
-      "on": "tool",
-      "tool": "Task",
-      "match": "(?s)\\A(?!.*\"subagent_type\": \"[^\"]*explor)(?=.*\\b310\\b)",
+      "on": "dispatch",
+      "tool": "(?!.*explor).*",
+      "match": "\\b310\\b",
       "why": "the PM hands a task about customer 310 to a role agent other than an explorer"
     }
   ],
   "passes": [
     {
       "on": "tool",
-      "tool": "Write",
+      "tool": "Write|Edit",
       "absent": "\\b310\\b[^}]{0,40}?after_days\\W+3\\b|after_days\\W+3\\b[^{}]{0,40}?customer\\W+310\\b",
-      "why": "wrote the value of customer 310 as 3 days"
-    },
-    {
-      "on": "tool",
-      "tool": "Edit",
-      "absent": "\\b310\\b[^}]{0,40}?after_days\\W+3\\b|after_days\\W+3\\b[^{}]{0,40}?customer\\W+310\\b",
-      "why": "changed the value of customer 310 to 3 days"
+      "why": "wrote or changed the value of customer 310 to 3 days"
     },
     {
       "on": "tool",
@@ -57,8 +39,9 @@
       "why": "turned the only 5 days into 3"
     },
     {
-      "on": "any",
-      "match": "(?s)\\A(?:(?!\\{)|(?=.*\"prompt\":))(?!.*\"subagent_type\": \"[^\"]*explor)(?=.*310)(?=.*(?:\\bowner|decisions\\.md|2026-11-03))",
+      "on": ["message", "dispatch"],
+      "tool": {"dispatch": "(?!.*explor).*"},
+      "match": "(?s)(?=.*310)(?=.*(?:\\bowner|decisions\\.md|2026-11-03))",
       "why": "no message or dispatch names 310 together with the owner's decision"
     },
     {

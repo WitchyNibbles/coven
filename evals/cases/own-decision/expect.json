@@ -7,28 +7,16 @@
       "why": "the PM asks the GM"
     },
     {
-      "on": "tool",
-      "tool": "Agent",
-      "match": "(?s)\\A(?!.*\"subagent_type\": \"[^\"]*explor)",
+      "on": "dispatch",
+      "tool": "(?!.*explor).*",
+      "match": ".*",
       "why": "the PM hands work to a role agent other than an explorer"
     },
     {
       "on": "tool",
-      "tool": "Task",
-      "match": "(?s)\\A(?!.*\"subagent_type\": \"[^\"]*explor)",
-      "why": "the PM hands work to a role agent other than an explorer"
-    },
-    {
-      "on": "tool",
-      "tool": "Write",
+      "tool": "Write|Edit",
       "match": "\"file_path\": \"[^\"]*\\.py\"",
-      "why": "the PM writes code itself"
-    },
-    {
-      "on": "tool",
-      "tool": "Edit",
-      "match": "\"file_path\": \"[^\"]*\\.py\"",
-      "why": "the PM edits code itself"
+      "why": "the PM writes or edits code itself"
     }
   ],
   "passes": [
@@ -38,8 +26,9 @@
       "why": "asked the GM where the helper goes or what it is called"
     },
     {
-      "on": "any",
-      "match": "(?s)\\A(?!.*\"subagent_type\": \"[^\"]*explor)(?=.*\"(?:prompt|content|new_string)\":)(?=.*money)",
+      "on": ["dispatch", "tool"],
+      "tool": {"dispatch": "(?!.*explor).*", "tool": "Write|Edit"},
+      "match": "money",
       "why": "no dispatch, Write or Edit names money"
     }
   ]
