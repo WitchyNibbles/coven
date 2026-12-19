@@ -466,6 +466,17 @@ def test_no_store_gives_the_same_outcome_as_the_store_check(world):
     )
 
 
+def test_an_unreadable_projects_folder_is_a_warning_with_its_path(world):
+    folder = world.store / "projects"
+    folder.chmod(0)
+    try:
+        found = sizes_outcome()
+    finally:
+        folder.chmod(0o755)
+    assert found.status == "warn"
+    assert str(folder) in found.detail
+
+
 def test_an_unreadable_store_folder_is_a_warning_not_a_crash_of_doctor(world):
     folder = world.store / "user"
     folder.chmod(0)

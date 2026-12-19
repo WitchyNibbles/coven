@@ -10,6 +10,11 @@ from coven.config import load_config
 from coven.errors import warn
 from coven.memory import adopt, search, store
 
+SEARCH_DESCRIPTION = (
+    "Find the entries of the memory store that hold the words, with the line numbers. "
+    "A word that starts with - goes after --, as in: coven memory search -- -force"
+)
+
 
 def _store_path(path: str | None) -> Path:
     return Path(path).expanduser() if path else load_config().memory_path
@@ -51,7 +56,9 @@ def register(subparsers: Any) -> None:
     )
     adopt_parser.set_defaults(handler=adopt.run)
     search_parser = commands.add_parser(
-        "search", help="find the entries that hold the words, with line numbers (reads only)"
+        "search",
+        help="find the entries that hold the words, with line numbers (reads only)",
+        description=SEARCH_DESCRIPTION,
     )
     search_parser.add_argument(
         "words", nargs="+", metavar="WORD", help="words to find, in any order and any case"

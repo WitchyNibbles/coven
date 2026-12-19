@@ -22,9 +22,8 @@ from coven import claude_version, guard, paths, safe_json, settings
 from coven.claude_version import dotted
 from coven.config import load_config
 from coven.errors import CovenError
-from coven.memory import search, store
-from coven.text import DETAIL_LIMIT
-from coven.text import one_line as one_line
+from coven.memory import folders, store
+from coven.text import DETAIL_LIMIT, one_line
 
 type Status = Literal["ok", "warn", "fail"]
 
@@ -248,7 +247,7 @@ def _memory_entry_sizes(_now: datetime) -> Outcome:
     large = sorted(
         (
             (size, file)
-            for file in search.entry_paths(path, "", everywhere=True)
+            for file in folders.entry_paths(path, "", everywhere=True)
             if (size := file.stat().st_size) > ENTRY_BYTES_LIMIT
         ),
         key=lambda item: (-item[0], str(item[1])),

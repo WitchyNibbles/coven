@@ -8,7 +8,6 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Final
 
-from coven.doctor import one_line
 from coven.errors import CovenError
 from coven.opencode import checks_isolation, serve
 from coven.opencode.canary import read_server
@@ -34,6 +33,7 @@ from coven.opencode.checks_server import (
 )
 from coven.opencode.profile import Layout, OpencodeError, Profile, load_profile
 from coven.opencode.runtime import binary_path, isolated_env, run_env
+from coven.text import one_line
 
 __all__ = ["CHECKS", "Outcome", "exit_code", "render", "run_doctor"]
 

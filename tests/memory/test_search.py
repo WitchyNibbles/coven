@@ -578,6 +578,215 @@ def test_a_key_module_that_cannot_be_loaded_is_an_error(monkeypatch: pytest.Monk
         keys._hook_module.cache_clear()
 
 
+# ---- an unreadable folder is never "missing" --------------------------------------------
+
+
+def test_an_unreadable_projects_folder_is_an_error_without_all(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shop.write("user/fine.md", "Fine", "alpha")
+    folder = shop.store / "projects"
+    folder.chmod(0)
+    try:
+        ran = shop.run(capsys, "alpha")
+    finally:
+        folder.chmod(0o755)
+    assert ran.code != 0
+    assert ran.out == ""
+    assert str(folder) in ran.err
+
+
+def test_an_unreadable_user_folder_is_an_error(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (shop.store / "user").chmod(0)
+    try:
+        ran = shop.run(capsys, "alpha")
+    finally:
+        (shop.store / "user").chmod(0o755)
+    assert ran.code != 0
+    assert ran.out == ""
+
+
+# ---- a long line is cut around the words ------------------------------------------------
+
+
+def line_of(ran: Ran, number: int) -> str:
+    """The text of the printed line with this number in the file."""
+    prefix = f"  {number}: "
+    [line] = [line for line in ran.lines if line.startswith(prefix)]
+    return line.removeprefix(prefix)
+
+
+def test_a_match_far_past_character_200_is_shown(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shop.write("user/a.md", "A", "x" * 700 + " needle " + "y" * 700)
+    ran = shop.run(capsys, "needle")
+    text = line_of(ran, 7)
+    assert "needle" in text
+    assert len(text) <= 200
+    assert text.startswith("...")
+    assert text.endswith("...")
+
+
+def test_two_words_a_thousand_characters_apart_give_the_first_window(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shop.write("user/a.md", "A", "x" * 300 + " alpha " + "y" * 1000 + " beta " + "z" * 300)
+    text = line_of(shop.run(capsys, "alpha", "beta"), 7)
+    assert "alpha" in text
+    assert "beta" not in text
+    assert len(text) <= 200
+
+
+def test_two_words_150_apart_are_shown_together(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    middle = "m" * 145
+    shop.write("user/a.md", "A", "x" * 400 + " alpha " + middle + " beta " + "z" * 400)
+    text = line_of(shop.run(capsys, "alpha", "beta"), 7)
+    assert "alpha" in text
+    assert "beta" in text
+    assert len(text) <= 200
+
+
+def test_a_line_of_200_characters_is_printed_whole_and_one_more_is_cut(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    whole = "alpha " + "x" * 194
+    shop.write("user/a.md", "A", whole, "x" * 100 + "alpha" + "x" * 96)
+    ran = shop.run(capsys, "alpha")
+    assert line_of(ran, 7) == whole
+    assert len(line_of(ran, 8)) <= 200
+    assert line_of(ran, 8).startswith("...")
+
+
+def test_a_line_is_cleaned_before_it_is_cut(shop: Shop, capsys: pytest.CaptureFixture[str]) -> None:
+    raw = "alpha" + " " * 150 + "\t" * 50 + "beta"
+    shop.write("user/a.md", "A", raw)
+    assert line_of(shop.run(capsys, "alpha", "beta"), 7) == "alpha beta"
+
+
+def test_folding_that_changes_the_length_still_finds_the_text_as_printed(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shop.write("user/a.md", "A", "\u00df" * 400 + " \ufb01sh " + "\u00df" * 400)
+    shop.write("user/b.md", "B", "e\u0301" * 300 + " cafe\u0301 " + "e\u0301" * 300)
+    fish = shop.run(capsys, "fish")
+    assert "\ufb01sh" in line_of(fish, 7)
+    cafe = shop.run(capsys, "cafe", "--all")
+    assert "cafe\u0301" in "\n".join(cafe.lines)
+
+
+@pytest.mark.parametrize("position", [0, 1, 150, 199, 200, 201, 500, 1000, 1195, 1199])
+@pytest.mark.parametrize("size", [1, 5, 60, 195, 300])
+def test_a_cut_line_is_never_over_200_characters(
+    shop: Shop, capsys: pytest.CaptureFixture[str], position: int, size: int
+) -> None:
+    word = "w" * size
+    line = "x" * position + word + "x" * (1200 - position)
+    shop.write("user/a.md", "A", line)
+    ran = shop.run(capsys, word)
+    assert len(line_of(ran, 7)) <= 200
+
+
+# ---- names count as text ----------------------------------------------------------------
+
+
+def test_the_name_and_the_file_name_count_as_text_the_entry_holds(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shop.write("user/shopctl-notes.md", "Nothing here", "Nothing else", name="Parcel labels")
+    ran = shop.run(capsys, "shopctl", "parcel", "zzz")
+    assert ran.lines[0].endswith("shopctl-notes.md (partial: 2 of 3 words)")
+
+
+def test_other_front_matter_fields_do_not_count(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shop.write("user/a.md", "Nothing", "Nothing")  # its metadata says type: user
+    assert shop.run(capsys, "user", "metadata").lines[0].startswith("no entry holds any of")
+
+
+def test_a_name_counts_for_one_line_only_when_it_holds_the_words_alone(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shop.write("user/a-split.md", "beta", "Body.", name="alpha")
+    shop.write("user/b-together.md", "alpha beta", "Body.")
+    shop.write("user/c-alone.md", "Body", "Body.", name="alpha beta")
+    ran = shop.run(capsys, "alpha", "beta")
+    assert names_of(ran) == ["b-together.md", "c-alone.md", "a-split.md"]
+
+
+# ---- the printed path opens -------------------------------------------------------------
+
+
+def test_a_path_with_blanks_of_any_kind_is_printed_as_it_is(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("two  spaces", "no\u00a0break", "em\u2003space"):
+        shop.write(f"user/{name}.md", "Same", "alpha")
+    ran = shop.run(capsys, "alpha")
+    assert sorted(paths_of(ran)) == sorted(
+        f"{shop.store}/user/{name}.md" for name in ("two  spaces", "no\u00a0break", "em\u2003space")
+    )
+
+
+def test_a_path_with_odd_characters_is_escaped_and_marked(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shop.write("user/tab\there.md", "Odd", "alpha")
+    shop.write("user/line\u2028break.md", "Odd", "alpha")
+    shop.write("user/esc\x1b[0m.md", "Odd", "alpha")
+    ran = shop.run(capsys, "alpha")
+    marked = " (odd characters in the name)"
+    assert sorted(paths_of(ran)) == [
+        f"{shop.store}/user/esc\\x1b[0m.md{marked}",
+        f"{shop.store}/user/line\\u2028break.md{marked}",
+        f"{shop.store}/user/tab\\there.md{marked}",
+    ]
+
+
+def test_an_odd_name_and_a_partial_mark_come_in_that_order(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shop.write("user/tab\there.md", "Odd", "alpha")
+    ran = shop.run(capsys, "alpha", "beta")
+    assert ran.lines[0].endswith(".md (odd characters in the name) (partial: 1 of 2 words)")
+
+
+# ---- a byte order mark ------------------------------------------------------------------
+
+
+def test_a_byte_order_mark_does_not_hide_the_front_matter(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = "\ufeff---\nname: marked\ndescription: Saved by an editor\n---\nalpha here\n"
+    (shop.store / "user" / "marked.md").write_text(text, encoding="utf-8")
+    ran = shop.run(capsys, "alpha")
+    assert ran.lines[1:3] == ["  Saved by an editor", "  5: alpha here"]
+
+
+# ---- the help ---------------------------------------------------------------------------
+
+
+def test_the_help_says_where_a_word_that_starts_with_a_dash_goes(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["memory", "search", "-h"]) == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "starts with - goes after --" in help_text
+
+
+def test_a_word_after_two_dashes_may_start_with_a_dash(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shop.write("user/a.md", "A", "run it with --force now")
+    ran = shop.run(capsys, "--", "--force")
+    assert names_of(ran) == ["a.md"]
+
+
 # ---- the launcher ------------------------------------------------------------------------
 
 
