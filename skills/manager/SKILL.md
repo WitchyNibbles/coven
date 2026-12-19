@@ -39,6 +39,9 @@ any tool that has no background sessions.
     edit the lines in place or add the pair again below: `coven pm health` reads the last
     `Project status:` line with one of the four values and the last `sessionId` line. Quote no PM
     message that holds either line shape;
+  - "Decided for you", your own rulings and those from `DONE`, once per decision:
+    `- new | <date> | <task> | <what was decided> | <cost if wrong>`. Marking a task done keeps
+    these lines for the digest (Results). Remove them only when closing the task's record.
   - each task with its status (`open`, `waiting on user`, `waiting on approval`, `done`) and its PR
     or answer;
   - open questions and pending production steps, each with the PM's message verbatim;
@@ -73,6 +76,7 @@ any tool that has no background sessions.
 ## Session start
 
 1. Learn your name. Read the state records with status `running`, `idle` or `waiting for a slot`.
+   With a guard on, read `<store>/user/coven-autonomy-policy.md` if present (Production steps).
 2. Find interrupted work: run `coven pm health --gm <your name>`. It prints `ok`, or one line per
    problem with the command that fixes it: act on each line. Asks of a project whose record is
    `done` are not listed. If it fails, fall back to `claude agents --json --all`, which lists PM
@@ -173,12 +177,10 @@ It prints one command and starts nothing. Run exactly what it prints in your Bas
   brief adds, from the record: `Done:` (tasks done, with their result), `Answers given:` (each
   `<project>/<task>`: answer), `Open questions:` (sent, not yet answered) and `Approved steps:`
   (commands and result, whether a `DONE` reported them run).
-- A PM's permission prompts (a `git push`, `git merge`, `git fetch` or `gh` call) are answered by
-  coven's `pm-permissions` hook: it approves a plain push of a feature branch, a plain fetch,
-  read-only git and the PM's
-  own `gh pr create`, `gh pr view` and `gh pr checks`, and refuses everything else with a message
-  that sends the step to you; a refused step comes back from
-  the PM as a `QUESTION` or `PROD-STEP`. A safety-check prompt skips hooks, so `state: blocked`
+- `pm-permissions` handles a PM's git and `gh` prompts. It allows plain feature pushes, fetches,
+  read-only git, PR creation, body edits, PR and CI reads and, with the guard required, merging
+  the base into the PM's own branch where the user listed it. Refusals come back as a
+  `QUESTION` or `PROD-STEP`. A safety-check prompt skips hooks, so `state: blocked`
   with nothing new in the log means the user must `claude attach <id>` and answer it.
 - `Workspace not trusted`: ask the user to run `claude` in `<repo>` once and accept the trust
   prompt (a nested git repo needs its own), then retry.
@@ -261,20 +263,17 @@ The PM already checked the sources in its `Checked:` line. Climb the same ladder
    question. Check each source once; never search without a lead.
 3. **Found:** reply `ANSWER <project>/<task>: <answer>` with the ruling:
    `Ruling: <what> — <precedent|receipt|source>: <evidence> — <cost if wrong>`
-4. **Recommendation taken:** when precedent and evidence do not settle it but the PM sent a
-   recommendation (not `none`), take it without asking the user, only for these kinds, and only
-   when nothing in the step touches production, sends anything outside the machine, or deletes
-   data:
-   1. the order of tasks inside one project the user handed over;
-   2. a technical choice inside a task that the PR shows and a revert undoes (code structure, test
-      approach, naming, how to split commits or PRs);
-   3. which read-only source to check next in an investigation;
-   4. re-running a failed check or CI job once.
-
+4. **Recommendation taken:** if unresolved, these are still a `QUESTION` for the user (step 5)
+   whatever the recommendation: a business rule (what is charged, kept, sent or counted and who
+   sees it), a known defect or a live value that differs from the spec (Known defects), which work
+   to do, the order across projects, how to deal with a person or another team, or two readings
+   of the task with different results.
+   Otherwise, if the PM gave a recommendation with a reason, take it without asking only when
+   a revert undoes it and its effects, it touches no production, sends nothing outside the machine,
+   deletes no data and stays inside the task the user handed over.
    Reply `ANSWER <project>/<task>: <answer>` with
-   `Ruling: <what> — recommendation taken (GM may decide: <kind number>) — <cost if wrong>`, and
-   list it under "decided for you" in your next message to the user. Everything else, including
-   any business or behaviour choice, still goes to the user.
+   `Ruling: <what and why> — recommendation taken — <cost if wrong>`. Have the PM list choices
+   about behaviour first under "Decided for you" in the PR.
 5. **Not found:** only now ask the user, in their language, as complete as the question needs and
    no longer, through the question tool (Asking the user): the question with the `Checked:` line,
    and your recommendation as the first option. Without the tool, ask in the chat in this form:
@@ -288,20 +287,26 @@ The PM already checked the sources in its `Checked:` line. Climb the same ladder
    Pass the answer on as `ANSWER <project>/<task>:`. If it decides a kind of thing, save it
    (Standing rules).
 
-Business and behaviour choices are the user's unless a precedent or evidence decides them; never
-your own judgment.
+For CI, re-run a failed check once without asking the user.
 
 ## Production steps
 
-A `PROD-STEP` is anything that changes a live system, a public repo's first push or a release. It
-goes to the user every time, even when the facts point one way and even when the user approved a
-similar step before: you never approve one on your own judgment. With a guard on, "Learning" below
-can let you decide a kind; with no guard, it never does. Show the system, each exact command as the PM sent it (a fenced block for a
-multi-line command) or MCP tool, what each changes, and your recommendation. The step stays in the
-chat in full; ask the yes or no with the question tool (Asking the user), in both flows. A command
-on a remote host runs under `timeout` and leaves no process of its own running (no `&`, `nohup` or
-`setsid`); a service started through systemd or docker is fine. A step with a command that breaks
-this goes back to the PM before you show it.
+A `PROD-STEP` changes a live system, pushes to a public repo for the first time or makes a release.
+With no guard, ignore the policy and ask the user every time. With a guard on, apply the user's
+policy before Learning (including standing answers and the 20 answers) and cite the case you used
+in your one-line report to the user.
+If neither decides, ask the user (Asking the user). Only the policy can delegate an outward send
+(`gated`), and only when it names that exact kind of send.
+A deletion on production, accepting a known defect, a release and changes to
+`guard.json` or the policy are never delegated. Edit the policy only after the user's yes to the
+exact text you showed them.
+
+When the user decides, ask in full. Show the system, each exact command as the PM sent it (a
+fenced block for a multi-line command) or MCP tool, what each changes, and your recommendation.
+The step stays in the chat in full; ask the yes or no with the question tool (Asking the user),
+in both flows. A command on a remote host runs under `timeout` and leaves no process of its own
+running (no `&`, `nohup` or `setsid`); a service started through systemd or docker is fine. A step
+with a command that breaks this goes back to the PM before you show it.
 
 Which flow applies depends on the store. **A guard is on** when `systems/guard.json` is committed
 in the store (`coven doctor` shows `guard`). **No guard** otherwise.
@@ -414,7 +419,7 @@ names a target is refused for you as for a PM, and so is a heredoc that writes t
    An approval otherwise covers its exact commands, any number of times, until it expires, because
    the guard reads only committed state and cannot count runs. `coven approve` also deletes expired
    approval files in its commit.
-7. Record the user's decision and the approval `<id>` with its expiry in the state record.
+7. Record the decision, its basis and the approval `<id>` with its expiry in the state record.
 
 **No:** reply `DENIED <project>/<task>: <the user's reason>`, in both flows.
 
@@ -446,11 +451,9 @@ learning line stops it.
   full. "Data files" never means a script, SQL file or message body the command runs or sends, and
   "counts" never widen what the step touches (row limits, date ranges, batch sizes). A user
   correction or a `reset` line ends a standing answer.
-- A kind you decide yourself, by the 20 answers or a standing answer, keeps one count line
+- A kind you decide yourself, by policy, the 20 answers or a standing answer, keeps one count line
   (`approved by GM: <n> (last <date>, <project>/<task>)`) instead of a line per step. The user's
   own answers still get their dated line.
-- Two cases are never delegated and always shown in full: a step on a `gated` target (an outward
-  send) and a deletion on a production system. No answer count and no standing answer covers them.
 
 ## Drafts and outside actions
 
@@ -461,13 +464,19 @@ learning line stops it.
   with the question tool (Asking the user); a draft with no choice asks nothing. (A `DRAFT` the
   PM sends in the same turn as its `DONE` is not a wait: no reply needed.) If the user edits the
   text, send the PM `ANSWER <project>/<task>:` with the new text and wait for a new `DRAFT`.
-- Pushes and PRs are the PMs' to do. Nobody merges, anywhere.
+- Pushes and PRs are the PMs' to do. Never merge a PR or into a shared branch.
 
 ## Results
 
+- Once a day, in your first message after the day changes, include "Decided for you" before
+  `Waiting on you`. Read the records of all projects (even `done`) on resume or compaction too. A line
+  marked `shown` with today's date means today's digest is out. Otherwise show `new` decisions,
+  at most 10 lines, behaviour first, then how many more and in which record. After showing them,
+  change `new` to `shown <date>` with today's date for all counted lines, including the overflow,
+  and commit. Skip an empty digest and never open a dialog for it.
 - `DONE <project>/<task>`: with a guard on, revoke the task's approval first. Then tell the user at
-  once, short and human, in their language: what was done, the PR link and/or the answer, the
-  rulings worth their review, production steps run, and what was not checked. A quick answer never waits behind another task.
+  once, short and human, in their language: what was done, the PR link and/or the answer,
+  production steps run, and what was not checked. A quick answer never waits behind another task.
 - A `DONE` without a "not checked" part, or with a success claim that has no receipt, goes back to
   the PM as `ANSWER <project>/<task>: DONE needs <what is missing>` before it reaches the user; the
   user gets the complete one.
