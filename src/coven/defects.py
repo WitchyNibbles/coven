@@ -242,15 +242,15 @@ def compare(
                 "the step file has no 'defects:' line: add 'defects: none (<what you checked>)'"
             )
         raise CovenError(
-            f"the step file has no 'defects:' line, and {', '.join(required)} are open on the"
-            f" systems of this step: {_what_to_write(required[0])}"
+            f"the step file has no 'defects:' line, and these are open on the systems of this step:"
+            f" {', '.join(required)}: {_what_to_write(required[0])}"
         )
     _refuse_structure(statements, listed)
     if any(statement.kind == "none" for statement in statements):
         if required:
             raise CovenError(
-                f"'defects: none' is not true while {', '.join(required)} are open on the systems"
-                f" of this step: {_what_to_write(required[0])}"
+                f"'defects: none' is not true, these are open on the systems of this step:"
+                f" {', '.join(required)}: {_what_to_write(required[0])}"
             )
         return
     named = {ident for statement in statements for ident in statement.idents}
