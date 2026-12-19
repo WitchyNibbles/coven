@@ -1677,17 +1677,32 @@ def _merge_in_progress(directory: str) -> bool:
     return os.path.lexists(os.path.join(directory, marker))
 
 
+def _remote_defaults(directory: str) -> Iterable[str]:
+    """Read all recorded defaults together. Git omits dangling symbolic refs from for-each-ref,
+    so ask symbolic-ref about configured remotes missing from the result."""
+    heads = _git(directory, "for-each-ref", "--format=%(refname) %(symref)", "refs/remotes/**/HEAD")
+    remotes = _git(directory, "remote")
+    if heads is None or remotes is None:
+        raise Unsupported("git cannot read the remote default branches")
+    missing = set(remotes.splitlines())
+    for line in heads.splitlines():
+        ref, _, target = line.partition(" ")
+        prefix = ref.removesuffix("HEAD")
+        if target.startswith(prefix):
+            missing.discard(prefix.removeprefix("refs/remotes/").removesuffix("/"))
+            yield target.removeprefix(prefix)
+    for remote in sorted(missing):
+        default = _remote_default(directory, remote)
+        if default is not None:
+            yield default
+
+
 def _own_branch(directory: str, bases: Collection[str]) -> str:
     """The local branch, unless protected, a listed base or any remote's recorded default."""
     branch = _current_branch(directory)
     _require_local_branch(directory, branch)
     _refuse_protected([branch], action="merging into")
-    heads = _git(directory, "for-each-ref", "--format=%(refname) %(symref)", "refs/remotes/**/HEAD")
-    if heads is None:
-        raise Unsupported("git cannot read the remote default branches")
-    for line in heads.splitlines():
-        ref, _, target = line.partition(" ")
-        default = target.removeprefix(ref.removesuffix("HEAD"))
+    for default in _remote_defaults(directory):
         _refuse_protected([branch], default, action="merging into")
     if branch.casefold() in (base.casefold() for base in bases):
         raise Escalate(f"the current branch {branch} is the base itself")
