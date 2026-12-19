@@ -382,6 +382,24 @@ def test_memory_lookups_split_searches_reads_and_failures(report: ModuleType) ->
     assert [row[0] for row in rows if row[0] in report.ROLES] == ["gm", "pm"]
 
 
+def test_the_memory_heading_says_a_failed_search_counts_for_the_reads(report: ModuleType) -> None:
+    store = Path("/shop/memory")
+    failing = session(
+        "pm",
+        call("Bash", "coven memory search refunds", failed=True),
+        call("Read", f"{store}/entries/refunds.md"),
+    )
+
+    result = counted(report, [failing], store)
+
+    assert result.memory["pm"].reads_after_search == 1
+    heading = report.render(result).split("\nMemory (")[1].splitlines()[0]
+    assert (
+        heading
+        == "other: calls that name the store; reads: Reads in it after a search, a failed one too)"
+    )
+
+
 def test_two_roles_with_different_results_stay_apart(report: ModuleType) -> None:
     broken = session("gm", *(call("Bash", "coven memory search x", failed=True) for _ in range(3)))
     working = session("pm", *(call("Bash", "coven memory search x") for _ in range(3)))
@@ -520,6 +538,99 @@ def test_empty_window_prints_zeros(
     assert ["Grep", "and", "Glob", "calls:", "0", "(failed", "0)"] in rows
     assert len(rows) == 2
     assert out.splitlines()[-1].endswith("unread lines 0")
+
+
+# --- a report without money -----------------------------------------------------------------------
+
+# The money of the sessions below, as the report prints it: no two are alike, so a search for one
+# finds only that one. Opus output costs 20 dollars per million tokens at the prices of bench/prices.py.
+PM_DOLLARS, REVIEWER_DOLLARS, TOTAL_DOLLARS, PER_TASK_DOLLARS = "24.69", "46.91", "71.60", "23.87"
+MONEY_WORDS = ("USD", "$", "cost per finished task")
+
+
+def costly_sessions() -> list[object]:
+    pm = session(
+        "pm",
+        sent("DONE shop/1"),
+        sent("DONE shop/2"),
+        sent("DONE shop/3"),
+        messages=[message(output=1_234_567)],
+    )
+    return [pm, session("reviewer", messages=[message(output=2_345_678)])]
+
+
+def test_amounts_are_in_the_report_by_default(report: ModuleType) -> None:
+    text = report.render(counted(report, costly_sessions()))
+
+    for amount in (PM_DOLLARS, REVIEWER_DOLLARS, TOTAL_DOLLARS, PER_TASK_DOLLARS):
+        assert amount in text
+    assert "USD" in text
+
+
+def test_without_amounts_the_report_prints_no_money(report: ModuleType) -> None:
+    text = report.render(counted(report, costly_sessions()), amounts=False)
+
+    for amount in (PM_DOLLARS, REVIEWER_DOLLARS, TOTAL_DOLLARS, PER_TASK_DOLLARS):
+        assert amount not in text
+    for word in MONEY_WORDS:
+        assert word not in text
+
+
+def test_without_amounts_the_heading_says_the_shares_are_of_cost_at_list_prices(
+    report: ModuleType,
+) -> None:
+    text = report.render(counted(report, costly_sessions()), amounts=False)
+
+    heading = text.splitlines()[0]
+    assert "shares of cost at list prices" in heading
+    assert f"over {report.LONG_CONTEXT_TOKENS} context tokens" in heading
+
+
+def test_without_amounts_everything_else_stays(report: ModuleType) -> None:
+    sessions = costly_sessions()
+    full = report.render(counted(report, sessions)).splitlines()
+    plain = report.render(counted(report, sessions), amounts=False).splitlines()
+
+    rows = [row.split() for row in plain]
+    assert ["pm", "1", "34.5%", "0"] in rows
+    assert ["reviewer", "1", "65.5%", "0"] in rows
+    assert ["total", "2", "100.0%", "0"] in rows
+    assert "  finished tasks: 3" in plain
+    assert "  messages with no price: 0" in plain
+    # From the waiting block on, the two reports are the same.
+    assert plain[plain.index("") :] == full[full.index("") :]
+
+
+def run_main(report: ModuleType, tmp_path: Path, *extra: str) -> None:
+    folder = tmp_path / "projects" / "-shop"
+    pm = [
+        line("agent-setting", "2026-12-10T10:00:00Z", agentSetting="coven:project-manager"),
+        assistant(
+            "2026-12-10T10:00:01Z",
+            "m1",
+            tool_use("t1", "SendMessage", message="DONE shop/1"),
+            usage=usage_of(1_234_567),
+        ),
+    ]
+    write_lines(folder / "pm.jsonl", *pm)
+    arguments = ["--since", "2026-12-10", "--until", "2026-12-10", *extra]
+    arguments += ["--projects", str(tmp_path / "projects"), "--store", str(tmp_path / "memory")]
+    assert report.main(arguments) == 0
+
+
+def test_the_flag_no_amounts_takes_the_money_out_of_the_output(
+    report: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_main(report, tmp_path)
+    with_money = capsys.readouterr().out
+    run_main(report, tmp_path, "--no-amounts")
+    without = capsys.readouterr().out
+
+    assert "24.69" in with_money
+    assert "USD" in with_money
+    assert "24.69" not in without
+    assert all(word not in without for word in MONEY_WORDS)
+    assert "  finished tasks: 1" in without
 
 
 # --- reading real files ---------------------------------------------------------------------------

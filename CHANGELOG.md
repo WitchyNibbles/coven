@@ -5,7 +5,9 @@
 - `bench/usage_report.py` counts what coven's roles cost and ask from the local Claude Code
   transcripts, for a window of days: cost per role and per finished task, time spent waiting, how
   many messages from project managers are questions and how many of those are chores, and memory
-  lookups. It prints numbers and role names only, never transcript text.
+  lookups. It prints numbers and role names only, never transcript text. `--no-amounts` leaves out
+  all money (the USD column and the cost per finished task), for output that goes into a public
+  file: the shares stay, as shares of cost at list prices.
 - Five invented role cases under `evals/cases/` play a project manager or the general manager
   through a small shop's hand-over: a known defect before a go-live, a step that says "no known
   defects" while the store lists one, a lesson in an old entry of a large store, a choice a revert

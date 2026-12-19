@@ -3,6 +3,7 @@
 Run it from anywhere, with the system `python3`:
 
     python3 bench/usage_report.py --since 2026-11-23 --until 2026-12-18 [--projects DIR] [--store DIR]
+        [--no-amounts]
 
 Both days count in full, in UTC, by the time of the message or call. The projects folder defaults to
 `${CLAUDE_CONFIG_DIR:-~/.claude}/projects`; the store is `memory_path` of `~/.config/coven/config.json`,
@@ -10,6 +11,10 @@ else `~/coven-memory`. Sessions are counted as they are read, none is kept.
 
 The report holds numbers and the fixed role names only: no transcript text, project name, path,
 model name or agent name that is not one of `ROLES`.
+
+`--no-amounts` is for output that goes into a public file: it prints no money (no USD column, no
+cost per finished task) and the heading says the shares are of cost at list prices. Everything else
+stays.
 """
 
 import argparse
@@ -363,12 +368,29 @@ def _calls(label: str, count_: Count) -> str:
     return f"  {label}: {count_.total} (failed {count_.failed})"
 
 
-def _cost_row(label: str, usage: RoleUsage, total: float) -> str:
+def _cost_row(label: str, usage: RoleUsage, total: float, *, amounts: bool) -> str:
     share = _ratio(usage.dollars, total)
+    dollars = f"{usage.dollars:>12.2f}" if amounts else ""
     return (
-        f"  {label:<16}{usage.sessions:>9}{usage.dollars:>12.2f}{share:>8.1%}"
-        f"{usage.long_context_requests:>10}"
+        f"  {label:<16}{usage.sessions:>9}{dollars}{share:>8.1%}{usage.long_context_requests:>10}"
     )
+
+
+def _cost_block(report: Report, *, amounts: bool) -> list[str]:
+    """The cost heading, columns and rows; with `amounts` False there is no money in them."""
+    total = report.dollars
+    if amounts:
+        heading = f"Cost (USD; requests are over {LONG_CONTEXT_TOKENS} context tokens)"
+        columns = f"  {'role':<16}{'sessions':>9}{'USD':>12}{'share':>8}{'requests':>10}"
+    else:
+        heading = (
+            f"Cost (shares of cost at list prices; requests are over {LONG_CONTEXT_TOKENS} "
+            "context tokens)"
+        )
+        columns = f"  {'role':<16}{'sessions':>9}{'share':>8}{'requests':>10}"
+    rows = [_cost_row(role, usage, total, amounts=amounts) for role, usage in report.roles.items()]
+    rows.append(_cost_row("total", _all_roles(report), total, amounts=amounts))
+    return [heading, columns, *rows]
 
 
 def _all_roles(report: Report) -> RoleUsage:
@@ -381,16 +403,21 @@ def _all_roles(report: Report) -> RoleUsage:
     )
 
 
-def render(report: Report) -> str:
-    total = report.dollars
-    lines = [
-        f"Cost (USD; requests are over {LONG_CONTEXT_TOKENS} context tokens)",
-        f"  {'role':<16}{'sessions':>9}{'USD':>12}{'share':>8}{'requests':>10}",
-        *(_cost_row(role, usage, total) for role, usage in report.roles.items()),
-        _cost_row("total", _all_roles(report), total),
+def _per_task(report: Report, *, amounts: bool) -> list[str]:
+    """Finished tasks, and their cost each when `amounts`, and the messages with no price."""
+    cost = [f"  cost per finished task: {_ratio(report.dollars, report.finished_tasks):.2f} USD"]
+    return [
         f"  finished tasks: {report.finished_tasks}",
-        f"  cost per finished task: {_ratio(total, report.finished_tasks):.2f} USD",
+        *(cost if amounts else []),
         f"  messages with no price: {report.unpriced_messages}",
+    ]
+
+
+def render(report: Report, *, amounts: bool = True) -> str:
+    """The report as text; `amounts` False leaves out every amount of money."""
+    lines = [
+        *_cost_block(report, amounts=amounts),
+        *_per_task(report, amounts=amounts),
         "",
         "Waiting (hours in Bash calls that sleep, watch, tail -f or loop until, ended within 2 hours)",
         *(f"  {role:<16}{usage.wait_hours:>8.2f} h" for role, usage in report.roles.items()),
@@ -403,7 +430,7 @@ def render(report: Report) -> str:
         f"  questions that are a chore: {report.chores} of {report.questions} "
         f"({_ratio(report.chores, report.questions):.1%})",
         "",
-        "Memory (other: calls that name the store; reads: Reads in it after a search)",
+        "Memory (other: calls that name the store; reads: Reads in it after a search, a failed one too)",
         f"  {'role':<16}{'searches':>9}{'failed':>8}{'other':>7}{'failed':>8}{'reads':>7}",
         *(
             _memory_row(role, lookups)
@@ -457,28 +484,44 @@ def default_store() -> Path:
     return Path(memory_path).expanduser() if isinstance(memory_path, str) else fallback
 
 
-def _arguments(argv: Sequence[str] | None) -> tuple[Window, Path, Path]:
+@dataclass(frozen=True)
+class _Arguments:
+    window: Window
+    projects: Path
+    store: Path
+    amounts: bool
+
+
+def _arguments(argv: Sequence[str] | None) -> _Arguments:
     parser = _OneLineParser(description="Count cost, questions and memory lookups in transcripts.")
     parser.add_argument("--since", type=_day, required=True, help="first day, YYYY-MM-DD, UTC")
     parser.add_argument("--until", type=_day, required=True, help="last day, YYYY-MM-DD, UTC")
     parser.add_argument("--projects", type=Path, help="transcripts folder")
     parser.add_argument("--store", type=Path, help="the memory store")
+    parser.add_argument(
+        "--no-amounts",
+        dest="amounts",
+        action="store_false",
+        help="print no money: for output that goes into a public file",
+    )
     args = parser.parse_args(argv)
     if args.since > args.until:
         raise _UsageError(f"--since {args.since} is after --until {args.until}")
     projects = args.projects or default_projects()
     if not projects.is_dir():
         raise _UsageError(f"projects folder not found: {projects}")
-    return Window(args.since, args.until), projects, (args.store or default_store()).absolute()
+    store = (args.store or default_store()).absolute()
+    return _Arguments(Window(args.since, args.until), projects, store, args.amounts)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     try:
-        window, projects, store = _arguments(argv)
+        arguments = _arguments(argv)
     except _UsageError as error:
         print(f"usage_report: {error}", file=sys.stderr)
         return 2
-    sys.stdout.write(render(count(read_sessions(projects), window, store)))
+    report = count(read_sessions(arguments.projects), arguments.window, arguments.store)
+    sys.stdout.write(render(report, amounts=arguments.amounts))
     return 0
 
 
