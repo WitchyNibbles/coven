@@ -1964,3 +1964,11 @@ def test_the_readme_links_the_private_policy_with_a_short_invented_example() -> 
     assert "invented" in doc
     (example,) = re.findall(r"```[^\n]*\n(.*?)\n```", doc, re.DOTALL)
     assert 0 < len(example.splitlines()) <= 25
+
+
+def test_the_policy_keeps_messages_to_people_as_drafts() -> None:
+    policy = flat(REPO / "docs/autonomy-policy.md")
+    assert "`gated`" in policy
+    assert "`PROD-STEP`" in policy
+    assert "messages to people" in policy.lower()
+    assert "`DRAFT`" in policy
