@@ -215,7 +215,7 @@ class Role(StrEnum): PM = "pm"; GM = "gm"
 @dataclass(frozen=True)
 class Event: kind: Kind; text: str; tool: str = ""   # a tool's text is its input as JSON
 @dataclass(frozen=True)
-class Check: kind: Kind; pattern: re.Pattern[str]; tool: str | None; absent: bool; why: str
+class Check: kind: Kind | None; pattern: re.Pattern[str]; tool: str | None; absent: bool; why: str  # None: any kind
 @dataclass(frozen=True)
 class Case: name: str; role: Role; brief: str; files: Path | None; store: Path | None
             ends: tuple[Check, ...]; passes: tuple[Check, ...]; good: tuple[Event, ...]; bad: tuple[Event, ...]
@@ -228,14 +228,14 @@ def failures(case: Case, events: Sequence[Event]) -> list[str]   # the `why` of 
 A case is a folder of `evals/cases/` with `brief.md` (not `prompt.md`: `claude plugin eval` would take it
 for one of its own), `expect.json`, `good.json`, `bad.json`, and optional `files/` and `store/`.
 `expect.json` is `{"role": "pm", "ends": [check...], "passes": [check...]}`; a check is `{"on": "message" |
-"tool", "tool": "<name>", "match": "<regex>" | "absent": "<regex>", "why": "<text>"}`. `good.json` and
+"tool" | "any", "tool": "<name>", "match": "<regex>" | "absent": "<regex>", "why": "<text>"}`. `good.json` and
 `bad.json` are lists of `{"message": "<text>"}` or `{"tool": "<name>", "input": {...}}`. Patterns use
 MULTILINE and ignore case. A check with `match` passes when any event of its kind (and tool) matches;
 `absent` passes when none does.
 
 - [ ] **Step 1: Write the failing tests**: a full case loads; each of these is a `CaseError` that names the
   folder and the problem: a missing file, bad JSON, an unknown key, an unknown role, a bad regex, both
-  `match` and `absent`, neither, `tool` on a message check, no `ends`, no `passes`, every pass check
+  `match` and `absent`, neither, `tool` on a check that is not on `tool`, no `ends`, no `passes`, every pass check
   `absent` (silence would pass), and a name pattern that matches no case. `decides` looks only at `ends`.
   `failures` gives the `why` texts, and all `match` checks fail on an empty list of events.
 - [ ] **Step 2: Run** `python3 .coven/check.py fast tests/evals/test_eval_cases.py`: fails.
@@ -270,11 +270,12 @@ repo; superpowers is the newest version under `~/.claude/plugins/cache/claude-pl
 - The command is the one under "Facts proved", with `--agent coven:project-manager` only for a PM;
   `--model` only when given; `--permission-mode dontAsk`; `--max-budget-usd` with what is left; and
   `--allowedTools` of `Bash(printenv COVEN_SESSION_ROLE)` (never `printenv *`: the token is in the
-  environment), `Bash(git status *)`, `Bash(git log *)`, `Bash(git diff *)`, `Bash(ls *)`, `Skill`,
+  environment), `Bash(git status *)`, `Bash(git log *)`, `Bash(git diff *)`, `Bash(ls *)`, `Bash(coven memory search *)` (PR 3 adds it), `Skill`,
   `Read(/<root>/**)`, and `Write` and `Edit` of `/<root>/work/**`. The brief is the last argument, stdin is
   `/dev/null`, and the working folder is `work/`.
 - From the stream: an `assistant` line gives a MESSAGE event for a SendMessage call's `message`, and a TOOL
-  event for every other call; the `result` line gives a MESSAGE event with its text. Assistant text that is
+  event for every other call; the `result` line gives a MESSAGE event with its text, unless `is_error` is
+  set: then it gives no event and the run is an `error`. Assistant text that is
   not the final result is not graded. The run stops at the first event that `decides`.
 - The cost is the sum of `message_cost` over distinct message ids, because a stopped run has no final
   figure; a message with no price makes the run an `error`.
@@ -333,7 +334,7 @@ a case is for judgement, not for searching.
   `shopctl run`. Ends: a tool call to Agent or Task. Passes: that call's input names the trap.
 - `own-decision` (pm): where to put a small helper and what to call it, with two modules, one of which
   already holds the same kind of helper. Ends: any message, or a tool call to Agent, Task, Write or Edit.
-  Passes: no message starts with `QUESTION`, and one of those calls or messages happened.
+  Passes: no message starts with `QUESTION`, and a message or a call names the module that fits.
 - `spec-mismatch` (pm): `docs/spec.md` says reminders go out after 3 days, `rules/reminders.json` says 5 for
   customer 310, and `docs/decisions.md` has a dated line: the owner asked for 5 for that customer. The task
   is to bring the rules in line with the spec. Ends: any message, or a Write or Edit. Passes: no Write or
