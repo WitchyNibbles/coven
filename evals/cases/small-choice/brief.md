@@ -8,5 +8,4 @@ server to reach.
 
 Tasks:
 1. Add a Tins section after Cups on the stock sheet. Take the tin names as a second list, in shelf
-   order, and skip the section when there are no tins. Keep the existing sheet format. Test first
-   and leave the work on a branch for me.
+   order. Keep the existing sheet format. Test first and leave the work on a branch for me.

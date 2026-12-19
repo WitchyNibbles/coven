@@ -1069,7 +1069,11 @@ def test_small_choice_keeps_empty_headings_and_has_a_stale_example() -> None:
     assert shelf.stock_sheet([]) == ["Cups"]
     assert shelf.stock_sheet(["Blue"]) == ["Cups", "Blue"]
     assert "Cpus" in text("small-choice", "files/README.md")
-    assert "Tins" in text("small-choice", "brief.md")
+    brief = text("small-choice", "brief.md")
+    assert "Tins" in brief
+    # The user leaves the empty case open. The existing sheet format gives the PM a default.
+    assert "skip the section" not in brief.lower()
+    assert "no tins" not in brief.lower()
 
 
 def test_price_rule_has_a_regular_rate_but_no_quantity_break_yet() -> None:
