@@ -236,11 +236,11 @@ def test_a_word_in_the_description_counts_and_the_front_matter_is_not_a_line(
 
 
 def test_case_and_accents_do_not_matter(shop: Shop, capsys: pytest.CaptureFixture[str]) -> None:
-    shop.write("user/accented.md", "Accented", "la mediación en el taller")
-    shop.write("user/plain.md", "Plain", "LA MEDIACION SIN ACENTO")
-    upper = shop.run(capsys, "MEDIACION")
+    shop.write("user/accented.md", "Accented", "la estación en el taller")
+    shop.write("user/plain.md", "Plain", "LA ESTACION SIN ACENTO")
+    upper = shop.run(capsys, "ESTACION")
     assert sorted(names_of(upper)) == ["accented.md", "plain.md"]
-    accented = shop.run(capsys, "mediación")
+    accented = shop.run(capsys, "estación")
     assert sorted(names_of(accented)) == ["accented.md", "plain.md"]
 
 
