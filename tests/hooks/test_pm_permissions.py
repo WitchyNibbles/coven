@@ -809,7 +809,11 @@ def test_a_refused_push_gets_the_message_that_sends_it_to_the_gm(repo):
 def test_a_command_with_a_push_among_other_things_gets_the_split_message(repo):
     for command in ("git add . && git push origin feature", "git push origin 'feature'"):
         message = denied(command, repo)
-        assert message.startswith(f"{PREFIX} {DENIED}")
+        if command.startswith("git add"):
+            assert message.startswith(f"{PREFIX} Nothing on this line ran.")
+            assert "You may run `git push origin feature` on its own" in message
+        else:
+            assert message.startswith(f"{PREFIX} {DENIED}")
         assert "Only plain pushes of feature branches and read-only git" in message
         assert "run the push as its own command, for example git push -u origin <branch>" in message
 
@@ -2211,9 +2215,28 @@ def assert_allowed(command, repo):
     assert verdict(fill(command, repo), repo) == {"behavior": "allow"}, command
 
 
+MIXED_LINES = {
+    'gh pr create --title "a" ; echo "b"',
+    'gh pr create --fill | tail -n "5"',
+    "gh run view 123 --json status;conclusion",
+    "gh run view 123 --log | grep error",
+    "gh run view 123; rm -rf x",
+    "git status && gh run list",
+    "gh run view 123 | grep x",
+    "git fetch origin main && git merge --no-edit origin/main",
+    "git merge --abort; git status",
+    "git status; git merge --no-edit origin/main",
+    "git merge --no-edit origin/main | tail -n 5",
+}
+
+
 def assert_refused(command, repo):
     message = denied(fill(command, repo), repo)
-    assert message.startswith(f"{PREFIX} {DENIED}"), command
+    if command in MIXED_LINES or command.startswith("git status || cd ") and "gh api " in command:
+        assert message.startswith(f"{PREFIX} Nothing on this line ran."), command
+        assert "need no approval from this guard" in message
+    else:
+        assert message.startswith(f"{PREFIX} {DENIED}"), command
     return message
 
 
@@ -5725,6 +5748,15 @@ def test_a_run_of_another_repository_is_refused(github_repo, option, value):
         assert "another repository" in assert_refused(f"gh run {read} {option}{value}", github_repo)
 
 
+@pytest.mark.parametrize("name", ["GH_REPO", "GH_HOST", "GH_CONFIG_DIR"])
+def test_a_gh_override_refuses_reading_runs_but_leaves_gh_pr_alone(github_repo, monkeypatch, name):
+    monkeypatch.setenv(name, "elsewhere")
+    for command in ("gh run view 123", "gh run list --repo Owner/Name"):
+        assert f"{name} is set" in assert_refused(command, github_repo)
+        assert_guarded(command, github_repo)
+    assert_allowed("gh pr view 12", github_repo)
+
+
 def test_a_run_repo_is_checked_in_every_directory_the_command_may_run_in(github_repo, tmp_path):
     other = tmp_path / "other"
     subprocess.run(["git", "init", "-q", str(other)], check=True, env=clean_env())
@@ -5984,6 +6016,21 @@ def test_a_merge_into_the_remotes_default_branch_is_refused(shop):
         assert "merging into release-line (protected" in assert_merge_refused(command, shop)
 
 
+def test_a_merge_into_another_listed_base_of_the_same_repo_is_refused(shop):
+    write_coven_config(guard="required", pm_base_merge=["acme/shop:main", "Acme/Shop:release"])
+    branch_on_origin(shop, "release")
+    assert "release is the base" in assert_merge_refused(MERGE, shop)
+
+
+@pytest.mark.parametrize("command", [MERGE, ABORT])
+def test_a_merge_into_another_remotes_default_branch_is_refused(shop, command):
+    add_remote(shop, "upstream")
+    git(shop, "checkout", "-q", "-b", "dev/topic")
+    git(shop, "update-ref", "refs/remotes/upstream/dev/topic", "HEAD")
+    git(shop, "symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/dev/topic")
+    assert "merging into dev/topic (protected" in assert_merge_refused(command, shop)
+
+
 def test_a_merge_into_the_listed_base_itself_is_refused(shop):
     write_coven_config(guard="required", pm_base_merge=["acme/shop:release-2"])
     branch_on_origin(shop, "release-2")
@@ -6143,3 +6190,119 @@ def test_the_module_text_describes_the_base_merge():
     assert "git merge --no-edit <remote>/<base>" in text
     assert "git merge --abort" in text
     assert "pm_base_merge" in text
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git pull",
+        "git pull --rebase origin main",
+        "git -C . pull",
+        "env git --no-pager pull",
+        'bash -c "git pull"',
+        "bash -c 'git -C . pull'",
+        "command git pu''ll",
+        "git 2>/dev/null pull",
+        "bash -c 'echo $(git pull)'",
+        "bash -c 'git -C \"some folder\" pull'",
+    ],
+)
+def test_a_pm_cannot_pull_and_is_told_how_to_bring_in_the_base(repo, command):
+    assert_guarded(command, repo)
+    message = denied(command, repo)
+    assert "a PM does not run git pull" in message
+    assert "git fetch <remote> <base>" in message
+    assert "git merge --no-edit <remote>/<base>" in message
+    assert "each as its own command" in message
+    assert "pm_base_merge" in message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker pull x",
+        "npm run pull",
+        "git log pull",
+        "git -C . show -- pull",
+        "git diff -- pull",
+        "git push origin pull",
+        'bash -c "docker pull x"',
+        'bash -c "git log pull"',
+    ],
+)
+def test_a_pull_word_that_is_not_the_git_subcommand_is_not_blocked(repo, command):
+    git(repo, "branch", "pull")
+    assert guard(request(command, repo)) == (0, "", "")
+
+
+def test_a_mixed_line_sends_only_the_refused_command_to_the_gm(repo):
+    line = "git worktree add -b x ../wt main && which python3; gh auth status 2>&1 | head -3"
+    message = denied(line, repo)
+    assert guard(request(line, repo)) == (2, "", message + "\n")
+    assert message.startswith(f"{PREFIX} Nothing on this line ran.")
+    assert "need no approval from this guard" in message
+    assert "git worktree add -b x ../wt main" in message
+    assert "which python3" in message
+    assert "head -3" in message
+    assert "run each on its own" in message
+    assert "Refused `gh auth status 2>&1`" in message
+    assert "gh auth status is not approved automatically" in message
+    assert "Do not try another form" in message
+    assert "send it to the GM" in message
+    assert DENIED not in message
+
+
+def test_a_mixed_line_rechecks_the_push_in_the_right_directory(repo, tmp_path):
+    other = tmp_path / "other"
+    git(repo, "worktree", "add", "-q", str(other), "main")
+    message = denied(f"cd {other} && which python3 && git push", repo)
+    assert "Nothing on this line ran" in message
+    assert "which python3" in message
+    assert "cd " in message
+    assert "pushing to main" in message
+    assert "You may run `git push` on its own" not in message
+
+
+def test_a_mixed_line_keeps_a_relative_cd_with_the_commands_after_it(repo):
+    (repo / "sub").mkdir()
+    message = denied("cd sub && git add a && git push origin feature", repo)
+    assert "`cd sub && git add a`" in message
+    assert "You may run `cd sub && git push origin feature` on its own" in message
+    assert "Do not try another form" not in message
+
+
+def test_a_mixed_line_keeps_quotes_and_redirects_when_checking_a_push(repo):
+    for line in ("ls && git push origin 'feature'", "ls && git push origin feature > out"):
+        message = denied(line, repo)
+        assert "Nothing on this line ran" in message
+        assert "Refused `git push" in message
+        assert "git push -u origin <branch>" in message
+
+
+def test_a_mixed_line_limits_the_command_names(repo):
+    long = "x" * 100
+    message = denied(f"echo {long}; whoami; pwd; fourth; gh one; gh two; gh three; gh four", repo)
+    assert "Nothing on this line ran" in message
+    assert "echo xxx" in message
+    assert "x" * 61 not in message
+    assert "fourth" not in message
+    assert "gh four" not in message
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "git push origin main; gh auth status",
+        "echo $(pwd); gh auth status",
+        "echo $HOME; gh auth status",
+        "echo *.txt; gh auth status",
+        "echo $((1+2)); gh auth status",
+        "echo 'unfinished; gh auth status",
+        "env echo ok; gh auth status",
+        "ls; bash -c 'gh auth status'",
+        "ls; gh auth status | sh",
+        "cat <<EOF\na\nEOF\ngh auth status",
+    ],
+)
+def test_a_guarded_or_uncertain_line_keeps_the_whole_line_refusal(repo, line):
+    assert denied(line, repo).startswith(f"{PREFIX} {DENIED}")
