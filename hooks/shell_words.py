@@ -23,10 +23,12 @@ target that is not a plain literal (`$f`, a glob, `~`), or a relative target aft
 `pushd` or `popd` earlier on the line (`cd /etc; echo x > profile`). `code_text(command, lone)`
 also counts as inert, and blanks with the data, every simple command whose word values are exactly
 `lone` (prod-guard's `printenv <role variable>`) when it has no redirection and no pipe and the
-text has no `(` (zsh reads `a=(...)` and `for v (...)` words as data). Nothing is blanked when
-anything left as code holds a `$` or a backtick (`cd $HOME/r`, `echo $[$_]`): bash's `$_` is the
-last word of the previous command, a blanked message or the self-check's words, and arithmetic on
-`a[$(...)]` runs it. Any other line comes back unchanged.
+text has no `(` (zsh reads `a=(...)` and `for v (...)` words as data). `lone_data` is the wider
+form of `lone`: the first words of a command whose other words are data (prod-guard's `coven memory
+search <words>`), under the same limits, those of `_is_lone_data`, and only on a line that writes
+no file. Nothing is blanked when anything left as code holds a `$` or a backtick (`cd $HOME/r`,
+`echo $[$_]`): bash's `$_` is the last word of the previous command, a blanked message or the
+self-check's words, and arithmetic on `a[$(...)]` runs it. Any other line comes back unchanged.
 
 `quoted_heredoc_spans(command)` gives where each (quoted) heredoc body of a line is, for the
 OpenCode server guard, which reads such a body as literal text.
@@ -60,6 +62,8 @@ Inert, by first word (any other first word, an assignment, `if`, a wrapper or `$
     git     only `-C <dir>` before commit, log, diff, status, show, add or notes, or before
             tag with a `-m`/`--message` word
     gh      pr, issue or release, then create, edit, comment or view
+    the command of `lone`, and one that starts with the words of `lone_data`, while they stand
+            alone (`_is_lone`, `_is_lone_data`)
 
 `code_text` reads comments (a `#` at the start of a word after a blank, a newline, `;`, `&` or `|`)
 because Claude runs Bash non-interactively (`zsh -c`, `bash -c`), where comments are always on.
@@ -1640,7 +1644,23 @@ def _is_lone(command: Command, lone: Sequence[str]) -> bool:
     )
 
 
-def code_text(command: str, lone: Sequence[str] = ()) -> str:
+def _is_lone_data(command: Command, first: Sequence[str]) -> bool:
+    """Whether a simple command is the words `first`, written plainly (no quote or backslash: the
+    raw word is the value), then at least one more word, and its words run and write nothing: every
+    value is known, and it has no redirection (a heredoc included) and no pipe on either side. An
+    assignment, a wrapper or a path before its name makes it another command. A word that starts
+    with `=` is unknown here: zsh reads `=ls` as the path of `ls`."""
+    words = command.words
+    size = len(first)
+    return (
+        0 < size < len(words)
+        and not (command.redirected or command.in_pipeline)
+        and [word.raw for word in words[:size]] == list(first)
+        and all(word.value is not None and not word.raw.startswith("=") for word in words)
+    )
+
+
+def code_text(command: str, lone: Sequence[str] = (), lone_data: Sequence[str] = ()) -> str:
     """`command` with its data replaced by spaces (same length) when every simple command on it is
     inert, or `command` unchanged (also when the scanner cannot follow it).
 
@@ -1653,7 +1673,12 @@ def code_text(command: str, lone: Sequence[str] = ()) -> str:
     other simple command is inert too: a later command could read its words back (`$_`, a
     trap's `$BASH_COMMAND`, `$ZSH_EXECUTION_STRING`). Not when the text has a `(` anywhere: zsh
     reads the words of `a=(...)`, `for v (...)` and `foreach v (...)` as data, so the "command"
-    there may be a list of names.
+    there may be a list of names. A quoted `(` is a plain character.
+
+    `lone_data` is the fixed first words of a command whose other words are data (a read-only
+    search): such a command (`_is_lone_data`) counts as inert and is blanked whole, under the same
+    rules. Not on a line that writes a file other than `/dev/null`: the file may be the program
+    that the command's name then runs (`cat x > ~/bin/NAME; NAME ...`).
 
     When what is left as code holds a `$` or a backtick, nothing is blanked: it may expand to
     the blanked text (`$_` after a message, then `echo $[$_]` runs `a[$(...)]` in bash)."""
@@ -1662,16 +1687,22 @@ def code_text(command: str, lone: Sequence[str] = ()) -> str:
         return command
     commands, piped = scanned.commands, scanned.piped
     if PAREN in scanned.lexed.tokens:
-        lone = ()
-    lone_spans = [(c.words[0].start, c.words[-1].end) for c in commands if _is_lone(c, lone)]
-    simple = [c for c in commands if c.words and not _is_lone(c, lone)]
+        lone, lone_data = (), ()
+    if any(c.writes for c in commands):
+        lone_data = ()
+    spans = list(scanned.lexed.comment_spans)
+    simple: list[Command] = []
+    for c in commands:
+        if _is_lone(c, lone) or _is_lone_data(c, lone_data):
+            spans.append((c.words[0].start, c.words[-1].end))
+        elif c.words:
+            simple.append(c)
     if not all(_is_inert(c.words) for c in simple):
         return command
     has_git = any(c.words[0].value == "git" for c in simple)
     rewrites = any(c.writes_run_later for c in commands) or (
         has_git and any(c.writes for c in commands)
     )
-    spans = [*scanned.lexed.comment_spans, *lone_spans]
     for c in simple:
         spans += _code_data(c, keep_messages=rewrites, keep_text=piped or rewrites)
     blanked = _blanked(command, spans)
