@@ -110,6 +110,23 @@ def parse_duration(text: str) -> timedelta:
     return duration
 
 
+@dataclass
+class _Lines:
+    """What the lines of a step file outside a block name so far, in order."""
+
+    commands: list[str] = field(default_factory=list)
+    tools: list[str] = field(default_factory=list)
+    statements: list[Statement] = field(default_factory=list)
+
+    def add(self, stripped: str, number: int) -> None:
+        if stripped.startswith(TOOL_PREFIX):
+            self.tools.append(_tool_name(stripped, number))
+        elif stripped.startswith(DEFECTS_PREFIX):
+            self.statements.append(_statement(stripped, number))
+        else:
+            self.commands.append(_command(stripped, number))
+
+
 def parse_step(text: str) -> Step:
     """The commands, tools and `defects:` lines in a step file; each command and tool stored
     stripped, once, in order.
@@ -124,9 +141,7 @@ def parse_step(text: str) -> Step:
     outside a block is a statement about the known defects, in the order written; inside a block it
     is part of the command.
     """
-    commands: list[str] = []
-    tools: list[str] = []
-    statements: list[Statement] = []
+    found = _Lines()
     block: list[str] | None = None
     closer = ""
     for number, raw in enumerate(text.split("\n"), 1):
@@ -136,17 +151,12 @@ def parse_step(text: str) -> Step:
                 closer = "`" * (len(line) - len(line.lstrip("`")))
                 block = []
             elif stripped := line.strip():
-                if stripped.startswith(TOOL_PREFIX):
-                    tools.append(_tool_name(stripped, number))
-                elif stripped.startswith(DEFECTS_PREFIX):
-                    statements.append(_statement(stripped, number))
-                else:
-                    commands.append(_command(stripped, number))
+                found.add(stripped, number)
         elif line.rstrip() == closer:
             command = "\n".join(block).strip()
             if not command:
                 raise CovenError(f"line {number}: empty fenced block in the step file")
-            commands.append(_command(command, number))
+            found.commands.append(_command(command, number))
             block = None
         elif line.startswith(FENCE):
             raise CovenError(
@@ -156,7 +166,9 @@ def parse_step(text: str) -> Step:
             block.append(line)
     if block is not None:
         raise CovenError("unclosed fenced block in the step file")
-    return Step(list(dict.fromkeys(commands)), list(dict.fromkeys(tools)), statements)
+    return Step(
+        list(dict.fromkeys(found.commands)), list(dict.fromkeys(found.tools)), found.statements
+    )
 
 
 def _command(command: str, number: int) -> str:
@@ -255,21 +267,14 @@ def _chosen(owners: set[str], system: str | None, what: str) -> set[str]:
 
 
 def _assign(
-    hook: ModuleType,
-    store: Path,
-    step: Step,
-    system: str | None,
-    now: datetime,
-    systems: set[str],
+    hook: ModuleType, store: Path, step: Step, system: str | None, now: datetime
 ) -> dict[str, Grant]:
     """Each command and tool for every system whose target claims it.
 
     CovenError for one nothing claims. With `system`, the one system takes everything, and a command
     or tool it does not claim, or that another system claims as well, is an error: an approval for
-    one system would leave the other's check unanswered. `systems` are the guard.json systems.
+    one system would leave the other's check unanswered.
     """
-    if system is not None and system not in systems:
-        raise CovenError(f"guard.json has no target for system {system!r}")
     grants: dict[str, Grant] = {}
     # A PM runs the step in its project, never in the store (whose cwd the guard refuses a PM), so
     # it is judged from an empty folder: a relative word or a `*` there reaches no zone, where from
@@ -590,8 +595,10 @@ def approve(
     step = _read_step(step_file)
     hook = _hook()
     known = _committed_systems(hook, store)
+    if system is not None and system not in known:
+        raise CovenError(f"guard.json has no target for system {system!r}")
     grants = guard.run_with_deadline(
-        lambda: _assign(hook, store, step, system, now, known), PATTERN_DEADLINE
+        lambda: _assign(hook, store, step, system, now), PATTERN_DEADLINE
     )
     listed = _committed_defects(store)
     defects.compare(step.defects, listed or {}, set(grants))
