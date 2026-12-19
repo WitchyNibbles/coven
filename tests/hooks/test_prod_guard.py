@@ -9714,6 +9714,9 @@ SEARCHES = [
     "coven memory search orders-db; git -C ~/my_repo status",
     "printf '%s\\n' orders-db",
     "printf '%s\\n' orders-db; git status",
+    'cd ~/my_project && git commit --allow-empty -m "fix orders-db"',
+    "mkdir ~/a_b; coven memory search orders-db",
+    'ls part-{1..3}; git commit --allow-empty -m "orders-db"',
 ]
 
 
@@ -9781,18 +9784,24 @@ def test_a_search_that_is_not_lone_is_read_whole(
 
 
 # zsh reads `~_` as the value of `$_`, the last word of the command before it: after a search
-# or a message that names the store or a live system, it hands that name back as a path.
+# or a message that names a live system or the store, it hands that name back as a path.
+TARGET = "/mnt/live-share/a"  # a target of the guard file (SEARCH_GUARD)
 LAST_WORD_TWINS = {
-    "git-C": "coven memory search {store}; git -C ~_ commit --allow-empty -m x",
-    "cd": "coven memory search {store}; cd ~_ && git commit --allow-empty -m x",
-    "mkdir": "coven memory search {store}/approvals/new; mkdir ~_",
-    "target-of-the-guard-file": "coven memory search /mnt/live-share/a; cat ~_",
-    "message": "git commit -m {store}; git -C ~_ commit --allow-empty -m x",
-    "quoted-empty": 'coven memory search {store}; git -C ~""_ commit --allow-empty -m x',
-    "quoted-name": "coven memory search {store}; git -C ~'_' commit --allow-empty -m x",
-    "backslash": "coven memory search {store}; git -C ~\\_ commit --allow-empty -m x",
-    "brace-name": "coven memory search {store}; git -C ~{{_,_}} commit --allow-empty -m x",
-    "brace-tilde": "coven memory search {store}; git -C {{~,a}}_ commit --allow-empty -m x",
+    "git-C": f"coven memory search {TARGET}; git -C ~_ commit --allow-empty -m x",
+    "cd": f"coven memory search {TARGET}; cd ~_ && git commit --allow-empty -m x",
+    "mkdir": f"coven memory search {TARGET}; mkdir ~_",
+    "cat": f"coven memory search {TARGET}; cat ~_",
+    "message": f"git commit -m {TARGET}; git -C ~_ commit --allow-empty -m x",
+    "quoted-empty": f'coven memory search {TARGET}; cat ~""_',
+    "quoted-name": f"coven memory search {TARGET}; cat ~'_'",
+    "backslash": f"coven memory search {TARGET}; cat ~\\_",
+    "brace-name": f"coven memory search {TARGET}; cat ~{{_,_}}",
+    "brace-tilde": f"coven memory search {TARGET}; cat {{~,a}}_",
+    "range-name": f"coven memory search {TARGET}; git -C ~{{_.._}} status",
+    "range-before": f"coven memory search {TARGET}; git -C ~{{^.._}} status",
+    "range-escaped-end": f"coven memory search {TARGET}; git -C ~{{_..\\_}} status",
+    "range-letters": f"coven memory search {TARGET}; cat ~{{A..z}}",
+    "range-over-the-tilde": f"coven memory search {TARGET}; cat {{x..~}}_",
 }
 
 
@@ -9801,7 +9810,29 @@ LAST_WORD_TWINS = {
 def test_a_tilde_underscore_after_a_search_or_a_message_is_read_whole(
     search_store: Path, command: str, role: str | None
 ) -> None:
-    assert decide(bash(command.format(store=search_store)), search_store, role) is not None
+    assert decide(bash(command), search_store, role) is not None
+
+
+# The store is closed to a restricted session only: a session with no role may write it.
+STORE_LAST_WORD_TWINS = {
+    "git-C": "coven memory search {store}; git -C ~_ commit --allow-empty -m x",
+    "cd": "coven memory search {store}; cd ~_ && git commit --allow-empty -m x",
+    "mkdir": "coven memory search {store}/approvals/new; mkdir ~_",
+    "message": "git commit -m {store}; git -C ~_ commit --allow-empty -m x",
+    "quoted-empty": 'coven memory search {store}; git -C ~""_ commit --allow-empty -m x',
+    "backslash": "coven memory search {store}; git -C ~\\_ commit --allow-empty -m x",
+    "brace-name": "coven memory search {store}; git -C ~{{_,_}} commit --allow-empty -m x",
+    "quoted-name": "coven memory search {store}; git -C ~'_' commit --allow-empty -m x",
+    "brace-tilde": "coven memory search {store}; git -C {{~,a}}_ commit --allow-empty -m x",
+    "range-name": "coven memory search {store}; git -C ~{{_.._}} status",
+}
+
+
+@pytest.mark.parametrize("command", STORE_LAST_WORD_TWINS.values(), ids=list(STORE_LAST_WORD_TWINS))
+def test_a_tilde_underscore_after_the_store_s_path_is_refused_to_a_pm(
+    search_store: Path, command: str
+) -> None:
+    assert decide(bash(command.format(store=search_store)), search_store, "pm") is not None
 
 
 # `printf %n NAME` sets the variable NAME, PATH included: what runs after it is no longer `coven`.
