@@ -11,7 +11,8 @@ This hook answers instead:
   exit 0 with no output, so its normal prompt shows. Only a PM session is ever decided for.
 - In a PM session the hook always exits 0 and prints exactly one decision, and logs it with
   `hooklog.log_event` (the module next to this script). It approves a Bash command made only of
-  `cd <dir>`, plain `git push` of a feature branch, plain `git fetch`, read-only git, `gh pr create`,
+  `cd <dir>`, plain `git push` of a feature branch, plain `git fetch`, read-only git, the merge of
+  the base into the PM's own branch where the user allowed it (and its `--abort`), `gh pr create`,
   `gh pr view` and `gh pr checks`, the PATCH of a pull request body with `gh api`, and `gh run view`
   and `gh run list`; it refuses everything else, with a message that sends the step to the GM (the user's main session).
 
@@ -27,7 +28,8 @@ off by spaces or tabs) as the last word of a git or gh segment; the one pipe acc
 segment, `tail` or `head` with no option, `-n <N>` or `-<N>`, fed by a git or gh segment. The rest
 is tokenised like a shell would, split on `&&`, `||`, `;`, `|` and parentheses, and every segment
 must be `cd` with one directory, `gh pr create|view|checks ...` or `gh run view|list ...` (options
-as below), the one `gh api` call below, or `git [-C dir] [--no-pager] <push|fetch|read-only command> ...`.
+as below), the one `gh api` call below, or
+`git [-C dir] [--no-pager] <push|fetch|merge|read-only command> ...`.
 
 Quotes are refused everywhere but one place: the tokenizer cannot tell a quoted word from an
 injection, so `gh pr create --body "..."` is denied, and the message tells the PM to write the body
@@ -97,6 +99,29 @@ an `https://`, `ssh://` or `git://` URL with a plain host, or scp-like `[user@]h
 Any other form is refused: `ext::` and `fd::` (any `<transport>::`) run a program, and `file://` or
 a path reads the disk. A remote group named like the remote refuses a push as well.
 
+Two merges are approved, each exactly as written here and as its own command (after any `cd`, with no
+pipe): `git merge --no-edit <remote>/<base>` and `git merge --abort`. Every directory the command may
+run in (resolved like a push) must pass these checks:
+
+- `~/.config/coven/config.json`, read as the production guard reads it (guard_config.py), holds
+  `"guard": "required"` and lists `<owner>/<repo>:<base>` in `pm_base_merge`, which only the user
+  fills (`coven setup --pm-base-merge`); the repository is the one the URL of `<remote>` names on
+  GitHub, case aside. A config that is missing, cannot be read or is not valid refuses.
+- `<remote>` passes the checks a fetch makes of its remote: its URLs, group, variables, fetch
+  refspecs and URL rewrites.
+- It is a worktree with no merge in progress, whose current branch is a local one, is not `<base>`
+  and is not protected, as for a push.
+- Git itself reads `<remote>/<base>` as `refs/remotes/<remote>/<base>` and nothing else: a tag, a
+  local branch, `refs/<remote>/<base>` or a file of that name in `.git` comes first in git's order.
+  A fetch may bring such a tag, so it must be a command of its own.
+- No `branch.<current>.mergeOptions`, `pull.twohead`, `merge.default`, `merge.<driver>.driver` or
+  `core.worktree` is set: each changes what the merge does, or where.
+
+`--abort` names no remote, so it needs the guard, one remote that is a listed repository and a branch
+that is not protected nor one of its listed bases, and may run during a merge. A PM finishes a solved
+merge with a plain `git commit`, which needs no approval. The GIT_* variables that refuse a push
+refuse both.
+
 One `gh api` call is approved, to rewrite a pull request's body: gh api -X PATCH
 repos/<owner>/<repo>/pulls/<number> -F body=@<file> (`--method` for `-X`, `--field` for `-F`, the
 three in any order, each option and its value as two words). `<owner>/<repo>` must be the repository
@@ -141,8 +166,12 @@ that shadow `git`, `gh` or `cd`, PATH, CDPATH, variables a CLAUDE_ENV_FILE adds 
 git hooks a push runs, or config that a push triggers beyond what is checked here. A read-only
 command is not checked against the repo's config (core.fsmonitor, diff drivers, a pager, a gpg
 program): writing that config needs no prompt, so approving the command adds no power the session
-lacks. A word with a `~` anywhere but its start stays refused, so `HEAD~1` goes to
-the GM. A push is approved by branch name in every repo, whatever the remote's own protections.
+lacks. For the same reason a merge is not checked for the git hooks it runs (core.hooksPath), a
+filter, `commit.gpgSign`, `merge.verifySignatures` (gpg), `merge.autoStash` (git puts the changes
+back) or `merge.ff` (a merge commit more or less, or a refusal), nor for what
+`refs/remotes/<remote>/<base>` points at, which is what the last fetch, or the session, wrote there.
+A merge does not update the submodules' folders, whatever submodule.recurse says. A word with a `~`
+anywhere but its start stays refused, so `HEAD~1` goes to the GM. A push is approved by branch name in every repo, whatever the remote's own protections.
 Safety-check prompts skip hooks in Claude Code, so they still wait for the user.
 
 The PreToolUse guard (`pm_permissions.py --pre-tool-use`, Bash only, PM sessions only): the ask
@@ -287,6 +316,8 @@ HOLDS_PUSH = re.compile(r"\bgit\b.*\bpush\b", re.DOTALL)
 # The same for the gh commands that are approved.
 HOLDS_GH_PR = re.compile(r"\bgh\s+pr\s+(?:create|view|checks)\b")
 HOLDS_GH_RUN = re.compile(r"\bgh\s+run\b")
+# A git merge (not merge-base, merge-tree or mergetool), for the refusal that names the two forms.
+HOLDS_MERGE = re.compile(r"\bgit\s[^;&|\n]*?(?<![\w/-])merge(?![\w/-])")
 # What the PreToolUse guard looks for in the words of a command it cannot unwrap: a push, merge or
 # send-pack word, or a gh word.
 HOLDS_GUARDED = re.compile(r"\b(?:push|merge|send-pack)\b|(?<![\w.-])gh(?![\w.-])")
@@ -367,6 +398,12 @@ API_FIELD_OPTIONS = frozenset({"-F", "--field"})
 API_ENVIRONMENT = ("GH_HOST", "GH_CONFIG_DIR")
 REPO_REASON = "gh with --repo or -R would act on another repository"
 TITLE_REASON = "a quote is approved only around the whole value of --title (or -t) of gh pr create"
+MERGE_FORMS = (
+    "approved are git merge --no-edit <remote>/<base> and git merge --abort, each as its own command,"
+    " with no pipe, on your own feature branch (in another folder: git -C <worktree> merge ... or cd"
+    " <worktree> && git merge ...), in a repo listed with coven setup --pm-base-merge"
+    " <owner>/<repo>:<base>; only the user may add one, and it needs the production guard"
+)
 INTERACTIVE_REASON = (
     "gh pr with --web, -w, --editor or -e opens a browser or an editor, which would hang a"
     " background session"
@@ -521,6 +558,14 @@ WIDENING_BOOLEANS = ("push.followTags", "submodule.recurse")
 # The recurseSubmodules settings of a push and a fetch are a boolean or a word such as check or
 # on-demand; only these values are off.
 SUBMODULE_RECURSE_OFF = frozenset({"no", "false", "off", "0"})
+# Settings that change what `git merge --no-edit <remote>/<base>` does: options nobody typed
+# (--squash, -X theirs), another strategy (`ours` drops the base's changes), a merge driver (a
+# program that decides the content of a file) and a worktree in another folder. Lowercase, as in
+# REDIRECTING_CONFIG.
+MERGE_CONFIG = (
+    r"^(branch\..*\.mergeoptions|merge\..*\.driver|merge\.default|pull\.twohead|core\.worktree)$"
+)
+REMOTE_URL_KEYS = r"^remote\..*\.url$"
 # The remote a push or a fetch uses when no setting names another.
 DEFAULT_REMOTE = "origin"
 # `git fetch` takes -q and --quiet and no other option. A branch to fetch is a plain name: this
@@ -605,7 +650,7 @@ READ_ONLY_OPTIONS = {
     ),
     "cat-file": _allowed(flags="-t -s -e -p"),
 }
-APPROVED_SUBCOMMANDS = frozenset({"push", "fetch", "branch", *READ_ONLY_OPTIONS})
+APPROVED_SUBCOMMANDS = frozenset({"push", "fetch", "merge", "branch", *READ_ONLY_OPTIONS})
 FORMAT_OPTIONS = ("--format=", "--pretty=")
 SIGNATURE_PLACEHOLDER = "%G"  # git runs gpg to fill %G?, %GS, %GK...
 BRANCH_FLAGS = re.compile(r"-[arv]+|--list|--all|--remotes|--verbose|--show-current")
@@ -960,14 +1005,14 @@ def _github_slug(url: str) -> str | None:
     return f"{found[1]}/{name}".casefold()
 
 
-def _origin_slug(directory: str) -> str | None:
-    """The GitHub repository the `origin` remote of `directory` names, or None when there is no
-    origin or it is not a plain GitHub URL. Both the configured URL and the one git uses (after a
+def _remote_slug(directory: str, remote: str) -> str | None:
+    """The GitHub repository the remote `remote` of `directory` names, or None when there is no
+    such remote or it is not a plain GitHub URL. Both the configured URL and the one git uses (after a
     URL rewrite, `insteadOf`) must name the same repository, and there must be one URL."""
-    configured = _git(directory, "config", "--get-all", "remote.origin.url")
+    configured = _git(directory, "config", "--get-all", f"remote.{remote}.url")
     if not configured or len(configured.splitlines()) != 1:
         return None
-    in_use = _git(directory, "remote", "get-url", "origin")
+    in_use = _git(directory, "remote", "get-url", remote)
     slug = _github_slug(configured)
     return slug if slug is not None and slug == _github_slug(in_use or "") else None
 
@@ -980,7 +1025,7 @@ def _names_origin(value: str, directories: Sequence[str]) -> bool:
         return False
     _refuse_git_environment()
     named = value.casefold()
-    return all(_origin_slug(directory) == named for directory in directories)
+    return all(_remote_slug(directory, DEFAULT_REMOTE) == named for directory in directories)
 
 
 def _check_repo(value: str, directories: Sequence[str]) -> None:
@@ -1196,10 +1241,18 @@ def _chain_after(
     return None if separator in TAINTING else chained
 
 
+def _is_merge(words: Sequence[str]) -> bool:
+    return words[0] == "git" and _git_subcommand(words[1:]) == "merge"
+
+
 def _refuse_company(segments: Sequence[Segment]) -> None:
-    """A `gh run` command is approved only as its own command: after any `cd`, and before a final
-    `tail` or `head`."""
+    """A `gh run` command and a git merge are approved only as their own command, after any `cd`: a
+    fetch before a merge may bring a tag that git then reads for `<remote>/<base>`, after the hook
+    has looked. A final `tail` or `head` may follow a gh run, but not a merge, which a closed pipe
+    could stop halfway."""
     commands = [segment.words for segment in segments if segment.words[0] != "cd"]
+    if len(commands) > 1 and any(_is_merge(words) for words in commands):
+        raise Escalate(f"git merge next to another command or a pipe is refused; {MERGE_FORMS}")
     if commands and segments[-1].piped:
         commands.pop()
     if len(commands) > 1 and any(words[:2] == ["gh", "run"] for words in commands):
@@ -1282,11 +1335,13 @@ def _refuse_option(option: str) -> None:
     raise Escalate(f"git push option {option} is not approved automatically")
 
 
-def _refuse_protected(branches: Iterable[str], remote_default: str | None = None) -> None:
+def _refuse_protected(
+    branches: Iterable[str], remote_default: str | None = None, action: str = "pushing to"
+) -> None:
     protected = PROTECTED if remote_default is None else (*PROTECTED, remote_default.casefold())
     for branch in branches:
         if branch.casefold() in protected:
-            raise Escalate(f"pushing to {branch} (protected: {PROTECTED_LABEL})")
+            raise Escalate(f"{action} {branch} (protected: {PROTECTED_LABEL})")
 
 
 def _parse_push(arguments: Sequence[str]) -> Push:
@@ -1329,7 +1384,7 @@ def _git(directory: str, *args: str) -> str | None:
 def _current_branch(directory: str) -> str:
     branch = _git(directory, "symbolic-ref", "--quiet", "--short", "HEAD")
     if not branch:
-        raise Unsupported("HEAD is detached, so the branch to push cannot be resolved")
+        raise Unsupported("HEAD is detached, so the current branch cannot be resolved")
     return _branch_name(branch)
 
 
@@ -1527,13 +1582,18 @@ def _has_gitmodules(directory: str) -> bool:
     return bool(top) and os.path.isfile(os.path.join(top or "", ".gitmodules"))
 
 
-def _check_fetch_configuration(directory: str, remote: str) -> None:
+def _check_fetch_remote(directory: str, remote: str) -> None:
+    """The remote's own config: nothing that changes what a fetch of it does or where it writes."""
     settings = _remote_settings(directory, remote)
     changing = sorted(FETCH_REMOTE_VARIABLES & settings.keys())
     if changing:
         raise Escalate(f"remote.{remote}.{changing[0]} is set, which changes what a fetch does")
     _check_fetch_refspecs(remote, settings.get("fetch", []))
     _check_url_rewrites(directory, remote)
+
+
+def _check_fetch_configuration(directory: str, remote: str) -> None:
+    _check_fetch_remote(directory, remote)
     for key in FETCH_WIDENING_BOOLEANS:
         if _git(directory, "config", "--type=bool", "--get", key) == "true":
             raise Escalate(f"{key} is on, which fetches more than the command says")
@@ -1561,6 +1621,128 @@ def _check_fetch(step: GitStep) -> None:
     for directory in step.directories:
         name = fetch.remote if fetch.remote is not None else _fetch_remote(directory)
         _check_fetch_configuration(directory, _configured_remote(directory, name))
+
+
+def _parse_merge(arguments: Sequence[str]) -> tuple[str, str] | None:
+    """The remote and the base of `--no-edit <remote>/<base>`, or None for `--abort`; any other
+    arguments are refused."""
+    words = list(arguments)
+    if words == ["--abort"]:
+        return None
+    if len(words) == 2 and words[0] == "--no-edit" and not words[1].startswith("-"):
+        remote, _, base = words[1].partition("/")
+        if remote and base:
+            return remote, base
+    given = " ".join(words) or "no argument"
+    raise Escalate(f"git merge is not approved automatically with {given}")
+
+
+def _listed_base_merges() -> frozenset[tuple[str, str]]:
+    """The (repository in lower case, base) pairs the user listed in coven's config; Escalate when
+    the config cannot be used or has no guard."""
+    config = hook_support.sibling("guard_config")
+    try:
+        entries, latch = config.read_base_merges()
+    except (config.ConfigError, RuntimeError) as exc:  # RuntimeError: no home folder
+        raise Escalate(f"coven's config cannot be used ({exc})") from None
+    if not latch:
+        raise Escalate('coven\'s config has no "guard": "required"')
+    pairs = (entry.partition(":") for entry in entries)
+    return frozenset((slug.casefold(), base) for slug, _, base in pairs)
+
+
+def _merge_in_progress(directory: str) -> bool:
+    """Whether a merge waits for its commit in the worktree `directory` is in; Escalate when it is
+    in none (a bare repository, a `.git` folder)."""
+    found = _git(directory, "rev-parse", "--is-inside-work-tree", "--git-path", "MERGE_HEAD") or ""
+    inside, _, marker = found.partition("\n")
+    if inside != "true":
+        raise Escalate(f"{directory} is not a worktree")
+    return os.path.lexists(os.path.join(directory, marker))
+
+
+def _own_branch(directory: str, remotes: Iterable[str], bases: Collection[str]) -> str:
+    """The current branch, once it is a local one that is not protected, not the default branch of
+    one of `remotes` and not one of `bases`."""
+    branch = _current_branch(directory)
+    _require_local_branch(directory, branch)
+    for remote in remotes:
+        _refuse_protected([branch], _remote_default(directory, remote), action="merging into")
+    if branch.casefold() in (base.casefold() for base in bases):
+        raise Escalate(f"the current branch {branch} is the base itself")
+    return branch
+
+
+def _check_merge_configuration(directory: str, branch: str) -> None:
+    keys = _git(directory, "config", "--name-only", "--get-regexp", MERGE_CONFIG) or ""
+    for key in keys.splitlines():
+        if not key.startswith("branch.") or key == f"branch.{branch}.mergeoptions":
+            raise Escalate(f"{key} is set, which changes what a merge does")
+
+
+def _check_merged_name(directory: str, remote: str, base: str) -> None:
+    """`<remote>/<base>` must be the remote's branch to git and nothing else. Git itself is asked:
+    it prints the one ref it reads the name as (a symbolic ref's target), and nothing when several
+    match (a tag, a local branch, `refs/<remote>/<base>` or a file of that name in .git, all of
+    which it would pick first)."""
+    name = f"{remote}/{base}"
+    ref = _git(directory, "rev-parse", "--verify", "--quiet", "--symbolic-full-name", name)
+    if ref is None:
+        raise Escalate(f"{name} is not known here: run git fetch {remote} {base} first, on its own")
+    if ref != f"refs/remotes/{name}":
+        raise Escalate(
+            f"git reads {name} as another ref ({ref or 'several have that name'}), not only as the"
+            " remote's branch"
+        )
+
+
+def _check_base_merge(
+    directory: str, remote: str, base: str, listed: Collection[tuple[str, str]]
+) -> None:
+    if _merge_in_progress(directory):
+        raise Escalate(
+            "a merge is already in progress: solve it and finish with a plain git commit, or back"
+            " out with git merge --abort"
+        )
+    _check_fetch_remote(directory, _configured_remote(directory, remote))
+    slug = _remote_slug(directory, remote)
+    if slug is None:
+        raise Escalate(f"the URL of remote {remote} is not one GitHub repository")
+    if (slug, base) not in listed:
+        raise Escalate(f"{slug}:{base} is not listed in pm_base_merge of coven's config")
+    _check_merge_configuration(directory, _own_branch(directory, [remote], [base]))
+    _check_merged_name(directory, remote, base)
+
+
+def _check_merge_abort(directory: str, listed: Collection[tuple[str, str]]) -> None:
+    """`--abort` names no remote: one of the repository's remotes must be a listed repo."""
+    _merge_in_progress(directory)  # for its worktree check: with no merge, git says so itself
+    remotes: list[str] = []
+    bases: set[str] = set()
+    for line in (_git(directory, "config", "--get-regexp", REMOTE_URL_KEYS) or "").splitlines():
+        key, _, url = line.partition(" ")
+        found = {base for slug, base in listed if slug == _github_slug(url)}
+        if found:
+            remotes.append(key.removeprefix("remote.").removesuffix(".url"))
+            bases |= found
+    if not remotes:
+        raise Escalate("no remote of this repository is listed in pm_base_merge of coven's config")
+    _own_branch(directory, remotes, bases)
+
+
+def _check_merge(step: GitStep) -> None:
+    """Any refusal names the two approved forms."""
+    try:
+        _refuse_git_environment()
+        source = _parse_merge(step.arguments)
+        listed = _listed_base_merges()
+        for directory in step.directories:
+            if source is None:
+                _check_merge_abort(directory, listed)
+            else:
+                _check_base_merge(directory, *source, listed)
+    except (Escalate, Unsupported) as exc:
+        raise Escalate(f"{exc}; {MERGE_FORMS}") from None
 
 
 def _options_before_paths(arguments: Sequence[str]) -> Iterable[str]:
@@ -1607,6 +1789,9 @@ def _check_read_only(step: GitStep) -> None:
 
 
 def _check_step(step: GitStep) -> None:
+    if step.subcommand == "merge":
+        _check_merge(step)
+        return
     _refuse_git_environment()
     if step.subcommand == "push":
         _check_push(step)
@@ -1614,6 +1799,19 @@ def _check_step(step: GitStep) -> None:
         _check_fetch(step)
     else:
         _check_read_only(step)
+
+
+def _unsupported(command: str, reason: Unsupported) -> str:
+    """The refusal of a command the hook cannot read or check, with the forms it does approve."""
+    if HOLDS_PUSH.search(command):
+        return SPLIT.format(reason=reason)
+    if HOLDS_GH_PR.search(command):
+        return GH_HINT.format(reason=reason)
+    if HOLDS_GH_RUN.search(command):
+        return ESCALATE.format(reason=f"{reason}; {RUN_FORMS}")
+    if HOLDS_MERGE.search(command):
+        return ESCALATE.format(reason=f"{reason}; {MERGE_FORMS}")
+    return ESCALATE.format(reason=reason)
 
 
 def decide(call: Call) -> str | None:
@@ -1626,13 +1824,7 @@ def decide(call: Call) -> str | None:
     except Escalate as exc:
         return ESCALATE.format(reason=exc)
     except Unsupported as exc:
-        if HOLDS_PUSH.search(call.command):
-            return SPLIT.format(reason=exc)
-        if HOLDS_GH_PR.search(call.command):
-            return GH_HINT.format(reason=exc)
-        if HOLDS_GH_RUN.search(call.command):
-            return ESCALATE.format(reason=f"{exc}; {RUN_FORMS}")
-        return ESCALATE.format(reason=exc)
+        return _unsupported(call.command, exc)
     return None
 
 
