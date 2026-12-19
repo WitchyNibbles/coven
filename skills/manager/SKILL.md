@@ -313,9 +313,11 @@ defects`, `type: reference`) with one line each:
 
 `- D12 | open | <system> | <date found> | <project>/<task> | <what is wrong>`
 
-`<system>` is the name in `systems/guard.json`, or the map entry's name when it has no target; a
-defect that reaches several has them all, with commas. The state is `open`, `accepted <date>` or
-`fixed <date>`. An id is never used again.
+`<system>` is the name in `systems/guard.json`, or the map entry's name when it has no target,
+written as `guard.json` writes it, letter case included (`coven approve` refuses a step while an
+open defect's system differs from a `guard.json` one only in case); a defect that reaches several
+has them all, with commas. The state is `open`, `accepted <date>` or `fixed <date>`. An id is never
+used again.
 
 - A PM reports a defect in a `QUESTION` or under `Defects found:`. Write its line and commit it
   before you answer that message or show any step for that system. A finding counts whatever its
@@ -335,7 +337,7 @@ defect that reaches several has them all, with commas. The state is `open`, `acc
   question that showed them the defect: the one that set `accepted <date>` on the list, or the
   question of this step. A yes to something else never counts. It holds for later steps until one
   makes the defect reach more than that question showed: then ask again, with the defect in the
-  question.
+  question. Judge that by the defect's line on the list; when unsure, ask again.
 - A `BLOCKED` that names a defect found after the step was sent stops that step: do not run it,
   and with a guard on revoke its approval. The step leaves `Waiting on you` and the record's
   pending steps. Then the defect is a new one, as above. A `QUESTION` about a defect found after

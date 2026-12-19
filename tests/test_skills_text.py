@@ -1179,6 +1179,30 @@ def test_accepted_is_the_users_answer_to_a_question_that_showed_the_defect(
     assert "A yes to something else never counts" in part
 
 
+def test_a_manager_judges_whether_a_step_reaches_more_by_the_defects_line(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert "Judge that by the defect's line on the list; when unsure, ask again" in part
+    assert "with the defect in the question. Judge that" in part
+
+
+def test_a_listed_system_is_written_as_guard_json_writes_it_letter_case_included(
+    manager_path: Path,
+) -> None:
+    part = manager_defects_part(manager_path)
+    assert "written as `guard.json` writes it, letter case included" in part
+
+
+def test_only_the_source_says_that_coven_approve_refuses_a_system_that_differs_in_case() -> None:
+    refusal = (
+        "`coven approve` refuses a step while an open defect's system differs from a `guard.json` "
+        "one only in case"
+    )
+    assert refusal in manager_defects_part(MANAGER_SOURCES["claude"])
+    assert "coven approve" not in manager_defects_part(MANAGER_SOURCES["opencode"])
+
+
 def test_accepted_holds_for_later_steps_until_one_reaches_more_than_the_question_showed(
     manager_path: Path,
 ) -> None:
