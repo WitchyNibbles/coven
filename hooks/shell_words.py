@@ -26,9 +26,11 @@ also counts as inert, and blanks with the data, every simple command whose word 
 text has no `(` (zsh reads `a=(...)` and `for v (...)` words as data). `lone_data` is the wider
 form of `lone`: the first words of a command whose other words are data (prod-guard's `coven memory
 search <words>`), under the same limits, those of `_is_lone_data`, and only on a line that writes
-no file. Nothing is blanked when anything left as code holds a `$` or a backtick (`cd $HOME/r`,
-`echo $[$_]`): bash's `$_` is the last word of the previous command, a blanked message or the
-self-check's words, and arithmetic on `a[$(...)]` runs it. Any other line comes back unchanged.
+no file. Nothing is blanked when anything left as code holds a `$`, a backtick or zsh's `~_`
+(`cd $HOME/r`, `echo $[$_]`, `git -C ~_ status`): `$_` is the last word of the previous command, a
+blanked message or the self-check's words, zsh reads `~_` as that word when it is an absolute path
+(also with a quote or a backslash between, `~""_`, and as `~{_,_}` or `{~,a}_`), and arithmetic on
+`a[$(...)]` runs it. Any other line comes back unchanged.
 
 `quoted_heredoc_spans(command)` gives where each (quoted) heredoc body of a line is, for the
 OpenCode server guard, which reads such a body as literal text.
@@ -55,7 +57,10 @@ Inert, by first word (any other first word, an assignment, `if`, a wrapper or `$
 
     cat tee echo grep ls mkdir   always
     cd pwd wc head tail          always
-    printf  no `-v NAME` (it may set PATH), also glued (`-vNAME`)
+    printf  no `-v NAME` (it may set PATH), also glued (`-vNAME`); no `%n` conversion in a word
+            (zsh stores a count in the variable NAME of the next word: `%5n`, `%*n`, `%ln`, or
+            the letter spelled by an escape; `%%` is a plain percent); no word of unknown value
+            (`$f`, a glob, a brace, `~`)
     rg      no `--pre`, `--pre-glob`, `--hostname-bin`, and no word that may expand
     ag      no abbreviation of `--pager` from `--pa`, and no word that may expand
     sort    no abbreviation of `--compress-program` from `--co`, and no word that may expand
@@ -1572,8 +1577,18 @@ TEXT_COMMANDS = frozenset({"echo", "printf"})
 # last word of the previous command (a message, the self-check's words), and arithmetic on
 # `a[$(...)]` runs it.
 EXPANSION_MARKS = frozenset("$`")
+# The same word in zsh: `~_` is the value of `$_` when that is an absolute path (a name after `~` is
+# looked up as a parameter, and no other parameter holds a word of an inert command). A quote or a
+# backslash after the `~` changes nothing (`~""_`, `~\_`), nor does a brace expansion (`~{_,_}`,
+# `{~,a}_`), and a backslash before a newline is no character at all.
+LAST_WORD_TILDE = re.compile(r"~[\"'\\]*_")
 # `printf -v NAME` sets a variable, which may be PATH: the commands after it may then run anything.
 PRINTF_VARIABLE = "-v"
+# So does the conversion `%n` of a zsh printf: it stores the count of characters written in the
+# variable named by the next word. Flags, width, precision and length letters may stand between
+# (`%5n`, `%*n`, `%ln`), and a backslash escape may spell the letter (`%\x6e`, `%\156`): after a
+# `%` any backslash counts. `%%` is a plain percent sign and is dropped first.
+PRINTF_COUNT = re.compile(r"%[-+ #'.*$0-9hlLqjzt]*[n\\]")
 
 
 def _runs_a_command(value: str | None, options: Sequence[tuple[str, int]]) -> bool:
@@ -1596,11 +1611,21 @@ def _git_is_inert(words: Sequence[Word]) -> bool:
     )
 
 
+def _prints_only(value: str | None) -> bool:
+    """Whether a printf word, of a value known, sets no variable: it is no `-v` option (`-vNAME`
+    too) and holds no `%n` conversion (`PRINTF_COUNT`)."""
+    return (
+        value is not None
+        and not value.startswith(PRINTF_VARIABLE)
+        and not PRINTF_COUNT.search(value.replace("%%", ""))
+    )
+
+
 def _is_inert(words: Sequence[Word]) -> bool:
     """Whether a simple command runs nothing it is given (the table in the module docstring)."""
     name = words[0].value
     if name == "printf":
-        return not any((word.value or "").startswith(PRINTF_VARIABLE) for word in words[1:])
+        return all(_prints_only(word.value) for word in words[1:])
     if name in ALWAYS_INERT:
         return True
     if name is not None and name in COMMAND_OPTIONS:
@@ -1680,8 +1705,9 @@ def code_text(command: str, lone: Sequence[str] = (), lone_data: Sequence[str] =
     rules. Not on a line that writes a file other than `/dev/null`: the file may be the program
     that the command's name then runs (`cat x > ~/bin/NAME; NAME ...`).
 
-    When what is left as code holds a `$` or a backtick, nothing is blanked: it may expand to
-    the blanked text (`$_` after a message, then `echo $[$_]` runs `a[$(...)]` in bash)."""
+    When what is left as code holds a `$`, a backtick or zsh's `~_` (`_may_expand_to_the_blanked`),
+    nothing is blanked: it may expand to the blanked text (`$_` after a message, then
+    `echo $[$_]` runs `a[$(...)]` in bash; `~_` after a search, then `git -C ~_ commit` in zsh)."""
     scanned = _scan(command, comments=True, substitutions=False)
     if scanned is None:
         return command
@@ -1706,9 +1732,23 @@ def code_text(command: str, lone: Sequence[str] = (), lone_data: Sequence[str] =
     for c in simple:
         spans += _code_data(c, keep_messages=rewrites, keep_text=piped or rewrites)
     blanked = _blanked(command, spans)
-    if EXPANSION_MARKS.intersection(blanked):
-        return command  # what is left may expand to the blanked text (`$_`, `$[...]`)
+    if _may_expand_to_the_blanked(blanked):
+        return command
     return blanked
+
+
+def _may_expand_to_the_blanked(code: str) -> bool:
+    """Whether a word of the code left may expand to the text blanked before it: a `$` or a backtick
+    (`$_`, `$[...]`), or zsh's `~_` as it is written or once the braces of its word are expanded
+    (`LAST_WORD_TILDE`; a word whose braces cannot be told counts)."""
+    if EXPANSION_MARKS.intersection(code):
+        return True
+    for chunk in code.replace("\\\n", "").split():
+        if "~" in chunk and "_" in chunk:
+            words = brace_words(chunk)
+            if words is None or any(LAST_WORD_TILDE.search(word) for word in words):
+                return True
+    return False
 
 
 # brace_words: the one brace expander of the guards.

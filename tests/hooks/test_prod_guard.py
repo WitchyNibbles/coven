@@ -9666,7 +9666,11 @@ def test_a_read_of_the_role_after_an_empty_heredoc_body_stays_allowed(
 
 # `orders-db` by its name alone, as a store names a system: any mention of it in code is refused.
 SEARCH_GUARD = {
-    "targets": [*GUARD["targets"], {"system": "orders", "kind": "gated", "match": ["orders-db"]}]
+    "targets": [
+        *GUARD["targets"],
+        {"system": "orders", "kind": "gated", "match": ["orders-db"]},
+        {"system": "share", "kind": "gated", "match": ["/mnt/live-share"]},
+    ]
 }
 SEARCH_HOST = "orders-db.example.internal"
 
@@ -9703,6 +9707,12 @@ SEARCHES = [
     "ls; coven memory search orders-db",
     f"printenv {ROLE}; coven memory search orders-db",
     "coven memory search orders-db; coven memory search mail-cli send",
+    # honest neighbours of the `~_` lines below: nothing there reads the last word
+    "coven memory search orders-db; git status",
+    'git commit --allow-empty -m "about ~_ in zsh, orders-db"',
+    "coven memory search orders-db; git -C ~/my_repo status",
+    "printf '%s\\n' orders-db",
+    "printf '%s\\n' orders-db; git status",
 ]
 
 
@@ -9767,6 +9777,48 @@ def test_a_search_that_is_not_lone_is_read_whole(
     search_store: Path, command: str, role: str | None
 ) -> None:
     assert decide(bash(command), search_store, role) is not None
+
+
+# zsh reads `~_` as the value of `$_`, the last word of the command before it: after a search
+# or a message that names the store or a live system, it hands that name back as a path.
+LAST_WORD_TWINS = {
+    "git-C": "coven memory search {store}; git -C ~_ commit --allow-empty -m x",
+    "cd": "coven memory search {store}; cd ~_ && git commit --allow-empty -m x",
+    "mkdir": "coven memory search {store}/approvals/new; mkdir ~_",
+    "target-of-the-guard-file": "coven memory search /mnt/live-share/a; cat ~_",
+    "message": "git commit -m {store}; git -C ~_ commit --allow-empty -m x",
+    "quoted-empty": 'coven memory search {store}; git -C ~""_ commit --allow-empty -m x',
+    "quoted-name": "coven memory search {store}; git -C ~'_' commit --allow-empty -m x",
+    "backslash": "coven memory search {store}; git -C ~\\_ commit --allow-empty -m x",
+    "brace-name": "coven memory search {store}; git -C ~{{_,_}} commit --allow-empty -m x",
+    "brace-tilde": "coven memory search {store}; git -C {{~,a}}_ commit --allow-empty -m x",
+}
+
+
+@pytest.mark.parametrize("command", LAST_WORD_TWINS.values(), ids=list(LAST_WORD_TWINS))
+@pytest.mark.parametrize("role", [None, "pm"], ids=["unrestricted", "restricted"])
+def test_a_tilde_underscore_after_a_search_or_a_message_is_read_whole(
+    search_store: Path, command: str, role: str | None
+) -> None:
+    assert decide(bash(command.format(store=search_store)), search_store, role) is not None
+
+
+# `printf %n NAME` sets the variable NAME, PATH included: what runs after it is no longer `coven`.
+PRINTF_COUNTS = {
+    "plain": "printf %n PATH; coven memory search orders-db",
+    "width": "printf %5n PATH; coven memory search orders-db",
+    "star": "printf '%*n' 1 PATH; coven memory search orders-db",
+    "length": "printf %ln PATH; coven memory search orders-db",
+    "escaped-letter": "printf '%\\x6e' PATH; coven memory search orders-db",
+}
+
+
+@pytest.mark.parametrize("command", PRINTF_COUNTS.values(), ids=list(PRINTF_COUNTS))
+@pytest.mark.parametrize("role", [None, "pm"], ids=["unrestricted", "restricted"])
+def test_a_printf_that_sets_a_variable_hides_nothing(
+    search_store: Path, command: str, role: str | None
+) -> None:
+    assert decide(bash(command.format(store=search_store)), search_store, role) is not None
 
 
 @pytest.mark.parametrize(

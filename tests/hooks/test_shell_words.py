@@ -553,6 +553,51 @@ def test_code_text_keeps_file_flags_redirect_targets_and_unknown_echo_words():
     assert "orders-db" in code_text("echo 'a $ orders-db' >> n.md")
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf %n PATH",
+        "printf '%n' PATH",
+        "printf %5n PATH",
+        "printf '%*n' 1 PATH",
+        "printf %ln PATH",
+        "printf %hhn PATH",
+        "printf '%-5.2zn' PATH",
+        "printf '%s%n' x PATH",
+        "printf '%s\\n%n' x PATH",
+        "printf %'n' PATH",
+        "printf %\\n PATH",
+        "printf '%\\x6e' PATH",
+        "printf '%5\\156' PATH",
+        "printf '%%%n' PATH",
+        "printf -- %n PATH",
+        "printf %s %n",
+        "printf '%s\\n' %n",
+        "printf %{n,m} PATH",
+        "printf ~_ PATH",
+        "printf '%s' *",
+    ],
+)
+def test_a_printf_that_may_set_a_variable_is_not_inert(command):
+    text = f"{command}; cat <<'EOF'\npsql -h orders-db\nEOF"
+    assert code_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("command", "data"),
+    [
+        ("printf '%s\\n' orders-db", ["'%s\\n'", "orders-db"]),
+        ("printf '%s\\n' text", ["'%s\\n'", "text"]),
+        ("printf '%d%%\\n' 5", ["'%d%%\\n'", "5"]),
+        ("printf 'name: %s\\n' abc", ["'name: %s\\n'", "abc"]),
+        ("printf '%5s|%-5d|%.2f\\n' a 1 2", ["'%5s|%-5d|%.2f\\n'", "a", "1", "2"]),
+        ("printf '%s\\n' orders-db; git status", ["'%s\\n'", "orders-db"]),
+    ],
+)
+def test_a_printf_of_text_stays_inert(command, data):
+    assert code_text(command) == spaced(command, *data)
+
+
 def test_hash_inside_a_word_is_not_a_comment():
     assert code_text("echo a#$(id)") == "echo a#$(id)"
 
@@ -790,6 +835,76 @@ SEARCHES_LEFT_AS_CODE = {
 @pytest.mark.parametrize("command", SEARCHES_LEFT_AS_CODE.values(), ids=list(SEARCHES_LEFT_AS_CODE))
 def test_a_search_that_is_not_lone_stays_code(command):
     assert search_text(command) == command
+
+
+# zsh reads `~_` as the value of `$_`, the last word of the command before it, when that is an
+# absolute path: a name or a store that a search or a message holds comes back as a word.
+LAST_WORD = {
+    "git-C": "coven memory search /srv/coven-memory; git -C ~_ commit --allow-empty -m x",
+    "cd": "coven memory search /srv/coven-memory; cd ~_ && git commit --allow-empty -m x",
+    "mkdir": "coven memory search /srv/coven-memory/approvals/new; mkdir ~_",
+    "target": "coven memory search /mnt/live-share/a; cat ~_",
+    "message": "git commit -m /srv/coven-memory; git -C ~_ commit --allow-empty -m x",
+    "path": "coven memory search /srv/x; cat ~_/y",
+    "quoted": 'coven memory search /srv/x; cat ~""_',
+    "quoted-single": "coven memory search /srv/x; cat ~'_'",
+    "quoted-name": 'coven memory search /srv/x; cat ~"_"',
+    "backslash": "coven memory search /srv/x; cat ~\\_",
+    "continued-line": "coven memory search /srv/x; cat ~\\\n_",
+    "brace-name": "coven memory search /srv/x; cat ~{_,_}",
+    "brace-empty-first": "coven memory search /srv/x; cat ~{,_}",
+    "brace-tilde": "coven memory search /srv/x; cat {~,a}_",
+    "brace-both": "coven memory search /srv/x; cat {~,a}{_,b}",
+    "brace-nested": "coven memory search /srv/x; cat {{~,a},b}_",
+    "in-an-assignment": "coven memory search /srv/x; d=~_; cat $d",
+    "echo-then": "echo /srv/x; cat ~_",
+    "heredoc-then": "cat <<'EOF'\n/srv/x\nEOF\ncat ~_",
+}
+
+
+@pytest.mark.parametrize("command", LAST_WORD.values(), ids=list(LAST_WORD))
+def test_a_tilde_underscore_in_the_code_keeps_the_line_whole(command):
+    assert search_text(command) == command
+
+
+@pytest.mark.parametrize("command", LAST_WORD.values(), ids=list(LAST_WORD))
+def test_a_tilde_underscore_in_the_code_keeps_the_line_whole_without_a_search(command):
+    assert code_text(command) == command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git commit -m x; git -C ~_ commit -m y",
+        "grep /srv/x f; cat ~_",
+        "git commit -m x; cat ~{a,_}",
+    ],
+)
+def test_a_tilde_underscore_after_any_blanked_text_keeps_the_line_whole(command):
+    assert code_text(command) == command
+
+
+@pytest.mark.parametrize(
+    ("command", "data"),
+    [
+        # a `~_` in blanked text is no word of the code
+        ('git commit -m "about ~_ in zsh, orders-db"', ['"about ~_ in zsh, orders-db"']),
+        ("git commit -m '~_' && git status", ["'~_'"]),
+        ("echo '~_ orders-db' > /dev/null", ["'~_ orders-db'"]),
+        ("grep '~_' notes.md", ["'~_'"]),
+        ("coven memory search '~_ orders-db'; git status", ["coven memory search '~_ orders-db'"]),
+        # other tildes, and an underscore elsewhere, name no last word
+        (
+            "coven memory search orders-db; git -C ~/my_repo status",
+            ["coven memory search orders-db"],
+        ),
+        ("coven memory search orders-db; cat ~/_x ~a_ ~/a~/_", ["coven memory search orders-db"]),
+        ("coven memory search orders-db; git status", ["coven memory search orders-db"]),
+        ("coven memory search orders-db", ["coven memory search orders-db"]),
+    ],
+)
+def test_text_that_reads_no_last_word_is_still_blanked(command, data):
+    assert search_text(command) == spaced(command, *data)
 
 
 def test_no_lone_search_by_default():
