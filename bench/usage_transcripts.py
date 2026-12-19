@@ -182,6 +182,9 @@ class _Transcript:
             case _:
                 pass  # a line of another type holds nothing the interface keeps
 
+    def add_unread_line(self) -> None:
+        self._unread_lines += 1
+
     def session(self, role: str) -> Session:
         return Session(
             role, tuple(self._messages.values()), tuple(self._calls.values()), self._unread_lines
@@ -222,12 +225,19 @@ class _Transcript:
 
     def _add_user(self, record: Mapping[str, object]) -> None:
         at = _timestamp(record.get("timestamp"))
+        results = [
+            block
+            for block in _blocks(_object(record.get("message")).get("content"))
+            if block.get("type") == "tool_result"
+        ]
         if at is None:
+            # Without a time the result cannot end its call: that is a line lost, not a line of no use.
+            if results:
+                self.add_unread_line()
             return
         answers = _object(_object(record.get("toolUseResult")).get("answers"))
-        for block in _blocks(_object(record.get("message")).get("content")):
-            if block.get("type") == "tool_result":
-                self._close_call(block, at, answers)
+        for block in results:
+            self._close_call(block, at, answers)
 
     def _close_call(
         self, result: Mapping[str, object], at: datetime, answers: Mapping[str, object]
@@ -250,11 +260,14 @@ def _lines(path: Path) -> Iterator[str]:
 
 
 def _first_timestamp(path: Path) -> datetime | None:
-    for line in _lines(path):
-        record = _record(line)
-        moment = _timestamp(record.get("timestamp")) if record else None
-        if moment is not None:
-            return moment
+    try:
+        for line in _lines(path):
+            record = _record(line)
+            moment = _timestamp(record.get("timestamp")) if record else None
+            if moment is not None:
+                return moment
+    except OSError:
+        pass  # `read_sessions` meets the same error on this file and counts it
     return None
 
 
@@ -269,11 +282,14 @@ def _is_subagent(path: Path, projects: Path) -> bool:
     return SUBAGENTS_FOLDER in path.relative_to(projects).parts[:-1]
 
 
-def _subagent_role(path: Path) -> str:
+def _subagent_role(path: Path, transcript: _Transcript) -> str:
     meta = path.with_name(f"{path.stem}.meta.json")
     try:
         agent_type = _object(json.loads(meta.read_text(encoding="utf-8"))).get("agentType")
     except (FileNotFoundError, ValueError):
+        return "other"
+    except OSError:
+        transcript.add_unread_line()
         return "other"
     return _role(agent_type) if isinstance(agent_type, str) else "other"
 
@@ -288,13 +304,21 @@ def read_sessions(projects: Path) -> Iterator[Session]:
     """One session per transcript file under `projects`, in the order the files started.
 
     A message id met in an earlier file belongs to that file: the later file drops it, with its
-    calls, so a resumed session does not count its history twice.
+    calls, so a resumed session does not count its history twice. A file or `.meta.json` that
+    cannot be read (no permission, a folder of that name) is cut there and counts as one unread
+    line of its session.
     """
     earlier_ids: set[str] = set()
     for path in _reading_order(projects):
         transcript = _Transcript(earlier_ids)
-        for line in _lines(path):
-            transcript.add_line(line)
+        try:
+            for line in _lines(path):
+                transcript.add_line(line)
+        except OSError:
+            transcript.add_unread_line()  # the file is cut here; the lines before it stay
         earlier_ids.update(transcript.message_ids)
-        role = _subagent_role(path) if _is_subagent(path, projects) else _main_role(transcript)
+        if _is_subagent(path, projects):
+            role = _subagent_role(path, transcript)
+        else:
+            role = _main_role(transcript)
         yield transcript.session(role)

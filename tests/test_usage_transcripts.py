@@ -2,9 +2,10 @@
 are read. Every transcript is built under `tmp_path` for an invented shop and its orders."""
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 from support import REPO, load_module
@@ -465,6 +466,101 @@ def test_invalid_bytes_do_not_stop_the_read(transcripts: ModuleType, tmp_path: P
 
     assert [m.id for m in session.messages] == ["m1"]
     assert session.unread_lines == 1
+
+
+def test_a_folder_named_like_a_transcript_counts_as_one_unread_line(
+    transcripts: ModuleType, tmp_path: Path
+) -> None:
+    (tmp_path / "-shop" / "orders.jsonl").mkdir(parents=True)
+    write_lines(tmp_path / "-shop" / "main.jsonl", assistant(at(0), "m1"))
+
+    sessions = read_all(transcripts, tmp_path)
+
+    assert [(len(s.messages), s.unread_lines) for s in sessions] == [(1, 0), (0, 1)]
+
+
+def test_a_file_that_cannot_be_opened_counts_as_one_unread_line(
+    transcripts: ModuleType, tmp_path: Path
+) -> None:
+    locked = write_lines(tmp_path / "-shop" / "locked.jsonl", assistant(at(0), "m1"))
+    write_lines(tmp_path / "-shop" / "main.jsonl", assistant(at(1), "m2"))
+    locked.chmod(0)
+    try:
+        sessions = read_all(transcripts, tmp_path)
+    finally:
+        locked.chmod(0o600)
+
+    assert [([m.id for m in s.messages], s.unread_lines) for s in sessions] == [
+        (["m2"], 0),
+        ([], 1),
+    ]
+
+
+class _FailsAfterOneLine:
+    def __init__(self, first: str) -> None:
+        self._first = first
+
+    def __enter__(self) -> "_FailsAfterOneLine":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def __iter__(self) -> Iterator[str]:
+        yield self._first
+        raise OSError("input/output error")
+
+
+def test_a_read_that_fails_half_way_keeps_the_lines_before_it(
+    transcripts: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = write_lines(tmp_path / "-shop" / "main.jsonl", assistant(at(0), "m1"))
+    first = path.read_text(encoding="utf-8")
+    real_open = Path.open
+
+    def open_path(self: Path, *args: Any, **kwargs: Any) -> Any:
+        return _FailsAfterOneLine(first) if self == path else real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_path)
+
+    session = read_one(transcripts, tmp_path)
+
+    assert [m.id for m in session.messages] == ["m1"]
+    assert session.unread_lines == 1
+
+
+def test_a_meta_file_that_cannot_be_read_gives_role_other_and_one_unread_line(
+    transcripts: ModuleType, tmp_path: Path
+) -> None:
+    subagents = tmp_path / "-shop" / "main" / "subagents"
+    write_lines(subagents / "agent-7.jsonl", assistant(at(0), "m1"))
+    (subagents / "agent-7.meta.json").mkdir()
+
+    session = read_one(transcripts, tmp_path)
+
+    assert (session.role, [m.id for m in session.messages], session.unread_lines) == (
+        "other",
+        ["m1"],
+        1,
+    )
+
+
+def test_a_tool_result_without_a_time_counts_as_an_unread_line(
+    transcripts: ModuleType, tmp_path: Path
+) -> None:
+    result = tool_result(at(1), "t1")
+    del result["timestamp"]
+    write_lines(
+        tmp_path / "-shop" / "main.jsonl",
+        assistant(at(0), "m1", tool_use("t1", "Bash", command="ls")),
+        result,
+        {"type": "user", "message": {"role": "user", "content": "hello"}},
+    )
+
+    session = read_one(transcripts, tmp_path)
+
+    assert session.unread_lines == 1
+    assert session.calls[0].ended is None
 
 
 def test_roles_are_the_ones_the_report_groups_by(transcripts: ModuleType) -> None:
