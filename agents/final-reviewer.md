@@ -44,6 +44,9 @@ new suppressions needs a stated reason, or it is a finding.
 Tests: two-edit check on every new test. Would it fail if the behaviour broke? Would it still pass
 if only the internals changed?
 
+Bug fixes: a fix whose only test is the reported row is a finding, and so is a report without the
+count of the same mistake elsewhere.
+
 Structure: a blocker only with a concrete failing case or concrete cost. Look for ad-hoc branches in
 unrelated flows, thin pass-through wrappers, logic outside its owning module, non-atomic updates.
 

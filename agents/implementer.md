@@ -15,6 +15,11 @@ Before the first test run, find every outside service the code under test reache
 brokers, HTTP services, a hardcoded fallback URL) and mock or fake it. A test never connects to a
 real system.
 
+When the task fixes a bug, the fix covers the kind of mistake, not the reported row: look for the
+same mistake elsewhere and report the count, zero included, and write a test that fails for the
+whole kind. When that needs files outside the task's list, change nothing there and say so in the
+report.
+
 Every process you start ends before you report: stdin from `/dev/null`, under `timeout`, nothing
 left in the background. To run generated lines in a real shell in coven, use `python3
 tests/reaping.py prove FILE`; in another repo, use its helper when it has one.

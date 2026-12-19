@@ -870,3 +870,155 @@ def test_every_decision_the_gm_asks_points_to_the_question_tool(anchor: str) -> 
     assert holding, anchor
     for unit in holding:
         assert "Asking the user" in unit, unit
+
+
+# --- a known defect: what it is, when it is reported, what a bug fix covers ---------------------
+
+PM_SOURCES = {
+    "claude": PM,
+    "opencode": OVERRIDES / "agents" / "project-manager.md",
+}
+
+
+def flat(path: Path) -> str:
+    """A text with every run of whitespace as one space, so line wrapping does not matter."""
+    return " ".join(path.read_text(encoding="utf-8").split())
+
+
+def known_defects_part(path: Path) -> str:
+    """The PM's "Known defects." part: from its first words up to "Production."."""
+    text = flat(path)
+    start = text.find("Known defects. A defect matters")
+    assert start >= 0, f"{path.name} has no Known defects part"
+    return text[start : text.index("Production. Any change")]
+
+
+@pytest.fixture(params=sorted(PM_SOURCES), ids=sorted(PM_SOURCES))
+def pm_path(request: pytest.FixtureRequest) -> Path:
+    return PM_SOURCES[request.param]
+
+
+def test_the_known_defects_part_comes_before_production(pm_path: Path) -> None:
+    text = flat(pm_path)
+    start = text.find("Known defects. A defect matters")
+    assert 0 <= start < text.index("Production. Any change")
+
+
+def test_a_defect_matters_to_a_step_that_changes_enables_or_loads_it(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "A defect matters to a step when the step changes it, switches it on, or sends more work "
+        "through it"
+    ) in part
+
+
+def test_a_defect_broken_whatever_anyone_intended_stays_a_defect_when_always_there(
+    pm_path: Path,
+) -> None:
+    part = known_defects_part(pm_path)
+    assert "Broken whatever anyone intended" in part
+    assert "It is a defect even if the live system has always done it" in part
+
+
+def test_a_difference_from_the_spec_is_settled_by_who_set_it_else_one_question(
+    pm_path: Path,
+) -> None:
+    part = known_defects_part(pm_path)
+    assert "Different from the spec: it may be deliberate" in part
+    assert "(history, the store, tickets)" in part
+    assert "If not, it is one `QUESTION`" in part
+
+
+def test_a_defect_is_reported_when_found_and_never_first_in_done(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert "Report it when you find it, never first in `DONE`" in part
+    assert "as a `QUESTION` when the step needs a decision" in part
+    assert (
+        "else under `Defects found:`, right below the first line of your next message, one line each"
+    ) in part
+
+
+def test_a_side_note_counts_as_a_defect_found(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert "A side note counts as found" in part
+    assert "in a role agent's report" in part
+
+
+def test_the_fix_is_prepared_in_the_same_task(pm_path: Path) -> None:
+    assert "Prepare its fix in the same task" in known_defects_part(pm_path)
+
+
+def test_the_spec_alone_never_settles_which_of_two_live_rules_wins(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert "choosing which of two live rules or values wins" in part
+    assert (
+        "only a dated decision of the user or the business settles it, never the spec alone" in part
+    )
+    assert "send one `QUESTION` with what the spec says as the recommendation" in part
+    assert "hold the step until the answer" in part
+
+
+def test_a_production_step_states_its_known_defects_in_four_forms(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert "read the store's `systems/defects.md`" in part
+    for form in (
+        "`Known defects: none (<what you checked>)`",
+        "`Known defects: fixes <ids>`",
+        "`Known defects: unrelated <ids> (<why the step does not reach them>)`",
+        "`Known defects: accepted <ids> (<date>, <project>/<task>)`",
+    ):
+        assert form in part, form
+    assert "A defect with no id yet is named in words; the GM gives it one" in part
+
+
+def test_an_accepted_defect_is_the_users_answer_given_with_the_defect_in_the_question(
+    pm_path: Path,
+) -> None:
+    part = known_defects_part(pm_path)
+    assert "the user's answer, given after seeing the defect in the question itself" in part
+
+
+def test_the_prod_step_bullet_points_to_the_known_defects_lines(pm_path: Path) -> None:
+    text = flat(pm_path)
+    assert ("and what each changes, then its `Known defects:` lines (see Known defects).") in text
+
+
+def test_a_defect_found_after_the_approval_stops_the_run(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    claude = "Found after the approval and before the run: do not run the step, send `BLOCKED`"
+    opencode = (
+        "Found after you sent the step and before the reply says it ran: send `BLOCKED` at once"
+    )
+    assert (claude if pm_path == PM else opencode) in part
+    assert (
+        "Found after the go-live: send a `QUESTION` at once that recommends stopping or rolling back"
+        in part
+    )
+
+
+def test_a_pr_that_deploys_on_merge_opens_with_its_known_defects_lines(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "A PR whose merge deploys it has the `Known defects:` lines at the top of its description"
+    ) in part
+
+
+def test_a_bug_fix_covers_the_kind_of_mistake_and_counts_it_zero_included(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert "A bug fix covers the kind of mistake, not the reported row" in part
+    assert "report the count, zero included" in part
+    assert "Add a check that fails for the whole kind where it gets in" in part
+    assert "propose it as its own task in `DONE`" in part
+
+
+def test_a_change_to_live_rules_compares_the_outcome_before_and_after(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert "compares the outcome on the same inputs before and after" in part
+    assert "not only that it applied" in part
+
+
+def test_a_plan_that_must_never_run_again_is_deleted_or_made_to_refuse(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "Delete a plan or script that must never run again, or make it refuse: a note is not enough"
+    ) in part
