@@ -148,8 +148,9 @@ The store gets one entry, `systems/defects.md`, with one line per defect:
 
 `- D12 | open | <system> | <date> | <project>/<task> | <what is wrong>`
 
-- A PM reports a defect when it finds it, not in its `DONE`: as a `QUESTION` when the step needs a
-  decision, else as the first lines of its next message, under `Defects found:`.
+- A PM reports a defect as a `QUESTION` at once when the step needs a decision, or when a live
+  system does harm with it now; else under `Defects found:`, as the first lines of the next message
+  it has to send anyway. A defect alone is no reason for a message.
 - The GM writes the line before it answers that message or shows any step for that system. A finding
   counts whatever its wording: "for your information", an open question to the business, a side note.
 - The GM brings each new one to the user as its own item: fix it now, later, or leave it. The user
@@ -385,3 +386,6 @@ the chore patterns, and how the runner isolates the session within the limits ab
   rules forbid it — cost if wrong: the user adds an entry per repo.
 - Ruling: CI re-runs stay with the GM — a run can deploy, and the hook reads only the command — cost if
   wrong: a few questions between agents, none to the user.
+- Ruling: a defect alone is no reason for a message — with "report it in the next message, not in
+  `DONE`" the test PMs made up questions to carry side defects — cost if wrong: the GM hears of a side
+  defect later in a task, never after the step it reaches.

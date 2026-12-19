@@ -929,14 +929,29 @@ def test_a_difference_from_the_spec_is_settled_by_who_set_it_else_one_question(
     assert "If not, it is one `QUESTION`" in part
 
 
-def test_a_defect_is_reported_when_found_and_never_kept_back_for_done(pm_path: Path) -> None:
+def test_a_defect_is_a_question_only_when_a_decision_or_live_harm_needs_it(pm_path: Path) -> None:
     part = known_defects_part(pm_path)
-    assert "Report it when you find it: as a `QUESTION` when the step needs a decision" in part
-    assert "Never keep one back for `DONE`" in part
-    assert "right below the first line of that `DONE`" in part
     assert (
-        "else under `Defects found:`, right below the first line of your next message, one line each"
+        "Report it as a `QUESTION` at once when a step needs a decision on it,"
+        " or when a live system does harm with it now"
     ) in part
+
+
+def test_any_other_defect_rides_in_the_next_message_that_goes_anyway(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "Any other defect goes under `Defects found:`, right below the first line of the next"
+        " message you have to send anyway, one line each; that may be the `DONE`"
+    ) in part
+
+
+def test_a_defect_is_never_a_reason_for_a_message_or_a_made_up_question(pm_path: Path) -> None:
+    part = known_defects_part(pm_path)
+    assert (
+        "It is never a reason for a message: do not send one to carry it,"
+        " and do not make up a question for it"
+    ) in part
+    assert "Never keep one back for `DONE`" not in part
 
 
 def test_a_side_note_counts_as_a_defect_found(pm_path: Path) -> None:
