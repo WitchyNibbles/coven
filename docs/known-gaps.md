@@ -57,10 +57,13 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
   says, and the hook cannot see what a script or an alias does. It guards against a PM's mistakes,
   not against a determined one. A PM runs with your user's rights, so only hand it projects and
   credentials you are happy for an automated session to use.
+- `pm_base_merge` controls which base a project manager may merge into a feature branch.
+  The hook refuses `git pull`, but the list does not cover `git rebase` or `git reset --hard`.
+  Both can change the branch without a merge. Use branch protection for shared branches.
 - The `ask` and `deny` rules on `git push`, `git merge`, `git fetch` and `gh` match a command by
   its start, so `git -C . push --force` or `command git push` matches none of them. A PreToolUse guard in
   the same hook script catches those forms: it reads the command as bash splits it (a quoted `;`
-  is a word, not a separator) and runs the same check on a `gh` command or a git `push`, `merge` or
+  is a word, not a separator) and runs the same check on a `gh` command or a git `push`, `merge`, `pull` or
   `send-pack`, also inside `$(...)`, backticks and `<(...)`, behind wrappers such as `env`, `nice`,
   `timeout` or `sudo`, inside a `bash -c` or `make` that names one, and in a heredoc fed to a
   shell; and on any text it cannot read that mentions `git`, `gh` or a push. Words in a commit
@@ -75,7 +78,7 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
   a `for` loop over `$(git ls-files)` instead. What still gets through:
   - a `git fetch` behind a git option or a wrapper (`git -C . fetch --all`, `command git fetch`,
     `env git fetch -p`, `bash -c 'git fetch --all'`): the `Bash(git fetch:*)` ask rule matches
-    only a command that starts with `git fetch`, and the guard watches `push`, `merge` and
+    only a command that starts with `git fetch`, and the guard watches `push`, `merge`, `pull` and
     `send-pack`, not `fetch`, so these run with no prompt and no check;
   - git aliases (`git config alias.p push`, or `-c alias.p=push`, then `git p`), and any shell
     function or script that pushes;
