@@ -1,0 +1,47 @@
+Cost (shares of cost at list prices; requests are over 100000 context tokens)
+  role             sessions   share  requests
+  gm                      7   15.3%     16435
+  pm                    220   40.1%     33777
+  explorer              228    0.6%      3418
+  implementer           651   24.7%     33854
+  reviewer              710    8.0%      5742
+  final-reviewer        199    6.6%      4323
+  general-purpose       214    4.3%      5252
+  other                  61    0.4%       115
+  total                2290  100.0%    102916
+  finished tasks: 387
+  messages with no price: 14
+
+Waiting (hours in Bash calls that sleep, watch, tail -f or loop until, ended within 2 hours)
+  gm                  4.13 h
+  pm                  4.22 h
+  explorer            0.40 h
+  implementer       109.38 h
+  reviewer           23.21 h
+  final-reviewer      7.27 h
+  general-purpose     0.11 h
+  other               0.20 h
+
+PM messages (per PM session)
+  QUESTION: 390, median 1
+  PROD-STEP: 722, median 2
+
+Chores
+  questions that are a chore: 58 of 390 (14.9%)
+
+Memory (other: calls that name the store; reads: Reads in it after a search, a failed one too)
+  role             searches  failed  other  failed  reads
+  gm                   2219      37   4048      71     56
+  pm                    129     129   1187     135    571
+  explorer               22      19    274      64     67
+  implementer             6       6     32       7     14
+  reviewer                0       0      2       1      0
+  general-purpose        25       0     24       0      0
+  other                  17       1     86      28      3
+  total                2418     192   5653     306    711
+  Grep and Glob calls: 134 (failed 134)
+
+Dialogs
+  asked 97, answered 97, with a recommendation 80, recommendation taken 55
+
+window 2026-11-23 to 2026-12-18 (UTC), prices read 2026-12-19, unread lines 1

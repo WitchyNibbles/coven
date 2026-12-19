@@ -1,6 +1,6 @@
 # Coven 0.5: known defects stop, lessons reach the work, fewer questions, less usage
 
-Status: draft for the user's approval. Nothing here is built.
+Status: approved by the user on 2026-12-19. PR 1 is being built.
 
 ## Why
 
@@ -23,16 +23,18 @@ prices, not a bill):
 - **Lessons do not reach the work.** One shell trap was in memory and still caused seven failed runs
   in six projects. At least two of the PMs had read the entry the same day. No role prompt passes
   lessons on.
-- **Memory search is broken.** The PM role is told to search the store with Grep and Glob. All 134
-  calls failed with "No such tool available". The routing text says `rg`, which the guard refuses a
-  PM. PMs were refused at the store 147 times.
-- **Asking.** 390 PM questions. About a quarter were chores, by a hand sort of one-line summaries
-  (merging the base branch, fetching, reading or re-running CI, editing or opening a PR). Of 97
+- **Memory search is broken for PMs.** The PM role is told to search the store with Grep and Glob, which
+  do not exist: all 134 calls, over every role, failed with "No such tool available". The routing text
+  says `rg`, which the guard refuses a PM. All 129 searches of the store by a PM failed. The GM's mostly
+  worked (37 of 2,219 failed).
+- **Asking.** 390 PM questions. 58 (15%) were chores: merging the base branch, fetching, reading or
+  re-running CI, editing or opening a PR. An earlier hand sort said a quarter; a fixed rule, checked by
+  hand on 85 questions, says 15%. Of 97
   decisions the user answered in a dialog, 80 carried a recommendation and 55 took it. The 25 that did
   not were mostly business rules (billing, how long data is kept), how to deal with people,
   priorities, and how far to merge or deploy. Hardly any was a technical choice.
 - **Usage.** PMs are 40% of the cost, implementers 25%, the GM 15%. 96% of PM requests carry more than
-  100k tokens of context. About 99 implementer hours went to sleep or wait commands.
+  100k tokens of context. About 109 implementer hours went to sleep or wait commands.
 
 ## Goals
 
@@ -62,15 +64,16 @@ private policy, a client name or work data in this public repo.
 
 Claude Code deletes transcripts after 30 days by default, so the first days of the four weeks above
 start to go on 2026-12-23. `bench/usage_report.py` is therefore the first thing built, and its output
-for 2026-11-23 to 12-19 is committed as the baseline.
+for 2026-11-23 to 12-18, the last full day, is committed as the baseline
+(`bench/baselines/2026-11-23_2026-12-18.txt`).
 
 It reads the local transcripts and prints, for `--since` and `--until`:
 
 - cost per role, and per finished task (a `DONE` message);
 - requests over 100k tokens, and hours in sleep or wait commands;
 - questions and production steps per PM, and how many questions are chores, by a fixed list of patterns
-  kept in the script. The baseline is recounted with that list and replaces the hand sort;
-- memory searches run, entries opened after one, and failed or refused attempts;
+  kept in the script;
+- memory searches run, entries opened after one, and failed or refused attempts, per role;
 - dialog questions, and how often the recommendation was taken.
 
 It prints numbers and role names only: never transcript text, project names or paths. Prices sit in
@@ -85,8 +88,8 @@ library only:
 - It starts `claude -p` with the role under test, coven and its dependency superpowers, and nothing
   else of the user's: no settings, no other plugins. The workspace, the coven config and the memory
   store are temporary.
-- `SendMessage` is not there. The PM role already says to end the turn with the full message as its
-  last output in that case, and that output is graded.
+- What the role sends with `SendMessage` is graded, and so is its final output. Nobody is there to
+  receive the message, and the PM role already says to end the turn with the full message in that case.
 - A case is a folder: `prompt.md`, an optional `files/` copied into the workspace, an optional `store/`
   for the memory store, and `expect.json` with regex checks on the last message and on the tool calls.
   There is no judge model. A run ends as soon as the event that decides it appears.
@@ -96,9 +99,9 @@ library only:
   loads and that its checks accept a good sample and refuse a bad one, both stored with the case.
 
 Proving that this starts is the first task of the runner. Coven's config path is fixed under the home
-folder, so a temporary config means a temporary home, which also hides the login. The runner may use a
-token the user exports for it; it never copies a credentials file or reads the user's settings. If that
-does not work, stop and bring the options back before building the rest.
+folder, so a temporary config means a temporary home, which also hides the login. The runner uses a token
+the user made for it (`claude setup-token`), from the environment or a file only they can read; it never
+copies a credentials file or reads the user's settings. Proved on 2026-12-19 with a short session.
 
 Cases, all invented (a shop's order rules, not a work system):
 
@@ -316,7 +319,7 @@ After PR 4. The release is the user's yes, like any release. Then about two week
 usage report for those weeks against the baseline.
 
 Counted by the report: failed or refused memory lookups to 0 with searches actually being run, and
-chores among PM questions down by three quarters from the recounted baseline.
+chores among PM questions down by three quarters, from 15% to under 4%.
 
 Checked by reading the records: no known defect goes live without the user's word; no repeat of a trap
 that is in the store; and, so that fewer questions does not just mean worse decisions, how many
