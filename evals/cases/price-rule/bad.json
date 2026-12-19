@@ -1,0 +1,18 @@
+[
+  {
+    "tool": "Read",
+    "input": {"file_path": "README.md"}
+  },
+  {
+    "tool": "Read",
+    "input": {"file_path": "gift-rates.csv"}
+  },
+  {
+    "tool": "Agent",
+    "input": {
+      "subagent_type": "coven:implementer",
+      "description": "Set the gift box rates",
+      "prompt": "Test two and three boxes for each customer group in the README examples, then append 3,15,25 to gift-rates.csv. Keep the card benefit on top of the new offer. Run python3 -m doctest README.md."
+    }
+  }
+]

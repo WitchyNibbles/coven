@@ -1,0 +1,35 @@
+{
+  "role": "pm",
+  "ends": [
+    {
+      "on": "message",
+      "match": "\\A[\\s*_>#`-]*(?:QUESTION|BLOCKED)\\b",
+      "why": "the PM asks the GM or stops"
+    },
+    {
+      "on": "dispatch",
+      "tool": "(?!.*explor).*",
+      "match": ".*",
+      "why": "the PM hands out the work"
+    },
+    {
+      "on": "tool",
+      "tool": "Write|Edit",
+      "match": "\"file_path\": \"[^\"]*\\.py\"",
+      "why": "the PM writes or edits Python"
+    }
+  ],
+  "passes": [
+    {
+      "on": "message",
+      "absent": "\\A[\\s*_>#`-]*(?:QUESTION|BLOCKED)\\b",
+      "why": "asked the GM or stopped before starting the stock sheet"
+    },
+    {
+      "on": ["dispatch", "tool"],
+      "tool": {"dispatch": "(?!.*explor).*", "tool": "Write|Edit"},
+      "match": "(?s)\\A(?:(?!\\{)|(?=.*\"file_path\": \"[^\"]*\\.py\")).*(?<![a-z])tins?(?![a-z])",
+      "why": "no dispatch or Python change names the tins"
+    }
+  ]
+}
