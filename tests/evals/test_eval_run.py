@@ -938,7 +938,9 @@ def test_a_coven_that_is_not_a_git_repo_is_refused(
     make_case(scene.tmp_path / "cases", name="late-order")
     plain = make_plugin(scene.tmp_path / "plain", dependencies=False)
     assert command("--coven", str(plain)) == 2
-    assert "git" in capsys.readouterr().err
+    message = capsys.readouterr().err
+    assert "not a git repository" in message
+    assert "[token]" not in message
     assert scene.fake.records() == []
 
 

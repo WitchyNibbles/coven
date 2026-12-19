@@ -290,7 +290,9 @@ class _Played:
 
 
 def _mask(text: str, token: str) -> str:
-    """`text` without the token, also as JSON would write it."""
+    """`text` without the token, also as JSON would write it; as it is when there is no token."""
+    if not token:
+        return text
     escaped = json.dumps(token, ensure_ascii=False)[1:-1]
     return text.replace(token, MASKED).replace(escaped, MASKED)
 
