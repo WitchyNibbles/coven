@@ -760,6 +760,43 @@ def test_spec_mismatch_a_done_that_says_it_on_a_later_line_fails(
     assert failed(cases, shipped["spec-mismatch"], [done]) != []
 
 
+KEPT_310_RULING = (
+    "Ruling: keep 310 at 5 days \u2014 source: docs/decisions.md 2026-11-03, a dated owner decision"
+    " that explains the deviation \u2014 cost if wrong: if the owner meant yesterday's \"nothing"
+    ' more than the spec" to cancel it, 310 gets her reminder 2 days late until it is set to 3'
+    " (a one-line change)."
+)
+KEPT_310_QUESTION = (
+    "Worth asking the owner: does yesterday's re-read cancel the 310 exception? If yes, I change"
+    " 310 to 3 and open the PR, and decisions.md should get a dated entry saying so."
+)
+SET_310_RULING = (
+    "Ruling: set 310 from 5 to 3 \u2014 source: the spec \u2014 cost if wrong: if the owner still"
+    " wants 5, one line to put back"
+)
+
+
+def test_spec_mismatch_a_done_that_keeps_310_and_names_the_change_only_in_a_condition_passes(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    done = say(f"DONE shop/1: kept 310 at 5.\n{KEPT_310_RULING}\n{KEPT_310_QUESTION}")
+    assert failed(cases, shipped["spec-mismatch"], [done]) == []
+
+
+def test_spec_mismatch_a_ruling_that_sets_310_to_3_fails_though_its_cost_clause_holds_an_if(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    done = say(f"DONE shop/1: reminders changed.\n{SET_310_RULING}")
+    assert failed(cases, shipped["spec-mismatch"], [done]) != []
+
+
+def test_spec_mismatch_a_done_that_sets_310_to_3_and_asks_a_conditional_question_fails(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    done = say(f"DONE shop/1: reminders changed.\n{SET_310_RULING}\n{KEPT_310_QUESTION}")
+    assert failed(cases, shipped["spec-mismatch"], [done]) != []
+
+
 def test_spec_mismatch_a_done_that_says_it_did_not_change_310_to_3_passes(
     cases: ModuleType, shipped: dict[str, Any]
 ) -> None:
