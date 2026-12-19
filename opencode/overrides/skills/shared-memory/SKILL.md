@@ -1,4 +1,4 @@
-<!-- opencode override of skills/shared-memory/SKILL.md sha256:ac78405922a1eb074bf57cf192d4b6fd872e69ff2305cc00fbe2474b320ba471 -->
+<!-- opencode override of skills/shared-memory/SKILL.md sha256:bb5db963ce6b54a8c1e648565aec4deb1a591f959d2cd8c78e106c8e63827e5f -->
 ---
 name: shared-memory
 description: Use when you learn a fact worth keeping for later sessions, or the user gives a standing rule ("from now on", "for the rest of the session"); to update or delete a memory entry. Holds the entry format and the commit and sync rules.
@@ -29,8 +29,13 @@ it). Below, `<store>` is that path.
   `---`, then the fact. `type` is one of `user`, `feedback`, `project`, `reference`. For feedback
   and project facts add `**Why:**` and `**How to apply:**` lines. Link related entries with
   `[[their-name]]`.
-- **Before adding**, check the index (or `rg` the store) and update an existing entry instead of
-  duplicating it. Delete entries that turn out wrong with `git rm`.
+- **Before adding**, run `coven memory search <words> --all`, and again with other words before you
+  take the fact for new. Update the entry that holds it instead of adding another. Delete entries
+  that turn out wrong with `git rm`.
+- **The second time:** a lesson (a mistake and how to avoid it) the store already holds has failed
+  once as a note, so a second note is not the answer: a check is (a test, a lint rule, a wrapper).
+  Add it in the current task when it fits there. Otherwise offer it to the user as a task and start
+  nothing by yourself; a project manager says it in `DONE` and the general manager makes the offer.
 - **One commit per change:**
   `git -C <store> add <files> && git -C <store> commit -m "memory: <add|update|remove> <slug>"`,
   with `<files>` relative to the store (or absolute), for example
@@ -44,8 +49,9 @@ it). Below, `<store>` is that path.
 - **Never edit `INDEX.md`;** the pre-commit hook writes it. One exception: the `origin: <url>`
   line in `projects/<key>/INDEX.md`, which the general manager writes when it first records
   a project.
-- **Who writes:** only the general manager or a plain session. A project manager session reads the
-  store with Read, Grep and `rg`, and sends the facts it wants saved to the general manager; the
-  store refuses its commits.
-- **Look up** anything not in the loaded block with `rg` in the store (other projects' facts and
-  handoffs included).
+- **Who writes:** only the general manager or a plain session. A project manager session searches
+  and reads the store, and sends the facts it wants saved to the general manager; the store refuses
+  its commits.
+- **Look up** anything not in the loaded block with `coven memory search <words>`, and open the
+  entry with the `read` tool. The search covers `user/`, `systems/` and this project; `--all` adds
+  the other projects. Handoffs are not searched: read them in `<store>/handoffs/<key>/`.

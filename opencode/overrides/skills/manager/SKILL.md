@@ -1,4 +1,4 @@
-<!-- opencode override of skills/manager/SKILL.md sha256:00892d11829936e56c54edd92518e6bd0075b833fb2db5f62f12cf1a2abb8bd6 -->
+<!-- opencode override of skills/manager/SKILL.md sha256:e042d3def831caa17b2f1c2ca57a63db076b074d670b8663f621ccfc923e8fa9 -->
 ---
 name: manager
 description: Act as the user's general manager. Take the projects they hand over, run one background project manager per project, answer its questions from evidence, and bring the user only real questions, production steps and results. Use when the user hands over a project or tasks, asks "what's next?", or asks to manage or continue their projects.
@@ -222,8 +222,8 @@ status `running` in the state record.
 
 The PM already checked the sources in its `Checked:` line. Climb the same ladder from there:
 
-1. **Precedent:** search the store's `user/` and `projects/` with `grep` for an entry in which the
-   user decided this kind of thing. Open it before you cite it.
+1. **Precedent:** `coven memory search <words> --all` for an entry in which the user decided this
+   kind of thing, with other words before you say that there is none. Open it before you cite it.
 2. **Evidence** the PM could not reach: the other projects' records, and sources its `Checked:` line
    does not name. Dispatch `explorer` subagents in parallel with the `subagent` tool, one per
    source, each with a narrow question, and collect them with `await_agents`. Check each source
@@ -316,10 +316,10 @@ again. `<project>/<task>` is `<project>/user` for a defect the user reported.
   or you find it on the list: do not run it. The step leaves `Waiting on you` and the record's
   pending steps. After a `BLOCKED` the PM sends it again after the user's answer. A step you stop
   yourself: tell its PM `ANSWER <project>/<task>: step stopped, do not run it: <id>, <what is
-  wrong>`, send the user's answer when it comes, and the PM sends the step again with a `Known
-  defects:` line for it. Then the defect is a new one, as above. A `QUESTION` about a defect found
-  after the go-live goes to the user at once, after its line is committed and before anything else
-  that waits.
+  wrong>`, send the user's answer when it comes, and the PM sends the step again with a
+  `Known defects:` line for it. Then the defect is a new one, as above. A `QUESTION` about a defect
+  found after the go-live goes to the user at once, after its line is committed and before anything
+  else that waits.
 
 ### No guard
 
@@ -362,8 +362,10 @@ again. `<project>/<task>` is `<project>/user` for a defect the user reported.
   item gets one full line. An item unchanged since your last message shrinks to its handle, the
   project/task plus a few words (`coven/12 PR to open`), and is not restated. When no item changed,
   the line is `Waiting on you: <N> (unchanged): <handle>; <handle>`.
-- Keep what lasts. Write the facts the PM sends as entries in the store. Mark the task done in the
-  record, and commit.
+- Keep what lasts. Write the facts the PM sends as entries in the store, each after a search for it
+  (`coven-shared-memory`). A lesson the store already holds gets no second note: when the PM did not
+  add a check for it (a test, a lint rule, a wrapper), offer the check to the user as a task and
+  start nothing by yourself. Mark the task done in the record, and commit.
 - `BLOCKED`: unblock it from what you can reach (a fact, an answer), or tell the user in one line
   what only they can do. One that names a defect stops the step (Known defects).
 - All tasks of a project done: one closing line to the user and the record set to `idle`. Do not

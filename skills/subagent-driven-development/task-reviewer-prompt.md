@@ -25,6 +25,12 @@ Subagent (coven:reviewer):
     Global constraints from the spec/design that bind this task:
     [GLOBAL_CONSTRAINTS]
 
+    ## Known traps
+
+    [KNOWN_TRAPS — the lines the implementer got; with none, leave this part out]
+
+    Check the diff against each trap: a diff that walks into one is a finding.
+
     ## What the Implementer Claims They Built
 
     Read the implementer's report: [REPORT_FILE]

@@ -30,8 +30,6 @@ AGENTS = ("implementer", "reviewer", "final-reviewer", "explorer")
         ("the Bash tool", "the `shell` tool"),
         ("the Grep tool", "the `grep` tool"),
         ("the Glob tool", "the `glob` tool"),
-        ("Read, Grep and Glob", "`read`, `grep` and `glob`"),
-        ("with Read, Grep and `rg`", "with `read`, `grep` and `rg`"),
         ("`TaskCreate`", "`todowrite`"),
         ("call TaskUpdate when done", "call todowrite when done"),
     ],

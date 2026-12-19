@@ -233,6 +233,7 @@ def test_skill_commands_exist() -> None:
         ("setup", "--dry-run"),
         ("memory", "init"),
         ("memory", "sync"),
+        ("memory", "search"),
         ("project",),
         ("pm", "status"),
         ("pm", "launch"),
@@ -512,7 +513,7 @@ def test_pm_role_has_the_guard_on_flow_and_keeps_the_no_guard_rule() -> None:
         "never run a production step",
         "its own Bash call",
         "BLOCKED",
-        "Read, Grep and Glob",
+        "coven memory search",
         "coven guard explain",
         "systems/",
         "plugins/",
@@ -1496,3 +1497,218 @@ def test_the_three_states_the_text_names_are_read_by_the_code(name: str) -> None
         found = defects.parse_list(line)["D12"]
         assert found.state == shown
         assert found.is_open == (shown == "open")
+
+
+# --- the memory store: one way to search it, known traps and the second time -----------------------
+
+SEARCH = "`coven memory search <words>`"
+CONTENT = REPO / "opencode" / "content"
+ROUTING_SOURCES = {
+    "claude": REPO / "instructions" / "routing.md",
+    "opencode": OVERRIDES / "routing" / "AGENTS.md",
+}
+MEMORY_SOURCES = {
+    "claude": SKILLS / "shared-memory" / "SKILL.md",
+    "opencode": OVERRIDES / "skills" / "shared-memory" / "SKILL.md",
+}
+SDD_SOURCES = {
+    "claude": SDD / "SKILL.md",
+    "opencode": OVERRIDES / "skills" / "subagent-driven-development" / "SKILL.md",
+}
+TEMPLATE_FOLDERS = {
+    "claude": SDD,
+    "opencode": CONTENT / "skills" / "coven-subagent-driven-development",
+}
+HARNESSES = pytest.mark.parametrize("harness", ["claude", "opencode"])
+
+
+def store_searches_by_hand(text: str) -> list[str]:
+    """The sentences about the memory store that name a text search tool."""
+    blocks = re.split(r"\n\s*\n|\n(?=\s*(?:[-*]|\d+\.) )", text)
+    sentences = [s for block in blocks for s in re.split(r"(?<=[.!?])\s+", " ".join(block.split()))]
+    return [
+        sentence
+        for sentence in sentences
+        if re.search(r"\b(?:rg|[Gg]rep|[Gg]lob)\b", sentence)
+        and re.search(r"\b(?:store|memory|entry|entries)\b", sentence, re.IGNORECASE)
+    ]
+
+
+def test_no_text_searches_the_store_with_tools_the_roles_do_not_have() -> None:
+    sources = [PM, ROUTING_SOURCES["claude"], *SDD.glob("*.md")]
+    sources += [MANAGER_SOURCES["claude"], MEMORY_SOURCES["claude"]]
+    for path in [*sources, *OVERRIDES.rglob("*.md"), *CONTENT.rglob("*.md")]:
+        found = store_searches_by_hand(path.read_text(encoding="utf-8"))
+        assert found == [], f"{path.relative_to(REPO)}: {found}"
+
+
+def test_the_search_by_hand_is_seen_in_the_old_wordings_and_not_in_a_search_of_the_repo() -> None:
+    assert store_searches_by_hand(
+        "1. Precedent. Look it up in the\n   shared memory store with the Read,\n   Grep and Glob tools."
+    )
+    assert store_searches_by_hand("It holds the indexes. Read entries with `rg` or the Read tool.")
+    explorer = (REPO / "agents" / "explorer.md").read_text(encoding="utf-8")
+    assert "`rg`" in explorer
+    assert store_searches_by_hand(explorer) == []
+
+
+def test_a_pm_looks_things_up_with_the_search_and_opens_them_by_path_and_line(
+    pm_path: Path,
+) -> None:
+    assert SEARCH in section(pm_path, "1. Precedent:", "2. Evidence:")
+    memory = flat(pm_path).split("Memory: never write")[1]
+    assert SEARCH in memory
+    assert "with other words before you say that there is nothing" in memory
+    assert re.search(r"open it with the (?:Read|`read`) tool, at the path and line numbers", memory)
+
+
+def test_with_a_guard_on_the_search_is_the_bash_call_a_pm_may_make_for_the_store() -> None:
+    memory = flat(PM_SOURCES["claude"]).split("Memory: never write")[1]
+    assert (
+        "With a guard on, any Bash call that names the store's path is refused, reads included;"
+        " the search does not name it"
+    ) in memory
+
+
+def known_traps_part(path: Path) -> str:
+    """The PM's own step: from its name up to the paragraph that starts the role agents' work."""
+    return section(path, "Known traps. Before", "Each task runs the")
+
+
+def test_a_pm_searches_before_the_first_dispatch_of_every_task_planned_or_not(
+    pm_path: Path,
+) -> None:
+    part = known_traps_part(pm_path)
+    assert "Before the first dispatch of every task, a small one without a plan too" in part
+    assert SEARCH in part
+    assert "two or three words that name the tool, the command or the system" in part
+    assert "When no entry fits, search once more with other words" in part
+
+
+def test_a_pm_hands_the_traps_that_apply_to_the_implementer_and_the_reviewer(
+    pm_path: Path,
+) -> None:
+    part = known_traps_part(pm_path)
+    assert "the implementer's prompt and the reviewer's under `## Known traps`" in part
+    assert "at most 5 lines, each the trap and how to avoid it" in part
+    assert "With none, leave the part out" in part
+
+
+@HARNESSES
+def test_the_development_skill_searches_for_traps_before_it_dispatches(harness: str) -> None:
+    path = SDD_SOURCES[harness]
+    dispatch = section(path, "### 1. Dispatch the implementer", "### 2. Handle the report")
+    assert SEARCH in dispatch
+    assert "the implementer's prompt and the reviewer's under `## Known traps`" in dispatch
+    assert "at most 5 lines, each the trap and how to avoid it" in dispatch
+    assert "With none, leave the part out" in dispatch
+    # The rule that a dispatch holds nothing else has to let the traps through.
+    assert "A fresh subagent needs its task, its known traps," in dispatch
+    review = section(path, "### 3. Review the task", "### 4. The fix loop")
+    assert "the `## Known traps` lines its implementer got" in review
+
+
+@HARNESSES
+def test_the_implementer_template_has_the_optional_traps_after_the_context(harness: str) -> None:
+    path = TEMPLATE_FOLDERS[harness] / "implementer-prompt.md"
+    context = section(path, "## Context", "## Before You Begin")
+    assert "## Known traps" in context
+    assert "leave this part out" in context
+
+
+@HARNESSES
+def test_the_reviewer_template_has_the_traps_next_to_the_constraints(harness: str) -> None:
+    path = TEMPLATE_FOLDERS[harness] / "task-reviewer-prompt.md"
+    asked = section(path, "[GLOBAL_CONSTRAINTS]", "## What the Implementer Claims")
+    assert "## Known traps" in asked
+    assert "leave this part out" in asked
+    assert "Check the diff against each trap: a diff that walks into one is a finding" in asked
+
+
+def test_a_script_runs_once_locally_the_way_production_will_run_it(pm_path: Path) -> None:
+    part = section(pm_path, "Production. Any change", "Outside the machine:")
+    assert "Before a script goes into a `PROD-STEP`, it runs once locally" in part
+    assert "the same entry point, passed the same way (a file, stdin, a wrapper)" in part
+    assert "on a local or fake target, never with production settings" in part
+    assert "When that is not possible, do not run it, and say so in the step" in part
+
+
+CHECK_KINDS = "(a test, a lint rule, a wrapper)"
+
+
+@HARNESSES
+def test_a_lesson_is_searched_for_before_it_is_saved_and_the_second_time_is_a_check(
+    harness: str,
+) -> None:
+    adding = section(MEMORY_SOURCES[harness], "**Before adding**", "**One commit per change:**")
+    assert "`coven memory search <words> --all`" in adding
+    assert "a second note is not the answer" in adding
+    assert CHECK_KINDS in adding
+    assert "in the current task when it fits there" in adding
+    assert "offer it to the user as a task and start nothing by yourself" in adding
+
+
+@HARNESSES
+def test_the_memory_skill_looks_up_with_the_search_and_says_where_handoffs_are(
+    harness: str,
+) -> None:
+    look_up = flat(MEMORY_SOURCES[harness]).split("- **Look up**")[1]
+    assert SEARCH in look_up
+    assert "`--all` adds the other projects" in look_up
+    assert "`<store>/handoffs/<key>/`" in look_up
+
+
+def test_a_pm_searches_before_it_sends_a_lesson_and_names_the_one_that_came_back(
+    pm_path: Path,
+) -> None:
+    memory = flat(pm_path).split("Memory: never write")[1]
+    assert "Search before you send a lesson (a mistake and how to avoid it)" in memory
+    assert CHECK_KINDS in memory
+    assert "when it fits in the files this task changes" in memory
+    assert "say in `DONE` which lesson came back" in memory
+    done = section(pm_path, "- `DONE <project>/<task>: <one line>`", "- `BLOCKED <project>/<task>:")
+    assert "a lesson that came back (see Memory)" in done
+
+
+def test_the_manager_answers_from_precedent_found_in_every_project(manager_path: Path) -> None:
+    step = section(manager_path, "1. **Precedent:**", "2. **Evidence**")
+    assert "`coven memory search <words> --all`" in step
+    assert "with other words before you say that there is none" in step
+    assert "Open it before you cite it" in step
+
+
+def test_the_manager_offers_the_check_for_a_lesson_that_came_back_and_starts_nothing(
+    manager_path: Path,
+) -> None:
+    keep = section(manager_path, "- Keep what lasts.", "- `BLOCKED`: unblock it")
+    assert "each after a search for it" in keep
+    assert "A lesson the store already holds gets no second note" in keep
+    assert CHECK_KINDS in keep
+    assert "offer" in keep
+    assert "start nothing by yourself" in keep
+
+
+@HARNESSES
+def test_the_routing_finds_entries_with_the_search(harness: str) -> None:
+    part = section(ROUTING_SOURCES[harness], "## Shared memory", "## Talking to people")
+    assert SEARCH in part
+    assert "two or three words that name the tool, the system or the mistake" in part
+    assert "then other words before you say that there is nothing" in part
+    assert re.search(r"with the (?:Read|`read`) tool, at the path and line numbers", part)
+
+
+def test_only_the_source_says_how_a_guard_reads_the_search() -> None:
+    remark = "with no pipe, redirect, `$` or bracket: otherwise a production guard reads its words"
+    assert remark in flat(ROUTING_SOURCES["claude"])
+    for path in [*OVERRIDES.rglob("*.md"), *CONTENT.rglob("*.md")]:
+        assert "redirect, `$` or bracket" not in flat(path), path
+
+
+@HARNESSES
+def test_the_routing_turns_a_lesson_the_store_already_holds_into_a_check(harness: str) -> None:
+    text = flat(ROUTING_SOURCES[harness])
+    assert (
+        "- Before saving a lesson, search the store: one it already holds becomes a check (a lint"
+        " rule, a type or a test), not a second note."
+    ) in text
+    assert "A mistake made twice" not in text

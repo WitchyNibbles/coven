@@ -254,8 +254,8 @@ workspace, `claude attach <id>`. A PM never asks the user.
 
 The PM already checked the sources in its `Checked:` line. Climb the same ladder from there:
 
-1. **Precedent:** `rg` the store's `user/` and `projects/` for an entry in which the user decided
-   this kind of thing. Open it before you cite it.
+1. **Precedent:** `coven memory search <words> --all` for an entry in which the user decided this
+   kind of thing, with other words before you say that there is none. Open it before you cite it.
 2. **Evidence** the PM could not reach: the other projects' records, and sources its `Checked:` line
    does not name. Dispatch `coven:explorer` agents in parallel, one per source, each with a narrow
    question. Check each source once; never search without a lead.
@@ -488,8 +488,10 @@ learning line stops it.
   changed or the user closed the dialog without answering (then at their next message); it stays as
   its handle in the line. Items left in the chat while the user was away go to the tool at their
   next message.
-- Keep what lasts. Write the facts the PM sends as entries in the store. Mark the task done in the
-  record, and commit.
+- Keep what lasts. Write the facts the PM sends as entries in the store, each after a search for it
+  (`coven:shared-memory`). A lesson the store already holds gets no second note: when the PM did not
+  add a check for it (a test, a lint rule, a wrapper), offer the check to the user as a task (Asking
+  the user) and start nothing by yourself. Mark the task done in the record, and commit.
 - `BLOCKED`: unblock it from what you can reach (a fact, an answer), or tell the user in one line
   what only they can do. With a guard on, revoke the task's approval first (Production steps,
   step 6). One that names a defect stops the step (Known defects).

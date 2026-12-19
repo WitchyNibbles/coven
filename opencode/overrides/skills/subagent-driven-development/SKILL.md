@@ -1,4 +1,4 @@
-<!-- opencode override of skills/subagent-driven-development/SKILL.md sha256:74297af93272e498f1a3adabb6d86c8c12baabd83a34d3008928f4d6d2e6ac96 -->
+<!-- opencode override of skills/subagent-driven-development/SKILL.md sha256:706c1a5230c1b3ba69139544fd67e94fd02be629a512c1dfd52cbd704039cfe2 -->
 ---
 name: subagent-driven-development
 description: Use when executing implementation plans with independent tasks in the current session
@@ -292,14 +292,20 @@ and fix-round diffs need it.
   (5) the report-file path and report contract. Exact values (numbers,
   magic strings, signatures, test cases) appear only in the brief. Never
   make a subagent read the whole plan file.
+- **Known traps:** before dispatching, run `coven memory search <words>` with
+  the two or three words that name the tool, the command or the system the
+  task uses, and once more with other words when no entry fits. Open an entry
+  whose lines show a mistake this task could repeat. What applies goes into
+  the implementer's prompt and the reviewer's under `## Known traps`: at most
+  5 lines, each the trap and how to avoid it. With none, leave the part out.
 - **Report file:** name the implementer's report file after the brief
   (brief `…/task-N-brief.md` → report `…/task-N-report.md`) and put it in
   the dispatch prompt. The implementer writes the full report there and
   returns only status, commits, a one-line test summary, and concerns.
 - A dispatch prompt describes one task, not the session's history. Do not
-  paste accumulated prior-task summaries ("state after Tasks 1-3") into
-  later dispatches — a real session's dispatch hit 42k chars of which 99%
-  was pasted history. A fresh subagent needs its task, the interfaces it
+  paste accumulated prior-task summaries ("state after Tasks 1-3") into later
+  dispatches — a real session's dispatch hit 42k chars of which 99% was pasted
+  history. A fresh subagent needs its task, its known traps, the interfaces it
   touches, and the global constraints. Nothing else.
 - The dispatch carries the no-subagents contract (it is in the
   implementer template): the implementer never dispatches subagents —
@@ -361,8 +367,8 @@ needed.
   never `HEAD~1`, which silently truncates multi-commit tasks. Never
   dispatch a task reviewer without a diff file.
 - **Reviewer inputs:** the task reviewer gets three paths — the same brief
-  file, the report file, and the review package — plus the global
-  constraints that bind the task.
+  file, the report file, and the review package — plus the global constraints
+  that bind the task and the `## Known traps` lines its implementer got.
 - The global-constraints block you hand the reviewer is its attention
   lens. Copy the binding requirements verbatim from the plan's Global
   Constraints section or the spec: exact values, exact formats, and the
