@@ -23,6 +23,8 @@ from coven.claude_version import dotted
 from coven.config import load_config
 from coven.errors import CovenError
 from coven.memory import store
+from coven.text import DETAIL_LIMIT
+from coven.text import one_line as one_line
 
 type Status = Literal["ok", "warn", "fail"]
 
@@ -36,7 +38,6 @@ ERRORS_SHOWN: Final = 5
 LOG_TAIL_BYTES: Final = (
     1024 * 1024
 )  # a log rotates at 1 MB; a larger file is not ours to read whole
-DETAIL_LIMIT: Final = 160
 GUARD_LOG: Final = "prod-guard"
 REFUSALS_SHOWN: Final = 5
 REFUSAL_TAIL_BYTES: Final = 64 * 1024
@@ -64,12 +65,6 @@ class Result:
 
 def _ok(detail: str) -> Outcome:
     return Outcome("ok", detail)
-
-
-def one_line(text: str, limit: int = DETAIL_LIMIT) -> str:
-    """`text` as one short printable line: log and tool output is data, never trusted layout."""
-    flat = " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())
-    return flat if len(flat) <= limit else flat[: limit - 3] + "..."
 
 
 def _tool(argv: list[str]) -> subprocess.CompletedProcess[str]:

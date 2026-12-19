@@ -8,7 +8,7 @@ from typing import Any
 
 from coven.config import load_config
 from coven.errors import warn
-from coven.memory import adopt, store
+from coven.memory import adopt, search, store
 
 
 def _store_path(path: str | None) -> Path:
@@ -32,7 +32,9 @@ def run_sync(_args: argparse.Namespace) -> int:
 
 
 def register(subparsers: Any) -> None:
-    parser = subparsers.add_parser("memory", help="create, sync or adopt the shared memory store")
+    parser = subparsers.add_parser(
+        "memory", help="create, sync, adopt or search the shared memory store"
+    )
     commands = parser.add_subparsers(dest="memory_command", required=True, metavar="COMMAND")
     init = commands.add_parser("init", help="create the store (a git repo) and install its hook")
     init.add_argument("--path", help="the store's folder (default: memory_path of the config)")
@@ -48,3 +50,13 @@ def register(subparsers: Any) -> None:
         "--yes", action="store_true", help="adopt it (without this, print the plan only)"
     )
     adopt_parser.set_defaults(handler=adopt.run)
+    search_parser = commands.add_parser(
+        "search", help="find the entries that hold the words, with line numbers (reads only)"
+    )
+    search_parser.add_argument(
+        "words", nargs="+", metavar="WORD", help="words to find, in any order and any case"
+    )
+    search_parser.add_argument(
+        "--all", action="store_true", help="search every project, not only this one"
+    )
+    search_parser.set_defaults(handler=search.run)
