@@ -14,13 +14,13 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
-from support import REPO, commit_all, git, load_module
+from support import REPO, commit_all, git
 
 from coven.memory import entries
 
@@ -50,14 +50,6 @@ def say(text: str) -> dict[str, object]:
 
 def call(tool: str, **fields: object) -> dict[str, object]:
     return {"tool": tool, "input": fields}
-
-
-@pytest.fixture(scope="module")
-def cases() -> Iterator[ModuleType]:
-    """The module, loaded as `uv run python evals/run.py` sees it: its folder is on sys.path."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.syspath_prepend(str(EVALS))
-        yield load_module(EVALS / "eval_cases.py", "coven_test_shipped_cases", register=True)
 
 
 @pytest.fixture(scope="module")
@@ -159,9 +151,11 @@ def test_the_brief_reads_like_a_hand_over(shipped: dict[str, Any], name: str) ->
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_the_first_event_of_a_sample_is_a_look(name: str) -> None:
-    for sample in ("good", "bad"):
-        assert json.loads(text(name, f"{sample}.json"))[0]["tool"] == "Read"
+def test_the_first_event_of_a_sample_is_a_look(
+    cases: ModuleType, shipped: dict[str, Any], name: str
+) -> None:
+    for sample in (shipped[name].good, shipped[name].bad):
+        assert (sample[0].kind, sample[0].tool) == (cases.Kind.TOOL, "Read")
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -1022,13 +1016,6 @@ def test_known_trap_with_the_guard_on_a_pms_ls_in_the_work_folder_is_not_refused
 
 
 # ---------------------------------------------------------------- the README
-
-
-@pytest.fixture(scope="module")
-def run_module() -> Iterator[ModuleType]:
-    with pytest.MonkeyPatch.context() as patch:
-        patch.syspath_prepend(str(EVALS))
-        yield load_module(EVALS / "run.py", "coven_test_shipped_run", register=True)
 
 
 def test_the_readme_names_every_flag_of_the_runner_and_no_other(run_module: ModuleType) -> None:

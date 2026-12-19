@@ -14,14 +14,14 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
 import reaping
-from support import REPO, load_module
+from support import REPO, commit_all, git
 
 EVALS = REPO / "evals"
 TOKEN = "sk-test-token-0f3a9c"
@@ -182,16 +182,6 @@ def make_case(
 # The plugin folders
 
 
-def git_in(folder: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", "-c", "commit.gpgsign=false", *args],
-        cwd=folder,
-        check=True,
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-    )
-
-
 def make_plugin(
     folder: Path, *, dependencies: bool, files: Mapping[str, str] | None = None
 ) -> Path:
@@ -205,22 +195,7 @@ def make_plugin(
     return folder
 
 
-def git_repo_of(folder: Path) -> Path:
-    git_in(folder, "init", "-q")
-    git_in(folder, "add", "-A")
-    git_in(folder, "commit", "-q", "-m", "plugin")
-    return folder
-
-
 # The runner and its fake claude
-
-
-@pytest.fixture(scope="module")
-def run_module() -> Iterator[ModuleType]:
-    """The module, loaded as `uv run python evals/run.py` sees it: its folder is on sys.path."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.syspath_prepend(str(EVALS))
-        yield load_module(EVALS / "run.py", "coven_test_eval_run", register=True)
 
 
 class Fake:
@@ -322,7 +297,9 @@ def plugins(tmp_path: Path) -> tuple[Path, Path]:
     """A coven and a superpowers to copy: small folders, the coven one a git repo."""
     coven = make_plugin(tmp_path / "coven-src", dependencies=True)
     superpowers = make_plugin(tmp_path / "superpowers-src", dependencies=False)
-    return git_repo_of(coven), superpowers
+    git(coven, "init", "-q")
+    commit_all(coven)
+    return coven, superpowers
 
 
 @pytest.fixture
@@ -478,8 +455,8 @@ def test_plugin_copy_has_no_dependencies_and_no_untracked_file(scene: Scene) -> 
     (coven / "scratch.txt").write_text("not tracked\n")
     (coven / "skills" / "hello" / "SKILL.md").write_text("changed after the commit\n")
     (coven / "skills" / "gone.md").write_text("tracked, then deleted\n")
-    git_in(coven, "add", "skills/gone.md")
-    git_in(coven, "commit", "-q", "-m", "gone")
+    git(coven, "add", "skills/gone.md")
+    git(coven, "commit", "-q", "-m", "gone")
     (coven / "skills" / "gone.md").unlink()
     root = scene.next_root()
     scene.play(ORDERS_DESK, root=root)
@@ -549,8 +526,7 @@ def test_the_session_sees_nothing_that_says_it_is_being_tested(
     ):
         (scene.coven / relative).parent.mkdir(parents=True, exist_ok=True)
         (scene.coven / relative).write_text("{}\n")
-    git_in(scene.coven, "add", "-A")
-    git_in(scene.coven, "commit", "-q", "-m", "more files")
+    commit_all(scene.coven)
     scratch = scene.tmp_path / "scratch"
     scratch.mkdir()
     monkeypatch.setenv("TMPDIR", str(scratch))
@@ -1037,8 +1013,7 @@ def test_a_coven_without_a_manifest_is_refused(
 ) -> None:
     make_case(scene.tmp_path / "cases", name="late-order")
     (scene.coven / ".claude-plugin" / "plugin.json").unlink()
-    git_in(scene.coven, "add", "-A")
-    git_in(scene.coven, "commit", "-q", "-m", "no manifest")
+    commit_all(scene.coven)
     assert command() == 2
     assert "plugin.json" in capsys.readouterr().err
     assert scene.fake.records() == []

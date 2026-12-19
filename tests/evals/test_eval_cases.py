@@ -4,24 +4,14 @@ Every case is invented for a shop and its orders; folders are built under `root`
 
 import json
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
-from support import REPO, load_module
 
-EVALS = REPO / "evals"
 CASE = "refund-late-order"
-
-
-@pytest.fixture(scope="module")
-def cases() -> Iterator[ModuleType]:
-    """The module, loaded as `uv run python evals/run.py` sees it: its folder is on sys.path."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.syspath_prepend(str(EVALS))
-        yield load_module(EVALS / "eval_cases.py", "coven_test_eval_cases", register=True)
 
 
 @pytest.fixture

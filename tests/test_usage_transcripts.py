@@ -2,16 +2,16 @@
 are read. Every transcript is built under `tmp_path` for an invented shop and its orders."""
 
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
 from support import REPO, load_module
+from transcript_lines import OPUS, assistant, tool_result, tool_use, usage_of, write_lines
 
 MILLION = 1_000_000
-OPUS = "claude-opus-5-5"
 HAIKU = "claude-haiku-4-5"
 
 
@@ -29,50 +29,6 @@ def transcripts() -> ModuleType:
 
 def at(minute: int, second: int = 0) -> str:
     return f"2026-12-19T10:{minute:02d}:{second:02d}.000Z"
-
-
-def usage_of(output: int = 1, **more: object) -> dict[str, object]:
-    return {"input_tokens": 1, "output_tokens": output, **more}
-
-
-def tool_use(call_id: str, name: str, **tool_input: object) -> dict[str, object]:
-    return {"type": "tool_use", "id": call_id, "name": name, "input": tool_input}
-
-
-def assistant(
-    when: str,
-    message_id: str,
-    *content: dict[str, object],
-    usage: Mapping[str, object] | None = None,
-    model: str = OPUS,
-) -> dict[str, object]:
-    message = {
-        "id": message_id,
-        "model": model,
-        "usage": usage_of() if usage is None else usage,
-        "content": list(content),
-    }
-    return {"type": "assistant", "timestamp": when, "message": message}
-
-
-def tool_result(
-    when: str, call_id: str, *, is_error: bool = False, answers: Mapping[str, str] | None = None
-) -> dict[str, object]:
-    block = {"type": "tool_result", "tool_use_id": call_id, "is_error": is_error}
-    line: dict[str, object] = {
-        "type": "user",
-        "timestamp": when,
-        "message": {"role": "user", "content": [block]},
-    }
-    if answers is not None:
-        line["toolUseResult"] = {"answers": dict(answers)}
-    return line
-
-
-def write_lines(path: Path, *lines: object) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
-    return path
 
 
 def read_all(transcripts: ModuleType, projects: Path) -> list:

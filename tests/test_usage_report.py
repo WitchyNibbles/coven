@@ -13,10 +13,10 @@ from types import ModuleType
 
 import pytest
 from support import REPO, load_module
+from transcript_lines import OPUS, assistant, line, tool_use, usage_of, write_lines
 
 BENCH = REPO / "bench"
 MILLION = 1_000_000
-OPUS = "claude-opus-5-5"
 FIRST_DAY, LAST_DAY = date(2026, 11, 23), date(2026, 12, 18)
 NOON = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 HOUR = timedelta(hours=1)
@@ -525,20 +525,6 @@ def test_empty_window_prints_zeros(
 # --- reading real files ---------------------------------------------------------------------------
 
 
-def line(kind: str, at: str, **fields: object) -> str:
-    return json.dumps({"type": kind, "timestamp": at, **fields})
-
-
-def assistant_line(at: str, message_id: str, model: str, *blocks: dict[str, object]) -> str:
-    usage = {"input_tokens": 1, "output_tokens": 1_000_000}
-    body = {"id": message_id, "model": model, "usage": usage, "content": list(blocks)}
-    return line("assistant", at, message=body)
-
-
-def tool_use(call_id: str, name: str, **tool_input: object) -> dict[str, object]:
-    return {"type": "tool_use", "id": call_id, "name": name, "input": tool_input}
-
-
 def test_output_holds_no_transcript_text(
     report: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -547,27 +533,28 @@ def test_output_holds_no_transcript_text(
     folder.mkdir(parents=True)
     other = [
         line("agent-setting", "2026-12-10T10:00:00Z", agentSetting=f"coven:{secret}-agent"),
-        assistant_line(
+        assistant(
             "2026-12-10T10:00:01Z",
             "m1",
-            f"claude-{secret}-model",
             tool_use("t1", "Bash", command=f"cat /{secret}/orders.txt; sleep 5"),
             tool_use("t2", "Read", file_path=f"/{secret}/orders.txt"),
             tool_use("t3", "Grep", path=f"/{secret}", pattern=secret),
+            usage=usage_of(1_000_000),
+            model=f"claude-{secret}-model",
         ),
     ]
     pm = [
         line("agent-setting", "2026-12-10T10:00:00Z", agentSetting="coven:project-manager"),
-        assistant_line(
+        assistant(
             "2026-12-10T10:00:01Z",
             "m2",
-            OPUS,
             tool_use("t1", "SendMessage", message=f"QUESTION: may I git push {secret}?"),
             tool_use("t2", "SendMessage", message=f"DONE {secret}/{secret}"),
+            usage=usage_of(1_000_000),
         ),
     ]
-    (folder / "one.jsonl").write_text("\n".join(other) + "\n", encoding="utf-8")
-    (folder / "two.jsonl").write_text("\n".join(pm) + "\n", encoding="utf-8")
+    write_lines(folder / "one.jsonl", *other)
+    write_lines(folder / "two.jsonl", *pm)
 
     code = report.main(
         [
