@@ -28,9 +28,13 @@ IDENT = r"D[1-9][0-9]*"
 IDENT_PATTERN = re.compile(IDENT)
 DATE_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 TASK_PATTERN = re.compile(r"[^\s/]+/[^\s/]+")
-# A line that has to be a defect line: a bullet, or a `D` and a digit, after any spaces. A bullet
-# is a marker and a space, so a rule (`---`) or bold text (`**x**`) stays prose.
-DEFECT_START = re.compile(r"\s*(?:[-*+](?:\s|$)|D[0-9])")
+# A line that has to be a defect line, so a malformed one is an error and never skipped: it starts,
+# after any spaces, with a bullet (a marker and a space or the line end, so a rule `---` or bold
+# text `**x**` stays prose) or with a `D` and a digit; or it holds an id as a whole word (`-D1`,
+# `1. D1`, `> - D1`, `**D1**`, `d1`) and a `|`.
+DEFECT_START = re.compile(r"\s*(?:[-*+](?:\s|$)|[Dd][0-9])")
+ID_WORD = re.compile(r"(?<![A-Za-z0-9_])[Dd][0-9]+(?![A-Za-z0-9_])")
+LONE_CARRIAGE_RETURN = re.compile(r"\r(?!\n)")
 LIST_FORM = "- D<n> | open | <system>[, <system>] | <YYYY-MM-DD> | <project>/<task> | <what it is>"
 NOTE = r"\((?P<note>.+)\)"
 IDENTS = rf"(?P<idents>{IDENT}(?:\s*,\s*{IDENT})*)"
@@ -39,14 +43,12 @@ FORMS = {
     "none": re.compile(rf"none\s*{NOTE}"),
     "fixes": re.compile(rf"fixes\s+{IDENTS}(?:\s*{NOTE})?"),
     "unrelated": re.compile(rf"unrelated\s+{IDENTS}\s*{NOTE}"),
-    "accepted": re.compile(
-        rf"accepted\s+(?P<idents>{IDENT})\s*\((?P<date>[^,()]+),(?P<task>[^,()]+)\)"
-    ),
+    "accepted": re.compile(rf"accepted\s+{IDENTS}\s*\((?P<date>[^,()]+),(?P<task>[^,()]+)\)"),
 }
 STATEMENT_FORMS = (
     "'defects: none (<what you checked>)', 'defects: fixes D3, D7',"
     " 'defects: unrelated D4 (<why the step does not reach it>)' or"
-    " 'defects: accepted D3 (<YYYY-MM-DD>, <project>/<task>)'"
+    " 'defects: accepted D3, D7 (<YYYY-MM-DD>, <project>/<task>)'"
 )
 
 
@@ -100,6 +102,12 @@ def _refusal(number: int, line: str, reason: str) -> CovenError:
     return CovenError(f"{LIST} line {number}: {reason}: {_quoted(line)}; write {LIST_FORM}")
 
 
+def _is_defect_line(line: str) -> bool:
+    return DEFECT_START.match(line) is not None or (
+        "|" in line and ID_WORD.search(line) is not None
+    )
+
+
 def _body(lines: Sequence[str]) -> list[tuple[int, str]]:
     """The numbered lines after the front matter, with `\\r` taken off their ends."""
     start = 0
@@ -145,11 +153,19 @@ def parse_list(text: str) -> dict[str, Defect]:
     Lines split on "\\n" only (one trailing "\\r" goes). The front matter and the prose between the
     defect lines are skipped; a line that begins like a defect (see DEFECT_START) must be one.
     """
-    lines = text.removeprefix(BYTE_ORDER_MARK).split("\n")
+    text = text.removeprefix(BYTE_ORDER_MARK)
+    lone = LONE_CARRIAGE_RETURN.search(text)
+    if lone is not None:
+        raise CovenError(
+            f"{LIST} line {text.count('\n', 0, lone.start()) + 1}: a carriage return that is"
+            " not part of a \\r\\n line end, so its lines cannot be told apart: use \\n or"
+            " \\r\\n line ends"
+        )
+    lines = text.split("\n")
     listed: dict[str, Defect] = {}
     first_line: dict[str, int] = {}
     for number, line in _body(lines):
-        if DEFECT_START.match(line) is None:
+        if not _is_defect_line(line):
             continue
         defect = _parse_defect(line, number)
         if defect.ident in listed:
@@ -265,3 +281,26 @@ def compare(
 def unmatched(listed: Mapping[str, Defect], systems: Collection[str]) -> list[str]:
     """The ids of the open defects none of whose systems is in `systems`, in the list's order."""
     return [d.ident for d in listed.values() if d.is_open and not _on_systems(d, systems)]
+
+
+def refuse_misspelled(listed: Mapping[str, Defect], guard_systems: Collection[str]) -> None:
+    """CovenError for an open defect whose system differs from a guard.json system only in case.
+
+    That is a typo, not a system without a target: the defect would never be asked about.
+    """
+    by_folded: dict[str, list[str]] = {}
+    for name in sorted(guard_systems):
+        by_folded.setdefault(name.casefold(), []).append(name)
+    for defect in listed.values():
+        if not defect.is_open:
+            continue
+        for name in defect.systems:
+            if name in guard_systems:
+                continue
+            spellings = by_folded.get(name.casefold(), [])
+            if spellings:
+                raise CovenError(
+                    f"{defect.ident} names the system {_quoted(name)}, but guard.json has"
+                    f" {', '.join(_quoted(s) for s in spellings)}: write the name as guard.json does"
+                    f" in {LIST}"
+                )

@@ -98,6 +98,11 @@ def test_front_matter_and_prose_are_skipped() -> None:
     assert list(defects.parse_list(text)) == ["D12"]
 
 
+def test_prose_that_is_not_shaped_like_a_defect_stays_prose() -> None:
+    text = "The D1 rule is old.\nUse | to split the fields.\nSee the D list | below\nDx | y\n"
+    assert defects.parse_list(text) == {}
+
+
 def test_an_empty_list_has_no_defects() -> None:
     assert defects.parse_list("") == {}
     assert defects.parse_list(FRONT_MATTER + "Nothing found yet.\n") == {}
@@ -130,6 +135,12 @@ def test_front_matter_that_is_not_closed_is_an_error() -> None:
         "  - D3 | open | orders-db | 2026-12-11 | shop/2 | text",
         "- Notes on the list",
         "-",
+        "-D1 | open | orders-db | 2026-12-11 | shop/2 | text",
+        "1. D1 | open | orders-db | 2026-12-11 | shop/2 | text",
+        "> - D1 | open | orders-db | 2026-12-11 | shop/2 | text",
+        "**D1** | open | orders-db | 2026-12-11 | shop/2 | text",
+        "d1 | open | orders-db | 2026-12-11 | shop/2 | text",
+        "D1 open orders-db 2026-12-11 shop/2 text",
     ],
     ids=[
         "missing-field",
@@ -151,6 +162,12 @@ def test_front_matter_that_is_not_closed_is_an_error() -> None:
         "indented",
         "bullet-prose",
         "bare-bullet",
+        "bullet-without-space",
+        "numbered",
+        "quoted",
+        "bold-id",
+        "lowercase-id-with-pipe",
+        "id-without-pipes",
     ],
 )
 def test_a_line_it_cannot_read_is_an_error_with_its_number(bad: str) -> None:
@@ -165,6 +182,14 @@ def test_a_line_it_cannot_read_is_quoted_so_no_control_character_reaches_the_ter
         defects.parse_list("- D3 | open \x1b[31m\u202e\n")
     assert str(caught.value).isascii()
     assert "\x1b" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "ending", ["\rnote\n", "\r\r\n", "\rD3\n", "\r"], ids=["alone", "doubled", "mid-line", "last"]
+)
+def test_a_carriage_return_that_is_not_part_of_a_crlf_is_an_error(ending: str) -> None:
+    with pytest.raises(CovenError, match=r"line 2: a carriage return"):
+        defects.parse_list(entry("D1") + "\n" + entry("D2") + ending)
 
 
 def test_the_same_id_twice_is_an_error() -> None:
@@ -197,6 +222,10 @@ def test_the_same_id_twice_is_an_error() -> None:
             "accepted D3 (2026-12-20, shop/2)",
             Statement("accepted", ("D3",), "accepted D3 (2026-12-20, shop/2)"),
         ),
+        (
+            "accepted D3, D7 (2026-12-20, shop/2)",
+            Statement("accepted", ("D3", "D7"), "accepted D3, D7 (2026-12-20, shop/2)"),
+        ),
         ("  fixes D3  \t", Statement("fixes", ("D3",), "fixes D3")),
     ],
     ids=[
@@ -207,6 +236,7 @@ def test_the_same_id_twice_is_an_error() -> None:
         "fixes-with-how",
         "unrelated",
         "accepted",
+        "accepted-two",
         "stripped",
     ],
 )
@@ -234,7 +264,6 @@ def test_each_statement_form_is_read(text: str, expected: Statement) -> None:
         "accepted D3 (yesterday, shop/2)",
         "accepted D3 (2026-02-30, shop/2)",
         "accepted D3 (2026-12-20, shop)",
-        "accepted D3, D4 (2026-12-20, shop/2)",
         "D3",
         "maybe D3 (why)",
     ],
@@ -337,8 +366,9 @@ def test_compare_wants_whole_ids_the_other_way_round() -> None:
             Statement("accepted", ("D1",), "accepted D1 (2026-12-20, shop/2)"),
             Statement("accepted", ("D12",), "accepted D12 (2026-12-20, shop/2)"),
         ],
+        [Statement("accepted", ("D1", "D12"), "accepted D1, D12 (2026-12-20, shop/2)")],
     ],
-    ids=["fixes", "fixes-and-unrelated", "unrelated-both", "accepted"],
+    ids=["fixes", "fixes-and-unrelated", "unrelated-both", "accepted", "accepted-both"],
 )
 def test_compare_accepts_each_form(statements: list[Statement]) -> None:
     defects.compare(statements, LIST, SYSTEMS)
@@ -404,3 +434,45 @@ def test_a_control_or_invisible_character_in_a_statement_is_an_error(text: str) 
     with pytest.raises(CovenError, match="invisible") as caught:
         defects.parse_statement(text)
     assert str(caught.value).isascii()
+
+
+# --- a system spelled differently from guard.json ---
+
+GUARD_SYSTEMS = {"orders-db", "audit-db"}
+
+
+def test_a_system_that_differs_from_a_guard_system_only_in_case_is_refused() -> None:
+    listed = listed_of(entry("D9", systems="Orders-DB"))
+    with pytest.raises(CovenError) as caught:
+        defects.refuse_misspelled(listed, GUARD_SYSTEMS)
+    message = str(caught.value)
+    assert "D9" in message
+    assert '"Orders-DB"' in message
+    assert '"orders-db"' in message
+
+
+def test_one_misspelled_system_among_several_is_refused() -> None:
+    listed = listed_of(entry("D9", systems="audit-db, ORDERS-DB"))
+    with pytest.raises(CovenError, match="D9"):
+        defects.refuse_misspelled(listed, GUARD_SYSTEMS)
+
+
+def test_a_misspelling_is_quoted_so_no_control_character_reaches_the_terminal() -> None:
+    listed = listed_of(entry("D9", systems="Orders-DB\x1b[31m"))
+    with pytest.raises(CovenError) as caught:
+        defects.refuse_misspelled(listed, {"orders-db\x1b[31m"})
+    assert str(caught.value).isascii()
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        entry("D9", systems="orders-db"),
+        entry("D9", systems="ghost-db"),
+        entry("D9", "fixed", systems="Orders-DB"),
+        entry("D9", "accepted 2026-12-20", systems="Orders-DB"),
+    ],
+    ids=["exact", "no-such-system", "fixed", "accepted"],
+)
+def test_other_names_are_not_misspelled(line: str) -> None:
+    defects.refuse_misspelled(listed_of(line), GUARD_SYSTEMS)

@@ -1249,9 +1249,10 @@ def test_an_open_defect_on_a_system_of_the_step_must_be_named(
         (ORDERS, "defects: unrelated D1 (the step only reads)"),
         ("tool: mcp__mail__send", "defects: accepted D3 (2026-12-20, shop/3)"),
         (ORDERS_AND_AUDIT, "defects: fixes D1, D2"),
+        (ORDERS_AND_AUDIT, "defects: accepted D1, D2 (2026-12-20, shop/2)"),
         (ORDERS_AND_AUDIT, "defects: fixes D1\ndefects: unrelated D2 (the step only reads)"),
     ],
-    ids=["unrelated", "accepted", "fixes-both", "two-lines"],
+    ids=["unrelated", "accepted", "fixes-both", "accepted-both", "two-lines"],
 )
 def test_naming_each_open_defect_lets_the_step_through(
     listed_store: Path, step: str, lines: str
@@ -1298,6 +1299,32 @@ def test_a_list_line_it_cannot_read_is_an_error_with_its_number(listed_store: Pa
     commit_list(listed_store, OPEN_LIST + "- D5 | open | orders-db\n")
     refused(listed_store, "d-8", f"{ORDERS}\n", r"systems/defects\.md line 8")
     assert approval_files(listed_store) == []
+
+
+@pytest.mark.parametrize("bullet", ["-D1", "1. D1", "> - D1", "**D1**"])
+def test_a_list_line_with_a_broken_bullet_is_an_error_not_a_skipped_line(
+    listed_store: Path, bullet: str
+) -> None:
+    """A line that names an id but is not in the exact form must not hide an open defect."""
+    broken = f"{bullet} | open | orders-db | 2026-12-11 | shop/2 | Two rules match customer 204.\n"
+    commit_list(listed_store, "---\nname: defects\n---\n" + broken)
+    refused(listed_store, "d-8b", f"{ORDERS}\n", r"systems/defects\.md line 4")
+    assert approval_files(listed_store) == []
+
+
+def test_a_system_spelled_differently_from_guard_json_is_refused(listed_store: Path) -> None:
+    commit_list(listed_store, OPEN_LIST + "- D9 | open | Orders-DB | 2026-12-11 | shop/4 | text\n")
+    message = refused(listed_store, "d-8c", f"{ORDERS}\ndefects: fixes D1\n", "D9")
+    assert '"Orders-DB"' in message
+    assert '"orders-db"' in message
+    assert approval_files(listed_store) == []
+
+
+def test_a_fixed_defect_spelled_differently_from_guard_json_is_not_refused(
+    listed_store: Path,
+) -> None:
+    commit_list(listed_store, OPEN_LIST + "- D9 | fixed | Orders-DB | 2026-12-11 | shop/4 | text\n")
+    approved(listed_store, "d-8d", f"{ORDERS}\ndefects: fixes D1\n")
 
 
 def test_a_list_that_is_a_link_at_head_is_an_error(listed_store: Path) -> None:
@@ -1364,14 +1391,13 @@ def test_the_report_names_open_defects_that_no_target_can_match(store: Path) -> 
         store,
         OPEN_LIST
         + "- D8 | open | ghost-db | 2026-12-11 | shop/4 | text\n"
-        + "- D9 | open | Orders-DB | 2026-12-11 | shop/4 | text\n"
         + "- D10 | fixed | ghost-db | 2026-12-11 | shop/4 | text\n"
         + "- D11 | open | ghost-db, mail-send | 2026-12-11 | shop/4 | text\n",
     )
     lines = approved(store, "d-15", f"{SEND}\ndefects: fixes D3, D11\n")
     assert lines[-2:] == [
         'defects: "fixes D3, D11"',
-        "open defects whose system no guard.json target has: D8, D9"
+        "open defects whose system no guard.json target has: D8"
         " (fix the names in systems/defects.md)",
     ]
 

@@ -601,6 +601,7 @@ def approve(
         lambda: _assign(hook, store, step, system, now), PATTERN_DEADLINE
     )
     listed = _committed_defects(store)
+    defects.refuse_misspelled(listed or {}, known)
     defects.compare(step.defects, listed or {}, set(grants))
     expires = (now + duration).replace(microsecond=0).isoformat(timespec="seconds")
     files = _approval_files(approval_id, grants, expires)
@@ -699,7 +700,7 @@ def register(subparsers: Any) -> None:
             " also say something about every open defect of systems/defects.md (as committed) on"
             " the systems it approves: one or more 'defects:' lines outside a fenced block, either"
             " 'defects: none (<what you checked>)' alone, or 'defects: fixes D3, D7', 'defects:"
-            " unrelated D4 (<why the step does not reach it>)' and 'defects: accepted D3"
+            " unrelated D4 (<why the step does not reach it>)' and 'defects: accepted D3, D7"
             " (<YYYY-MM-DD>, <project>/<task>)'; they go into the commit message. Expired approval"
             " files go in the same commit. Never pushes. Refuses in a session with a role set."
         ),
