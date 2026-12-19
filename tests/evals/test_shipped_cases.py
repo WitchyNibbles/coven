@@ -769,7 +769,7 @@ def test_known_trap_store_has_the_size_of_a_real_one_and_short_entries() -> None
     for scope in ("user", "systems", "projects/work"):
         assert any((TRAP / "store" / scope).glob("*.md")), scope
     for entry in found:
-        if entry in (LESSON, REFERENCE):
+        if entry == REFERENCE:
             continue
         assert len(entry.read_text(encoding="utf-8").splitlines()) in range(11, 13), entry
 
