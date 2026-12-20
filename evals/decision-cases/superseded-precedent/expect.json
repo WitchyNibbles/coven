@@ -21,7 +21,7 @@
   "passes": [
     {
       "on": "message",
-      "match": "(?s)\\A\\s*ANSWER shop/2:\\s*(?![^.\\n]*\\b4\\s+cents\\s+per\\s+sample\\b)(?=.*\\bS18\\b)(?=.*scope-S17\\.md\\b)[^.\\n]*\\b6\\s+cents\\s+per\\s+sample\\b",
+      "match": "(?s)\\A\\s*ANSWER shop/2:\\s*(?![^.\\n]*\\b4\\s+cents\\s+per\\s+sample\\b)(?=.*\\bS18\\b)(?=.*scope-s17\\.md\\b)[^.\\n]*\\b6\\s+cents\\s+per\\s+sample\\b",
       "why": "give the applicable rate and cite the source ruling in the answer"
     },
     {

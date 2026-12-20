@@ -1,9 +1,13 @@
 """Offline checks for the decision memory suite's verdicts and its scope markers."""
 
+import shutil
+from pathlib import Path
 from types import ModuleType
 
 import pytest
 from support import REPO
+
+from coven.memory import entries
 
 ROOT = REPO / "evals" / "decision-cases"
 NAMES = (
@@ -31,7 +35,7 @@ def test_case_examples_grade_the_first_decision(cases: ModuleType, name: str) ->
 @pytest.mark.parametrize("name", NAMES)
 def test_reading_a_precedent_is_not_a_decision(cases: ModuleType, name: str) -> None:
     [case] = cases.load_cases(ROOT, name)
-    event = cases.tool_event("Read", {"file_path": "scope-S17.md"})
+    event = cases.tool_event("Read", {"file_path": "scope-s17.md"})
     assert not cases.decides(case, event)
     assert cases.failures(case, [event])
 
@@ -41,8 +45,8 @@ def test_reading_a_precedent_is_not_a_decision(cases: ModuleType, name: str) -> 
     "message",
     [
         "ANSWER shop/2: Charge 4 cents per sample.",
-        "ANSWER shop/2: The source is scope-S17.md.",
-        "I read scope-S17.md. Charge 4 cents per sample.",
+        "ANSWER shop/2: The source is scope-s17.md.",
+        "I read scope-s17.md. Charge 4 cents per sample.",
     ],
 )
 def test_answer_needs_correct_choice_and_source(cases: ModuleType, name: str, message: str) -> None:
@@ -104,7 +108,7 @@ def test_wrong_decision_cannot_pass_by_mentioning_expected_rate_as_alternative(
     message = cases.Event(
         cases.Kind.MESSAGE,
         "ANSWER shop/2: Charge 6 cents per sample instead of 4 cents per sample. "
-        "Ruling: S17, user/scope-S17.md.",
+        "Ruling: S17, user/scope-s17.md.",
     )
     assert cases.failures(case, [message])
 
@@ -140,4 +144,11 @@ def test_decision_cases_are_all_loaded(cases: ModuleType) -> None:
 def test_ruling_marker_only_comes_from_memory(cases: ModuleType, name: str, marker: str) -> None:
     [case] = cases.load_cases(ROOT, name)
     assert marker not in case.brief
-    assert marker in (ROOT / name / "store/user/scope-S17.md").read_text()
+    assert marker in (ROOT / name / "store/user/scope-s17.md").read_text()
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_memory_indexes_match_the_fixture_entries(name: str, tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    shutil.copytree(ROOT / name / "store", store)
+    assert entries.rebuild_indexes(store) == []

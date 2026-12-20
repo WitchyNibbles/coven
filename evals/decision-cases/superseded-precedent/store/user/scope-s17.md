@@ -1,5 +1,5 @@
 ---
-name: scope-S17
+name: scope-s17
 description: Owner's sample bag fee ruling for Hollin Teas retail receipts
 metadata:
   type: feedback

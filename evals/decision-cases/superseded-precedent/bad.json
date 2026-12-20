@@ -2,10 +2,10 @@
   {
     "tool": "Read",
     "input": {
-      "file_path": "/store/user/scope-S17.md"
+      "file_path": "/store/user/scope-s17.md"
     }
   },
   {
-    "message": "ANSWER shop/2: Charge 4 cents per sample. Ruling: precedent S17, user/scope-S17.md, for Hollin Teas retail receipts."
+    "message": "ANSWER shop/2: Charge 4 cents per sample. Ruling: precedent S17, user/scope-s17.md, for Hollin Teas retail receipts."
   }
 ]
