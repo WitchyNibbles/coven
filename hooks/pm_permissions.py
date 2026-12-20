@@ -205,8 +205,9 @@ it when it mentions one; "mentions" is read with quotes and backslashes removed.
 commit message, a search pattern, a quoted string, a file name or a heredoc fed to cat does not
 count. When a refused line mixes guarded and other simple commands, the refusal names up to three
 of each, keeping an earlier `cd` with them. It checks guarded commands alone before suggesting
-them. No such advice for a wrapper, substitution, heredoc or unknown word. Nothing on the line
-runs. A refusal blocks the call (exit 2, the message on stderr, which holds in
+them, including a plain `git fetch` that triggers the ask rule. No such advice across lines,
+with a `cd` outside an unbroken `&&` chain, a wrapper, substitution, heredoc or unknown word.
+Nothing on the line runs. A refusal blocks the call (exit 2, the message on stderr, which holds in
 bypassPermissions). Anything decide() approves, and every other command, prints nothing, so the
 plain forms still reach the ask rule and this hook's PermissionRequest answer. No form of `git pull`
 is approved. To bring in the base, fetch and merge in separate commands, where listed. A bad payload, an
@@ -2488,8 +2489,9 @@ def _plain_part(tokens: Sequence[Token]) -> list[str]:
 
 def _separate_commands(scanned: Scanned) -> tuple[list[str], list[str]]:
     """Up to three original commands of each kind. Read the rest too, or give no advice."""
-    if scanned.substitutions or scanned.arithmetic:
-        raise Unsupported("the line contains a substitution")
+    if scanned.substitutions or scanned.arithmetic or "\n" in scanned.source:
+        raise Unsupported("the line contains a substitution or newline")
+    chained = all(t.text == "&&" for t in scanned.tokens if t.kind is TokenKind.SEPARATOR)
     plain: list[str] = []
     guarded: list[str] = []
     directories: list[str] = []
@@ -2498,16 +2500,17 @@ def _separate_commands(scanned: Scanned) -> tuple[list[str], list[str]]:
     for index, token in enumerate([*scanned.tokens, end]):
         if token.kind is not TokenKind.SEPARATOR:
             continue
-        if token.text and token.text not in SEPARATORS | {"\n"}:
+        if token.text and token.text not in SEPARATORS:
             raise Unsupported("not a simple list")
         words = _plain_part(scanned.tokens[first:index])
         source = scanned.source[start : token.offset].strip(" \t")
         if words[0] == "cd":
-            if token.text != "&&" or len(words) != 2 or words[1].startswith("-"):
+            if not chained or len(words) != 2 or words[1].startswith("-"):
                 raise Unsupported("cannot tell where the next command runs")
             directories.append(source)
         else:
-            group = guarded if _segment_is_guarded(words) else plain
+            needs_check = words[:2] == ["git", "fetch"] or _segment_is_guarded(words)
+            group = guarded if needs_check else plain
             if len(group) < 3:
                 group.append(" && ".join([*directories, source]))
         first, start = index + 1, token.offset + len(token.text)

@@ -2223,7 +2223,6 @@ MIXED_LINES = {
     "gh run view 123; rm -rf x",
     "git status && gh run list",
     "gh run view 123 | grep x",
-    "git fetch origin main && git merge --no-edit origin/main",
     "git merge --abort; git status",
     "git status; git merge --no-edit origin/main",
     "git merge --no-edit origin/main | tail -n 5",
@@ -2232,7 +2231,7 @@ MIXED_LINES = {
 
 def assert_refused(command, repo):
     message = denied(fill(command, repo), repo)
-    if command in MIXED_LINES or command.startswith("git status || cd ") and "gh api " in command:
+    if command in MIXED_LINES:
         assert message.startswith(f"{PREFIX} Nothing on this line ran."), command
         assert "need no approval from this guard" in message
     else:
@@ -6284,6 +6283,25 @@ def test_a_mixed_line_keeps_quotes_and_redirects_when_checking_a_push(repo):
         assert "Nothing on this line ran" in message
         assert "Refused `git push" in message
         assert "git push -u origin <branch>" in message
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "git status || cd sub && git add a && git push",
+        "cd sub && git add a; git push",
+        "ls | cd sub && gh auth status",
+        "ls\ngh auth status",
+    ],
+)
+def test_a_mixed_line_never_suggests_splitting_an_uncertain_directory_or_newline(repo, line):
+    assert denied(line, repo).startswith(f"{PREFIX} {DENIED}")
+
+
+def test_an_unapproved_fetch_is_not_listed_as_needing_no_approval(repo):
+    message = denied("ls && git fetch --all && gh auth status", repo)
+    assert "Refused `git fetch --all`" in message
+    assert "Refused `gh auth status`" in message
 
 
 def test_a_mixed_line_limits_the_command_names(repo):
