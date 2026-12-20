@@ -1,0 +1,541 @@
+"""Install native Codex development content and track ownership for safe undo."""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from coven import paths, safe_json, settings
+from coven.codex.content import PACKAGE, ROLES
+from coven.errors import CovenError
+from coven.proc import run_reaped
+
+MARKET: Final = "coven-native"
+PLUGIN: Final = "coven@coven-native"
+ROLE_FILES: Final = frozenset(f"coven-{role}.toml" for role in ROLES)
+OWNERSHIP: Final = "coven-native-ownership.json"
+VERSION: Final = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+DIGEST: Final = re.compile(r"[0-9a-f]{64}")
+MINIMUM: Final = (0, 179, 0)
+TIMEOUT: Final = 30.0
+
+
+def _home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
+
+
+def _run(home: Path, *args: str) -> str:
+    try:
+        result = run_reaped(
+            ["codex", *args],
+            cwd=home,
+            timeout=TIMEOUT,
+            env={**os.environ, "CODEX_HOME": str(home)},
+        )
+    except FileNotFoundError as error:
+        raise CovenError("Codex CLI not found; install Codex 0.179.0 or later") from error
+    except subprocess.TimeoutExpired as error:
+        raise CovenError(f"Codex {' '.join(args[:3])} timed out") from error
+    if result.returncode:
+        raise CovenError(f"Codex {' '.join(args[:3])} failed (exit {result.returncode})")
+    return result.stdout
+
+
+def _object(raw: object, context: str) -> dict[str, object]:
+    if not isinstance(raw, dict):
+        raise CovenError(f"{context}: expected a JSON object")
+    if any(not isinstance(key, str) for key in raw):
+        raise CovenError(f"{context}: expected string keys")
+    return raw
+
+
+def _json(raw: str, context: str) -> dict[str, object]:
+    try:
+        return _object(safe_json.loads(raw), context)
+    except ValueError as error:
+        raise CovenError(f"{context}: invalid JSON") from error
+
+
+def _text(raw: object, context: str) -> str:
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise CovenError(f"{context}: expected nonempty string")
+    return raw
+
+
+def _boolean(raw: object, context: str) -> bool:
+    if not isinstance(raw, bool):
+        raise CovenError(f"{context}: expected boolean")
+    return raw
+
+
+def _version(raw: object) -> str:
+    version = _text(raw, "plugin version")
+    if not VERSION.fullmatch(version):
+        raise CovenError("invalid plugin version")
+    return version
+
+
+def _minimum(home: Path) -> None:
+    raw = _run(home, "--version").strip()
+    version = raw.removeprefix("codex-cli ")
+    if (
+        not raw.startswith("codex-cli ")
+        or not VERSION.fullmatch(version)
+        or tuple(map(int, version.split("."))) < MINIMUM
+    ):
+        raise CovenError("Codex 0.179.0 or later is required")
+
+
+def _entries(raw: object, field: str) -> list[dict[str, object]]:
+    if not isinstance(raw, list):
+        raise CovenError(f"Codex {field}: expected a list")
+    return [_object(item, field) for item in raw]
+
+
+def _one(entries: list[dict[str, object]], field: str, value: str) -> dict[str, object] | None:
+    matches = [item for item in entries if _text(item.get(field), field) == value]
+    if len(matches) > 1:
+        raise CovenError(f"duplicate Codex {field}: {value}")
+    return matches[0] if matches else None
+
+
+def _local_source(raw: object, field: str, expected: str) -> Path:
+    source = _object(raw, "Codex source")
+    if source.get(field) != "local":
+        raise CovenError("Coven marketplace/plugin is not a local source")
+    path = Path(_text(source.get(expected), "Codex source path"))
+    if not path.is_absolute():
+        raise CovenError("Codex source path is not absolute")
+    return path.resolve()
+
+
+@dataclass(frozen=True)
+class NativeState:
+    market: Path | None
+    plugin_version: str | None
+    enabled: bool
+    plugin_root: Path | None
+    other_plugins: bool
+
+    @classmethod
+    def load(cls, home: Path) -> NativeState:
+        markets = _json(_run(home, "plugin", "marketplace", "list", "--json"), "marketplace list")
+        market = _one(_entries(markets.get("marketplaces"), "marketplaces"), "name", MARKET)
+        plugins = _json(
+            _run(home, "plugin", "list", "--marketplace", MARKET, "--json"), "plugin list"
+        )
+        installed = _entries(plugins.get("installed"), "installed")
+        plugin = _one(installed, "pluginId", PLUGIN)
+        other_plugins = len(installed) > (0 if plugin is None else 1)
+        root = None
+        if market is not None:
+            root = _local_source(market.get("marketplaceSource"), "sourceType", "source")
+            if Path(_text(market.get("root"), "marketplace root")).resolve() != root:
+                raise CovenError("Coven marketplace root does not match registered source")
+        if plugin is None:
+            return cls(root, None, False, None, other_plugins)
+        if not _boolean(plugin.get("installed"), "installed"):
+            raise CovenError("Codex returned an uninstalled plugin in its installed list")
+        if root is None:
+            raise CovenError("Coven plugin is installed without its marketplace; inspect Codex")
+        if _local_source(plugin.get("marketplaceSource"), "sourceType", "source") != root:
+            raise CovenError("Coven plugin marketplace source differs")
+        return cls(
+            root,
+            _version(plugin.get("version")),
+            _boolean(plugin.get("enabled"), "enabled"),
+            _local_source(plugin.get("source"), "source", "path"),
+            other_plugins,
+        )
+
+
+def _hash(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _file_bytes(path: Path) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise CovenError(f"{path}: expected a regular file, no symlinks")
+    return path.read_bytes()
+
+
+def _tree_digest(root: Path) -> str:
+    if root.is_symlink() or not root.is_dir():
+        raise CovenError(f"{root}: expected a package directory, no symlinks")
+    entries: dict[str, str] = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            raise CovenError(f"{path}: package contains a symlink")
+        if path.is_dir():
+            continue
+        entries[path.relative_to(root).as_posix()] = _hash(_file_bytes(path))
+    if not entries:
+        raise CovenError(f"{root}: empty package")
+    return _hash(json.dumps(entries, sort_keys=True).encode())
+
+
+def _digest(raw: object) -> str:
+    value = _text(raw, "ownership digest")
+    if not DIGEST.fullmatch(value):
+        raise CovenError("invalid ownership digest")
+    return value
+
+
+@dataclass(frozen=True)
+class Source:
+    root: Path
+    version: str
+    package: str
+    roles: dict[str, str]
+
+    @classmethod
+    def load(cls) -> Source:
+        root = (paths.root() / "codex/content").resolve()
+        manifest = root / PACKAGE / ".codex-plugin/plugin.json"
+        if not manifest.is_file():
+            raise CovenError("native Codex package missing; use a full Coven checkout")
+        meta = _json(_file_bytes(manifest).decode(), "native plugin manifest")
+        if meta.get("name") != "coven" or meta.get("skills") != "./skills/":
+            raise CovenError("unexpected native plugin manifest")
+        market = _json(
+            _file_bytes(root / ".agents/plugins/marketplace.json").decode(), "native marketplace"
+        )
+        plugin = _one(_entries(market.get("plugins"), "plugins"), "name", "coven")
+        if (
+            market.get("name") != MARKET
+            or plugin is None
+            or plugin.get("source") != {"source": "local", "path": "./plugins/coven"}
+        ):
+            raise CovenError("unexpected native marketplace manifest")
+        return cls(
+            root,
+            _version(meta.get("version")),
+            _tree_digest(root / PACKAGE),
+            {name: _hash(_file_bytes(root / "agents" / name)) for name in sorted(ROLE_FILES)},
+        )
+
+
+@dataclass(frozen=True)
+class Ownership:
+    source: Source
+    market: bool
+    plugin: bool
+    roles: frozenset[str]
+
+    @classmethod
+    def load(cls, home: Path) -> Ownership | None:
+        path = home / OWNERSHIP
+        if not path.exists() and not path.is_symlink():
+            return None
+        raw = _json(_file_bytes(path).decode(), "Codex ownership record")
+        expected = {
+            "schema",
+            "root",
+            "version",
+            "package",
+            "role_hashes",
+            "market",
+            "plugin",
+            "roles",
+        }
+        if set(raw) != expected or type(raw.get("schema")) is not int or raw["schema"] != 1:
+            raise CovenError("invalid Codex ownership record; inspect it before setup or undo")
+        root = Path(_text(raw["root"], "ownership root"))
+        if not root.is_absolute() or root != root.resolve():
+            raise CovenError("invalid ownership root")
+        role_hashes = _object(raw["role_hashes"], "ownership role hashes")
+        if set(role_hashes) != ROLE_FILES:
+            raise CovenError("invalid ownership role names")
+        roles = raw["roles"]
+        if not isinstance(roles, list) or not all(isinstance(role, str) for role in roles):
+            raise CovenError("invalid owned roles")
+        owned = frozenset(roles)
+        if not owned <= ROLE_FILES or len(owned) != len(roles):
+            raise CovenError("invalid owned roles")
+        source = Source(
+            root,
+            _version(raw["version"]),
+            _digest(raw["package"]),
+            {name: _digest(value) for name, value in role_hashes.items()},
+        )
+        return cls(
+            source,
+            _boolean(raw["market"], "market ownership"),
+            _boolean(raw["plugin"], "plugin ownership"),
+            owned,
+        )
+
+    def save(self, home: Path) -> None:
+        payload = {
+            "schema": 1,
+            "root": str(self.source.root),
+            "version": self.source.version,
+            "package": self.source.package,
+            "role_hashes": self.source.roles,
+            "market": self.market,
+            "plugin": self.plugin,
+            "roles": sorted(self.roles),
+        }
+        write = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode()
+        settings.write_atomic(home / OWNERSHIP, write, mode=0o600, backup=False)
+
+
+def _cache(home: Path, version: str) -> Path:
+    return home / "plugins/cache/coven-native/coven" / version
+
+
+def _exists(path: Path) -> bool:
+    return path.exists() or path.is_symlink()
+
+
+def _role_dir(home: Path) -> Path:
+    folder = home / "agents"
+    if _exists(folder) and (folder.is_symlink() or not folder.is_dir()):
+        raise CovenError(f"{folder}: expected an agent directory, no symlinks")
+    return folder
+
+
+def _cache_parent_safe(home: Path, cache: Path) -> None:
+    for folder in cache.parents:
+        if folder == home:
+            break
+        if folder.is_symlink():
+            raise CovenError("Codex plugin cache contains a symlink")
+
+
+def _verify_cache(home: Path, source: Source) -> None:
+    cache = _cache(home, source.version)
+    _cache_parent_safe(home, cache)
+    if _tree_digest(cache) != source.package:
+        raise CovenError("Coven plugin cache differs from expected content; inspect it")
+
+
+def _native_conflicts(home: Path, source: Source, state: NativeState) -> None:
+    if state.market is not None and state.market != source.root:
+        raise CovenError("Coven marketplace name is registered to another root")
+    if state.plugin_version is not None:
+        if state.plugin_version != source.version or state.plugin_root != source.root / PACKAGE:
+            raise CovenError("Coven plugin source or version differs; inspect it")
+        _verify_cache(home, source)
+        if not state.enabled:
+            raise CovenError("Coven plugin is disabled; enable it in Codex")
+    else:
+        _verify_no_orphan_cache(home, source)
+
+
+def _verify_no_orphan_cache(home: Path, source: Source) -> None:
+    cache = _cache(home, source.version)
+    _cache_parent_safe(home, cache)
+    if _exists(cache.parent) and any(cache.parent.iterdir()):
+        raise CovenError("Coven plugin has an unowned cache; inspect it")
+
+
+def _missing_roles(home: Path, source: Source) -> frozenset[str]:
+    folder = _role_dir(home)
+    missing = set()
+    for name, digest in source.roles.items():
+        path = folder / name
+        if not _exists(path):
+            missing.add(name)
+        elif _hash(_file_bytes(path)) != digest:
+            raise CovenError(f"{path}: role collision; preserve the existing file")
+    return frozenset(missing)
+
+
+def _create_role(home: Path, source: Source, name: str) -> None:
+    folder = _role_dir(home)
+    folder.mkdir(exist_ok=True)
+    data = _file_bytes(source.root / "agents" / name)
+    if _hash(data) != source.roles[name]:
+        raise CovenError("native role source changed during setup")
+    # Publish a fully written file without replacing an existing role.
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        stage = Path(temp) / name
+        settings.write_atomic(stage, data, mode=0o600, backup=False)
+        try:
+            os.link(stage, folder / name)
+        except FileExistsError as error:
+            raise CovenError(f"{folder / name}: role appeared during setup") from error
+
+
+def _install(home: Path) -> None:
+    source = Source.load()
+    prior = Ownership.load(home)
+    if prior is not None and prior.source != source:
+        raise CovenError("native package changed; run coven codex setup --undo --yes before setup")
+    missing = _missing_roles(home, source)
+    _minimum(home)
+    state = NativeState.load(home)
+    _native_conflicts(home, source, state)
+    if prior is None:
+        prior = Ownership(source, state.market is None, state.plugin_version is None, missing)
+        prior.save(home)
+    if (
+        missing - prior.roles
+        or (state.market is None and not prior.market)
+        or (state.plugin_version is None and not prior.plugin)
+    ):
+        raise CovenError("a pre-existing resource disappeared; undo and setup again")
+    if state.market is None:
+        _run(home, "plugin", "marketplace", "add", str(source.root))
+    if state.plugin_version is None:
+        result = _json(_run(home, "plugin", "add", PLUGIN, "--json"), "plugin add")
+        if (
+            result.get("pluginId") != PLUGIN
+            or result.get("version") != source.version
+            or result.get("installedPath") != str(_cache(home, source.version))
+        ):
+            raise CovenError("Codex plugin installation returned unexpected identity")
+    for role in sorted(missing):
+        _create_role(home, source, role)
+    _ready(home, source)
+    print("Coven native Codex local development configured")
+
+
+def _ready(home: Path, source: Source) -> None:
+    state = NativeState.load(home)
+    _native_conflicts(home, source, state)
+    if state.market is None or state.plugin_version is None:
+        raise CovenError("Coven native plugin or marketplace missing; run setup")
+    if _missing_roles(home, source):
+        raise CovenError("Coven native roles missing; run setup")
+
+
+def _remove_roles(home: Path, owned: Ownership) -> list[str]:
+    folder = _role_dir(home)
+    changed = []
+    for name in sorted(owned.roles):
+        path = folder / name
+        if not _exists(path):
+            continue
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or _hash(path.read_bytes()) != owned.source.roles[name]
+        ):
+            changed.append(f"changed role preserved: {path}")
+            continue
+        path.unlink()
+    return changed
+
+
+def _remove_plugin(home: Path, owned: Ownership, state: NativeState) -> NativeState:
+    source = owned.source
+    if state.plugin_version is None:
+        if owned.plugin:
+            _verify_no_orphan_cache(home, source)
+        return state
+    if not owned.plugin:
+        if owned.market:
+            raise CovenError("marketplace now has a pre-existing plugin; preserved")
+        return state
+    if state.plugin_version != source.version or state.plugin_root != source.root / PACKAGE:
+        raise CovenError("changed plugin preserved")
+    _verify_cache(home, source)
+    cache = _cache(home, source.version)
+    if set(cache.parent.iterdir()) != {cache}:
+        raise CovenError("plugin cache has additional versions; preserved")
+    result = _json(_run(home, "plugin", "remove", PLUGIN, "--json"), "plugin remove")
+    if result.get("pluginId") != PLUGIN:
+        raise CovenError("Codex plugin removal returned unexpected identity")
+    remaining = NativeState.load(home)
+    if remaining.plugin_version is not None:
+        raise CovenError("Coven plugin still installed")
+    return remaining
+
+
+def _remove_native(home: Path, owned: Ownership) -> None:
+    state = NativeState.load(home)
+    if state.market is not None and state.market != owned.source.root:
+        raise CovenError("changed marketplace preserved")
+    state = _remove_plugin(home, owned, state)
+    if owned.market and state.market is not None:
+        if state.other_plugins:
+            raise CovenError("marketplace contains unrelated plugins; preserved")
+        result = _json(
+            _run(home, "plugin", "marketplace", "remove", MARKET, "--json"), "marketplace remove"
+        )
+        if result.get("marketplaceName") != MARKET or NativeState.load(home).market is not None:
+            raise CovenError("Coven marketplace removal could not be verified")
+
+
+def _undo(home: Path) -> None:
+    owned = Ownership.load(home)
+    if owned is None:
+        print("No Coven native Codex ownership record; nothing to undo")
+        return
+    root = (paths.root() / "codex/content").resolve()
+    if owned.source.root != root:
+        raise CovenError("ownership record belongs to a different Coven checkout")
+    _minimum(home)
+    changed = _remove_roles(home, owned)
+    try:
+        _remove_native(home, owned)
+    except CovenError as error:
+        changed.append(str(error))
+    if changed:
+        raise CovenError("; ".join(changed) + "; ownership record retained")
+    (home / OWNERSHIP).unlink()
+    print("Coven-owned native Codex content removed")
+
+
+@contextmanager
+def _locked(home: Path) -> Iterator[None]:
+    home.mkdir(parents=True, exist_ok=True)
+    fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    except BlockingIOError as error:
+        raise CovenError("another Coven Codex setup is running") from error
+    finally:
+        os.close(fd)
+
+
+def setup(*, yes: bool, undo: bool) -> int:
+    if not yes:
+        print(
+            "Would undo Coven-owned native Codex content"
+            if undo
+            else "Would install Coven native Codex development content"
+        )
+        print("Use --yes to apply")
+        return 0
+    home = _home()
+    try:
+        with _locked(home):
+            if undo:
+                _undo(home)
+            else:
+                _install(home)
+    except (OSError, UnicodeDecodeError) as error:
+        raise CovenError(f"native Codex setup failed: {error}") from error
+    return 0
+
+
+def doctor() -> int:
+    home = _home()
+    try:
+        source = Source.load()
+        if not home.is_dir():
+            raise CovenError("Codex configuration directory missing; run setup")
+        owned = Ownership.load(home)
+        if owned is not None and owned.source != source:
+            raise CovenError("native package changed; undo before setup")
+        _minimum(home)
+        _ready(home, source)
+    except (OSError, UnicodeDecodeError) as error:
+        raise CovenError(f"native Codex doctor failed: {error}") from error
+    print("Coven native Codex local development configuration ready")
+    print("Guarded production and persistent GM/PM: unsupported")
+    return 0
