@@ -178,10 +178,10 @@ It prints one command and starts nothing. Run exactly what it prints in your Bas
   `<project>/<task>`: answer), `Open questions:` (sent, not yet answered) and `Approved steps:`
   (commands and result, whether a `DONE` reported them run).
 - `pm-permissions` handles a PM's git and `gh` prompts. It allows plain feature pushes, fetches,
-  read-only git, PR creation, body edits, PR and CI reads and, with the guard required, merging
-  the base into the PM's own branch where the user listed it. Refusals come back as a
-  `QUESTION` or `PROD-STEP`. A safety-check prompt skips hooks, so `state: blocked`
-  with nothing new in the log means the user must `claude attach <id>` and answer it.
+  read-only git, `gh pr create`, `gh pr view` and `gh pr checks`, PR body edits, CI reads and, with
+  the guard required, merging the listed base into the PM's own branch. It refuses everything else.
+  Refused steps come back as a `QUESTION` or `PROD-STEP`. A safety-check prompt skips hooks, so
+  `state: blocked` with nothing new in the log means the user must `claude attach <id>` and answer it.
 - `Workspace not trusted`: ask the user to run `claude` in `<repo>` once and accept the trust
   prompt (a nested git repo needs its own), then retry.
 - Find the new PM's row in `claude agents --json` (its `name` is `pm-<code>`) and record its `id`
