@@ -41,7 +41,24 @@ def _source(repo: Path, rel: Path, name: str) -> tuple[str, str]:
         metadata[key] = matches[0]
     if metadata["name"] != name:
         raise ContentError(f"{rel}: expected name {name}")
-    return metadata["description"], body
+    return _description(metadata["description"], rel), body
+
+
+def _description(value: str, source: Path) -> str:
+    """Decode the simple quoted scalars used in source frontmatter."""
+    if value.startswith('"'):
+        try:
+            decoded = json.loads(value)
+        except ValueError as error:
+            raise ContentError(f"{source}: invalid quoted description") from error
+        if not isinstance(decoded, str) or not decoded.strip():
+            raise ContentError(f"{source}: expected a nonempty description")
+        return decoded
+    if value.startswith("'"):
+        if not value.endswith("'") or not value[1:-1].strip():
+            raise ContentError(f"{source}: invalid quoted description")
+        return value[1:-1].replace("''", "'")
+    return value
 
 
 def _replace(text: str, old: str, new: str, source: Path) -> str:
@@ -120,7 +137,12 @@ def _skill(repo: Path, out: Path, name: str, root: Path) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
     if name == "grill-me":
-        _write(folder / "agents/openai.yaml", "policy:\n  allow_implicit_invocation: false\n")
+        _write(
+            folder / "agents/openai.yaml",
+            'interface:\n  display_name: "Grill me"\n'
+            '  short_description: "Work through a design with focused questions"\n'
+            "policy:\n  allow_implicit_invocation: false\n",
+        )
 
 
 def _role(repo: Path, out: Path, name: str) -> None:
@@ -150,8 +172,34 @@ def _role(repo: Path, out: Path, name: str) -> None:
     )
 
 
+def _validate_output(repo: Path, out: Path) -> None:
+    root = repo.resolve()
+    target = out.resolve()
+    canonical = root / "codex/content"
+    if (
+        root.is_relative_to(target)
+        or (target.is_relative_to(root) and target != canonical)
+        or out.is_symlink()
+    ):
+        raise ContentError(f"{out}: output would replace source or is a symlink")
+    if not target.exists():
+        return
+    if not target.is_dir():
+        raise ContentError(f"{out}: output must be a directory")
+    if not any(target.iterdir()):
+        return
+    marker = target / ".agents/plugins/marketplace.json"
+    try:
+        manifest = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ContentError(f"{out}: output is not an existing Coven marketplace") from error
+    if not isinstance(manifest, dict) or manifest.get("name") != "coven-native":
+        raise ContentError(f"{out}: output is not an existing Coven marketplace")
+
+
 def render_content(repo: Path, out: Path) -> None:
     """Build fresh content before replacing the output, including removing stale files."""
+    _validate_output(repo, out)
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as temp:
         stage = Path(temp) / "content"
