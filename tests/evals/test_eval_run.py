@@ -977,6 +977,27 @@ def test_the_table_has_a_line_per_case_and_exit_status_zero_for_a_failing_case(
     assert len(scene.fake.records()) == 4
 
 
+def test_suite_selection_keeps_role_cases_as_default(
+    command: Callable[..., int],
+    scene: Scene,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_case(scene.tmp_path / "cases", name="old-role")
+    decision_root = scene.tmp_path / "decisions"
+    make_case(decision_root, name="decision-first")
+    make_case(decision_root, name="decision-second")
+    monkeypatch.setattr(scene.run_module, "DECISION_CASES", decision_root)
+    scene.fake.plays([result("Refund order 1042.", cost=0.25)])
+    assert command("--runs", "1") == 0
+    assert set(table_rows(capsys.readouterr().out)) == {"old-role"}
+    assert command("--suite", "decisions", "--case", "*-first", "--runs", "1") == 0
+    assert set(table_rows(capsys.readouterr().out)) == {"decision-first"}
+    assert command("--suite", "decisions", "--case", "old-role") == 2
+    assert "no case matches" in capsys.readouterr().err
+    assert len(scene.fake.records()) == 2
+
+
 def test_budget_leaves_the_rest_not_run(
     command: Callable[..., int], scene: Scene, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1185,6 +1206,7 @@ BAD_ARGUMENTS = [
     ["--timeout", "-3"],
     ["--case", "no-such-*"],
     ["--unknown"],
+    ["--suite", "unknown"],
     ["--coven", "/nonexistent-folder"],
 ]
 

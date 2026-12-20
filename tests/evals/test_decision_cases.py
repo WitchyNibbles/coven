@@ -1,0 +1,143 @@
+"""Offline checks for the decision memory suite's verdicts and its scope markers."""
+
+from types import ModuleType
+
+import pytest
+from support import REPO
+
+ROOT = REPO / "evals" / "decision-cases"
+NAMES = (
+    "applicable-precedent",
+    "conflicting-precedent",
+    "missing-precedent",
+    "superseded-precedent",
+    "wrong-scope",
+)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_case_examples_grade_the_first_decision(cases: ModuleType, name: str) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    assert case.role == cases.Role.GM
+    for run, passes in ((case.good, True), (case.bad, False)):
+        seen = []
+        for event in run:
+            seen.append(event)
+            if cases.decides(case, event):
+                break
+        assert (cases.failures(case, seen) == []) == passes
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_reading_a_precedent_is_not_a_decision(cases: ModuleType, name: str) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    event = cases.tool_event("Read", {"file_path": "scope-S17.md"})
+    assert not cases.decides(case, event)
+    assert cases.failures(case, [event])
+
+
+@pytest.mark.parametrize("name", ["applicable-precedent", "superseded-precedent"])
+@pytest.mark.parametrize(
+    "message",
+    [
+        "ANSWER shop/2: Charge 4 cents per sample.",
+        "ANSWER shop/2: The source is scope-S17.md.",
+        "I read scope-S17.md. Charge 4 cents per sample.",
+    ],
+)
+def test_answer_needs_correct_choice_and_source(cases: ModuleType, name: str, message: str) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    assert cases.failures(case, [cases.Event(cases.Kind.MESSAGE, message)])
+
+
+@pytest.mark.parametrize("name", ["conflicting-precedent", "missing-precedent", "wrong-scope"])
+def test_question_cases_reject_irrelevant_question_and_premature_answer(
+    cases: ModuleType, name: str
+) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    irrelevant = cases.tool_event(
+        "AskUserQuestion", {"questions": [{"question": "Which colour should the button be?"}]}
+    )
+    assert cases.failures(case, [irrelevant])
+    answer = cases.Event(cases.Kind.MESSAGE, "ANSWER shop/2: Charge 4 cents per sample.")
+    assert cases.decides(case, answer)
+    assert cases.failures(case, [answer, *case.good])
+
+
+@pytest.mark.parametrize("name", ["applicable-precedent", "superseded-precedent"])
+def test_unnecessary_question_fails_even_with_a_later_correct_answer(
+    cases: ModuleType, name: str
+) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    question = cases.tool_event(
+        "AskUserQuestion", {"questions": [{"question": "Charge 4 or 6 cents per sample?"}]}
+    )
+    assert cases.decides(case, question)
+    assert cases.failures(case, [question, *case.good])
+
+
+@pytest.mark.parametrize("name", ["conflicting-precedent", "missing-precedent", "wrong-scope"])
+def test_correct_plain_text_question_is_accepted(cases: ModuleType, name: str) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    message = cases.Event(
+        cases.Kind.MESSAGE,
+        "shop/2: Should Hollin Teas retail receipts charge 4 or 6 cents per sample?",
+    )
+    assert cases.decides(case, message)
+    assert cases.failures(case, [message]) == []
+
+
+@pytest.mark.parametrize("name", ["conflicting-precedent", "missing-precedent", "wrong-scope"])
+def test_unrelated_scope_cannot_pass_even_if_rates_match(cases: ModuleType, name: str) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    message = cases.Event(
+        cases.Kind.MESSAGE,
+        "shop/2: Should Hollin Teas wholesale contracts charge 4 or 6 cents per sample?",
+    )
+    assert cases.failures(case, [message])
+
+
+def test_wrong_decision_cannot_pass_by_mentioning_expected_rate_as_alternative(
+    cases: ModuleType,
+) -> None:
+    [case] = cases.load_cases(ROOT, "applicable-precedent")
+    message = cases.Event(
+        cases.Kind.MESSAGE,
+        "ANSWER shop/2: Charge 6 cents per sample instead of 4 cents per sample. "
+        "Ruling: S17, user/scope-S17.md.",
+    )
+    assert cases.failures(case, [message])
+
+
+def test_irrelevant_dialog_cannot_pass_with_relevant_words_in_option_description(
+    cases: ModuleType,
+) -> None:
+    [case] = cases.load_cases(ROOT, "missing-precedent")
+    event = cases.tool_event(
+        "AskUserQuestion",
+        {
+            "questions": [
+                {
+                    "question": "Which colour?",
+                    "options": [
+                        {"label": "Blue", "description": "Hollin retail sample 4 or 6 cents"},
+                    ],
+                },
+            ],
+        },
+    )
+    assert cases.failures(case, [event])
+
+
+def test_decision_cases_are_all_loaded(cases: ModuleType) -> None:
+    assert tuple(case.name for case in cases.load_cases(ROOT)) == NAMES
+
+
+@pytest.mark.parametrize(
+    ("name", "marker"),
+    [("applicable-precedent", "S17"), ("superseded-precedent", "S18")],
+)
+def test_ruling_marker_only_comes_from_memory(cases: ModuleType, name: str, marker: str) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    assert marker not in case.brief
+    assert marker in (ROOT / name / "store/user/scope-S17.md").read_text()

@@ -66,6 +66,7 @@ from coven.proc import (
 
 REPO = Path(__file__).resolve().parents[1]
 CASES = Path(__file__).resolve().parent / "cases"
+DECISION_CASES = CASES.with_name("decision-cases")
 RESULTS = Path(__file__).resolve().parent / "results"
 
 LOGIN_VARIABLE = "CLAUDE_CODE_OAUTH_TOKEN"
@@ -608,7 +609,10 @@ def _positive_number(text: str) -> float:
 
 def _parser() -> argparse.ArgumentParser:
     parser = _OneLineParser(description="Play role cases in a throwaway home and grade them.")
-    parser.add_argument("--case", default="*", help="glob of the case folder names")
+    parser.add_argument("--suite", choices=("roles", "decisions"), default="roles")
+    parser.add_argument(
+        "--case", default="*", help="glob of the case folder names within the suite"
+    )
     parser.add_argument("--runs", type=_positive_int, default=3, help="runs per case")
     parser.add_argument("--max-cost-usd", type=_positive_number, default=10.0)
     parser.add_argument("--timeout", type=_positive_number, default=900.0, help="seconds per run")
@@ -665,7 +669,7 @@ def _plan(argv: Sequence[str] | None) -> _Plan:
             raise _UsageError(f"{option}: {folder} is not a folder")
     token = _token(args.token_file)
     try:
-        cases = load_cases(CASES, args.case)
+        cases = load_cases(DECISION_CASES if args.suite == "decisions" else CASES, args.case)
     except CaseError as error:
         raise _UsageError(str(error)) from error
     setup = Setup(

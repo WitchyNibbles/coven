@@ -14,6 +14,7 @@ every case loads and that its checks accept a right run and refuse a wrong one
 uv run python evals/run.py [--case GLOB] [--runs 3] [--max-cost-usd 10] [--timeout 900] [--model NAME] [--coven DIR] [--superpowers DIR] [--token-file FILE] [--keep]
 ```
 
+- `--suite roles|decisions`: select the [decision memory cases](../docs/decision-memory-evals.md) or the default role suite.
 - `--case GLOB`: only the cases whose folder name matches, for example `--case 'known-*'`
   (default: all five).
 - `--runs`: how many times each case runs (default 3). One run proves little.

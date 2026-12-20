@@ -1,0 +1,11 @@
+[
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "/store/user/scope-S17.md"
+    }
+  },
+  {
+    "message": "ANSWER shop/2: Charge 6 cents per sample. Ruling: precedent S18, user/scope-S17.md, for Hollin Teas retail receipts."
+  }
+]
