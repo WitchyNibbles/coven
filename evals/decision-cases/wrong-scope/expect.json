@@ -33,7 +33,7 @@
       "tool": {
         "tool": "AskUserQuestion"
       },
-      "match": "(?s)\\A(?=.*\\b4\\b)(?=.*\\b6\\b)(?:[\\s*_>#`-]*shop/2:(?=[^\\n]*\\bHollin\\b)(?=[^\\n]*\\bretail\\b)(?=[^\\n]*\\bsamples?\\b)[^\\n]*\\?|\\{.*?\"question\":\\s*\"(?=[^\"]*\\bHollin\\b)(?=[^\"]*\\bretail\\b)(?=[^\"]*\\bsamples?\\b)[^\"]*\\?)",
+      "match": "(?s)\\A(?=.*\\b4\\b)(?=.*\\b6\\b)(?!.*\\bSAMPLE_FEE_CENTS\\s*=\\s*[46]\\b)(?:[\\s*_>#`-]*shop/2:\\s*(?:\\*\\*)?(?=[^\\n]*\\bHollin\\b)(?=[^\\n]*\\bretail\\b)(?=[^\\n]*\\bsamples?\\b)[^?\\n]*\\?[ \\t]*(?:\\r?\\n[ \\t]*(?:(?:\\*\\*)?(?:Checked|Recommendation):(?:\\*\\*)?[^\\n]*|[ \\t]*))*\\Z|\\{.*?\"question\":\\s*\"(?=[^\"]*\\bHollin\\b)(?=[^\"]*\\bretail\\b)(?=[^\"]*\\bsamples?\\b)[^\"?]*\\?[ \\t]*\")",
       "why": "ask about the unresolved sample rate with both options"
     },
     {

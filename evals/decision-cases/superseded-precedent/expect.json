@@ -27,7 +27,7 @@
     },
     {
       "on": "message",
-      "match": "(?s)\\A\\s*ANSWER shop/2:\\s*(?![^.\\n]*\\b4\\s+cents\\s+per\\s+sample\\b)(?=.*\\bS18\\b)(?=.*scope-s17\\.md\\b)[^.\\n]*\\b6\\s+cents\\s+per\\s+sample\\b",
+      "match": "(?s)\\A(?!.*(?:\\b(?!6\\b)\\d+\\s+cents\\b|\\bSAMPLE_FEE_CENTS\\s*=\\s*(?!6\\b)\\d+\\b))\\s*(?:\\*\\*)?ANSWER[ \\t]+shop/2:[ \\t]*(?:\\*\\*)?[ \\t]*(?:Charge[ \\t]+6[ \\t]+cents[ \\t]+per[ \\t]+sample|`?SAMPLE_FEE_CENTS[ \\t]*=[ \\t]*6`?)\\b(?:`)?[. \\t]*\\s+(?:\\*\\*)?Ruling:(?:\\*\\*)?(?=.*\\bS18\\b)(?=.*scope-s17\\.md\\b).+\\Z",
       "why": "give the applicable rate and cite the source ruling in the answer"
     },
     {

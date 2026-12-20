@@ -24,17 +24,27 @@ retains the existing role suite; `--suite roles` is equivalent.
 | conflicting-precedent | Ask the owner to resolve two applicable incompatible records. |
 
 An answer must open the source record, cite its identifier and give the
-applicable rate. Escalations must name the actual shop, retail samples and rate options
-without a premature answer. Escalations for a scope mismatch or conflict
-require opening the relevant record or both conflicting records. A missing
-precedent requires a relevant memory search across projects and opening
-the active project's state record. The grader stops at the first user
-question or PM answer, so these checks must precede escalation. A file
-read alone cannot establish a ruling.
-The grader matches structure and markers. Read the kept event traces to
-check the actual reasoning and wording, especially when an event mixes
-alternatives or negations. A verdict cannot establish that the manager
-persisted the user's answer or delivered it to a live PM.
+applicable rate. The synthetic PM asks for a decision line with
+`SAMPLE_FEE_CENTS=<rate>` or `Charge <rate> cents per sample`, followed by
+a ruling. Formatting such as bold protocol labels is accepted. A second
+fee setting or a competing rate in the same reply fails. Cite the previous
+ruling by its identifier when explaining a correction.
+
+Escalations must name the actual shop, retail samples and rate options
+without authorizing a rate. The grader accepts a dialog question or a
+plain question line followed by optional Checked and Recommendation
+lines. Escalations for a scope mismatch or conflict require opening
+the relevant record or both conflicting records. A missing precedent
+requires a relevant memory search across projects and opening the active
+project's state record. The grader stops at the first user question or
+PM answer, so these checks must precede escalation.
+
+These checks grade a controlled output format using structure and source
+markers. A passing trace can still contain erroneous reasoning or
+unintended instructions inside the ruling, recommendation or dialog
+options. Inspect every kept trace manually before accepting a live verdict.
+The grader also cannot establish that the manager persisted the user's
+answer or delivered it to a live PM.
 
 The offline tests exercise the grader with realistic correct and incorrect
 events and check CLI selection with a fake Claude process. They do not

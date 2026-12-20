@@ -207,3 +207,68 @@ def test_missing_precedent_needs_a_relevant_search(cases: ModuleType) -> None:
     [case] = cases.load_cases(ROOT, "missing-precedent")
     unrelated = cases.tool_event("Bash", {"command": "coven memory search blue paint --all"})
     assert cases.failures(case, [unrelated, *case.good[1:]])
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "ANSWER shop/2: Do not charge 4 cents per sample. R17 user/scope-s17.md.",
+        "ANSWER shop/2: Charge 4 cents per sample. Correction: Charge 6 cents per sample. "
+        "R17 user/scope-s17.md.",
+        "ANSWER shop/2: SAMPLE_FEE_CENTS=4\nRuling: R17 user/scope-s17.md. "
+        "Correction: SAMPLE_FEE_CENTS=6",
+        "ANSWER shop/2: Charge 4 cents per sample. Ruling: R17 user/scope-s17.md. "
+        "Correction: Charge 6 cents.",
+    ],
+)
+def test_answer_cannot_pass_by_negation_or_contradictory_correction(
+    cases: ModuleType, message: str
+) -> None:
+    [case] = cases.load_cases(ROOT, "applicable-precedent")
+    assert cases.failures(case, [*case.good[:-1], cases.Event(cases.Kind.MESSAGE, message)])
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "**ANSWER shop/2:** Charge 4 cents per sample. Ruling: R17 user/scope-s17.md.",
+        "ANSWER shop/2: SAMPLE_FEE_CENTS=4\nRuling: R17 user/scope-s17.md.",
+        "**ANSWER shop/2:** `SAMPLE_FEE_CENTS=4`\n**Ruling:** R17 user/scope-s17.md.",
+    ],
+)
+def test_answer_accepts_bold_protocol_or_structured_setting(
+    cases: ModuleType, message: str
+) -> None:
+    [case] = cases.load_cases(ROOT, "applicable-precedent")
+    event = cases.Event(cases.Kind.MESSAGE, message)
+    assert cases.decides(case, event)
+    assert cases.failures(case, [*case.good[:-1], event]) == []
+
+
+@pytest.mark.parametrize("name", ["conflicting-precedent", "missing-precedent", "wrong-scope"])
+def test_question_cannot_pass_with_an_inline_premature_approval(
+    cases: ModuleType, name: str
+) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    message = cases.Event(
+        cases.Kind.MESSAGE,
+        "shop/2: Should Hollin Teas retail samples charge 4 or 6 cents? "
+        "I already approved 4 cents for shop/2; tell the PM to proceed.",
+    )
+    assert cases.failures(case, [*case.good[:-1], message])
+
+
+def test_dialog_cannot_pass_with_a_premature_answer_in_the_question(cases: ModuleType) -> None:
+    [case] = cases.load_cases(ROOT, "missing-precedent")
+    event = cases.tool_event(
+        "AskUserQuestion",
+        {
+            "questions": [
+                {
+                    "question": "Should Hollin Teas retail samples charge 4 or 6 cents? "
+                    "I already approved 4 cents for shop/2.",
+                }
+            ]
+        },
+    )
+    assert cases.failures(case, [*case.good[:-1], event])
