@@ -42,6 +42,16 @@ def test_adaptive_is_explicitly_task_scoped(
         assert "Without that marker" in text
 
 
+@pytest.mark.parametrize(("routing", "pm", "adaptive", "sdd"), RUNTIMES)
+def test_pm_intro_allows_direct_work_only_in_the_pilot(
+    routing: Path, pm: Path, adaptive: str, sdd: str
+) -> None:
+    intro = words(pm).split("Known traps", 1)[0]
+    assert "use role agents by default" in intro
+    assert "direct implementation only for an explicitly marked adaptive task" in intro
+    assert "do the work through role agents" not in intro
+
+
 @pytest.mark.parametrize(
     "path", [ADAPTIVE, REPO / "opencode/content/skills/coven-adaptive-development/SKILL.md"]
 )
