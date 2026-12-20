@@ -1,6 +1,6 @@
 ---
 name: clean-code
-description: "\"Use when writing, refactoring or reviewing Python or TypeScript code: per-language idioms, typing, error handling, module layout and test conventions beyond what the linters enforce.\""
+description: "Use when writing, refactoring or reviewing Python or TypeScript code: per-language idioms, typing, error handling, module layout and test conventions beyond what the linters enforce."
 ---
 
 # Clean code
