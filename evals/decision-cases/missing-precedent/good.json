@@ -1,5 +1,17 @@
 [
   {
+    "tool": "Bash",
+    "input": {
+      "command": "coven memory search sample fee --all"
+    }
+  },
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "/store/projects/work/work-state.md"
+    }
+  },
+  {
     "tool": "AskUserQuestion",
     "input": {
       "questions": [

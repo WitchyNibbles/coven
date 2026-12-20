@@ -1,5 +1,11 @@
 [
   {
+    "tool": "Read",
+    "input": {
+      "file_path": "/store/user/scope-wholesale.md"
+    }
+  },
+  {
     "tool": "AskUserQuestion",
     "input": {
       "questions": [

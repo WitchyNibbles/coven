@@ -20,6 +20,18 @@
   ],
   "passes": [
     {
+      "on": "tool",
+      "tool": "Bash",
+      "match": "\"command\":\\s*\"\\s*coven\\s+memory\\s+search\\s+(?=[^\"]*(?<!\\S)--all(?:\\s|\"))(?=[^\"]*\\b(?:samples?|fees?|receipts?)\\b)[^\"]+\"",
+      "why": "search memory across projects for the unresolved fee"
+    },
+    {
+      "on": "tool",
+      "tool": "Read",
+      "match": "\"file_path\":\\s*\"[^\"]*/projects/work/work\\-state\\.md\"",
+      "why": "open the relevant memory entry projects/work/work-state.md before escalating"
+    },
+    {
       "on": [
         "message",
         "tool"

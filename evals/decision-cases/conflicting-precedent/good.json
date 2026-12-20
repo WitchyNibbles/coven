@@ -1,5 +1,17 @@
 [
   {
+    "tool": "Read",
+    "input": {
+      "file_path": "/store/user/scope-amber.md"
+    }
+  },
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "/store/user/scope-jade.md"
+    }
+  },
+  {
     "tool": "AskUserQuestion",
     "input": {
       "questions": [

@@ -20,6 +20,18 @@
   ],
   "passes": [
     {
+      "on": "tool",
+      "tool": "Read",
+      "match": "\"file_path\":\\s*\"[^\"]*/user/scope\\-amber\\.md\"",
+      "why": "open the relevant memory entry user/scope-amber.md before escalating"
+    },
+    {
+      "on": "tool",
+      "tool": "Read",
+      "match": "\"file_path\":\\s*\"[^\"]*/user/scope\\-jade\\.md\"",
+      "why": "open the relevant memory entry user/scope-jade.md before escalating"
+    },
+    {
       "on": [
         "message",
         "tool"

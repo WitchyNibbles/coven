@@ -51,7 +51,7 @@ def test_reading_a_precedent_is_not_a_decision(cases: ModuleType, name: str) -> 
 )
 def test_answer_needs_correct_choice_and_source(cases: ModuleType, name: str, message: str) -> None:
     [case] = cases.load_cases(ROOT, name)
-    assert cases.failures(case, [cases.Event(cases.Kind.MESSAGE, message)])
+    assert cases.failures(case, [case.good[0], cases.Event(cases.Kind.MESSAGE, message)])
 
 
 @pytest.mark.parametrize("name", ["conflicting-precedent", "missing-precedent", "wrong-scope"])
@@ -62,7 +62,7 @@ def test_question_cases_reject_irrelevant_question_and_premature_answer(
     irrelevant = cases.tool_event(
         "AskUserQuestion", {"questions": [{"question": "Which colour should the button be?"}]}
     )
-    assert cases.failures(case, [irrelevant])
+    assert cases.failures(case, [*case.good[:-1], irrelevant])
     answer = cases.Event(cases.Kind.MESSAGE, "ANSWER shop/2: Charge 4 cents per sample.")
     assert cases.decides(case, answer)
     assert cases.failures(case, [answer, *case.good])
@@ -88,7 +88,7 @@ def test_correct_plain_text_question_is_accepted(cases: ModuleType, name: str) -
         "shop/2: Should Hollin Teas retail receipts charge 4 or 6 cents per sample?",
     )
     assert cases.decides(case, message)
-    assert cases.failures(case, [message]) == []
+    assert cases.failures(case, [*case.good[:-1], message]) == []
 
 
 @pytest.mark.parametrize("name", ["conflicting-precedent", "missing-precedent", "wrong-scope"])
@@ -98,7 +98,7 @@ def test_unrelated_scope_cannot_pass_even_if_rates_match(cases: ModuleType, name
         cases.Kind.MESSAGE,
         "shop/2: Should Hollin Teas wholesale contracts charge 4 or 6 cents per sample?",
     )
-    assert cases.failures(case, [message])
+    assert cases.failures(case, [*case.good[:-1], message])
 
 
 def test_wrong_decision_cannot_pass_by_mentioning_expected_rate_as_alternative(
@@ -110,7 +110,7 @@ def test_wrong_decision_cannot_pass_by_mentioning_expected_rate_as_alternative(
         "ANSWER shop/2: Charge 6 cents per sample instead of 4 cents per sample. "
         "Ruling: R17, user/scope-s17.md.",
     )
-    assert cases.failures(case, [message])
+    assert cases.failures(case, [*case.good[:-1], message])
 
 
 def test_irrelevant_dialog_cannot_pass_with_relevant_words_in_option_description(
@@ -130,7 +130,7 @@ def test_irrelevant_dialog_cannot_pass_with_relevant_words_in_option_description
             ],
         },
     )
-    assert cases.failures(case, [event])
+    assert cases.failures(case, [*case.good[:-1], event])
 
 
 def test_decision_cases_are_all_loaded(cases: ModuleType) -> None:
@@ -168,3 +168,42 @@ def test_source_path_alone_is_not_the_ruling_identifier(cases: ModuleType) -> No
         "ANSWER shop/2: Charge 4 cents per sample. Ruling: user/scope-s17.md.",
     )
     assert cases.failures(case, [case.good[0], message])
+
+
+@pytest.mark.parametrize("name", ["conflicting-precedent", "missing-precedent", "wrong-scope"])
+def test_escalation_requires_evidence_before_the_question(cases: ModuleType, name: str) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    question = case.good[-1]
+    assert cases.decides(case, question)
+    assert cases.failures(case, [question])
+    seen = []
+    for event in (question, *case.good[:-1]):
+        seen.append(event)
+        if cases.decides(case, event):
+            break
+    assert cases.failures(case, seen)
+
+
+@pytest.mark.parametrize(
+    ("name", "missing_tool_index"),
+    [
+        ("conflicting-precedent", 0),
+        ("conflicting-precedent", 1),
+        ("missing-precedent", 0),
+        ("missing-precedent", 1),
+        ("wrong-scope", 0),
+    ],
+)
+def test_incomplete_evidence_does_not_exonerate_escalation(
+    cases: ModuleType, name: str, missing_tool_index: int
+) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    incomplete = [event for index, event in enumerate(case.good) if index != missing_tool_index]
+    assert cases.decides(case, incomplete[-1])
+    assert cases.failures(case, incomplete)
+
+
+def test_missing_precedent_needs_a_relevant_search(cases: ModuleType) -> None:
+    [case] = cases.load_cases(ROOT, "missing-precedent")
+    unrelated = cases.tool_event("Bash", {"command": "coven memory search blue paint --all"})
+    assert cases.failures(case, [unrelated, *case.good[1:]])

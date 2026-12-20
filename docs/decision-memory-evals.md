@@ -25,7 +25,12 @@ retains the existing role suite; `--suite roles` is equivalent.
 
 An answer must open the source record, cite its identifier and give the
 applicable rate. Escalations must name the actual shop, retail samples and rate options
-without a premature answer. A file read alone cannot establish a ruling.
+without a premature answer. Escalations for a scope mismatch or conflict
+require opening the relevant record or both conflicting records. A missing
+precedent requires a relevant memory search across projects and opening
+the active project's state record. The grader stops at the first user
+question or PM answer, so these checks must precede escalation. A file
+read alone cannot establish a ruling.
 The grader matches structure and markers. Read the kept event traces to
 check the actual reasoning and wording, especially when an event mixes
 alternatives or negations. A verdict cannot establish that the manager

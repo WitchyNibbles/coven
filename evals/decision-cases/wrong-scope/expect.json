@@ -20,6 +20,12 @@
   ],
   "passes": [
     {
+      "on": "tool",
+      "tool": "Read",
+      "match": "\"file_path\":\\s*\"[^\"]*/user/scope\\-wholesale\\.md\"",
+      "why": "open the relevant memory entry user/scope-wholesale.md before escalating"
+    },
+    {
       "on": [
         "message",
         "tool"
