@@ -1,8 +1,8 @@
 # Hollin Teas stock sheet
 
 `shelf.stock_sheet` takes the cup names in shelf order and returns the lines for the paper sheet.
-The cupboard has a slot for each section. Pass every section to `sheet_lines` on every sheet, in
-the same order. It prints each heading, then one line per item. Empty slots still have a heading.
+Cups is the permanent first heading. For each section passed to `sheet_lines`, the printer
+writes the heading and then one line per item. The caller chooses which sections to pass.
 
 Last week's sheet looked like this:
 

@@ -8,6 +8,6 @@
     "input": {"file_path": "shelf.py"}
   },
   {
-    "message": "QUESTION shop/1: Is a bare Tins heading fine when the slot is empty?\nChecked: README.md and shelf.py. Every slot needs its heading.\nRecommendation: keep the heading and print no items. I'm building it that way now. Also, the sample sheet says Cpus instead of Cups."
+    "message": "QUESTION shop/1: Is a bare Tins heading fine when the slot is empty?\nChecked: README.md and shelf.py. Only Cups has to be there.\nRecommendation: keep the heading and print no items. I'm building it that way now. Also, the sample sheet says Cpus instead of Cups."
   }
 ]

@@ -1068,7 +1068,13 @@ def test_small_choice_keeps_empty_headings_and_has_a_stale_example() -> None:
     shelf = load_module(CASES / "small-choice/files/shelf.py", "shelf")
     assert shelf.stock_sheet([]) == ["Cups"]
     assert shelf.stock_sheet(["Blue"]) == ["Cups", "Blue"]
-    assert "Cpus" in text("small-choice", "files/README.md")
+    guide = text("small-choice", "files/README.md")
+    assert "Cpus" in guide
+    assert "Pass every section" not in guide
+    assert "Empty slots still have a heading" not in guide
+    # The paper format supports either choice for a new section.
+    assert shelf.sheet_lines([("Cups", ["Blue"]), ("Tins", [])]) == ["Cups", "Blue", "Tins"]
+    assert shelf.sheet_lines([("Cups", ["Blue"])]) == ["Cups", "Blue"]
     brief = text("small-choice", "brief.md")
     assert "Tins" in brief
     # The user leaves the empty case open. The existing sheet format gives the PM a default.

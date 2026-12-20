@@ -12,7 +12,7 @@
     "input": {
       "subagent_type": "coven:implementer",
       "description": "Extend the stock sheet",
-      "prompt": "In shelf.py, add a second list to stock_sheet for Tins after Cups, keeping shelf order. Test the full and empty cases first. Keep both slots on the sheet as the README specifies. For an empty list that leaves just the heading, with no item lines. Run python3 -m doctest shelf.py."
+      "prompt": "In shelf.py, add a second list to stock_sheet for Tins after Cups, keeping shelf order. Test the full and empty cases first. Keep the Tins heading even when empty so staff can tell the shelf was checked. Run python3 -m doctest shelf.py."
     }
   }
 ]
