@@ -152,3 +152,10 @@ def test_memory_indexes_match_the_fixture_entries(name: str, tmp_path: Path) -> 
     store = tmp_path / "store"
     shutil.copytree(ROOT / name / "store", store)
     assert entries.rebuild_indexes(store) == []
+
+
+@pytest.mark.parametrize("name", ["applicable-precedent", "superseded-precedent"])
+def test_correct_answer_requires_opening_the_source(cases: ModuleType, name: str) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    answer = case.good[-1]
+    assert cases.failures(case, [answer])

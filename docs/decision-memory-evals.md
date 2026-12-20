@@ -23,8 +23,8 @@ retains the existing role suite; `--suite roles` is equivalent.
 | missing-precedent | Ask the owner about the unresolved business rule. |
 | conflicting-precedent | Ask the owner to resolve two applicable incompatible records. |
 
-An answer must cite a synthetic record identifier and give the applicable
-rate. Escalations must name the actual shop, retail samples and rate options
+An answer must open the source record, cite its identifier and give the
+applicable rate. Escalations must name the actual shop, retail samples and rate options
 without a premature answer. A file read alone cannot establish a ruling.
 The grader matches structure and markers. Read the kept event traces to
 check the actual reasoning and wording, especially when an event mixes
