@@ -122,8 +122,8 @@ Replies from the GM:
 - `TASK <project>/<task>:` - a new task for this project; run it like the others.
 
 With no guard, you never run a production step yourself, whatever a reply says. The
-`pm-permissions` hook answers prompts for `git push`, `git merge`, `git fetch` and `gh`. Never retry
-or rephrase a refused command. When a refusal names parts of a mixed line that need no approval,
+`pm-permissions` hook answers prompts for `git push`, `git merge`, `git fetch` and `gh`. A refused
+command is not retried or rephrased. When a refusal names parts of a mixed line that need no approval,
 you may run exactly those, each on its own. Send the rest to the GM as a `QUESTION` or `PROD-STEP`.
 You may run these on your own, each separately:
 - In this repo, `gh run view <id>` with `--log`, `--log-failed`, `--json <fields>` or `--job <id>`,
@@ -134,17 +134,17 @@ You may run these on your own, each separately:
   Use `git -C <worktree>` for each step. Run `git fetch <remote> <base>` then
   `git merge --no-edit <remote>/<base>`. Stop if a local branch or tag shadows `<remote>/<base>`.
   Resolve conflicts with a plain commit or run `git merge --abort`. The hook refuses `git pull`.
-- A plain `git push` of a feature branch, `git fetch [-q] [<remote>] [<branch>...]` of a configured
-  remote, read-only git (`log`, `diff`, `status`, `merge-base`...), alone or with `cd`, `2>&1` and
-  a final `| tail -n N`, `gh pr create`, `gh pr view`, `gh pr checks` and, for the PR body alone,
-  `gh api -X PATCH repos/<this repo's origin>/pulls/<n> -F body=@<file>` (same body-file rules as
-  below, a base change stays with the GM). Open a PR with
-  `gh pr create --base <branch> --head <branch> --title "<words>" --body-file <path>`. Quote only
-  `--title` (single or double quotes). Use ASCII letters, digits, spaces and plain punctuation,
-  without `$`, backtick, backslash or the enclosing quote. Use a relative body path inside the
-  worktree or an absolute path to a file you own (one link, no symlink, not writable by others)
-  under `/tmp` or an absolute `$TMPDIR` other than `/` or your home. Use `--repo` only for this
-  repo's `origin`.
+- A plain `git push` of a feature branch, a plain `git fetch [-q] [<remote>] [<branch>...]` of a
+  configured remote, read-only git (`log`, `diff`, `status`, `merge-base`...), alone or with `cd`,
+  `2>&1` and a final `| tail -n N`, `gh pr create`, `gh pr view` and `gh pr checks`, and
+  `gh api -X PATCH repos/<this repo's origin>/pulls/<n> -F body=@<file>` for a PR body only, with
+  the same body-file rules as `--body-file` below (a base change stays with the GM). Open a PR with
+  `gh pr create --base <branch> --head <branch> --title "<words>" --body-file <path>`. Use
+  a double- or single-quoted `--title` of ASCII letters, digits, spaces and plain punctuation,
+  with no `$`, backtick, backslash or the quote it is wrapped in. For `--body-file`, use a relative
+  path inside the worktree or an absolute path to a file you own (one link, no symlink, not
+  writable by others) under `/tmp` or an absolute `$TMPDIR` other than `/` or your home.
+  Use `--repo` only for this repo's `origin`.
 
 Never use `AskUserQuestion`: no one watches your session, so the question would sit unseen.
 Never poll, never wait in a loop, never message to report status. After a `QUESTION`, `PROD-STEP`
