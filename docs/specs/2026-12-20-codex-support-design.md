@@ -58,6 +58,19 @@ engines, role definitions, a generated OpenCode content tree and offline/live
 evaluation cases. They are the starting point. The current Codex install has
 other user-managed configuration. Tests must use an isolated scratch home.
 
+## Development workflow
+
+The owner agreed to investigate adaptive orchestration on 2026-12-20.
+The [research report](../research/2026-12-20-frontier-agent-development-workflows.md)
+supports providing native single-owner execution, independent review and
+selective delegation alongside the existing SDD workflow. It also proposes
+a controlled comparison before adopting new defaults. Support all of these
+patterns through the native runtime tools and keep the existing policy and
+verification requirements during integration. The workflow experiment is
+separate from the Codex integration, and does not change the approved 0.5
+release plan. Task risk, dependencies and measured model behavior determine
+the appropriate experimental strategy.
+
 ## Milestones
 
 ### M0. Capability verification
@@ -91,8 +104,10 @@ persistent PM operation is unavailable until M2 and M3 pass, respectively.
 Test coexistence with pre-existing role definitions that use the same generic
 role names.
 
-A successful SDD smoke run dispatches an implementer, waits for its result,
-dispatches a reviewer, handles the findings and verifies the actual work.
+A direct implementation smoke run completes and verifies a local change.
+A native delegation smoke run dispatches an implementer, waits for its
+result, dispatches a reviewer, handles findings and verifies the actual
+work.
 
 ### M2. Memory and protection
 
@@ -191,7 +206,8 @@ after an ambiguous result.
 
 - Idempotent installation and undo on a clean scratch home and one with
   unrelated existing configuration.
-- Native SDD roles complete a task, review it and return verified receipts.
+- Direct implementation and native delegation complete their smoke tasks
+  with verified receipts. Existing SDD roles and review are available.
 - Memory and guard tests prove approved actions work and unapproved actions,
   role escalation and protected writes fail through every exposed path.
 - A GM starts two isolated PM projects, receives their reports, resumes after
