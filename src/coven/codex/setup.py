@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import tempfile
+import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -16,7 +17,8 @@ from pathlib import Path
 from typing import Final
 
 from coven import paths, safe_json, settings
-from coven.codex.content import PACKAGE, ROLES
+from coven.codex.content import PACKAGE, ROLES, SKILLS
+from coven.content import split_frontmatter
 from coven.errors import CovenError
 from coven.proc import run_reaped
 
@@ -191,6 +193,32 @@ def _digest(raw: object) -> str:
     return value
 
 
+def _role_hash(path: Path) -> str:
+    payload = _file_bytes(path)
+    try:
+        role = tomllib.loads(payload.decode())
+    except tomllib.TOMLDecodeError as error:
+        raise CovenError(f"{path}: invalid native role TOML") from error
+    if set(role) != {"name", "description", "developer_instructions"}:
+        raise CovenError(f"{path}: unexpected native role metadata")
+    if _text(role["name"], "role name") != path.stem:
+        raise CovenError(f"{path}: unexpected native role name")
+    for key in ("description", "developer_instructions"):
+        _text(role[key], f"{path}: {key}")
+    return _hash(payload)
+
+
+def _check_skills(package: Path) -> None:
+    for name in (*SKILLS, "native-development"):
+        path = package / "skills" / name / "SKILL.md"
+        try:
+            front, body = split_frontmatter(_file_bytes(path).decode())
+        except ValueError as error:
+            raise CovenError(f"{path}: invalid skill frontmatter") from error
+        if f"name: {name}" not in front or not body.strip():
+            raise CovenError(f"{path}: invalid native skill metadata")
+
+
 @dataclass(frozen=True)
 class Source:
     root: Path
@@ -217,11 +245,12 @@ class Source:
             or plugin.get("source") != {"source": "local", "path": "./plugins/coven"}
         ):
             raise CovenError("unexpected native marketplace manifest")
+        _check_skills(root / PACKAGE)
         return cls(
             root,
             _version(meta.get("version")),
             _tree_digest(root / PACKAGE),
-            {name: _hash(_file_bytes(root / "agents" / name)) for name in sorted(ROLE_FILES)},
+            {name: _role_hash(root / "agents" / name) for name in sorted(ROLE_FILES)},
         )
 
 

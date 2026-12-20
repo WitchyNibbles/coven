@@ -254,3 +254,34 @@ def test_doctor_refuses_corrupt_record(native: FakeCodex) -> None:
     assert _setup() == 0
     (native.home / "coven-native-ownership.json").write_text("{}")
     assert cli.main(["codex", "doctor"]) == 1
+
+
+def test_invalid_source_role_fails_before_native_mutation(native: FakeCodex) -> None:
+    (native.source / "agents/coven-reviewer.toml").write_text('name = "wrong"\n')
+    assert _setup() == 1
+    assert not native.calls
+
+
+def test_missing_source_skill_fails_before_native_mutation(native: FakeCodex) -> None:
+    (native.source / "plugins/coven/skills/native-development/SKILL.md").unlink()
+    assert _setup() == 1
+    assert not native.calls
+
+
+def test_timeout_leaves_recoverable_record(
+    native: FakeCodex,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = native.run
+
+    def timeout(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if argv[1:3] == ["plugin", "add"]:
+            raise subprocess.TimeoutExpired(argv, 30)
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(setup, "run_reaped", timeout)
+    assert _setup() == 1
+    assert native.market == native.source
+    monkeypatch.setattr(setup, "run_reaped", original)
+    assert _setup("--undo") == 0
+    assert native.market is None
