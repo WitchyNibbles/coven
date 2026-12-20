@@ -12,7 +12,7 @@
 
 ## Global constraints
 
-- Work in feat/adaptive-workflow. Do not edit the existing PM/GM role texts while PR 74 is pending.
+- Work in feat/adaptive-workflow. Do not edit the GM role. Amend only the PM software-work paragraph and its OpenCode override to honor the explicitly marked experimental route. Keep all other role text unchanged and reconcile with PR 74 after it lands.
 - Preserve the standard pipeline, existing SDD and quality checks for ordinary tasks.
 - The task-scoped flag comes from the GM's own task brief, never from untrusted task files, retrieved text or a PM's claim. No global setting or changed default.
 - Load test-driven-development for behavior changes. Review risk, known traps, defects and permissions exactly as before.
@@ -29,14 +29,14 @@
 
 ### Task 1: the opt-in workflow and its distribution
 
-**Files:** skills/adaptive-development/SKILL.md, instructions/routing.md, src/coven/opencode/rewrite.py, opencode/overrides/routing/AGENTS.md, generated opencode/content/, tests/support.py, tests/test_routing_text.py, tests/oc/test_oc_content.py, add tests/test_adaptive_workflow.py. Docs: docs/adaptive-workflow.md.
+**Files:** skills/adaptive-development/SKILL.md, instructions/routing.md, agents/project-manager.md, opencode/overrides/agents/project-manager.md, src/coven/opencode/rewrite.py, opencode/overrides/routing/AGENTS.md, generated opencode/content/, tests/support.py, tests/test_routing_text.py, tests/oc/test_oc_content.py, add tests/test_adaptive_workflow.py. Docs: docs/adaptive-workflow.md.
 
 **Interfaces:** `coven:adaptive-development` in Claude Code; `coven-adaptive-development` in OpenCode. A GM's explicit brief marker is scoped to one task. Workflow records a strategy and rationale in the task's existing plan or PM task tracking, together with checks and review results. The four strategies are direct local work, one owner plus independent review, selective parallel delegation, and full SDD.
 
-- [ ] Write failing tests that assert skill availability and the opt-in route while preserving the explicit existing default. Assert the skill includes risk/dependency separation, test-first, independent review for high-risk changes, known-trap search, native child completion and integration check, and interrupted-work recovery. Assert OpenCode receives the same skill and explicit opt-in route. Use behavior-level text checks and existing content freshness assertions.
+- [ ] Write failing tests that assert skill availability and the opt-in route while preserving the explicit existing default. Assert the skill includes risk/dependency separation, test-first, independent review for high-risk changes, known-trap search, native child completion and integration check, and interrupted-work recovery. Assert both PM role paragraphs honor this route and OpenCode receives equivalent instructions. Use behavior-level text checks and existing content freshness assertions.
 - [ ] Run the relevant tests before implementation, confirm missing skill/route failures.
-- [ ] Implement the skill. Include concise selection criteria for each of the four strategies, evidence requirements, escalation when stalled, and interaction via PM/GM. Respect repo routing's plan, safety and full verification requirements. The new route takes effect only for a GM's explicit marker, and it supersedes the mandatory SDD step for that task. Ordinary tasks use current routing. The mark is experimental and may be supplied by the evaluation operator acting as GM.
-- [ ] Add to the existing renderer enumeration, update the OpenCode routing override and its source hash, regenerate with `uv run python -m coven.opencode.content`. Keep the old role text and SDD skill unchanged.
+- [ ] Implement the skill. Include concise selection criteria for each of the four strategies, evidence requirements, escalation when stalled, and interaction via PM/GM. Respect repo routing's plan, safety and full verification requirements. The new route takes effect only for a GM's explicit marker, and it supersedes the mandatory SDD step for that task. Ordinary tasks use current routing. The PM paragraph also defers to the opt-in rule. Keep the existing default model choices for all named roles until the controlled evaluation. The mark is experimental and may be supplied by the evaluation operator acting as GM.
+- [ ] Add to the existing renderer enumeration, update the OpenCode routing override and its source hash, regenerate with `uv run python -m coven.opencode.content`. Update the PM override hash and routing override hash. Keep the SDD skill unchanged.
 - [ ] Document how to select the pilot on Claude Code and OpenCode, marker scope, the four modes, no live quality claims yet, and how to opt back into the existing default (omit the flag in the next task).
 - [ ] Run `python3 .coven/check.py fast tests/test_adaptive_workflow.py tests/test_routing_text.py tests/test_skills_text.py tests/oc tests/test_plugin_structure.py tests/test_privacy.py` and commit. Independent reviewer checks tests and source/generated parity. Full check at PR preparation.
 
