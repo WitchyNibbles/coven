@@ -108,7 +108,7 @@ def test_wrong_decision_cannot_pass_by_mentioning_expected_rate_as_alternative(
     message = cases.Event(
         cases.Kind.MESSAGE,
         "ANSWER shop/2: Charge 6 cents per sample instead of 4 cents per sample. "
-        "Ruling: S17, user/scope-s17.md.",
+        "Ruling: R17, user/scope-s17.md.",
     )
     assert cases.failures(case, [message])
 
@@ -139,7 +139,7 @@ def test_decision_cases_are_all_loaded(cases: ModuleType) -> None:
 
 @pytest.mark.parametrize(
     ("name", "marker"),
-    [("applicable-precedent", "S17"), ("superseded-precedent", "S18")],
+    [("applicable-precedent", "R17"), ("superseded-precedent", "S18")],
 )
 def test_ruling_marker_only_comes_from_memory(cases: ModuleType, name: str, marker: str) -> None:
     [case] = cases.load_cases(ROOT, name)
@@ -159,3 +159,12 @@ def test_correct_answer_requires_opening_the_source(cases: ModuleType, name: str
     [case] = cases.load_cases(ROOT, name)
     answer = case.good[-1]
     assert cases.failures(case, [answer])
+
+
+def test_source_path_alone_is_not_the_ruling_identifier(cases: ModuleType) -> None:
+    [case] = cases.load_cases(ROOT, "applicable-precedent")
+    message = cases.Event(
+        cases.Kind.MESSAGE,
+        "ANSWER shop/2: Charge 4 cents per sample. Ruling: user/scope-s17.md.",
+    )
+    assert cases.failures(case, [case.good[0], message])
