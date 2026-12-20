@@ -23,10 +23,14 @@ target that is not a plain literal (`$f`, a glob, `~`), or a relative target aft
 `pushd` or `popd` earlier on the line (`cd /etc; echo x > profile`). `code_text(command, lone)`
 also counts as inert, and blanks with the data, every simple command whose word values are exactly
 `lone` (prod-guard's `printenv <role variable>`) when it has no redirection and no pipe and the
-text has no `(` (zsh reads `a=(...)` and `for v (...)` words as data). Nothing is blanked when
-anything left as code holds a `$` or a backtick (`cd $HOME/r`, `echo $[$_]`): bash's `$_` is the
-last word of the previous command, a blanked message or the self-check's words, and arithmetic on
-`a[$(...)]` runs it. Any other line comes back unchanged.
+text has no `(` (zsh reads `a=(...)` and `for v (...)` words as data). `lone_data` is the wider
+form of `lone`: the first words of a command whose other words are data (prod-guard's `coven memory
+search <words>`), under the same limits, those of `_is_lone_data`, and only on a line that writes
+no file. Nothing is blanked when anything left as code holds a `$`, a backtick or zsh's `~_`
+(`cd $HOME/r`, `echo $[$_]`, `git -C ~_ status`): `$_` is the last word of the previous command, a
+blanked message or the self-check's words, zsh reads `~_` as that word when it is an absolute path
+(also with a quote or a backslash between, `~""_`, or with braces as in `~{_,_}`, `{~,a}_` or `~{A..z}`).
+Arithmetic on `a[$(...)]` runs it. Any other line comes back unchanged.
 
 `quoted_heredoc_spans(command)` gives where each (quoted) heredoc body of a line is, for the
 OpenCode server guard, which reads such a body as literal text.
@@ -53,13 +57,18 @@ Inert, by first word (any other first word, an assignment, `if`, a wrapper or `$
 
     cat tee echo grep ls mkdir   always
     cd pwd wc head tail          always
-    printf  no `-v NAME` (it may set PATH), also glued (`-vNAME`)
+    printf  no `-v NAME` (it may set PATH), also glued (`-vNAME`); no `%n` conversion in a word
+            (zsh stores a count in the variable NAME of the next word: `%5n`, `%*n`, `%ln`, or
+            the letter spelled by an escape; `%%` is a plain percent); no word of unknown value
+            (`$f`, a glob, a brace, `~`)
     rg      no `--pre`, `--pre-glob`, `--hostname-bin`, and no word that may expand
     ag      no abbreviation of `--pager` from `--pa`, and no word that may expand
     sort    no abbreviation of `--compress-program` from `--co`, and no word that may expand
     git     only `-C <dir>` before commit, log, diff, status, show, add or notes, or before
             tag with a `-m`/`--message` word
     gh      pr, issue or release, then create, edit, comment or view
+    the command of `lone`, and one that starts with the words of `lone_data`, while they stand
+            alone (`_is_lone`, `_is_lone_data`)
 
 `code_text` reads comments (a `#` at the start of a word after a blank, a newline, `;`, `&` or `|`)
 because Claude runs Bash non-interactively (`zsh -c`, `bash -c`), where comments are always on.
@@ -1568,8 +1577,16 @@ TEXT_COMMANDS = frozenset({"echo", "printf"})
 # last word of the previous command (a message, the self-check's words), and arithmetic on
 # `a[$(...)]` runs it.
 EXPANSION_MARKS = frozenset("$`")
+# In zsh, a name after `~` can read a parameter. Quotes and escapes can disappear in the name.
+LAST_WORD_TILDE = re.compile(r"~[^~/;&|]*_")
+NUMBER_RANGE = re.compile(r"\{-?[0-9]+\.\.-?[0-9]+(?:\.\.-?[0-9]+)?\}")
 # `printf -v NAME` sets a variable, which may be PATH: the commands after it may then run anything.
 PRINTF_VARIABLE = "-v"
+# So does the conversion `%n` of a zsh printf: it stores the count of characters written in the
+# variable named by the next word. Flags, width, precision and length letters may stand between
+# (`%5n`, `%*n`, `%ln`), and a backslash escape may spell the letter (`%\x6e`, `%\156`): after a
+# `%` any backslash counts. `%%` is a plain percent sign and is dropped first.
+PRINTF_COUNT = re.compile(r"%[-+ #'.*$0-9hlLqjzt]*[n\\]")
 
 
 def _runs_a_command(value: str | None, options: Sequence[tuple[str, int]]) -> bool:
@@ -1592,11 +1609,21 @@ def _git_is_inert(words: Sequence[Word]) -> bool:
     )
 
 
+def _prints_only(value: str | None) -> bool:
+    """Whether a printf word, of a value known, sets no variable: it is no `-v` option (`-vNAME`
+    too) and holds no `%n` conversion (`PRINTF_COUNT`)."""
+    return (
+        value is not None
+        and not value.startswith(PRINTF_VARIABLE)
+        and not PRINTF_COUNT.search(value.replace("%%", ""))
+    )
+
+
 def _is_inert(words: Sequence[Word]) -> bool:
     """Whether a simple command runs nothing it is given (the table in the module docstring)."""
     name = words[0].value
     if name == "printf":
-        return not any((word.value or "").startswith(PRINTF_VARIABLE) for word in words[1:])
+        return all(_prints_only(word.value) for word in words[1:])
     if name in ALWAYS_INERT:
         return True
     if name is not None and name in COMMAND_OPTIONS:
@@ -1640,7 +1667,23 @@ def _is_lone(command: Command, lone: Sequence[str]) -> bool:
     )
 
 
-def code_text(command: str, lone: Sequence[str] = ()) -> str:
+def _is_lone_data(command: Command, first: Sequence[str]) -> bool:
+    """Whether a simple command is the words `first`, written plainly (no quote or backslash: the
+    raw word is the value), then at least one more word, and its words run and write nothing: every
+    value is known, and it has no redirection (a heredoc included) and no pipe on either side. An
+    assignment, a wrapper or a path before its name makes it another command. A word that starts
+    with `=` is unknown here: zsh reads `=ls` as the path of `ls`."""
+    words = command.words
+    size = len(first)
+    return (
+        0 < size < len(words)
+        and not (command.redirected or command.in_pipeline)
+        and [word.raw for word in words[:size]] == list(first)
+        and all(word.value is not None and not word.raw.startswith("=") for word in words)
+    )
+
+
+def code_text(command: str, lone: Sequence[str] = (), lone_data: Sequence[str] = ()) -> str:
     """`command` with its data replaced by spaces (same length) when every simple command on it is
     inert, or `command` unchanged (also when the scanner cannot follow it).
 
@@ -1653,31 +1696,65 @@ def code_text(command: str, lone: Sequence[str] = ()) -> str:
     other simple command is inert too: a later command could read its words back (`$_`, a
     trap's `$BASH_COMMAND`, `$ZSH_EXECUTION_STRING`). Not when the text has a `(` anywhere: zsh
     reads the words of `a=(...)`, `for v (...)` and `foreach v (...)` as data, so the "command"
-    there may be a list of names.
+    there may be a list of names. A quoted `(` is a plain character.
 
-    When what is left as code holds a `$` or a backtick, nothing is blanked: it may expand to
-    the blanked text (`$_` after a message, then `echo $[$_]` runs `a[$(...)]` in bash)."""
+    `lone_data` is the fixed first words of a command whose other words are data (a read-only
+    search): such a command (`_is_lone_data`) counts as inert and is blanked whole, under the same
+    rules. Not on a line that writes a file other than `/dev/null`: the file may be the program
+    that the command's name then runs (`cat x > ~/bin/NAME; NAME ...`).
+
+    When what is left as code holds a `$`, a backtick or zsh's `~_` (`_may_expand_to_the_blanked`),
+    nothing is blanked: it may expand to the blanked text (`$_` after a message, then
+    `echo $[$_]` runs `a[$(...)]` in bash; `~_` after a search, then `git -C ~_ commit` in zsh)."""
     scanned = _scan(command, comments=True, substitutions=False)
     if scanned is None:
         return command
     commands, piped = scanned.commands, scanned.piped
     if PAREN in scanned.lexed.tokens:
-        lone = ()
-    lone_spans = [(c.words[0].start, c.words[-1].end) for c in commands if _is_lone(c, lone)]
-    simple = [c for c in commands if c.words and not _is_lone(c, lone)]
+        lone, lone_data = (), ()
+    if any(c.writes for c in commands):
+        lone_data = ()
+    spans = list(scanned.lexed.comment_spans)
+    simple: list[Command] = []
+    for c in commands:
+        if _is_lone(c, lone) or _is_lone_data(c, lone_data):
+            spans.append((c.words[0].start, c.words[-1].end))
+        elif c.words:
+            simple.append(c)
     if not all(_is_inert(c.words) for c in simple):
         return command
     has_git = any(c.words[0].value == "git" for c in simple)
     rewrites = any(c.writes_run_later for c in commands) or (
         has_git and any(c.writes for c in commands)
     )
-    spans = [*scanned.lexed.comment_spans, *lone_spans]
     for c in simple:
         spans += _code_data(c, keep_messages=rewrites, keep_text=piped or rewrites)
     blanked = _blanked(command, spans)
-    if EXPANSION_MARKS.intersection(blanked):
-        return command  # what is left may expand to the blanked text (`$_`, `$[...]`)
+    if _may_expand_to_the_blanked(blanked, scanned.lexed):
+        return command
     return blanked
+
+
+def _may_expand_to_the_blanked(code: str, lexed: _Lexed) -> bool:
+    """Could the remaining code read a blanked word through `$`, a backtick or zsh's `~_`?"""
+    if EXPANSION_MARKS.intersection(code):
+        return True
+    if "~" not in code and "{" not in code:
+        return False
+    # Use the original word boundaries. A quoted or escaped space can be a range endpoint.
+    for token in lexed.tokens:
+        if isinstance(token, _Separator):
+            continue
+        start, end = token.span if isinstance(token, _Redirect) else (token.start, token.end)
+        chunk = code[start:end].replace("\\\n", "")
+        if "{" in chunk:
+            # A character range can supply either character of `~_` without spelling it.
+            # Keep an occasional harmless line whole rather than miss a spelling in zsh.
+            if ("~" in chunk and "_" in chunk) or ".." in NUMBER_RANGE.sub("", chunk):
+                return True
+        elif LAST_WORD_TILDE.search(chunk):
+            return True
+    return False
 
 
 # brace_words: the one brace expander of the guards.

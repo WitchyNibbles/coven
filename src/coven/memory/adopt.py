@@ -11,26 +11,23 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import os
 import shlex
 import shutil
 import stat
-import sys
 import tarfile
 import tempfile
 import zlib
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import cache
 from pathlib import Path
 
-from coven import paths, settings
+from coven import settings
 from coven.config import GUARD_REQUIRED, load_config
 from coven.errors import CovenError, warn
-from coven.memory import entries, store
+from coven.memory import entries, keys, store
 
 COMMIT_MESSAGE = "adopt: coven store"
 STATE_SUFFIX = "-state.md"
@@ -156,24 +153,6 @@ def _unknown_folders(root: Path) -> list[str]:
 # ---- keys -------------------------------------------------------------------------------
 
 
-@cache
-def _key_form() -> Callable[[str], str]:
-    """coven's key form, from the file the memory-context hook uses (hooks are not a package)."""
-    file = paths.root() / "hooks" / "project_key.py"
-    spec = importlib.util.spec_from_file_location("coven_adopt_project_key", file)
-    if spec is None or spec.loader is None:
-        raise CovenError(f"cannot load {file}")
-    module = importlib.util.module_from_spec(spec)
-    # The plugin folder stays as it was installed: no bytecode next to the hook files.
-    old, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.dont_write_bytecode = old
-    normalise: Callable[[str], str] = module.normalise
-    return normalise
-
-
 @dataclass(frozen=True)
 class Rename:
     scope: str
@@ -214,13 +193,12 @@ def _folders(root: Path, scope: str) -> tuple[list[str], list[str]]:
 def untracked_folders(root: Path) -> list[str]:
     """The folders under `projects/` and `handoffs/` that need a new name but are not tracked, so
     they are kept as they are."""
-    key_form = _key_form()
     return [
         f"{scope}/{name}"
         for scope in KEYED_SCOPES
         if (root / scope).is_dir()
         for name in _folders(root, scope)[1]
-        if key_form(name) != name
+        if keys.normalise(name) != name
     ]
 
 
@@ -230,7 +208,6 @@ def plan_renames(root: Path) -> list[Rename]:
     Raises `CovenError` before anything changes when two folders (or a state record and a file
     beside it) would end up with the same name.
     """
-    key_form = _key_form()
     renames: list[Rename] = []
     clashes: list[str] = []
     for scope in KEYED_SCOPES:
@@ -239,7 +216,7 @@ def plan_renames(root: Path) -> list[Rename]:
             continue
         groups: dict[str, list[str]] = defaultdict(list)
         for folder in _folders(root, scope)[0]:
-            groups[key_form(folder)].append(folder)
+            groups[keys.normalise(folder)].append(folder)
         for key, names in groups.items():
             if len(names) > 1:
                 shown = " and ".join(f"{scope}/{name}" for name in names)

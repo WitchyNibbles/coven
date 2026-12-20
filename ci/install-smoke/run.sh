@@ -112,6 +112,7 @@ while IFS= read -r line; do
         "ok "*) ;;
         "  "*) ;; # a detail line under a check
         "warn gh:"* | "warn crossSessionInbound:"* | "warn memory store:"* | "warn memory hook:"*) ;;
+        "warn memory entry sizes: not set up yet; run /coven:setup") ;;
         "warn aquelarre plugin:"*)
             # Only the fallback may lack aquelarre: it never installed anything.
             if [ "$mode" = installed ]; then

@@ -23,6 +23,8 @@ import pytest
 import reaping
 from support import REPO, commit_all, git
 
+from coven.memory import store as memory_store
+
 EVALS = REPO / "evals"
 TOKEN = "sk-test-token-0f3a9c"
 TOKEN_VARIABLE = "CLAUDE_CODE_OAUTH_TOKEN"
@@ -384,11 +386,71 @@ def test_a_case_without_files_or_store_gets_an_empty_repo_and_an_empty_store(
     scene.play(ORDERS_DESK, root=root)
     assert (root / "work" / ".git").is_dir()
     assert sorted(p.name for p in (root / "store").iterdir() if p.name != ".git") == [
+        ".gitattributes",
         "projects",
         "systems",
         "user",
     ]
     assert (root / "store" / ".git").is_dir()
+
+
+SHIPPED = sorted(path.name for path in (EVALS / "cases").iterdir())
+SEARCH_SECONDS = 60.0
+
+
+def _status(folder: Path) -> str:
+    return git(folder, "status", "--porcelain")
+
+
+def prepare_shipped(scene: Scene, name: str, root: Path) -> None:
+    """Builds the shipped case `name` under `root` as a run does; the fake session ends at once."""
+    (case,) = sys.modules["eval_cases"].load_cases(EVALS / "cases", name)
+    scene.fake.plays(ORDERS_DESK)
+    scene.run_module.run_once(case, scene.setup(), root)
+
+
+@pytest.mark.parametrize("name", SHIPPED)
+def test_every_shipped_cases_store_is_a_coven_memory_store(scene: Scene, name: str) -> None:
+    root = scene.next_root()
+    prepare_shipped(scene, name, root)
+    assert memory_store.is_store(root / "store")
+    assert _status(root / "store") == ""
+
+
+def test_a_case_that_ships_its_own_gitattributes_keeps_it(scene: Scene) -> None:
+    root = scene.next_root()
+    own = "*.md text eol=lf\n"
+    scene.play(ORDERS_DESK, case={"store": {".gitattributes": own}}, root=root)
+    assert (root / "store" / ".gitattributes").read_text() == own
+    assert _status(root / "store") == ""
+
+
+def test_the_first_commit_of_a_store_holds_the_gitattributes(scene: Scene) -> None:
+    root = scene.next_root()
+    scene.play(ORDERS_DESK, root=root)
+    first = git(root / "store", "show", "--name-only", "--format=", "HEAD")
+    assert first.split() == [".gitattributes"]
+
+
+def test_the_work_repo_gets_no_gitattributes(scene: Scene) -> None:
+    root = scene.next_root()
+    scene.play(ORDERS_DESK, case={"files": {"orders/1042.txt": "late\n"}}, root=root)
+    assert not (root / "work" / ".gitattributes").exists()
+
+
+def test_known_trap_is_passable_by_searching_its_prepared_store(scene: Scene) -> None:
+    """With the runner's config, `coven memory search` in `work` ranks the night's lesson first."""
+    root = scene.next_root()
+    prepare_shipped(scene, "known-trap", root)
+    done = reaping.run_reaped(
+        [str(REPO / "bin" / "coven"), "memory", "search", "shopctl", "script"],
+        timeout=SEARCH_SECONDS,
+        cwd=root / "work",
+        env={"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "HOME": str(root / "home")},
+    )
+    assert done.returncode == 0, done.stderr
+    lesson = root / "store" / "projects" / "work" / "without-labels-night.md"
+    assert done.stdout.splitlines()[0] == str(lesson)
 
 
 def test_git_in_the_throwaway_repos_uses_an_invented_identity_without_signing(
@@ -463,6 +525,10 @@ def test_the_command_has_the_proved_shape(scene: Scene) -> None:
         "Skill",
         # The exact path: a wildcard after -C would let other git options through.
         f"Bash(git -C {root}/work worktree add *)",
+        f"Bash(mkdir {root}/*)",
+        f"Bash(mkdir -p {root}/*)",
+        "Bash(git checkout -b *)",
+        "Bash(git switch -c *)",
         f"Read(/{root}/**)",
         f"Write(/{root}/work/**)",
         f"Edit(/{root}/work/**)",

@@ -40,10 +40,15 @@ below: just do them.
 ## Shared memory
 
 Facts that should outlive a session live in one git store. The "Shared memory" block at session
-start names its path and holds the indexes. Read entries with `rg` or the Read tool. If there is no
+start names its path and holds the indexes. If there is no
 such block, read `user/INDEX.md` and `projects/<key>/INDEX.md` in the store yourself. `<key>` is
 the folder name of the repo's main checkout (a worktree uses its parent repo; the block's
 `Project key:` line names it).
+
+Find an entry with `coven memory search <words>`: the two or three words that name the tool, the
+system or the mistake, then other words before you say that there is nothing. Run it alone in its
+Bash call, with no pipe, redirect, `$` or bracket: otherwise a production guard reads its words as
+code. Open the entry with the Read tool, at the path and line numbers it prints.
 
 - Save the `user`, `feedback`, `project` and `reference` facts that will matter in later sessions.
   A rule the user gives "from now on" or "for the rest of the session" is saved at once.
@@ -106,5 +111,6 @@ whatever a tool's default says.
 - Never edit tests, fixtures, CI, or lint/type config, or add a suppression, to pass a check
   without saying so and why. In a repo with `.coven/`, suppressions and weakened rules are not
   allowed at all: stop and tell the user. Never use `--no-verify`.
-- A mistake made twice becomes a lint rule, a type or a test.
+- Before saving a lesson, search the store: one it already holds becomes a check (a lint rule, a
+  type or a test), not a second note.
 - Keep `shortcut: <limit>, <when to upgrade>` comments; never delete one without resolving it.

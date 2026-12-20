@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Final
 
 from coven import paths, safe_json
-from coven.doctor import one_line
 from coven.opencode.check_types import RESET, SETUP, Context, Outcome
 from coven.opencode.generate import CONFIG_FILE, config_data
 from coven.opencode.profile import (
@@ -21,6 +20,7 @@ from coven.opencode.profile import (
 )
 from coven.opencode.runtime import BINARY_OVERRIDE, binary_version, probe
 from coven.opencode.superpowers import PINNED_TAG, SKILLS, folder_id
+from coven.text import one_line
 
 PROJECT_CONFIG: Final = (".opencode", "opencode.json", "opencode.jsonc")
 GUARD_HOOK: Final = "hooks/deny_secrets.py"

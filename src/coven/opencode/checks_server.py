@@ -9,12 +9,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
-from coven.doctor import one_line
 from coven.opencode import serve
 from coven.opencode.canary import COVEN_PLUGIN
 from coven.opencode.check_types import RESET, Context, Outcome
 from coven.opencode.profile import PINNED_VERSION, OpencodeError
 from coven.opencode.runtime import probe
+from coven.text import one_line
 
 # The 2.3.2 operationIds of every API route coven calls over HTTP: the plugin and the CLI's session
 # create, list, get, prompt, interrupt, update, permission list and reply, and the event stream;

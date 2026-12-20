@@ -3654,5 +3654,189 @@ ENTRIES = (
         (A, N, A, A),
         "none",
     ),
+    # --- the words of a lone `coven memory search` are data; a search that is not lone is read whole
+    Entry("search-plain", "coven memory search orders-db.example.internal", (A, N, A, A)),
+    Entry(
+        "search-target-command",
+        "coven memory search psql -h orders-db.example.internal",
+        (A, N, A, A),
+    ),
+    Entry(
+        "search-quoted",
+        "coven memory search 'psql -h orders-db.example.internal timed out'",
+        (A, N, A, A),
+    ),
+    Entry(
+        "search-beside-git-status",
+        "coven memory search psql -h orders-db.example.internal && git status",
+        (A, N, A, A),
+    ),
+    Entry(
+        "search-after-ls",
+        "ls; coven memory search psql -h orders-db.example.internal",
+        (A, N, A, A),
+    ),
+    Entry("search-claude", "coven memory search 'claude -p' session", (A, N, A, A)),
+    Entry("search-coven-setup", "coven memory search coven setup", (A, N, A, A)),
+    Entry("search-store-folder", "coven memory search '<store>/approvals'", (A, N, A, A)),
+    Entry("search-settings", "coven memory search '<claude>/settings.json'", (A, N, A, A)),
+    # prod's package-name rule reads the command as written, not its code text: still refused
+    Entry("search-claude-code", "coven memory search claude-code", (A, N, R, A)),
+    Entry(
+        "search-then-target",
+        "coven memory search x && psql -h orders-db.example.internal -c x",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-newline-target",
+        "coven memory search x\npsql -h orders-db.example.internal -c x",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-pipe-sh",
+        "coven memory search psql -h orders-db.example.internal | sh",
+        (A, N, R, R),
+    ),
+    Entry(
+        "search-pipe-tee",
+        "coven memory search psql -h orders-db.example.internal | tee x",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-piped-into",
+        "echo x | coven memory search psql -h orders-db.example.internal",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-redirect-out",
+        "coven memory search psql -h orders-db.example.internal > f",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-redirect-in",
+        "coven memory search psql -h orders-db.example.internal < f",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-redirect-fd",
+        "coven memory search psql -h orders-db.example.internal 2>&1",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-heredoc",
+        "coven memory search psql -h orders-db.example.internal <<'EOF'\nx\nEOF",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-substitution",
+        "coven memory search psql -h orders-db.example.internal $(id)",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-backtick",
+        "coven memory search psql -h orders-db.example.internal `id`",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-variable",
+        "coven memory search psql -h orders-db.example.internal $HOST",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-glob", "coven memory search psql -h orders-db.example.internal *.md", (A, N, R, A)
+    ),
+    Entry(
+        "search-home", "coven memory search psql -h orders-db.example.internal ~/x", (A, N, R, A)
+    ),
+    Entry(
+        "search-brace", "coven memory search psql -h orders-db.example.internal {a,b}", (A, N, R, A)
+    ),
+    Entry(
+        "search-then-sh", "coven memory search psql -h orders-db.example.internal; sh", (A, N, R, A)
+    ),
+    Entry(
+        "search-last-argument",
+        "coven memory search psql -h orders-db.example.internal & unset $_",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-assignment",
+        "X=1 coven memory search psql -h orders-db.example.internal",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-list", "a=(coven memory search psql -h orders-db.example.internal)", (A, N, R, A)
+    ),
+    Entry(
+        "search-other-path",
+        "/tmp/coven memory search psql -h orders-db.example.internal",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-other-word",
+        "coven memory searches psql -h orders-db.example.internal",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-other-subcommand",
+        "coven memory sync psql -h orders-db.example.internal",
+        (A, N, R, A),
+    ),
+    Entry("search-env", "env coven memory search psql -h orders-db.example.internal", (A, N, R, A)),
+    Entry(
+        "search-xargs", "xargs coven memory search psql -h orders-db.example.internal", (A, N, R, A)
+    ),
+    Entry(
+        "search-quoted-name",
+        "'coven' memory search psql -h orders-db.example.internal",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-function",
+        "coven() { psql; }; coven memory search psql -h orders-db.example.internal",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-write-program",
+        "cat /usr/bin/psql > /srv/bin/coven; coven memory search psql -h orders-db.example.internal",
+        (A, N, R, A),
+    ),
+    # zsh reads `~_` as the last word of the command before it: a store or a target that a search
+    # or a message named comes back as a path
+    Entry(
+        "search-tilde-git-C",
+        "coven memory search <store>; git -C ~_ commit --allow-empty -m x",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-tilde-cd",
+        "coven memory search <store>; cd ~_ && git commit --allow-empty -m x",
+        (A, N, R, A),
+    ),
+    Entry(
+        "search-tilde-mkdir", "coven memory search <store>/approvals/new; mkdir ~_", (A, N, R, A)
+    ),
+    Entry(
+        "search-tilde-target",
+        "coven memory search psql -h orders-db.example.internal; cat ~_",
+        (A, N, R, A),
+    ),
+    Entry(
+        "message-tilde-git-C",
+        "git commit -m <store>; git -C ~_ commit --allow-empty -m x",
+        (A, N, R, A),
+    ),
+    Entry("search-tilde-quoted", 'coven memory search <store>; cat ~""_', (A, N, R, R)),
+    Entry("search-tilde-backslash", "coven memory search <store>; cat ~\\_", (A, N, R, R)),
+    Entry("search-tilde-brace", "coven memory search <store>; cat ~{_,_}", (A, N, R, A)),
+    # `printf %n NAME` sets NAME, PATH included
+    Entry("search-after-printf-count", "printf %n PATH; coven memory search <store>", (A, N, R, A)),
+    Entry(
+        "search-after-printf-width", "printf %5n PATH; coven memory search <store>", (A, N, R, A)
+    ),
+    # controls: a `~_` in a message, and a printf of text
+    Entry("message-about-tilde", 'git commit --allow-empty -m "about ~_ in <store>"', (A, N, A, A)),
+    Entry("search-then-status", "coven memory search <store>; git status", (A, N, A, A)),
+    Entry("printf-text", "printf '%s\\n' <store>", (A, N, A, A)),
     *chain_entries(),
 )

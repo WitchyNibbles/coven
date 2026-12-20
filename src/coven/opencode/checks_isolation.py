@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import Final
 
 from coven import paths, proc
-from coven.doctor import one_line
 from coven.opencode.check_types import Context, Outcome
+from coven.text import one_line
 
 HOOK: Final = "hooks/pm-shell-isolate.sh"
 TIMEOUT: Final = 10.0

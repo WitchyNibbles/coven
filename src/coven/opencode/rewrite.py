@@ -76,8 +76,6 @@ TABLE: Final = [
     _entry(rf"\bcoven:({_any(AGENT_ROLES)}){WORD_END}", r"\1"),
     _entry(rf"\bcoven:({_any(COMMANDS)}){WORD_END}", r"/coven-\1"),
     *SKILL_NAMES,
-    _entry(r"\bRead, Grep and Glob\b", "`read`, `grep` and `glob`"),
-    _entry(r"\bRead, Grep and `rg`", "`read`, `grep` and `rg`"),
     *(_entry(rf"\b([Tt]he) {name} tool\b", rf"\1 `{tool}` tool") for name, tool in TOOLS.items()),
     _entry(r"\bTask(?:Create|Update)\b", "todowrite"),
     # The model comes from the profile config, not from a role's default.

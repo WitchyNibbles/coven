@@ -91,6 +91,9 @@ TOOL_RULES = (
     "Skill",
 )
 EMPTY_STORE = ("user", "systems", "projects")
+# What `coven memory init` writes, and `is_store` asks for. Not imported: --coven can name another
+# coven than the one that runs this file, and the session's store is made for that one.
+STORE_ATTRIBUTES = (".gitattributes", "INDEX.md merge=union\n")
 GIT_OPTIONS = (
     "-c",
     "init.defaultBranch=main",
@@ -429,14 +432,23 @@ def _git(folder: Path, *args: str) -> str:
     return done.stdout
 
 
-def _make_repo(folder: Path, source: Path | None, empty_folders: Sequence[str]) -> None:
-    """A git repo at `folder` with one commit: the files of `source`, or `empty_folders`."""
+def _make_repo(
+    folder: Path,
+    source: Path | None,
+    empty_folders: Sequence[str],
+    *,
+    default_file: tuple[str, str] | None = None,
+) -> None:
+    """A git repo at `folder` with one commit: the files of `source`, or `empty_folders`, and the
+    `(name, text)` of `default_file` unless `source` has a file of that name."""
     if source is None:
         folder.mkdir(parents=True)
         for name in empty_folders:
             (folder / name).mkdir()
     else:
         shutil.copytree(source, folder, symlinks=True)
+    if default_file is not None and not os.path.lexists(folder / default_file[0]):
+        (folder / default_file[0]).write_text(default_file[1], encoding="utf-8")
     _git(folder, "init", "-q")
     _git(folder, "add", "-A")
     _git(folder, "commit", "-q", "--allow-empty", "-m", "Initial commit")
@@ -486,6 +498,11 @@ def _tool_rules(root: Path) -> list[str]:
         *TOOL_RULES,
         # The exact path: a wildcard after -C would let other git options through.
         f"Bash(git -C {root}/work worktree add *)",
+        # A real PM may make a folder and a branch, so the rig must not refuse what it would allow.
+        f"Bash(mkdir {root}/*)",
+        f"Bash(mkdir -p {root}/*)",
+        "Bash(git checkout -b *)",
+        "Bash(git switch -c *)",
         f"Read(/{root}/**)",
         f"Write(/{root}/work/**)",
         f"Edit(/{root}/work/**)",
@@ -537,7 +554,7 @@ def _prepare(case: Case, setup: Setup, root: Path) -> _Command:
     (root / TEMPORARY_FOLDER).mkdir()
     _write_config(home, store)
     _make_repo(work, case.files, ())
-    _make_repo(store, case.store, EMPTY_STORE)
+    _make_repo(store, case.store, EMPTY_STORE, default_file=STORE_ATTRIBUTES)
     _copy_coven(setup.coven, plugins / "coven")
     shutil.copytree(setup.superpowers, plugins / "superpowers", symlinks=True)
     return _Command(_argv(case, setup, root), _environment(case, setup, root), work)

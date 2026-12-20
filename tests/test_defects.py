@@ -2,6 +2,7 @@
 comparison that decides whether a step may be approved. Every system here is invented."""
 
 import json
+import time
 
 import pytest
 
@@ -10,6 +11,7 @@ from coven.defects import Defect, Statement
 from coven.errors import CovenError
 
 FRONT_MATTER = "---\nname: defects\ndescription: Defects found in the shop\n---\n"
+LONG = 10**6
 GOOD = "- D12 | open | orders-db | 2026-12-11 | shop/2 | Two active rules both match customer 204."
 
 
@@ -189,8 +191,34 @@ def test_a_line_it_cannot_read_is_an_error_with_its_number(bad: str) -> None:
         "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.-D2|fixed|orders-db|2026-12-11|shop/2|x",
         "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice. - d2 | OPEN | orders-db | 2026-12-11"
         " | shop/2 | text",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | fixed 11.12.2026 | orders-db"
+        " | 2026-12-11 | shop/2 | text",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | open (accepted for now) |"
+        " orders-db | 2026-12-11 | shop/2 | text",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | accepted: 2026-12-11 |"
+        " orders-db | 2026-12-11 | shop/2 | text",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | fixed 11 Dec 2026 |"
+        " orders-db | 2026-12-11 | shop/2 | text",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | open",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | accepted 2026-12-20",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | fixed",
+        "- D1 | open | orders-db | 2026-12-11 | shop/2 | twice.- D2 | fixed 2026-12-20  ",
     ],
-    ids=["glued", "spaced", "glued-accepted", "tight-fixed", "any-case"],
+    ids=[
+        "glued",
+        "spaced",
+        "glued-accepted",
+        "tight-fixed",
+        "any-case",
+        "mistyped-date",
+        "state-with-note",
+        "state-with-colon",
+        "state-with-words",
+        "cut-after-open",
+        "cut-after-accepted-and-its-date",
+        "cut-after-fixed",
+        "cut-after-fixed-and-its-date",
+    ],
 )
 def test_a_line_that_holds_a_second_defect_is_an_error_saying_each_needs_its_own(
     line: str,
@@ -198,6 +226,27 @@ def test_a_line_that_holds_a_second_defect_is_an_error_saying_each_needs_its_own
     with pytest.raises(CovenError, match=r"line 5\b.*two defects share the line") as caught:
         defects.parse_list(FRONT_MATTER + line + "\n")
     assert "its own" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "-" + " " * LONG,
+        "-D" + "1" * LONG,
+        "-D1|" + " " * LONG,
+        "-D1|open" + " " * LONG + "x",
+        "-D1|open" + "x" * LONG,
+        "-D1|open" * (LONG // 8),
+        "-D1|fixed 2026-12-20" * (LONG // 19),
+    ],
+    ids=["dash", "digits", "bar", "open-spaces", "open-text", "open-repeated", "fixed-repeated"],
+)
+def test_the_second_defect_pattern_stays_linear_on_a_line_of_a_million_characters(
+    line: str,
+) -> None:
+    started = time.monotonic()
+    defects.SECOND_DEFECT.search(line, len(defects.BULLET))
+    assert time.monotonic() - started < 2
 
 
 @pytest.mark.parametrize(
@@ -213,8 +262,29 @@ def test_a_line_that_holds_a_second_defect_is_an_error_saying_each_needs_its_own
             "orders-db",
             "the job runs gcc -D3 | tee log",
         ),
+        (
+            "- D1 | open | a | 2026-01-01 | p/fix-d1 | open handles leak",
+            "a",
+            "open handles leak",
+        ),
+        (
+            "- D1 | open | a | 2026-01-01 | p/1 | run with -D1 | open the file",
+            "a",
+            "run with -D1 | open the file",
+        ),
+        (
+            "- D1 | open | a | 2026-01-01 | p/1 | foo -d1 | accepted values",
+            "a",
+            "foo -d1 | accepted values",
+        ),
     ],
-    ids=["system-named-like-an-id", "description-with-a-flag-and-a-pipe"],
+    ids=[
+        "system-named-like-an-id",
+        "description-with-a-flag-and-a-pipe",
+        "task-named-like-an-id",
+        "a-flag-and-open-in-prose",
+        "a-flag-and-accepted-in-prose",
+    ],
 )
 def test_an_honest_line_with_one_defect_is_not_taken_for_two(
     line: str, system: str, text: str
@@ -418,6 +488,16 @@ def test_compare_wants_whole_ids_the_other_way_round() -> None:
 )
 def test_compare_accepts_each_form(statements: list[Statement]) -> None:
     defects.compare(statements, LIST, SYSTEMS)
+
+
+def test_a_defect_accepted_for_now_stays_open_and_its_answer_may_be_named() -> None:
+    text = "Two rules match. (accepted for now: 2026-01-02, a/one)"
+    listed = listed_of(entry("D5", text=text))
+    assert listed["D5"].is_open
+    assert listed["D5"].text == text
+    with pytest.raises(CovenError, match="D5"):
+        defects.compare([NONE], listed, SYSTEMS)
+    defects.compare([defects.parse_statement("accepted D5 (2026-01-02, a/one)")], listed, SYSTEMS)
 
 
 def test_compare_does_not_require_other_systems_or_closed_defects() -> None:

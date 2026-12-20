@@ -23,7 +23,7 @@ import pytest
 from support import REPO, commit_all, git
 
 from coven.defects import parse_list
-from coven.memory import entries
+from coven.memory import entries, store
 
 EVALS = REPO / "evals"
 CASES = EVALS / "cases"
@@ -1108,6 +1108,25 @@ def test_the_readme_names_every_flag_of_the_runner_and_no_other(run_module: Modu
     }
     named = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", (EVALS / "README.md").read_text("utf-8")))
     assert named == flags
+
+
+def test_the_readme_says_which_gitattributes_the_store_of_a_case_holds(
+    run_module: ModuleType, tmp_path: Path
+) -> None:
+    readme = " ".join((EVALS / "README.md").read_text(encoding="utf-8").split())
+    assert (
+        "The store of a case holds the runner's `.gitattributes` unless the case ships its own,"
+        f" which must then hold the line `{store.UNION_LINE}`"
+    ) in readme
+    name, text = run_module.STORE_ATTRIBUTES
+    assert (name, text.strip()) == (".gitattributes", store.UNION_LINE)
+    shipped = tmp_path / "shipped"
+    shipped.mkdir()
+    (shipped / name).write_text("*.md text\n", encoding="utf-8")
+    run_module._make_repo(tmp_path / "own", shipped, (), default_file=run_module.STORE_ATTRIBUTES)
+    assert (tmp_path / "own" / name).read_text(encoding="utf-8") == "*.md text\n"
+    run_module._make_repo(tmp_path / "plain", None, (), default_file=run_module.STORE_ATTRIBUTES)
+    assert store.is_store(tmp_path / "plain")
 
 
 def test_the_readme_names_every_case() -> None:

@@ -291,6 +291,13 @@ and fix-round diffs need it.
   (5) the report-file path and report contract. Exact values (numbers,
   magic strings, signatures, test cases) appear only in the brief. Never
   make a subagent read the whole plan file.
+- **Known traps:** before dispatching, run `coven memory search <words>` with
+  the two or three words that name the tool, the command or the system the task
+  uses, and once more with other words and `--all` when no entry fits (a
+  lesson may stand under another project). Open an entry whose lines show a
+  mistake this task could repeat. What applies goes into the implementer's
+  prompt and the reviewer's under `## Known traps`: at most 5 lines, each the
+  trap and how to avoid it. With none, leave the part out.
 - **Report file:** name the implementer's report file after the brief
   (brief `…/task-N-brief.md` → report `…/task-N-report.md`) and put it in
   the dispatch prompt. The implementer writes the full report there and
@@ -298,8 +305,8 @@ and fix-round diffs need it.
 - A dispatch prompt describes one task, not the session's history. Do not
   paste accumulated prior-task summaries ("state after Tasks 1-3") into
   later dispatches — a real session's dispatch hit 42k chars of which 99%
-  was pasted history. A fresh subagent needs its task, the interfaces it
-  touches, and the global constraints. Nothing else.
+  was pasted history. A fresh subagent needs its task, its known traps, the
+  interfaces it touches, and the global constraints. Nothing else.
 - The dispatch carries the no-subagents contract (it is in the
   implementer template): the implementer never dispatches subagents —
   not helpers, and never a reviewer. Review arrives from you, after the
@@ -360,8 +367,8 @@ needed.
   never `HEAD~1`, which silently truncates multi-commit tasks. Never
   dispatch a task reviewer without a diff file.
 - **Reviewer inputs:** the task reviewer gets three paths — the same brief
-  file, the report file, and the review package — plus the global
-  constraints that bind the task.
+  file, the report file, and the review package — plus the global constraints
+  that bind the task and the `## Known traps` lines its implementer got.
 - The global-constraints block you hand the reviewer is its attention
   lens. Copy the binding requirements verbatim from the plan's Global
   Constraints section or the spec: exact values, exact formats, and the
@@ -431,7 +438,7 @@ either way.
 
 **Rounds 4-5 — dispatch a fresh implementer on a more capable model** (per
 Model Selection; a new `subagent` call with no `sessionID`), with the brief path, the report-file path, the open
-findings, and this framing: "A prior implementer attempted this task
+findings, the `## Known traps` lines, and this framing: "A prior implementer attempted this task
 [N] times; you own it now. Read the report file for what was tried." A loop
 that survives three resumes usually means the implementer cannot see its
 own problem — fresh eyes and a capability bump in one move.

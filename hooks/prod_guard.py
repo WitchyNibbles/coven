@@ -133,7 +133,12 @@ never its code text.
 
 Code text. `shell_words.code_text` blanks data only where the command runs nothing it is given (a
 commit message, a grep pattern, quoted echo text); a shell, an interpreter, `$(...)`, backticks or
-anything the scanner cannot follow is read whole.
+anything the scanner cannot follow is read whole. The words of a lone `coven memory search` are data
+too (MEMORY_SEARCH), for every session: the searches worth making name a live system. Only written
+plainly, with words the shell does not expand, no pipe, redirection or assignment, on a line that
+writes no file and where every other command is inert; any other search is read whole. The checks
+that read the command as written still see its words: `coven memory search claude-code` is refused
+(`_claude_code_rule`).
 
 A write into a folder that holds a zone (`rm -rf ~/.claude`, `rsync -a x/ ~/`, `tar -C ~ -xf`,
 `cp -r x/coven ~/.config/`, `cd ~ && cp -r x/.claude .`) is refused as a write to the zone: it can
@@ -200,6 +205,7 @@ CHECK_FLAG = "--check"
 NO_APPROVALS_FLAG = "--no-approvals"
 DENY_ONLY_NOTE = "a PM on OpenCode never runs a production step: send it to the GM as a PROD-STEP"
 ROLE_VAR = "COVEN_SESSION_ROLE"
+MEMORY_SEARCH = ("coven", "memory", "search")  # a read of the store: the words after it are data
 # A read must expand to the value of the variable (or text made from it), never to its name:
 # `${X@A}` is `declare -x X='pm'`, `${!X@}` lists the names with that prefix, and a zsh
 # `${(flags)X}` can do the same. What may follow the name in `${X...}`: the first character of
@@ -1226,8 +1232,10 @@ def _call(payload: Mapping[str, object]) -> Call:
 
 def _bash_text(command: str) -> Bash:
     """A Bash command and its code text. The PM's read-only self-check is blanked as a lone
-    command."""
-    code: str = _shell_words().code_text(command, lone=("printenv", ROLE_VAR))
+    command, and so is a memory search with the words it looks up."""
+    code: str = _shell_words().code_text(
+        command, lone=("printenv", ROLE_VAR), lone_data=MEMORY_SEARCH
+    )
     return Bash(command, code)
 
 

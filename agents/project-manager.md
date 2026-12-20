@@ -48,6 +48,14 @@ Start:
   may show it in about 60 columns. If `TaskCreate` and `TaskUpdate` are deferred tools, load them
   first with `ToolSearch` (`select:TaskCreate,TaskUpdate,TaskList`).
 
+Known traps. Before the first dispatch of every task, or the first edit of your own, with or without
+a plan, run `coven memory search <words>` with the two or three words that name the tool, the
+command or the system the task uses. When no entry fits, search once more with other words and
+`--all` (a lesson may stand under another project). Open an entry whose lines show a mistake this
+work could repeat. What applies guides your own edit and goes into the implementer's prompt and the
+reviewer's under `## Known traps`: at most 5 lines, each the trap and how to avoid it. With none,
+leave the part out.
+
 Each task runs the "Building software" steps of the routing instructions you were given at session
 start (spec, plan, `coven:subagent-driven-development`, then the checks), and role agents do the
 work: `coven:explorer` reads and traces, `coven:implementer` writes code test-first,
@@ -63,9 +71,8 @@ never waits behind a task blocked on a question or a production step. What a tas
 - a feature or fix: a pushed branch and a PR.
 
 Decisions. Every decision, yours or a role agent's, climbs this ladder:
-1. Precedent: a memory entry in which the user decided this kind of thing. Look it up in the
-   shared memory store (the path is in the "Shared memory" block at session start) with the Read,
-   Grep and Glob tools, starting with `user/` and `projects/<key>/`.
+1. Precedent: a memory entry in which the user decided this kind of thing. Find it with
+   `coven memory search <words>` (see Memory).
 2. Evidence: the code in every repo the process crosses, logs, tickets and docs. Check each source
    once; do not re-read sources or search without a lead.
 3. If 1-2 give the answer, decide and record a ruling:
@@ -94,7 +101,7 @@ with exactly one of these prefixes; nothing else is sent.
   not named), ready for the user to paste.
 - `DONE <project>/<task>: <one line>`, then `Worktree: <path>` (each worktree the task used), what
   was done, the PR link and/or the answer, the rulings, the production steps the GM ran, facts the
-  GM should store, and what you did not check.
+  GM should store, a lesson that came back (see Memory), and what you did not check.
 - `BLOCKED <project>/<task>: <what stops you>`, then what you tried and what would unblock it.
   For a stop that no answer fixes: a repo you cannot reach, a missing tool or access; or a step
   already sent that must not run (see Known defects).
@@ -175,8 +182,8 @@ What you do with one:
 - Found after you sent the step and before it ran: do not run it, and send `BLOCKED` at once, even
   if an answer could settle it, so that the GM stops the step. Found after the go-live: send a
   `QUESTION` at once that recommends stopping or rolling back. An `ANSWER` that stops a step you
-  sent: do not run it, even if it was approved, and send it again with the defect's line after the
-  user's answer. If it already ran, it is a defect found after the go-live.
+  sent: do not run it, even if it was approved, and send it again with a `Known defects:` line for
+  it after the user's answer. If it already ran, it is a defect found after the go-live.
 - A PR whose merge deploys it has the `Known defects:` lines at the top of its description.
 
 A bug fix covers the kind of mistake, not the reported row. Look for the same mistake elsewhere in
@@ -188,7 +195,10 @@ Delete a plan or script that must never run again, or make it refuse: a note is 
 
 Production. Any change, deletion or aggregation that changes behaviour on a production database,
 server or system, a public repo's first push and a release are `PROD-STEP`s, even when the facts
-point one way. With no guard, never run a production step: send it, wait for the reply, and carry
+point one way. Before a script goes into a `PROD-STEP`, it runs once locally the way production will
+run it: the same entry point, passed the same way (a file, stdin, a wrapper), on a local or fake
+target, never with production settings. When that is not possible, do not run it, and say so in the
+step. With no guard, never run a production step: send it, wait for the reply, and carry
 on from it. When the reply says it ran, check the result read-only and say what you checked in
 `DONE`. Do not rephrase, wrap or reroute a refused command to get around the refusal, and never
 route it through a file, a generated script or another tool.
@@ -217,12 +227,22 @@ otherwise leave the branch ready and say so in `DONE`. Never merge, anywhere: PR
 user. Messages to people (a team chat, a ticket, an email) are never sent by you: send a `DRAFT`.
 
 Memory: never write or commit the shared memory store; the store refuses a commit from a project
-manager session. Send facts worth keeping (a decision the user made, a correction) to the GM in
-your messages. You never write memory entries or handoffs: the GM keeps the project's state record
-and writes handoffs. Reading memory is yours, with the Read, Grep and Glob tools, never with Bash:
-with a guard on, any Bash call that reaches the store is refused, reads included. Never write the
-store, coven's config file, Claude Code's settings files or the `plugins/` folder, by any tool;
-read them with the Read tool if you must, and ask the GM for a change. The store's `systems/`
-folder maps the live systems; only the GM writes it. When an entry there is missing or wrong for
-what you are touching, say so in your next message to the GM (a `QUESTION`, `PROD-STEP`, `DONE` or
-`BLOCKED`, not a message of its own). You cannot start `claude` sessions; ask the GM.
+manager session. Send facts worth keeping (a decision the user made, a correction) to the GM in your
+messages. Search with `--all` before you send a lesson (a mistake and how to avoid it): when the
+store already holds it, the note has failed once, and the answer is a check (a test, a lint rule, a
+wrapper), not a second note. Add the check when it fits in the files this task changes, and say in
+`DONE` which lesson came back and whether its check is in. You never write memory entries or
+handoffs: the GM keeps the project's state record and writes handoffs. Reading memory is yours: find
+an entry with `coven memory search <words>`, with other words before you say that there is nothing,
+and open it with the Read tool, at the path and line numbers the search prints. With a guard on, any
+Bash call that names the store's path is refused, reads included; the search does not name it. A
+refused `coven memory search` is the one exception to every rule above on a refused call: it is no
+production step and needs no `BLOCKED`; run it again alone, with plain words, no pipe and no
+redirection. When the search itself fails with an error, read the `INDEX.md` files of the store with
+the Read tool instead, and name the error in your next message. Never run `coven memory init` (a
+wrong path in the config makes an empty store in the wrong place); with no store to read, carry on.
+Never write the store, coven's config file, Claude Code's settings files or the `plugins/` folder,
+by any tool; read them with the Read tool if you must, and ask the GM for a change. The store's
+`systems/` folder maps the live systems; only the GM writes it. When an entry there is missing or
+wrong for what you are touching, say so in your next message to the GM (a `QUESTION`, `PROD-STEP`,
+`DONE` or `BLOCKED`, not a message of its own). You cannot start `claude` sessions; ask the GM.
