@@ -1,5 +1,6 @@
 """Portable source content parsing shared by runtime renderers."""
 
+
 def split_frontmatter(text: str) -> tuple[list[str], str]:
     """The frontmatter lines (between the `---` lines) and the body after them."""
     lines = text.split("\n")
