@@ -66,7 +66,8 @@ Record the minimum tested CLI version and reproducible local probes. Validate
 plugin/skill loading, TOML role discovery, native child dispatch and wait,
 child reports, native interruption and resume, session hooks and approval
 requests. Verify a separate PM thread's working directory, identity, persistence
-and report delivery after interruption. Generate the installed app-server
+and report delivery after interruption. Probe the hook-provided thread and
+parent identity and how it survives a daemon restart. Generate the installed app-server
 schema as evidence. Prefer native session operations over a custom service.
 
 Use deterministic fixtures or a fake server for protocol and failure cases,
@@ -101,7 +102,12 @@ hook inputs to the existing guard engines. Inspect every supported execution
 path, including Bash, apply_patch and MCP, with native permission and sandbox
 controls as additional protection. Protect the store, runtime configuration,
 hook code and credentials from restricted roles. A PM restriction must follow
-the session into its descendants and resumed turns.
+the session into its descendants and resumed turns. Bind native thread
+identity to the role using runtime-provided identity and a protected role
+record, or another native mechanism verified by M0. Do not infer identity
+from model-written prompts or assume Claude's COVEN_SESSION_ROLE environment
+inherits across Codex threads. Missing identity for a restricted thread
+blocks guarded operation.
 
 Do not claim guarded support on a surface where an active hook can be skipped
 or its failure allows protected actions. Doctor must report missing/untrusted
