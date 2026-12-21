@@ -132,6 +132,11 @@ def _record_path(fake: FakeCodex) -> Path:
     return fake.home / "coven-native-ownership.json"
 
 
+def _owned(fake: FakeCodex) -> tuple[bool, bool, list[str]]:
+    record = json.loads(_record_path(fake).read_text())
+    return record["market"], record["plugin"], record["roles"]
+
+
 def _existing_role(fake: FakeCodex) -> Path:
     path = _role(fake)
     path.parent.mkdir(exist_ok=True)
@@ -384,3 +389,63 @@ def test_undo_reports_orphan_cache_that_codex_left(native: FakeCodex) -> None:
     native.keeps_cache = True
     assert _setup("--undo") == 1
     assert _record_path(native).exists()
+
+
+def test_later_undo_keeps_what_the_user_installed_after_a_partial_undo(
+    native: FakeCodex,
+) -> None:
+    assert _setup() == 0
+    _role(native).write_text("user change")
+    assert _setup("--undo") == 1
+    assert _owned(native) == (False, False, ["coven-reviewer.toml"])
+    native.market = native.source
+    native.install()
+    shutil.copy2(native.source / "agents/coven-explorer.toml", _role(native).parent)
+    native.calls.clear()
+    assert _setup("--undo") == 1
+    assert native.installed
+    assert native.market == native.source
+    assert _role(native, "coven-explorer.toml").is_file()
+    assert not [call for call in native.calls if "remove" in call]
+
+
+def test_undo_releases_resources_that_are_already_gone(native: FakeCodex) -> None:
+    assert _setup() == 0
+    _role(native).write_text("user change")
+    _role(native, "coven-explorer.toml").unlink()
+    native.forget_marketplace()
+    shutil.rmtree(native.cache)
+    assert _setup("--undo") == 1
+    assert _owned(native) == (False, False, ["coven-reviewer.toml"])
+
+
+def test_undo_stopped_between_roles_records_each_removal(
+    native: FakeCodex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _setup() == 0
+    unlink = Path.unlink
+
+    def stop_at_implementer(path: Path, missing_ok: bool = False) -> None:
+        if path.name == "coven-implementer.toml":
+            raise OSError("stopped")
+        unlink(path, missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", stop_at_implementer)
+    assert _setup("--undo") == 1
+    assert _owned(native) == (True, True, ["coven-implementer.toml", "coven-reviewer.toml"])
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert _setup("--undo") == 0
+    assert not _record_path(native).exists()
+
+
+def test_undo_stopped_at_marketplace_removal_records_the_plugin_removal(
+    native: FakeCodex,
+) -> None:
+    assert _setup() == 0
+    native.failure = ["plugin", "marketplace", "remove", MARKET, "--json"]
+    assert _setup("--undo") == 1
+    assert _owned(native) == (True, False, [])
+    native.failure = None
+    assert _setup("--undo") == 0
+    assert native.market is None
+    assert not _record_path(native).exists()

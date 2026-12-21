@@ -12,7 +12,7 @@ import tempfile
 import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -451,22 +451,28 @@ def _ready(home: Path, source: Source, *, owns_plugin: bool) -> None:
         raise CovenError("Coven native roles missing; run setup")
 
 
-def _remove_roles(home: Path, owned: Ownership) -> list[str]:
+def _release(home: Path, remaining: Ownership) -> Ownership:
+    """Save the narrowed record at once: a later run must not remove what this one already did."""
+    remaining.save(home)
+    return remaining
+
+
+def _remove_roles(home: Path, owned: Ownership) -> tuple[Ownership, list[str]]:
     folder = _role_dir(home)
     changed = []
     for name in sorted(owned.roles):
         path = folder / name
-        if not _exists(path):
-            continue
-        if (
-            path.is_symlink()
-            or not path.is_file()
-            or _hash(path.read_bytes()) != owned.source.roles[name]
-        ):
-            changed.append(f"changed role preserved: {path}")
-            continue
-        path.unlink()
-    return changed
+        if _exists(path):
+            if (
+                path.is_symlink()
+                or not path.is_file()
+                or _hash(path.read_bytes()) != owned.source.roles[name]
+            ):
+                changed.append(f"changed role preserved: {path}")
+                continue
+            path.unlink()
+        owned = _release(home, replace(owned, roles=owned.roles - {name}))
+    return owned, changed
 
 
 def _remove_plugin(home: Path, owned: Ownership, state: NativeState) -> NativeState:
@@ -502,14 +508,22 @@ def _remove_native(home: Path, owned: Ownership) -> None:
     if state.market is not None and state.market != owned.source.root:
         raise CovenError("changed marketplace preserved")
     state = _remove_plugin(home, owned, state)
-    if owned.market and state.market is not None:
-        if state.other_plugins:
-            raise CovenError("marketplace contains unrelated plugins; preserved")
-        result = _json(
-            _run(home, "plugin", "marketplace", "remove", MARKET, "--json"), "marketplace remove"
-        )
-        if result.get("marketplaceName") != MARKET or NativeState.load(home).market is not None:
-            raise CovenError("Coven marketplace removal could not be verified")
+    if owned.plugin:
+        owned = _release(home, replace(owned, plugin=False))
+    if owned.market:
+        if state.market is not None:
+            _remove_marketplace(home, state)
+        _release(home, replace(owned, market=False))
+
+
+def _remove_marketplace(home: Path, state: NativeState) -> None:
+    if state.other_plugins:
+        raise CovenError("marketplace contains unrelated plugins; preserved")
+    result = _json(
+        _run(home, "plugin", "marketplace", "remove", MARKET, "--json"), "marketplace remove"
+    )
+    if result.get("marketplaceName") != MARKET or NativeState.load(home).market is not None:
+        raise CovenError("Coven marketplace removal could not be verified")
 
 
 def _undo(home: Path) -> None:
@@ -521,7 +535,7 @@ def _undo(home: Path) -> None:
     if owned.source.root != root:
         raise CovenError("ownership record belongs to a different Coven checkout")
     _minimum(home)
-    changed = _remove_roles(home, owned)
+    owned, changed = _remove_roles(home, owned)
     try:
         _remove_native(home, owned)
     except CovenError as error:
