@@ -107,6 +107,8 @@ SETTLE_SECONDS: Final = 1.0
 # A process can start another between a scan and its kill: look again, a bounded number of times.
 KILL_ROUNDS: Final = 20
 KILL_PAUSE: Final = 0.05
+# The signals that end the probe, held while it cleans up.
+HELD_SIGNALS: Final = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 # The hook trust bypass is for the scratch config alone, whose only hook the probe just wrote.
 EXEC_FLAGS: Final = (
     "--json",
@@ -187,7 +189,8 @@ def scratch_environment(scratch: Scratch, proxy: str, search_path: str) -> dict[
         "PATH": search_path,
         "HOME": str(scratch.home),
         "CODEX_HOME": str(scratch.codex_home),
-        # Codex installs no helper aliases when its home is under the temporary directory.
+        # Codex installs no helper aliases when its home is under the temporary directory, so this
+        # one is next to CODEX_HOME, not above it.
         "TMPDIR": str(scratch.tmp),
         "LANG": "C.UTF-8",
         "COVEN_FAKE_KEY": "fake-local-only",
@@ -290,6 +293,25 @@ def command_line(pid: int) -> str:
     return raw.replace(b"\0", b" ").decode(errors="replace").strip()
 
 
+@contextlib.contextmanager
+def signals_held() -> Iterator[None]:
+    """Run the whole block, then let the signal that came meanwhile end the probe as it would have.
+
+    Start no process inside: it would inherit the blocked signals.
+    """
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    try:
+        # Raises for a signal that came just before, with the signals already blocked.
+        signal.pthread_sigmask(signal.SIG_BLOCK, HELD_SIGNALS)
+    finally:
+        # So the block runs in that case too, and the error goes on afterwards.
+        try:
+            yield
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+@signals_held()
 def end_processes(root: Path) -> Leftovers:
     """Kill what still uses `root` after a moment to settle, until a scan finds nothing."""
     killed: dict[int, str] = {}
@@ -298,7 +320,7 @@ def end_processes(root: Path) -> Leftovers:
         while time.monotonic() < deadline and processes_using(root):
             time.sleep(0.05)
     finally:
-        # A signal during the wait must not skip the killing.
+        # Whatever ended the wait must not skip the killing.
         left = processes_using(root)
         for _ in range(KILL_ROUNDS):
             if not left:
@@ -310,7 +332,7 @@ def end_processes(root: Path) -> Leftovers:
             time.sleep(KILL_PAUSE)
             left = processes_using(root)
         leftovers = Leftovers(killed, left)
-        # Printed here, so it is said also when an interrupt or a timeout is on its way out.
+        # Printed here, so it is said also when a signal or a timeout ends the run.
         if leftovers:
             print(f"NOTE {_without_home(str(leftovers))}")
     return leftovers
@@ -353,12 +375,26 @@ class Session:
 
 
 @contextlib.contextmanager
+def scratch_folder() -> Iterator[Path]:
+    """A new folder; on the way out nothing uses it any more, and it is gone."""
+    folder = tempfile.TemporaryDirectory(prefix="coven-codex-probe-")
+    root = Path(folder.name).resolve()
+    try:
+        yield root
+    finally:
+        with signals_held():
+            # Again, for a signal that came between the end of a run and its own cleanup.
+            end_processes(root)
+            folder.cleanup()
+
+
+@contextlib.contextmanager
 def scratch_session(
     script: Script, hook_mode: HookMode = "allow", *, roles: bool = False
 ) -> Iterator[Session]:
     """A fresh scratch root and provider, both gone on the way out."""
-    with tempfile.TemporaryDirectory(prefix="coven-codex-probe-") as name:
-        scratch = Scratch(Path(name).resolve())
+    with scratch_folder() as root:
+        scratch = Scratch(root)
         with serving(script) as provider:
             prepare(scratch, provider.url, hook_mode, roles)
             env = scratch_environment(scratch, provider.url, search_path())
@@ -480,8 +516,9 @@ def _without_home(text: str) -> str:
 def exit_on_termination() -> Iterator[None]:
     """While inside, a TERM or HUP unwinds the probe, so what it started is killed and removed.
 
-    `run_reaped` kills the codex group and then calls the handler set here. A second signal is
-    ignored, so it cannot cut the cleanup short. A signal that was already ignored stays ignored.
+    `run_reaped` kills the codex group and then calls the handler set here. A second TERM or HUP is
+    ignored, and `signals_held` keeps a first one, or a Ctrl-C, from cutting the cleanup short. A
+    signal that was already ignored stays ignored.
     """
     stopping = False
 

@@ -23,6 +23,10 @@ A `NOTE refused an outbound request` line means the CLI tried to reach a host
 other than the probe. The probe refused it, and the case fails. Check the config in
 `native_runtime.py` against the CLI version in the first line of the output.
 
+No such line does not prove that nothing went out. The probe sees only requests
+that honour the proxy variables. A direct connection, or one to another service on
+`127.0.0.1`, goes unnoticed.
+
 ## What a run touches
 
 Each case gets a new scratch directory under the system temporary directory, with
@@ -35,7 +39,9 @@ After each CLI process the probe looks in `/proc` for anything still using the
 scratch directory. It kills what it finds, looks again until it finds nothing,
 names each one on a `NOTE` line and fails the case. It does the same when the run
 ends on a timeout, Ctrl-C, `SIGTERM` or `SIGHUP`, and removes the scratch
-directory. A `SIGKILL` of the probe itself cannot be handled and skips this.
+directory. A signal that arrives during this cleanup waits until it is done, which
+takes a few seconds at most, and then ends the probe. A `SIGKILL` of the probe
+itself cannot be handled and skips this.
 
 ## Files
 

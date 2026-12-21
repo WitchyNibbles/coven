@@ -9,8 +9,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from types import ModuleType
 
@@ -21,7 +22,8 @@ from support import REPO, load_module
 
 @pytest.fixture(scope="module")
 def probe() -> ModuleType:
-    return load_module(REPO / "codex/probes/native_runtime.py", "native_probe_test", register=True)
+    path = REPO / "codex/probes/native_runtime.py"
+    return load_module(path, "native_probe_test", register=True, restore_path=True)
 
 
 @pytest.mark.parametrize(
@@ -367,6 +369,8 @@ import sys
 import time
 
 mode, pid_file = sys.argv[1:3]
+with open(pid_file + ".parent", "w", encoding="utf-8") as handle:
+    handle.write(str(os.getpid()))
 quiet = subprocess.DEVNULL
 child = subprocess.Popen(
     ["sleep", "37"], start_new_session=True, stdin=quiet, stdout=quiet, stderr=quiet
@@ -382,15 +386,17 @@ if mode != "exit":
 
 @pytest.fixture
 def left_child(tmp_path: Path) -> Iterator[Path]:
-    """Where the stand-in writes its child's pid; a child that survives the test is killed."""
+    """Where the stand-in writes its child's pid; both are killed if they survive the test."""
     pid_file = tmp_path / "child.pid"
     yield pid_file
-    if pid_file.exists():
-        pid = int(pid_file.read_text())
-        if reaping.command_line(pid) == "sleep 37":
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGKILL)
-        reaping.reap(pid)
+    # The stand-in first; its own command line names the pid file.
+    for file, runs in ((Path(f"{pid_file}.parent"), str(pid_file)), (pid_file, "sleep 37")):
+        if file.exists():
+            pid = int(file.read_text())
+            if runs in reaping.command_line(pid):
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+            reaping.reap(pid)
 
 
 @pytest.fixture
@@ -445,22 +451,54 @@ def test_a_timeout_reaches_the_caller_and_the_child_is_killed(
     assert reaping.wait_until_dead(int(left_child.read_text()))
 
 
-# A probe process whose only case runs the stand-in in a real scratch session.
+# A probe process whose only case runs the stand-in in a real scratch session. The signal comes from
+# the stand-in, or from the probe itself just before its first call of the named function.
 DRIVER = """\
+import os
+import shutil
+import signal
 import sys
 
 sys.path.insert(0, sys.argv[1])
 import native_runtime as probe
 
-stand_in, mode, pid_file = sys.argv[2:5]
+stand_in, pid_file, moment, name = sys.argv[2:6]
+signum = getattr(signal, name)
+# Whatever the test run itself ignores, this process starts with the usual handlers.
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
 
 
 def case():
     with probe.scratch_session(probe.reply_script("unused")) as session:
+        mode = name if moment == "run" else "exit"
         argv = [sys.executable, "-I", stand_in, mode, pid_file]
         probe.run_scratch(argv, session.scratch, session.env)
 
 
+def signal_before(owner, function):
+    call, pending = getattr(owner, function), [signum]
+
+    def signalled(*args, **kwargs):
+        if pending:
+            os.kill(os.getpid(), pending.pop())
+        return call(*args, **kwargs)
+
+    setattr(owner, function, signalled)
+
+
+if moment == "cleanup-start":
+    signal_before(probe, "end_processes")
+if moment == "final-scan":
+    probe.SETTLE_SECONDS = 0.0  # no scan while they settle, so the first one is the final one
+    signal_before(probe, "processes_using")
+if moment == "kill-round":
+    signal_before(probe, "command_line")
+if moment == "provider-stop":
+    signal_before(probe.Provider, "shutdown")
+if moment == "folder-removal":
+    signal_before(shutil, "rmtree")
 probe.search_path = lambda: "/usr/bin:/bin"
 probe.codex_version = lambda: "stand-in"
 probe.CASES = (("stand-in", case, "unused"),)
@@ -468,40 +506,65 @@ raise SystemExit(probe.main())
 """
 
 
-@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP], ids=["term", "hup"])
-def test_a_signalled_probe_leaves_no_child_and_no_scratch_folder(
-    tmp_path: Path, left_child: Path, signum: signal.Signals
-) -> None:
+@pytest.fixture
+def signalled_probe(
+    tmp_path: Path, left_child: Path
+) -> Callable[[str, signal.Signals], tuple[int, str, list[str]]]:
+    """Run the driver; its exit code, its output and what it left in the temporary directory."""
     (tmp_path / "stand_in.py").write_text(STAND_IN)
     (tmp_path / "driver.py").write_text(DRIVER)
-    with tempfile.TemporaryDirectory(dir=tmp_path) as folder:
-        env = {
-            "PATH": "/usr/bin:/bin",
-            "HOME": str(tmp_path / "driver-home"),
-            "CODEX_HOME": str(tmp_path / "no-codex-home"),
-            "TMPDIR": folder,
-        }
-        argv = [sys.executable, "-I", str(tmp_path / "driver.py"), str(REPO / "codex/probes")]
-        argv += [str(tmp_path / "stand_in.py"), signum.name, str(left_child)]
-        # Not `reaping.run_reaped`: its sweep would kill the very child this test looks for.
-        with (tmp_path / "output").open("w") as output:
-            driver = subprocess.Popen(
-                argv,
-                env=env,
-                cwd=tmp_path,
-                stdin=subprocess.DEVNULL,
-                stdout=output,
-                stderr=output,
-                start_new_session=True,
-            )
-            try:
-                code = driver.wait(timeout=30)
-            finally:
-                reaping.kill_group(driver.pid)
-                driver.wait(timeout=5)
-        assert code == 128 + signum, (tmp_path / "output").read_text()
-        assert reaping.wait_until_dead(int(left_child.read_text()))
-        assert list(Path(folder).iterdir()) == []
+
+    def run(moment: str, signum: signal.Signals) -> tuple[int, str, list[str]]:
+        with tempfile.TemporaryDirectory(dir=tmp_path) as folder:
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": str(tmp_path / "driver-home"),
+                "CODEX_HOME": str(tmp_path / "no-codex-home"),
+                "TMPDIR": folder,
+            }
+            argv = [sys.executable, "-I", str(tmp_path / "driver.py"), str(REPO / "codex/probes")]
+            argv += [str(tmp_path / "stand_in.py"), str(left_child), moment, signum.name]
+            # Not `reaping.run_reaped`: its sweep would kill the very child this test looks for.
+            with (tmp_path / "output").open("w") as output:
+                driver = subprocess.Popen(
+                    argv,
+                    env=env,
+                    cwd=tmp_path,
+                    stdin=subprocess.DEVNULL,
+                    stdout=output,
+                    stderr=output,
+                    start_new_session=True,
+                )
+                try:
+                    code = driver.wait(timeout=30)
+                finally:
+                    reaping.kill_group(driver.pid)
+                    driver.wait(timeout=5)
+            return code, (tmp_path / "output").read_text(), os.listdir(folder)
+
+    return run
+
+
+@pytest.mark.parametrize(
+    "signum", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT], ids=["term", "hup", "int"]
+)
+@pytest.mark.parametrize(
+    "moment",
+    ["run", "cleanup-start", "final-scan", "kill-round", "provider-stop", "folder-removal"],
+)
+def test_a_signalled_probe_leaves_no_child_and_no_scratch_folder(
+    signalled_probe: Callable[[str, signal.Signals], tuple[int, str, list[str]]],
+    left_child: Path,
+    moment: str,
+    signum: signal.Signals,
+) -> None:
+    code, output, left = signalled_probe(moment, signum)
+    # Python ends itself by SIGINT, which a shell reports as 130.
+    assert code == (-signum if signum == signal.SIGINT else 128 + signum), output
+    pid = int(left_child.read_text())
+    assert reaping.wait_until_dead(pid)
+    assert f"{pid} sleep 37" in output
+    assert left == []
 
 
 # Above the largest pid the kernel gives out, so no real process is behind them.
@@ -556,6 +619,96 @@ def test_killing_is_bounded_and_says_what_is_still_running(
     assert len(kills) == probe.KILL_ROUNDS
     assert left.running == [NO_SUCH_PID]
     assert f"still running: {NO_SUCH_PID}" in str(left)
+
+
+def test_a_signal_held_during_the_cleanup_does_not_hide_a_survivor(
+    probe: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pending = [signal.SIGINT]
+
+    def scan(_root: Path) -> list[int]:
+        if pending:
+            signal.raise_signal(pending.pop())
+        return [NO_SUCH_PID]
+
+    monkeypatch.setattr(probe, "SETTLE_SECONDS", 0.0)
+    monkeypatch.setattr(probe, "KILL_PAUSE", 0.0)
+    monkeypatch.setattr(probe, "processes_using", scan)
+    monkeypatch.setattr(probe.os, "kill", lambda _pid, _signum: None)
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            probe.end_processes(tmp_path)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    assert f"still running: {NO_SUCH_PID}" in capsys.readouterr().out
+
+
+def test_a_signal_that_comes_as_the_hold_starts_does_not_skip_the_block(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_mask = signal.pthread_sigmask
+
+    def interrupted(how: int, mask: Iterable[int]) -> object:
+        """As CPython does for a signal it has already taken: change the mask, then raise."""
+        before = set_mask(how, mask)
+        if mask == probe.HELD_SIGNALS:
+            raise KeyboardInterrupt
+        return before
+
+    blocked = set_mask(signal.SIG_BLOCK, ())
+    during: list[object] = []
+    monkeypatch.setattr(probe.signal, "pthread_sigmask", interrupted)
+    with pytest.raises(KeyboardInterrupt), probe.signals_held():
+        during.append(set_mask(signal.SIG_BLOCK, ()))
+    assert during == [blocked | set(probe.HELD_SIGNALS)]
+    assert set_mask(signal.SIG_BLOCK, ()) == blocked
+
+
+def held_and_blocked(probe: ModuleType, status: str) -> set[signal.Signals]:
+    """Which of the signals the probe holds are blocked, by the `SigBlk` line of a /proc status."""
+    line = next(line for line in status.splitlines() if line.startswith("SigBlk:"))
+    mask = int(line.split()[1], 16)
+    return {signum for signum in probe.HELD_SIGNALS if mask >> (signum - 1) & 1}
+
+
+def test_the_provider_thread_takes_none_of_the_held_signals(probe: ModuleType) -> None:
+    before = set(threading.enumerate())
+    with probe.serving(probe.reply_script("unused")) as provider:
+        # An answer shows that the thread is past its start.
+        assert send(provider.url, "GET", "/v1/models") == 200
+        threads = [thread for thread in threading.enumerate() if thread not in before]
+        statuses = [
+            Path(f"/proc/self/task/{thread.native_id}/status").read_text()
+            for thread in threads
+            if thread.daemon
+        ]
+    assert [held_and_blocked(probe, status) for status in statuses] == [set(probe.HELD_SIGNALS)]
+
+
+def test_a_process_started_after_a_cleanup_has_no_signal_blocked(
+    probe: ModuleType, tmp_path: Path
+) -> None:
+    scratch = probe.Scratch(tmp_path / "scratch")
+    scratch.root.mkdir()
+    scratch.make()
+    probe.end_processes(scratch.root)
+    status = probe.run_scratch(["cat", "/proc/self/status"], scratch, {"PATH": "/usr/bin:/bin"})
+    assert held_and_blocked(probe, status.stdout) == set()
+
+
+def test_a_non_zero_exit_fails_the_run_with_what_codex_said(
+    probe: ModuleType, tmp_path: Path
+) -> None:
+    scratch = probe.Scratch(tmp_path / "scratch")
+    scratch.root.mkdir()
+    scratch.make()
+    argv = [sys.executable, "-I", "-c", "import sys; sys.stderr.write('broke'); sys.exit(3)"]
+    with pytest.raises(probe.ProbeError, match=r"^codex exited 3: broke$"):
+        probe.run_scratch(argv, scratch, {"PATH": "/usr/bin:/bin"})
 
 
 def test_main_runs_every_case_and_returns_one_when_one_failed(
@@ -626,6 +779,20 @@ def send(url: str, method: str, target: str) -> int:
         return connection.getresponse().status
     finally:
         connection.close()
+
+
+def test_the_provider_answers_a_model_request_from_its_script(probe: ModuleType) -> None:
+    inputs = [{"type": "message", "role": "user", "content": "Reply DONE."}]
+    with probe.serving(probe.reply_script("DONE")) as provider:
+        host = provider.url.removeprefix("http://")
+        with contextlib.closing(http.client.HTTPConnection(host, timeout=10)) as connection:
+            connection.request("POST", "/v1/responses", json.dumps({"input": inputs}))
+            response = connection.getresponse()
+            kind, body = response.getheader("Content-Type"), response.read()
+    assert (response.status, kind) == (200, "text/event-stream")
+    assert body == probe.response_packets(probe.message("DONE", 1), 1)
+    assert provider.requests == [inputs]
+    assert provider.refused == []
 
 
 @pytest.mark.parametrize(

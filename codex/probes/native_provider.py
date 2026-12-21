@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import signal
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -207,8 +208,9 @@ def spawn_script() -> Script:
 class Provider(ThreadingHTTPServer):
     """A Responses endpoint on loopback that answers from a script.
 
-    It is also the proxy the CLI is given, so a request for any other host lands here, is refused
-    and is recorded.
+    It is also the proxy the CLI is given, so a request for another host lands here, is refused and
+    is recorded, if the client that makes it honours the proxy variables. A direct connection, or
+    one to another service on 127.0.0.1 (`NO_PROXY`), does not come here and goes unnoticed.
     """
 
     # Not daemons: closing the server then waits for every request thread.
@@ -220,6 +222,16 @@ class Provider(ThreadingHTTPServer):
         self.requests: list[list[Record]] = []
         self.refused: list[str] = []
         self.lock = threading.Lock()
+
+    @override
+    def serve_forever(self, poll_interval: float = 0.5) -> None:
+        """Serve in a thread that takes no signal, and whose request threads take none either.
+
+        The kernel gives a signal to any thread that does not block it, and Python then acts on it
+        in the main thread, even while that one holds its signals.
+        """
+        signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
+        super().serve_forever(poll_interval)
 
     @property
     def url(self) -> str:
@@ -274,7 +286,8 @@ class _Exchange(BaseHTTPRequestHandler):
 @contextlib.contextmanager
 def serving(script: Script) -> Iterator[Provider]:
     provider = Provider(script)
-    thread = threading.Thread(target=provider.serve_forever)
+    # A daemon: a signal that cuts the stop below short must not leave the probe waiting for it.
+    thread = threading.Thread(target=provider.serve_forever, daemon=True)
     thread.start()
     try:
         yield provider
