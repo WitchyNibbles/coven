@@ -258,10 +258,11 @@ event, and the model was given `Command blocked by PreToolUse hook: <reason>`.
 Each deny case has an allow twin, so a hook that never ran cannot pass as a
 denial.
 
-**Exit 2 alone does not deny.** With empty stderr Codex ran the call, and reported
-no hook failure in its JSON events or on stderr. A guard on Codex would have to
-give a reason on every denial. It would also need the other failure paths tested,
-which this probe did not do.
+**Exit 2 alone does not deny.** With empty stderr Codex ran the call. It also
+reported no hook failure in its JSON events or on stderr; that is a manual
+observation, which no case asserts. A guard on Codex would have to give a reason
+on every denial. It would also need the other failure paths tested, which this
+probe did not do.
 
 ### Hooks and identity
 

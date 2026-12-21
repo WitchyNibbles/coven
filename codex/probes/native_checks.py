@@ -27,6 +27,8 @@ FIRST_REPLY: Final = "FIRST_TURN_REPLY"
 # shows it ran.
 HOOK_INPUT: Final = {"Bash": SHELL_COMMAND, "apply_patch": PATCH}
 EVENT_ITEM: Final = {"Bash": "command_execution", "apply_patch": "file_change"}
+# What the hooks call the tools that start a child and wait for it.
+AGENT_TOOLS: Final = frozenset({"collaborationspawn_agent", "collaborationwait_agent"})
 
 type Record = Mapping[str, object]
 
@@ -186,6 +188,20 @@ def verify_child_identity(events: Sequence[Record], hooks: Sequence[Record]) -> 
         ]
         if not found or any(seen != identity for seen in found):
             raise ProbeError(f"{name} hooks name {found}, expected {identity}")
+
+
+def verify_agent_tool_hooks(hooks: Sequence[Record]) -> None:
+    """Starting a child and waiting for it each raised PreToolUse, under these names."""
+    seen = {hook.get("tool_name") for hook in hooks if hook.get("hook_event_name") == "PreToolUse"}
+    if missing := AGENT_TOOLS - seen:
+        raise ProbeError(f"no PreToolUse hook saw {', '.join(sorted(missing))}")
+
+
+def verify_child_command_hidden(events: Sequence[Record]) -> None:
+    """The parent's events show no command, and the only one of the case is the child's."""
+    kind = EVENT_ITEM["Bash"]
+    if any(as_record(event.get("item")).get("type") == kind for event in events):
+        raise ProbeError(f"the parent's events show a {kind} item")
 
 
 def verify_child_result(inputs: Sequence[Record]) -> None:

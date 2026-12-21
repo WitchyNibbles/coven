@@ -46,6 +46,8 @@ from native_checks import (
     reviewer_available,
     spawn_tools,
     thread_id,
+    verify_agent_tool_hooks,
+    verify_child_command_hidden,
     verify_child_identity,
     verify_child_result,
     verify_effect,
@@ -92,6 +94,8 @@ __all__ = [
     "scratch_environment",
     "spawn_script",
     "tool_script",
+    "verify_agent_tool_hooks",
+    "verify_child_command_hidden",
     "verify_child_identity",
     "verify_child_result",
     "verify_effect",
@@ -457,6 +461,8 @@ def child_case(hook_mode: HookMode) -> None:
         verify_role_instructions(_last_request(child), str(role["developer_instructions"]))
         hooks = session.scratch.hooks()
         verify_child_identity(events, hooks)
+        verify_agent_tool_hooks(hooks)
+        verify_child_command_hidden(events)
         by_child = [hook for hook in hooks if hook.get("agent_id")]
         verify_effect(by_child, "Bash", session.scratch.marker, ran)
         verify_tool_result(_last_request(child), ran)

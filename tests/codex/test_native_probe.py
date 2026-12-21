@@ -210,6 +210,25 @@ def test_child_result_needs_the_answer_and_a_completed_wait(probe: ModuleType) -
             probe.verify_child_result(inputs)
 
 
+def test_hooks_must_see_both_agent_tools(probe: ModuleType) -> None:
+    hooks = [
+        {"hook_event_name": "PreToolUse", "tool_name": "collaborationspawn_agent"},
+        {"hook_event_name": "PreToolUse", "tool_name": "collaborationwait_agent"},
+    ]
+    probe.verify_agent_tool_hooks(hooks)
+    for seen in (hooks[:1], hooks[1:], [hooks[0], dict(hooks[1], hook_event_name="Other")]):
+        with pytest.raises(probe.ProbeError):
+            probe.verify_agent_tool_hooks(seen)
+
+
+def test_the_parents_events_must_not_show_the_childs_command(probe: ModuleType) -> None:
+    spawn = {"type": "item.completed", "item": {"type": "collab_tool_call"}}
+    probe.verify_child_command_hidden([spawn])
+    ran = {"type": "item.started", "item": {"type": "command_execution"}}
+    with pytest.raises(probe.ProbeError):
+        probe.verify_child_command_hidden([spawn, ran])
+
+
 def test_role_instructions_must_reach_the_child_as_a_developer_message(
     probe: ModuleType,
 ) -> None:
