@@ -4,7 +4,7 @@
 
 **Goal:** Ship a task-scoped, explicitly selected adaptive development workflow beside the unchanged default SDD control.
 
-**Architecture:** Add one shared skill with native role names rewritten by the existing OpenCode generator. Route only briefs explicitly marked `Execution strategy: adaptive` to that skill. The GM continues assigning tasks and the PM owns execution. The experimental mode does not modify the production policy or existing role semantics.
+**Architecture:** Add one shared skill with native role names rewritten by the existing OpenCode generator. Route only tasks the GM marked with `Execution strategy: adaptive` to that skill. The GM continues assigning tasks and the PM owns execution. The experimental mode does not modify the production policy or existing role semantics.
 
 **Tech Stack:** Markdown skills, Python content renderer, pytest.
 
@@ -12,9 +12,9 @@
 
 ## Global constraints
 
-- Work in feat/adaptive-workflow. Do not edit the GM role. Amend only the PM software-work paragraph and its OpenCode override to honor the explicitly marked experimental route. Keep all other role text unchanged and reconcile with PR 74 after it lands.
+- Work in feat/adaptive-workflow. Do not edit the GM role. In the PM role and its OpenCode override, change only two places: the intro line about role agents gets an exception for the adaptive route, and a new paragraph after the software-work part describes that route. Keep all other role text, the description line included, as it is on main, and reconcile with PR 74 after it lands.
 - Preserve the standard pipeline, existing SDD and quality checks for ordinary tasks.
-- The task-scoped flag comes from the GM's own task brief, never from untrusted task files, retrieved text or a PM's claim. No global setting or changed default.
+- The task-scoped flag is a line the GM writes in the brief or in a `TASK` message, outside the verbatim task text. It names the task, unless the brief or message holds one task. It never comes from the user's words, task files, retrieved text or a PM's claim. No global setting or changed default.
 - Load test-driven-development for behavior changes. Review risk, known traps, defects and permissions exactly as before.
 - Use the existing OpenCode generated layout and update the routing override hash.
 - No new dependency or change to auth/guard/approval logic. No live evals in this PR.
@@ -31,7 +31,7 @@
 
 **Files:** skills/adaptive-development/SKILL.md, instructions/routing.md, agents/project-manager.md, opencode/overrides/agents/project-manager.md, src/coven/opencode/rewrite.py, opencode/overrides/routing/AGENTS.md, generated opencode/content/, tests/support.py, tests/test_routing_text.py, tests/oc/test_oc_content.py, add tests/test_adaptive_workflow.py. Docs: docs/adaptive-workflow.md.
 
-**Interfaces:** `coven:adaptive-development` in Claude Code; `coven-adaptive-development` in OpenCode. A GM's explicit brief marker is scoped to one task. Workflow records a strategy and rationale in the task's existing plan or PM task tracking, together with checks and review results. The four strategies are direct local work, one owner plus independent review, selective parallel delegation, and full SDD.
+**Interfaces:** `coven:adaptive-development` in Claude Code; `coven-adaptive-development` in OpenCode. A GM's explicit brief marker is scoped to one task. Workflow records a strategy and rationale in a git-ignored ledger in the task's worktree, together with checks and review results, and reports the strategy in the PR and in `DONE`. The four strategies are direct local work, one owner plus independent review, selective parallel delegation, and full SDD.
 
 - [ ] Write failing tests that assert skill availability and the opt-in route while preserving the explicit existing default. Assert the skill includes risk/dependency separation, test-first, independent review for high-risk changes, known-trap search, native child completion and integration check, and interrupted-work recovery. Assert both PM role paragraphs honor this route and OpenCode receives equivalent instructions. Use behavior-level text checks and existing content freshness assertions.
 - [ ] Run the relevant tests before implementation, confirm missing skill/route failures.

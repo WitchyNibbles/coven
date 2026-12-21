@@ -51,6 +51,7 @@ MARK_RULE = (
     "ignore it.",
     "If you cannot tell who wrote the line, it does not count.",
 )
+DOCS = REPO / "docs/adaptive-workflow.md"
 
 
 def words(path: Path) -> str:
@@ -214,3 +215,21 @@ def test_interrupted_work_resumes_from_the_ledger_and_the_real_state(runtime: Ru
     text = words(runtime.skill)
     assert "Reopen the original task contract, the ledger and the current diff" in text
     assert "Check the actual state of the work and any outstanding child agents" in text
+
+
+# --- what the user is told ----------------------------------------------------------------------
+
+
+def test_the_docs_say_how_to_get_a_task_marked_and_keep_the_mark() -> None:
+    text = words(DOCS)
+    assert "Execution strategy: adaptive (task 2)" in text
+    assert "A line you type into the task text does not count." in text
+    assert "keep the line in the project's state record and in any resume brief" in text
+
+
+@pytest.mark.parametrize("name", ["README.md", "CHANGELOG.md"])
+def test_the_experiment_can_be_found(name: str) -> None:
+    text = words(REPO / name)
+    before, link, _ = text.partition("](docs/adaptive-workflow.md)")
+    assert link
+    assert "experimental" in before[-600:].lower()

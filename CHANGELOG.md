@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Experimental: `coven:adaptive-development`, a second way for a project manager to run a task. It
+  picks direct work, one owner with review, parallel delegation or the full pipeline by risk and
+  dependencies. It is off unless the general manager marks a task for it; every other task runs as
+  before. [How to use it](docs/adaptive-workflow.md).
 - `coven memory search WORD... [--all]` finds the entries of the memory store that hold the words
   and prints each one's path, its description and the matching lines with their numbers. A word
   matches anywhere inside another one, without case or accents. It searches `user/`, `systems/` and
