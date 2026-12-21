@@ -339,17 +339,22 @@ def _cache_parent_safe(home: Path, cache: Path) -> None:
         if folder == home:
             break
         if folder.is_symlink():
-            raise CovenError("Codex plugin cache contains a symlink")
+            raise CovenError(f"{folder}: Codex plugin cache contains a symlink")
 
 
 def _verify_cache(home: Path, source: Source) -> None:
     cache = _cache(home, source.version)
     _cache_parent_safe(home, cache)
     if _tree_digest(cache) != source.package:
-        raise CovenError("Coven plugin cache differs from expected content; inspect it")
+        raise CovenError(f"{cache}: Coven plugin cache differs from expected content; inspect it")
 
 
-def _native_conflicts(home: Path, source: Source, state: NativeState) -> None:
+def _verify_only_version(cache: Path) -> None:
+    if set(cache.parent.iterdir()) != {cache}:
+        raise CovenError(f"{cache.parent}: plugin cache has additional versions; preserved")
+
+
+def _native_conflicts(home: Path, source: Source, state: NativeState, *, owns_plugin: bool) -> None:
     if state.market is not None and state.market != source.root:
         raise CovenError("Coven marketplace name is registered to another root")
     if state.plugin_version is not None:
@@ -359,14 +364,20 @@ def _native_conflicts(home: Path, source: Source, state: NativeState) -> None:
         if not state.enabled:
             raise CovenError("Coven plugin is disabled; enable it in Codex")
     else:
-        _verify_no_orphan_cache(home, source)
+        _orphan_cache(home, source, owned=owns_plugin)
 
 
-def _verify_no_orphan_cache(home: Path, source: Source) -> None:
+def _orphan_cache(home: Path, source: Source, *, owned: bool) -> Path | None:
+    """The cache of an owned plugin Codex no longer lists; any other cached content is refused."""
     cache = _cache(home, source.version)
     _cache_parent_safe(home, cache)
-    if _exists(cache.parent) and any(cache.parent.iterdir()):
-        raise CovenError("Coven plugin has an unowned cache; inspect it")
+    if not _exists(cache.parent) or not any(cache.parent.iterdir()):
+        return None
+    if not owned:
+        raise CovenError(f"{cache.parent}: Coven plugin has an unowned cache; inspect it")
+    _verify_only_version(cache)
+    _verify_cache(home, source)
+    return cache
 
 
 def _missing_roles(home: Path, source: Source) -> frozenset[str]:
@@ -405,7 +416,7 @@ def _install(home: Path) -> None:
     missing = _missing_roles(home, source)
     _minimum(home)
     state = NativeState.load(home)
-    _native_conflicts(home, source, state)
+    _native_conflicts(home, source, state, owns_plugin=prior is not None and prior.plugin)
     if prior is None:
         prior = Ownership(source, state.market is None, state.plugin_version is None, missing)
         prior.save(home)
@@ -427,13 +438,13 @@ def _install(home: Path) -> None:
             raise CovenError("Codex plugin installation returned unexpected identity")
     for role in sorted(missing):
         _create_role(home, source, role)
-    _ready(home, source)
+    _ready(home, source, owns_plugin=prior.plugin)
     print("Coven native Codex local development configured")
 
 
-def _ready(home: Path, source: Source) -> None:
+def _ready(home: Path, source: Source, *, owns_plugin: bool) -> None:
     state = NativeState.load(home)
-    _native_conflicts(home, source, state)
+    _native_conflicts(home, source, state, owns_plugin=owns_plugin)
     if state.market is None or state.plugin_version is None:
         raise CovenError("Coven native plugin or marketplace missing; run setup")
     if _missing_roles(home, source):
@@ -461,8 +472,8 @@ def _remove_roles(home: Path, owned: Ownership) -> list[str]:
 def _remove_plugin(home: Path, owned: Ownership, state: NativeState) -> NativeState:
     source = owned.source
     if state.plugin_version is None:
-        if owned.plugin:
-            _verify_no_orphan_cache(home, source)
+        if owned.plugin and _orphan_cache(home, source, owned=True):
+            return _uninstall_plugin(home, source)
         return state
     if not owned.plugin:
         if owned.market:
@@ -471,15 +482,18 @@ def _remove_plugin(home: Path, owned: Ownership, state: NativeState) -> NativeSt
     if state.plugin_version != source.version or state.plugin_root != source.root / PACKAGE:
         raise CovenError("changed plugin preserved")
     _verify_cache(home, source)
-    cache = _cache(home, source.version)
-    if set(cache.parent.iterdir()) != {cache}:
-        raise CovenError("plugin cache has additional versions; preserved")
+    _verify_only_version(_cache(home, source.version))
+    return _uninstall_plugin(home, source)
+
+
+def _uninstall_plugin(home: Path, source: Source) -> NativeState:
     result = _json(_run(home, "plugin", "remove", PLUGIN, "--json"), "plugin remove")
     if result.get("pluginId") != PLUGIN:
         raise CovenError("Codex plugin removal returned unexpected identity")
     remaining = NativeState.load(home)
-    if remaining.plugin_version is not None:
-        raise CovenError("Coven plugin still installed")
+    cache = _cache(home, source.version)
+    if remaining.plugin_version is not None or _exists(cache):
+        raise CovenError(f"{cache}: Coven plugin still installed")
     return remaining
 
 
@@ -562,7 +576,7 @@ def doctor() -> int:
         if owned is not None and owned.source != source:
             raise CovenError("native package changed; undo before setup")
         _minimum(home)
-        _ready(home, source)
+        _ready(home, source, owns_plugin=owned is not None and owned.plugin)
     except (OSError, UnicodeDecodeError) as error:
         raise CovenError(f"native Codex doctor failed: {error}") from error
     print("Coven native Codex local development configuration ready")
