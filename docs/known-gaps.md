@@ -591,6 +591,13 @@ spliced names, short names, defaults and Grep and Glob braces). What is still op
   told not to edit; nothing enforces it.
 - While any other marketplace in the Codex configuration is broken, `codex plugin marketplace list`
   fails, and so do setup, doctor and undo. Undo then points to that command.
+- Undo stops when the folder that setup recorded is now a symlink whose target is gone. Run
+  `codex plugin marketplace remove coven-native`, then undo again.
+- When `plugins/`, `plugins/cache/` or a folder below it in the Codex home is a symlink, undo keeps
+  the plugin, and the command it prints does not help. Replace the symlink with a real folder, then
+  undo again.
+- A setup killed with `kill -9` while it writes a role can leave a `coven-*` folder in the Codex
+  home. Setup and undo do not remove it; you can delete it.
 - No test runs the roles with a model.
 
 ## OpenCode
