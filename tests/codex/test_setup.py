@@ -505,18 +505,112 @@ def test_doctor_refuses_a_source_that_differs_from_the_record(
     assert "native package changed; undo before setup" in capsys.readouterr().err
 
 
-def test_undo_from_another_checkout_is_refused(
-    native: FakeCodex, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def _run_from(checkout: Path, fake: FakeCodex, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Run coven from a new copy, as after a plugin update; its content root."""
+    content = checkout / "codex/content"
+    shutil.copytree(fake.source, content)
+    monkeypatch.setattr(setup.paths, "root", lambda: checkout)
+    return content
+
+
+def _keep_root(_fake: FakeCodex) -> None:
+    pass
+
+
+def _delete_root(fake: FakeCodex) -> None:
+    shutil.rmtree(fake.source.parent.parent)
+
+
+def _link_root_to_the_new_checkout(fake: FakeCodex) -> None:
+    old = fake.source.parent.parent
+    shutil.rmtree(old)
+    old.symlink_to(setup.paths.root())
+
+
+@pytest.mark.parametrize("leave", [_keep_root, _delete_root, _link_root_to_the_new_checkout])
+def test_undo_from_another_checkout_then_setup_there(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    leave: Callable[[FakeCodex], None],
 ) -> None:
     assert _setup() == 0
-    other = native.source.parent.parent.parent / "other-checkout"
-    monkeypatch.setattr(setup.paths, "root", lambda: other)
+    content = _run_from(tmp_path / "other-checkout", native, monkeypatch)
+    leave(native)
+    assert _setup("--undo") == 0
+    assert native.market is None
+    assert not native.cache.exists()
+    assert not list((native.home / "agents").iterdir())
+    assert not _record_path(native).exists()
+    native.source = content
+    assert _setup() == 0
+    assert native.market == content
+
+
+@pytest.mark.parametrize("command", [["setup", "--yes"], ["doctor"]])
+def test_another_checkout_is_told_the_recorded_root(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _setup() == 0
+    _run_from(tmp_path / "other-checkout", native, monkeypatch)
     native.calls.clear()
-    assert _setup("--undo") == 1
-    assert "belongs to a different Coven checkout" in capsys.readouterr().err
+    assert cli.main(["codex", *command]) == 1
+    error = capsys.readouterr().err
+    assert str(native.source) in error
+    assert "coven codex setup --undo --yes" in error
     assert not native.calls
-    assert _role(native).is_file()
+
+
+def test_undo_with_a_deleted_root_preserves_a_changed_cache(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    (native.cache / "extra").write_text("user change")
+    _delete_root(native)
+    assert _setup("--undo") == 1
+    error = capsys.readouterr().err
+    assert str(native.cache) in error
+    assert "codex plugin remove coven@coven-native" in error
+    assert (native.cache / "extra").read_text() == "user change"
+    assert native.market == native.source
+
+
+@pytest.mark.parametrize("name", ["other", "coven"])
+def test_undo_with_a_deleted_root_keeps_a_marketplace_with_a_plugin_coven_does_not_own(
+    native: FakeCodex, name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if name == "coven":
+        assert _setup() == 0
+        native.failure = ["plugin", "marketplace", "remove", MARKET, "--json"]
+        assert _setup("--undo") == 1
+        native.failure = None
+        native.install()
+    else:
+        assert _setup() == 0
+        (native.cache.parent.parent / name / "1.0.0").mkdir(parents=True)
+    _delete_root(native)
+    capsys.readouterr()
+    assert _setup("--undo") == 1
+    assert "marketplace contains unrelated plugins; preserved" in capsys.readouterr().err
+    assert native.market == native.source
+    assert (native.cache.parent.parent / name).is_dir()
+
+
+def test_undo_says_how_to_see_why_codex_cannot_list_marketplaces(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.failure = ["plugin", "marketplace", "list", "--json"]
+    assert _setup("--undo") == 1
+    error = capsys.readouterr().err
+    assert "run codex plugin marketplace list to see why" in error
+    assert "fake failure" not in error
     assert native.installed
+    assert native.market == native.source
 
 
 def test_undo_preserves_a_marketplace_moved_to_another_root(
@@ -526,9 +620,22 @@ def test_undo_preserves_a_marketplace_moved_to_another_root(
     native.forget_marketplace()
     native.market = native.source.parent
     assert _setup("--undo") == 1
-    assert "changed marketplace preserved" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "changed marketplace preserved" in error
+    assert f"registered at {native.source.parent}, not at the recorded {native.source}" in error
     assert native.market == native.source.parent
     assert native.cache.is_dir()
+
+
+def test_undo_ignores_a_marketplace_the_record_no_longer_owns(native: FakeCodex) -> None:
+    assert _setup() == 0
+    _role(native).write_text("user change")
+    assert _setup("--undo") == 1
+    native.market = native.source.parent
+    _role(native).unlink()
+    assert _setup("--undo") == 0
+    assert native.market == native.source.parent
+    assert not _record_path(native).exists()
 
 
 def _lose_role(fake: FakeCodex) -> None:

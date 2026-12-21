@@ -30,6 +30,15 @@ VERSION: Final = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 DIGEST: Final = re.compile(r"[0-9a-f]{64}")
 MINIMUM: Final = (0, 179, 0)
 TIMEOUT: Final = 30.0
+UNDO: Final = "coven codex setup --undo --yes"
+
+
+class CodexFailure(CovenError):
+    """A Codex command that exited nonzero; `stderr` is for matching only, never for printing."""
+
+    def __init__(self, args: tuple[str, ...], result: subprocess.CompletedProcess[str]) -> None:
+        super().__init__(f"Codex {' '.join(args[:3])} failed (exit {result.returncode})")
+        self.stderr = result.stderr
 
 
 def _home() -> Path:
@@ -49,7 +58,7 @@ def _run(home: Path, *args: str) -> str:
     except subprocess.TimeoutExpired as error:
         raise CovenError(f"Codex {' '.join(args[:3])} timed out") from error
     if result.returncode:
-        raise CovenError(f"Codex {' '.join(args[:3])} failed (exit {result.returncode})")
+        raise CodexFailure(args, result)
     return result.stdout
 
 
@@ -280,7 +289,7 @@ class Ownership:
         if set(raw) != expected or type(raw.get("schema")) is not int or raw["schema"] != 1:
             raise CovenError("invalid Codex ownership record; inspect it before setup or undo")
         root = Path(_text(raw["root"], "ownership root"))
-        if not root.is_absolute() or root != root.resolve():
+        if not root.is_absolute() or ".." in root.parts:
             raise CovenError("invalid ownership root")
         role_hashes = _object(raw["role_hashes"], "ownership role hashes")
         if set(role_hashes) != ROLE_FILES:
@@ -292,7 +301,7 @@ class Ownership:
         if not owned <= ROLE_FILES or len(owned) != len(roles):
             raise CovenError("invalid owned roles")
         source = Source(
-            root,
+            root.resolve(),  # a moved checkout may have left a symlink at its old path
             _version(raw["version"]),
             _digest(raw["package"]),
             {name: _digest(value) for name, value in role_hashes.items()},
@@ -412,7 +421,10 @@ def _install(home: Path) -> None:
     source = Source.load()
     prior = Ownership.load(home)
     if prior is not None and prior.source != source:
-        raise CovenError("native package changed; run coven codex setup --undo --yes before setup")
+        raise CovenError(
+            f"native package changed; run {UNDO} before setup"
+            f" (the record belongs to {prior.source.root})"
+        )
     missing = _missing_roles(home, source)
     _minimum(home)
     state = NativeState.load(home)
@@ -475,38 +487,72 @@ def _remove_roles(home: Path, owned: Ownership) -> tuple[Ownership, list[str]]:
     return owned, changed
 
 
+def _undo_state(home: Path, owned: Ownership) -> NativeState:
+    """The native state for undo, which also works once the recorded root is gone.
+
+    Codex then refuses to list, and its error names the marketplace and the root it registered.
+    The plugin is judged by its cache, as one Codex does not list.
+    """
+    try:
+        return NativeState.load(home)
+    except CodexFailure as error:
+        root = owned.source.root
+        gone = f"- `{MARKET}` at {root}: "
+        if not any(line.startswith(gone) for line in error.stderr.splitlines()):
+            raise CovenError(f"{error}; run codex plugin marketplace list to see why") from error
+        cached = _cache(home, owned.source.version).parent
+        others = set(cached.parent.iterdir()) if cached.parent.is_dir() else set()
+        if owned.plugin:
+            others.discard(cached)
+        return NativeState(root, None, False, None, bool(others))
+
+
 def _remove_plugin(home: Path, owned: Ownership, state: NativeState) -> NativeState:
-    source = owned.source
-    if state.plugin_version is None:
-        if owned.plugin and _orphan_cache(home, source, owned=True):
-            return _uninstall_plugin(home, source)
-        return state
     if not owned.plugin:
-        if owned.market:
+        if owned.market and state.plugin_version is not None:
             raise CovenError("marketplace now has a pre-existing plugin; preserved")
         return state
+    try:
+        cache = _removable_cache(home, owned.source, state)
+    except CovenError as error:
+        folder = _cache(home, owned.source.version).parent
+        raise CovenError(
+            f"{error}; to discard {folder} run codex plugin remove {PLUGIN}, then undo again"
+        ) from error
+    return state if cache is None else _uninstall_plugin(home, owned, cache)
+
+
+def _removable_cache(home: Path, source: Source, state: NativeState) -> Path | None:
+    if state.plugin_version is None:
+        return _orphan_cache(home, source, owned=True)
     if state.plugin_version != source.version or state.plugin_root != source.root / PACKAGE:
         raise CovenError("changed plugin preserved")
     _verify_cache(home, source)
-    _verify_only_version(_cache(home, source.version))
-    return _uninstall_plugin(home, source)
+    cache = _cache(home, source.version)
+    _verify_only_version(cache)
+    return cache
 
 
-def _uninstall_plugin(home: Path, source: Source) -> NativeState:
+def _uninstall_plugin(home: Path, owned: Ownership, cache: Path) -> NativeState:
     result = _json(_run(home, "plugin", "remove", PLUGIN, "--json"), "plugin remove")
     if result.get("pluginId") != PLUGIN:
         raise CovenError("Codex plugin removal returned unexpected identity")
-    remaining = NativeState.load(home)
-    cache = _cache(home, source.version)
+    remaining = _undo_state(home, owned)
     if remaining.plugin_version is not None or _exists(cache):
         raise CovenError(f"{cache}: Coven plugin still installed")
     return remaining
 
 
 def _remove_native(home: Path, owned: Ownership) -> None:
-    state = NativeState.load(home)
+    if not owned.market and not owned.plugin:
+        return
+    state = _undo_state(home, owned)
     if state.market is not None and state.market != owned.source.root:
-        raise CovenError("changed marketplace preserved")
+        raise CovenError(
+            f"changed marketplace preserved: {MARKET} is registered at {state.market}, not at the"
+            f" recorded {owned.source.root}; to finish run codex plugin marketplace remove {MARKET},"
+            " then undo again"
+        )
     state = _remove_plugin(home, owned, state)
     if owned.plugin:
         owned = _release(home, replace(owned, plugin=False))
@@ -531,9 +577,6 @@ def _undo(home: Path) -> None:
     if owned is None:
         print("No Coven native Codex ownership record; nothing to undo")
         return
-    root = (paths.root() / "codex/content").resolve()
-    if owned.source.root != root:
-        raise CovenError("ownership record belongs to a different Coven checkout")
     _minimum(home)
     owned, changed = _remove_roles(home, owned)
     try:
@@ -621,7 +664,10 @@ def doctor() -> int:
             raise CovenError("Codex configuration directory missing; run setup")
         owned = Ownership.load(home)
         if owned is not None and owned.source != source:
-            raise CovenError("native package changed; undo before setup")
+            raise CovenError(
+                f"native package changed; undo before setup: run {UNDO}"
+                f" (the record belongs to {owned.source.root})"
+            )
         _minimum(home)
         _ready(home, source, owns_plugin=owned is not None and owned.plugin)
     except (OSError, UnicodeDecodeError) as error:
