@@ -7,7 +7,7 @@ no price gives `None`, never a guess.
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-READ_ON = "2026-12-19"
+READ_ON = "2026-12-21"
 TOKENS_PER_PRICE = 1_000_000
 LONG_CONTEXT_TOKENS = 100_000
 
@@ -22,7 +22,9 @@ class Price:
 
 
 PRICES = (
+    ("opus-5-6", Price(4, 5, 8, 0.2, 20)),
     ("opus-5-5", Price(4, 5, 8, 0.2, 20)),
+    ("sonnet-5-6", Price(2, 2.5, 4, 0.1, 10)),
     ("sonnet-5-5", Price(2, 2.5, 4, 0.1, 10)),
     ("opus-4-8", Price(5, 6.25, 10, 0.5, 25)),
 )
