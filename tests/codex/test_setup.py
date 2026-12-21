@@ -1,6 +1,8 @@
 """Codex setup uses the native CLI and owns only resources it creates."""
 
+import fcntl
 import json
+import os
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -128,6 +130,12 @@ def _role(fake: FakeCodex, name: str = "coven-reviewer.toml") -> Path:
     return fake.home / "agents" / name
 
 
+def _change_source(fake: FakeCodex) -> None:
+    """A change to the package that stays valid, so only the ownership record can refuse it."""
+    skill = fake.source / "plugins/coven/skills/native-development/SKILL.md"
+    skill.write_text(skill.read_text() + "\nOne more rule.\n")
+
+
 def _record_path(fake: FakeCodex) -> Path:
     return fake.home / "coven-native-ownership.json"
 
@@ -142,6 +150,14 @@ def _existing_role(fake: FakeCodex) -> Path:
     path.parent.mkdir(exist_ok=True)
     shutil.copy2(fake.source / "agents" / path.name, path)
     return path
+
+
+def _existing_marketplace(fake: FakeCodex) -> None:
+    fake.market = fake.source
+
+
+def _existing_plugin(fake: FakeCodex) -> None:
+    fake.install()
 
 
 def test_dry_runs_do_not_call_native_or_write(native: FakeCodex) -> None:
@@ -180,8 +196,17 @@ def test_preexisting_identical_resources_preserved(native: FakeCodex) -> None:
     assert not _role(native, "coven-explorer.toml").exists()
 
 
-@pytest.mark.parametrize("kind", ["different", "symlink", "marketplace"])
-def test_conflicts_before_native_mutation(native: FakeCodex, kind: str) -> None:
+@pytest.mark.parametrize(
+    ("kind", "refusal"),
+    [
+        ("different", "role collision; preserve the existing file"),
+        ("symlink", "expected a regular file, no symlinks"),
+        ("marketplace", "marketplace name is registered to another root"),
+    ],
+)
+def test_conflicts_before_native_mutation(
+    native: FakeCodex, kind: str, refusal: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     if kind == "marketplace":
         native.market = native.source.parent
     else:
@@ -192,6 +217,7 @@ def test_conflicts_before_native_mutation(native: FakeCodex, kind: str) -> None:
         else:
             path.write_text("custom")
     assert _setup() == 1
+    assert refusal in capsys.readouterr().err
     assert not native.installed
     assert ["plugin", "marketplace", "add", str(native.source)] not in native.calls
     assert not _role(native, "coven-explorer.toml").exists()
@@ -237,10 +263,13 @@ def test_older_cli_refused(native: FakeCodex) -> None:
     assert not native.installed
 
 
-def test_source_changed_requires_undo_then_setup(native: FakeCodex) -> None:
+def test_source_changed_requires_undo_then_setup(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
     assert _setup() == 0
-    (native.source / "plugins/coven/skills/native-development/SKILL.md").write_text("changed")
+    _change_source(native)
     assert _setup() == 1
+    assert "native package changed; run coven codex setup --undo" in capsys.readouterr().err
     assert _setup("--undo") == 0
     assert not native.installed
 
@@ -449,3 +478,174 @@ def test_undo_stopped_at_marketplace_removal_records_the_plugin_removal(
     assert _setup("--undo") == 0
     assert native.market is None
     assert not _record_path(native).exists()
+
+
+def test_doctor_refuses_a_source_that_differs_from_the_record(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _change_source(native)
+    assert cli.main(["codex", "doctor"]) == 1
+    assert "native package changed; undo before setup" in capsys.readouterr().err
+
+
+def test_undo_from_another_checkout_is_refused(
+    native: FakeCodex, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    other = native.source.parent.parent.parent / "other-checkout"
+    monkeypatch.setattr(setup.paths, "root", lambda: other)
+    native.calls.clear()
+    assert _setup("--undo") == 1
+    assert "belongs to a different Coven checkout" in capsys.readouterr().err
+    assert not native.calls
+    assert _role(native).is_file()
+    assert native.installed
+
+
+def test_undo_preserves_a_marketplace_moved_to_another_root(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.forget_marketplace()
+    native.market = native.source.parent
+    assert _setup("--undo") == 1
+    assert "changed marketplace preserved" in capsys.readouterr().err
+    assert native.market == native.source.parent
+    assert native.cache.is_dir()
+
+
+def _lose_role(fake: FakeCodex) -> None:
+    _role(fake).unlink()
+
+
+def _lose_marketplace(fake: FakeCodex) -> None:
+    fake.forget_marketplace()
+
+
+def _lose_plugin(fake: FakeCodex) -> None:
+    fake.installed = False
+    shutil.rmtree(fake.cache)
+
+
+@pytest.mark.parametrize(
+    ("existing", "lose"),
+    [
+        ([_existing_role], _lose_role),
+        ([_existing_marketplace], _lose_marketplace),
+        ([_existing_marketplace, _existing_plugin], _lose_plugin),
+    ],
+    ids=["role", "marketplace", "plugin"],
+)
+def test_setup_does_not_recreate_a_preexisting_resource_that_disappeared(
+    native: FakeCodex,
+    existing: list[Callable[[FakeCodex], object]],
+    lose: Callable[[FakeCodex], None],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for create in existing:
+        create(native)
+    assert _setup() == 0
+    lose(native)
+    native.calls.clear()
+    assert _setup() == 1
+    assert "a pre-existing resource disappeared" in capsys.readouterr().err
+    assert not [call for call in native.calls if "add" in call]
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["installed", "orphan"])
+def test_undo_preserves_a_cache_with_additional_versions(
+    native: FakeCodex, listed: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    other = native.cache.parent / "0.0.1"
+    other.mkdir()
+    if not listed:
+        native.forget_marketplace()
+    native.calls.clear()
+    assert _setup("--undo") == 1
+    refusal = f"{native.cache.parent}: plugin cache has additional versions"
+    assert refusal in capsys.readouterr().err
+    assert ["plugin", "remove", PLUGIN, "--json"] not in native.calls
+    assert native.cache.is_dir()
+    assert other.is_dir()
+
+
+def test_a_role_that_appears_during_setup_is_not_overwritten(
+    native: FakeCodex, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = native.run
+
+    def add_role_meanwhile(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if argv[1:3] == ["plugin", "add"]:
+            _role(native).parent.mkdir()
+            _role(native).write_text("written meanwhile")
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(setup, "run_reaped", add_role_meanwhile)
+    assert _setup() == 1
+    assert "role appeared during setup" in capsys.readouterr().err
+    assert _role(native).read_text() == "written meanwhile"
+
+
+@pytest.mark.parametrize("extra", [[], ["--undo"]], ids=["setup", "undo"])
+def test_a_second_run_is_refused_while_one_holds_the_lock(
+    native: FakeCodex, extra: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    holder = os.open(native.home, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        assert _setup(*extra) == 1
+    finally:
+        os.close(holder)
+    assert "another Coven Codex setup is running" in capsys.readouterr().err
+    assert not native.calls
+    assert not list(native.home.iterdir())
+
+
+def test_setup_refuses_a_symlinked_agents_directory(
+    native: FakeCodex, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (native.home / "agents").symlink_to(elsewhere)
+    assert _setup() == 1
+    assert "expected an agent directory, no symlinks" in capsys.readouterr().err
+    assert not list(elsewhere.iterdir())
+    assert not native.calls
+
+
+def test_undo_refuses_a_symlinked_agents_directory(
+    native: FakeCodex, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    moved = tmp_path / "moved"
+    (native.home / "agents").rename(moved)
+    (native.home / "agents").symlink_to(moved)
+    assert _setup("--undo") == 1
+    assert "expected an agent directory, no symlinks" in capsys.readouterr().err
+    assert {path.name for path in moved.iterdir()} == setup.ROLE_FILES
+    assert native.installed
+
+
+@pytest.mark.parametrize("extra", [[], ["--undo"]], ids=["setup", "undo"])
+def test_setup_interrupted_between_role_files_is_recoverable(
+    native: FakeCodex, monkeypatch: pytest.MonkeyPatch, extra: list[str]
+) -> None:
+    link = os.link
+    published: list[str] = []
+
+    def stop_after_first(source: Path, target: Path) -> None:
+        if published:
+            raise OSError("stopped")
+        published.append(target.name)
+        link(source, target)
+
+    monkeypatch.setattr(os, "link", stop_after_first)
+    assert _setup() == 1
+    assert [path.name for path in (native.home / "agents").iterdir()] == published
+    assert _owned(native) == (True, True, sorted(setup.ROLE_FILES))
+    monkeypatch.setattr(os, "link", link)
+    assert _setup(*extra) == 0
+    roles = {path.name for path in (native.home / "agents").iterdir()}
+    assert roles == (set() if extra else setup.ROLE_FILES)
