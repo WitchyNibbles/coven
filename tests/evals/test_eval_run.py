@@ -591,7 +591,15 @@ def test_this_repos_copy_holds_its_tracked_files_without_dependencies(scene: Sce
         check=True,
     ).stdout.split("\0")
     # These stay out: a role that lists the plugin folder would find its own cases and answers.
-    left_out = ("evals/", "bench/", "tests/evals/", "docs/specs/", "docs/plans/")
+    left_out = (
+        "evals/",
+        "bench/",
+        "tests/evals/",
+        "docs/specs/",
+        "docs/plans/",
+        "docs/decision-memory-evals.md",
+    )
+    assert "docs/decision-memory-evals.md" in tracked
     expected = sorted(
         name
         for name in tracked

@@ -1,7 +1,8 @@
 """Plays role cases in a throwaway home with a real `claude -p` session, and grades their events.
 
-    uv run python evals/run.py [--case GLOB] [--runs 3] [--max-cost-usd 10] [--timeout 900]
-        [--model NAME] [--coven DIR] [--superpowers DIR] [--token-file FILE] [--keep]
+    uv run python evals/run.py [--suite roles|decisions] [--case GLOB] [--runs 3]
+        [--max-cost-usd 10] [--timeout 900] [--model NAME] [--coven DIR] [--superpowers DIR]
+        [--token-file FILE] [--keep]
 
 Each run gets a temporary root of its own with a home, a work repo holding the case's files, a
 memory store, and copies of coven and superpowers. The session's environment is only what it needs;
@@ -106,9 +107,16 @@ GIT_OPTIONS = (
     "commit.gpgsign=false",
 )
 # Left out of coven's copy: a role that lists the plugin folder would find its own cases and the
-# cases' good and bad wordings there, and in the specs and plans their pass criteria. The rest of
-# tests/ stays: an installed coven has it too.
-NOT_COPIED = ("evals/", "bench/", "tests/evals/", "docs/specs/", "docs/plans/")
+# cases' good and bad wordings there, and in the specs, the plans and the decision suite's document
+# their pass criteria. The rest of tests/ stays: an installed coven has it too.
+NOT_COPIED = (
+    "evals/",
+    "bench/",
+    "tests/evals/",
+    "docs/specs/",
+    "docs/plans/",
+    "docs/decision-memory-evals.md",
+)
 GROUP_AND_OTHERS = 0o077
 VERSION = re.compile(r"\d+(\.\d+)*")
 
