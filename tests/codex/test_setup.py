@@ -16,10 +16,13 @@ from coven.codex import setup
 
 MARKET = "coven-native"
 PLUGIN = "coven@coven-native"
-VERSION = "0.4.0"
 
 
 class FakeCodex:
+    """Codex 0.179.0 as seen in a scratch home: `plugin add` replaces the whole cache with the
+    source's version, `plugin list` reports the cached one, and both lists fail on a marketplace
+    whose root is gone while both removals still work."""
+
     def __init__(self, home: Path, source: Path) -> None:
         self.home = home
         self.source = source
@@ -28,18 +31,25 @@ class FakeCodex:
         self.enabled = True
         self.other_plugin = False
         self.keeps_cache = False
-        self.version = VERSION
+        self.version = self.source_version
         self.calls: list[list[str]] = []
         self.failure: list[str] | None = None
         self.malformed: list[str] | None = None
         self.cli_version = "codex-cli 0.179.0"
 
     @property
+    def source_version(self) -> str:
+        manifest = self.source / "plugins/coven/.codex-plugin/plugin.json"
+        return str(json.loads(manifest.read_text())["version"])
+
+    @property
     def cache(self) -> Path:
         return self.home / "plugins/cache/coven-native/coven" / self.version
 
     def write_cache(self) -> None:
-        shutil.copytree(self.source / "plugins/coven", self.cache, dirs_exist_ok=True)
+        self.version = self.source_version
+        shutil.rmtree(self.cache.parent, ignore_errors=True)
+        shutil.copytree(self.source / "plugins/coven", self.cache)
 
     def install(self) -> None:
         self.write_cache()
@@ -71,11 +81,11 @@ class FakeCodex:
                         "version": self.version,
                         "installed": True,
                         "enabled": self.enabled,
-                        "source": {"source": "local", "path": str(self.source / "plugins/coven")},
-                        "marketplaceSource": {"sourceType": "local", "source": str(self.source)},
+                        "source": {"source": "local", "path": str(self.market / "plugins/coven")},
+                        "marketplaceSource": {"sourceType": "local", "source": str(self.market)},
                     }
                 ]
-                if self.installed
+                if self.installed and self.market is not None
                 else []
             )
             if self.other_plugin:
@@ -90,7 +100,7 @@ class FakeCodex:
         if args == ["plugin", "remove", PLUGIN, "--json"]:
             self.installed = False
             if not self.keeps_cache:
-                shutil.rmtree(self.cache)
+                shutil.rmtree(self.cache.parent, ignore_errors=True)
             return {"pluginId": PLUGIN}
         if args == ["plugin", "marketplace", "remove", MARKET, "--json"]:
             self.market = None
@@ -105,6 +115,12 @@ class FakeCodex:
             return subprocess.CompletedProcess(argv, 1, "", "fake failure")
         if args == self.malformed:
             return subprocess.CompletedProcess(argv, 0, "malformed", "")
+        if "list" in args and self.market is not None and not self.market.is_dir():
+            gone = "marketplace root does not contain a supported manifest"
+            stderr = (
+                f"Error: failed to load marketplace(s):\n- `{MARKET}` at {self.market}: {gone}\n"
+            )
+            return subprocess.CompletedProcess(argv, 1, "", stderr)
         result = self.cli_version if args == ["--version"] else json.dumps(self.response(args))
         return subprocess.CompletedProcess(argv, 0, result, "")
 
