@@ -104,6 +104,9 @@ __all__ = [
 ROLES: Final = Path(__file__).resolve().parents[1] / "content" / "agents"
 RUN_SECONDS: Final = 60.0
 SETTLE_SECONDS: Final = 1.0
+# A process can start another between a scan and its kill: look again, a bounded number of times.
+KILL_ROUNDS: Final = 20
+KILL_PAUSE: Final = 0.05
 # The hook trust bypass is for the scratch config alone, whose only hook the probe just wrote.
 EXEC_FLAGS: Final = (
     "--json",
@@ -260,15 +263,57 @@ def search_path() -> str:
     return os.pathsep.join(dict.fromkeys([*folders, "/usr/bin", "/bin"]))
 
 
-def end_processes(root: Path) -> list[int]:
-    """Kill whatever still uses `root` after a moment to settle, and say what it was."""
+@dataclass(frozen=True, slots=True)
+class Leftovers:
+    """What still used a scratch root after a run: what was killed, and what would not die."""
+
+    killed: Mapping[int, str]
+    running: list[int]
+
+    def __bool__(self) -> bool:
+        return bool(self.killed or self.running)
+
+    def __str__(self) -> str:
+        named = ", ".join(f"{pid} {line}".strip() for pid, line in self.killed.items())
+        text = f"{len(self.killed)} process(es) outlived codex and were sent KILL: {named}"
+        if self.running:
+            text += f"; still running: {', '.join(map(str, self.running))}"
+        return text
+
+
+def command_line(pid: int) -> str:
+    """What `pid` runs, for a report; empty when it is gone or not ours to read."""
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return ""
+    return raw.replace(b"\0", b" ").decode(errors="replace").strip()
+
+
+def end_processes(root: Path) -> Leftovers:
+    """Kill what still uses `root` after a moment to settle, until a scan finds nothing."""
+    killed: dict[int, str] = {}
     deadline = time.monotonic() + SETTLE_SECONDS
-    while (left := processes_using(root)) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    for pid in left:
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
-    return left
+    try:
+        while time.monotonic() < deadline and processes_using(root):
+            time.sleep(0.05)
+    finally:
+        # A signal during the wait must not skip the killing.
+        left = processes_using(root)
+        for _ in range(KILL_ROUNDS):
+            if not left:
+                break
+            for pid in left:
+                killed.setdefault(pid, command_line(pid))
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+            time.sleep(KILL_PAUSE)
+            left = processes_using(root)
+        leftovers = Leftovers(killed, left)
+        # Printed here, so it is said also when an interrupt or a timeout is on its way out.
+        if leftovers:
+            print(f"NOTE {_without_home(str(leftovers))}")
+    return leftovers
 
 
 def run_scratch(
@@ -278,8 +323,10 @@ def run_scratch(
     try:
         done = run_reaped(argv, timeout=RUN_SECONDS, cwd=scratch.work, env=env)
     finally:
-        if left := end_processes(scratch.root):
-            raise ProbeError(f"{len(left)} process(es) outlived codex and were killed")
+        # Only clean up here: a raise would replace the timeout or the interrupt in flight.
+        left = end_processes(scratch.root)
+    if left:
+        raise ProbeError(str(left))
     if done.returncode != 0:
         raise ProbeError(f"codex exited {done.returncode}: {done.stderr[-1000:]}")
     return done
@@ -318,8 +365,12 @@ def scratch_session(
             try:
                 yield Session(scratch, provider, env)
             finally:
+                # Printed here so that an error in flight does not hide it.
                 for target in provider.refused:
                     print(f"NOTE refused an outbound request: {target}")
+        # The provider has stopped, so every request it got is in the list.
+        if provider.refused:
+            raise ProbeError(f"tried to leave the machine: {', '.join(provider.refused)}")
 
 
 def codex_version() -> str:
@@ -425,7 +476,40 @@ def _without_home(text: str) -> str:
     return text.replace(str(Path.home()), "~")
 
 
+@contextlib.contextmanager
+def exit_on_termination() -> Iterator[None]:
+    """While inside, a TERM or HUP unwinds the probe, so what it started is killed and removed.
+
+    `run_reaped` kills the codex group and then calls the handler set here. A second signal is
+    ignored, so it cannot cut the cleanup short. A signal that was already ignored stays ignored.
+    """
+    stopping = False
+
+    def stop(signum: int, _frame: object) -> None:
+        nonlocal stopping
+        if not stopping:
+            stopping = True
+            raise SystemExit(128 + signum)
+
+    ours = [
+        signum
+        for signum in (signal.SIGTERM, signal.SIGHUP)
+        if signal.getsignal(signum) != signal.SIG_IGN
+    ]
+    previous = {signum: signal.signal(signum, stop) for signum in ours}
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, signal.SIG_DFL if handler is None else handler)
+
+
 def main() -> int:
+    with exit_on_termination():
+        return run_cases()
+
+
+def run_cases() -> int:
     try:
         print(codex_version())
     except (ProbeError, subprocess.SubprocessError, OSError) as error:
