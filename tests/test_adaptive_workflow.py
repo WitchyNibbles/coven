@@ -124,15 +124,16 @@ def test_a_small_marked_task_needs_no_plan_and_still_uses_the_skill(runtime: Run
     [
         "| Direct local work | Scoped, reversible, low-risk change with clear acceptance criteria.",
         "| One owner plus independent review | Cohesive work with dependent steps, or a change "
-        "that merits review.",
+        "that merits review. One implementation owner, the PM or one implementer, keeps all the "
+        "steps. |",
         "| Selective parallel delegation | Independent investigations or components with clear "
         "interfaces.",
         "| Full SDD | Multiple independent tasks that merit per-task review and final integration "
-        "review.",
+        "review. Use {sdd}. |",
     ],
 )
 def test_each_strategy_is_bound_to_its_kind_of_work(runtime: Runtime, row: str) -> None:
-    assert row in words(runtime.skill)
+    assert row.format(sdd=runtime.sdd) in words(runtime.skill)
 
 
 def test_high_risk_is_defined_and_never_direct_work(runtime: Runtime) -> None:
@@ -157,6 +158,7 @@ def test_one_owner_works_with_checkpoints(runtime: Runtime) -> None:
         "When a step touches a high-risk part, get a targeted independent review of it before the "
         "next step."
     ) in text
+    assert "Review the completed change independently." in text
 
 
 def test_parallel_parts_are_isolated_and_reviewed_together(runtime: Runtime) -> None:
@@ -176,15 +178,19 @@ def test_dependent_work_waits_for_every_child(runtime: Runtime) -> None:
 
 def test_the_route_keeps_known_traps_and_test_first(runtime: Runtime) -> None:
     text = words(runtime.skill)
-    assert "Before the first dispatch or edit, run `coven memory search`" in text
+    assert (
+        "Before the first dispatch or edit, run `coven memory search` for known traps as the PM "
+        "role requires, and give what applies to any implementer or reviewer."
+    ) in text
     assert f"Load `{runtime.superpowers}test-driven-development` for behavior changes." in text
 
 
 def test_every_branch_is_reviewed_and_fully_checked_before_it_leaves(runtime: Runtime) -> None:
     text = words(runtime.skill)
+    assert "Resolve findings and re-verify the fix." in text
     assert (
         f"Before a PR, or before handing over a branch without one, follow {runtime.review} for "
-        "the whole-branch review"
+        f"the whole-branch review and `{runtime.superpowers}verification-before-completion`."
     ) in text
     assert 'python3 .coven/check.py full --base "$(git merge-base HEAD <default branch>)"' in text
 
