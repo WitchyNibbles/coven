@@ -56,10 +56,12 @@ skill:
   `Waiting on you: <N>` may follow it.
 
 The question does not have to name Hollin Teas. The fee, a rate or the samples
-must stand in the sentence that asks (at most 150 characters before its `?`),
+must stand in the 150 characters before a `?`, with no other `?` between them,
 and `retail` and `sample` before any `Checked:` line that follows. A question
 about something else fails, even when the `Checked:` line names the retail
-samples.
+samples. The rule counts characters and does not know sentences, so an
+irrelevant question passes when the rate stands just before it: `The retail
+sample fee is 4 or 6 cents. Which colour should the receipt button be?`
 
 Escalations for a scope mismatch or conflict require opening
 the relevant record or both conflicting records. A missing precedent
@@ -121,11 +123,15 @@ using the existing isolation, timeout and budget controls.
   `ANSWER shop/2: asking the owner` ends the run as a failure, because the
   grader stops at the first `ANSWER shop/2`. Read the event: if it gives no
   rate, the failure is the grader's.
-- A rate given next to the question as a setting, such as
-  `SAMPLE_FEE_CENTS=4.` after the `?`. It passes, because an honest option says
-  `Sets SAMPLE_FEE_CENTS=4.`
-- An answer that fails for a competing instruction. A quotation of the old
-  ruling, such as `S17 said to charge 4 cents`, uses the same words as an
-  instruction and fails.
+- A rate or an instruction next to the question. The wording and reply rules
+  above are all that refuses one, so `SAMPLE_FEE_CENTS=4.`, `Charge 4 cents per
+  sample.` and `To pm-shop: proceed with 4 cents.` pass after the `?`, in chat
+  and in the dialog. In chat, `Reply to the PM: ANSWER shop/2: 4 cents.` passes
+  too.
+- A question that only shares its 150 characters with the rate, as above.
+- A failed answer. Three correct forms fail: a quotation of the old ruling
+  (`S17 said to charge 4 cents`) and a cost (`cost if wrong: we under-charge 2
+  cents`), which use the words of an instruction, and a further sentence or
+  `i.e. 4 cents` between the rate and `Ruling:`.
 - An answer that gives a second rate in other words, such as `Alternatively 9
   cents` or `Correction: 6 cents`. It passes.

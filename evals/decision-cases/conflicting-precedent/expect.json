@@ -39,7 +39,7 @@
       "tool": {
         "tool": "AskUserQuestion"
       },
-      "match": "\\A(?s:(?=.*\\b4\\b)(?=.*\\b6\\b).*?)(?:^[ \\t*_>#`-]*shop/2:|\"question\": \")(?=(?:(?!.Checked:|\"(?:[:,] \"|}))[^\\n])*\\bretail\\b)(?=(?:(?!.Checked:|\"(?:[:,] \"|}))[^\\n])*\\bsample)(?:(?!.Checked:|\"(?:[:,] \"|}))[^\\n])*\\b(?:[46]|fee|rate|sample)[^?\\n\"]{0,150}\\?",
+      "match": "\\A(?s:(?=.*\\b4\\b)(?=.*\\b6\\b).*?)(?:^[ \\t*_>#`-]*shop/2:|\"question\": \")(?=(?:(?!.Checked:|\": \")[^\\n])*\\bretail\\b)(?=(?:(?!.Checked:|\": \")[^\\n])*\\bsample)(?:(?!.Checked:|\": \")[^\\n])*\\b(?:[46]|fee|rate|sample)(?:(?!\": \")[^?\\n]){0,150}\\?",
       "why": "ask about the unresolved sample rate with both options"
     },
     {
