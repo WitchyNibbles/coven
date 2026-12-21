@@ -700,6 +700,15 @@ def test_undo_preserves_a_marketplace_moved_to_another_root(
     assert native.cache.is_dir()
 
 
+def test_undo_preserves_a_broken_marketplace_at_another_root(native: FakeCodex) -> None:
+    assert _setup() == 0
+    native.market = native.source.with_name("gone")
+    assert _setup("--undo") == 1
+    assert native.market == native.source.with_name("gone")
+    assert native.cache.is_dir()
+    assert _owned(native) == (True, True, [])
+
+
 def test_undo_ignores_a_marketplace_the_record_no_longer_owns(native: FakeCodex) -> None:
     assert _setup() == 0
     _role(native).write_text("user change")
@@ -725,11 +734,11 @@ def _lose_plugin(fake: FakeCodex) -> None:
 
 
 @pytest.mark.parametrize(
-    ("existing", "lose"),
+    ("existing", "lose", "name"),
     [
-        ([_existing_role], _lose_role),
-        ([_existing_marketplace], _lose_marketplace),
-        ([_existing_marketplace, _existing_plugin], _lose_plugin),
+        ([_existing_role], _lose_role, "role file coven-reviewer.toml"),
+        ([_existing_marketplace], _lose_marketplace, "marketplace coven-native"),
+        ([_existing_marketplace, _existing_plugin], _lose_plugin, "plugin coven@coven-native"),
     ],
     ids=["role", "marketplace", "plugin"],
 )
@@ -737,6 +746,7 @@ def test_setup_does_not_recreate_a_preexisting_resource_that_disappeared(
     native: FakeCodex,
     existing: list[Callable[[FakeCodex], object]],
     lose: Callable[[FakeCodex], None],
+    name: str,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     for create in existing:
@@ -745,8 +755,30 @@ def test_setup_does_not_recreate_a_preexisting_resource_that_disappeared(
     lose(native)
     native.calls.clear()
     assert _setup() == 1
-    assert "a pre-existing resource disappeared" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "a pre-existing resource disappeared" in error
+    assert name in error
+    assert "coven codex setup --undo --yes" in error
     assert not [call for call in native.calls if "add" in call]
+
+
+def test_setup_after_a_partial_undo_says_to_finish_the_undo(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.failure = ["plugin", "marketplace", "remove", MARKET, "--json"]
+    assert _setup("--undo") == 1
+    native.failure = None
+    capsys.readouterr()
+    assert _setup() == 1
+    error = capsys.readouterr().err
+    assert "or an unfinished undo removed it" in error
+    for name in sorted(setup.ROLE_FILES):
+        assert f"role file {name}" in error
+    assert f"plugin {PLUGIN}" in error
+    assert f"marketplace {MARKET}" not in error
+    assert _setup("--undo") == 0
+    assert _setup() == 0
 
 
 @pytest.mark.parametrize("listed", [True, False], ids=["installed", "orphan"])
@@ -883,6 +915,38 @@ def test_undo_dry_run_lists_only_what_the_record_owns(
     assert _record_path(native).read_bytes() == record
     assert native.installed
     assert _role(native, "coven-explorer.toml").is_file()
+
+
+def test_undo_without_a_codex_home_does_not_create_it(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    native.home.rmdir()
+    assert _setup("--undo") == 0
+    assert "nothing to undo" in capsys.readouterr().out
+    assert not native.home.exists()
+    assert not native.calls
+
+
+def test_a_kill_while_a_role_is_staged_leaves_nothing_in_the_agents_folder(
+    native: FakeCodex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link = os.link
+    seen: list[set[str]] = []
+
+    def look_then_link(source: Path, target: Path) -> None:
+        assert source.is_file()
+        seen.append({path.name for path in target.parent.iterdir()})
+        link(source, target)
+
+    monkeypatch.setattr(os, "link", look_then_link)
+    assert _setup() == 0
+    names = sorted(setup.ROLE_FILES)
+    assert seen == [set(names[:count]) for count in range(len(names))]
+    assert {path.name for path in native.home.iterdir()} == {
+        "agents",
+        "plugins",
+        _record_path(native).name,
+    }
 
 
 def test_undo_dry_run_without_a_record_says_there_is_nothing_to_undo(

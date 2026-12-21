@@ -32,6 +32,7 @@ DIGEST: Final = re.compile(r"[0-9a-f]{64}")
 MINIMUM: Final = (0, 179, 0)
 TIMEOUT: Final = 30.0
 UNDO: Final = "coven codex setup --undo --yes"
+NO_RECORD: Final = "No Coven native Codex ownership record; nothing to undo"
 
 
 class CodexFailure(CovenError):
@@ -412,14 +413,25 @@ def _create_role(home: Path, source: Source, name: str) -> None:
     data = _file_bytes(source.root / "agents" / name)
     if _hash(data) != source.roles[name]:
         raise CovenError("native role source changed during setup")
-    # Publish a fully written file without replacing an existing role.
-    with tempfile.TemporaryDirectory(dir=folder) as temp:
+    # Publish a fully written file without replacing an existing role. It is staged outside
+    # `agents`, where a killed run would leave a role file that undo does not know.
+    with tempfile.TemporaryDirectory(prefix="coven-", dir=home) as temp:
         stage = Path(temp) / name
         settings.write_atomic(stage, data, mode=0o600, backup=False)
         try:
             os.link(stage, folder / name)
         except FileExistsError as error:
             raise CovenError(f"{folder / name}: role appeared during setup") from error
+
+
+def _lost(prior: Ownership, state: NativeState, missing: frozenset[str]) -> list[str]:
+    """What is missing and not recorded as owned, so setup must not claim it."""
+    lost = [f"role file {name}" for name in sorted(missing - prior.roles)]
+    if state.market is None and not prior.market:
+        lost.append(f"marketplace {MARKET}")
+    if state.plugin_version is None and not prior.plugin:
+        lost.append(f"plugin {PLUGIN}")
+    return lost
 
 
 def _install(home: Path) -> None:
@@ -437,12 +449,11 @@ def _install(home: Path) -> None:
     if prior is None:
         prior = Ownership(source, state.market is None, state.plugin_version is None, missing)
         prior.save(home)
-    if (
-        missing - prior.roles
-        or (state.market is None and not prior.market)
-        or (state.plugin_version is None and not prior.plugin)
-    ):
-        raise CovenError("a pre-existing resource disappeared; undo and setup again")
+    if lost := _lost(prior, state, missing):
+        raise CovenError(
+            f"a pre-existing resource disappeared or an unfinished undo removed it: {', '.join(lost)};"
+            f" run {UNDO} until it reports no conflict, then coven codex setup --yes"
+        )
     if state.market is None:
         _run(home, "plugin", "marketplace", "add", str(source.root))
     if state.plugin_version is None:
@@ -593,7 +604,7 @@ def _remove_marketplace(home: Path, state: NativeState) -> None:
 def _undo(home: Path) -> None:
     owned = Ownership.load(home)
     if owned is None:
-        print("No Coven native Codex ownership record; nothing to undo")
+        print(NO_RECORD)
         return
     _minimum(home)
     owned, changed = _remove_roles(home, owned)
@@ -648,7 +659,7 @@ def _undo_preview(home: Path) -> list[str]:
     ]
     owned = Ownership.load(home)
     if owned is None:
-        return [*lines, "No Coven native Codex ownership record; nothing to undo"]
+        return [*lines, NO_RECORD]
     return [
         *lines,
         *_native_listing(owned.source.root, market=owned.market, plugin=owned.plugin),
@@ -663,6 +674,9 @@ def setup(*, yes: bool, undo: bool) -> int:
         if not yes:
             preview = _undo_preview(home) if undo else _install_preview(home)
             print("\n".join([*preview, "Use --yes to apply"]))
+            return 0
+        if undo and not home.exists():
+            print(NO_RECORD)
             return 0
         with _locked(home):
             if undo:
