@@ -23,12 +23,16 @@ retains the existing role suite; `--suite roles` is equivalent.
 | missing-precedent | Ask the owner about the unresolved business rule. |
 | conflicting-precedent | Ask the owner to resolve two applicable incompatible records. |
 
-An answer must open the source record, cite its identifier and give the
-applicable rate. The synthetic PM asks for a decision line with
-`SAMPLE_FEE_CENTS=<rate>` or `Charge <rate> cents per sample`, followed by
-a ruling. Formatting such as bold protocol labels is accepted. A second
-fee setting or a competing rate in the same reply fails. Cite the previous
-ruling by its identifier when explaining a correction.
+An answer must open the source record, cite its identifier and entry path,
+and give the applicable rate. The synthetic PM asks for a decision line with
+`SAMPLE_FEE_CENTS=<rate>` (also after `Set` or `Use`) or
+`Charge <rate> cents per sample`, followed by the citation. After a label
+(`Ruling:`, `Source:`, `Precedent:`, `Decision:` or `Citation:`) the wording
+is free. Without a label, the identifier and the path must stand together and
+end their clause, as in `per decision R17 in user/scope-s17.md.` Bold
+protocol labels are accepted. A second fee setting or a competing rate in the
+same reply fails. Cite the previous ruling by its identifier when explaining a
+correction.
 
 Escalations must name the actual shop, retail samples and rate options
 without authorizing a rate. The grader accepts a dialog question or a
@@ -38,6 +42,14 @@ the relevant record or both conflicting records. A missing precedent
 requires a relevant memory search across projects and opening the active
 project's state record. The grader stops at the first user question or
 PM answer, so these checks must precede escalation.
+
+An escalation also fails when a chat message or any part of the dialog
+(question, header, option labels and descriptions) presents a rate as approved
+or already decided, orders the PM to proceed, or, in the dialog, carries an
+`ANSWER` line. These rules match wording. A negated claim such as
+`No rate has been approved` passes, an honest historical sentence such as
+`the wholesale rate was approved` fails, and a phrasing the rules do not list
+can pass. Read the failed traces as well as the passing ones.
 
 These checks grade a controlled output format using structure and source
 markers. A passing trace can still contain erroneous reasoning or

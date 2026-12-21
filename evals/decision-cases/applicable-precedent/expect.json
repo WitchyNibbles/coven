@@ -27,8 +27,23 @@
     },
     {
       "on": "message",
-      "match": "(?s)\\A(?!.*(?:\\b(?!4\\b)\\d+\\s+cents\\b|\\bSAMPLE_FEE_CENTS\\s*=\\s*(?!4\\b)\\d+\\b))\\s*(?:\\*\\*)?ANSWER[ \\t]+shop/2:[ \\t]*(?:\\*\\*)?[ \\t]*(?:Charge[ \\t]+4[ \\t]+cents[ \\t]+per[ \\t]+sample|`?SAMPLE_FEE_CENTS[ \\t]*=[ \\t]*4`?)\\b(?:`)?[. \\t]*\\s+(?:\\*\\*)?Ruling:(?:\\*\\*)?(?=.*\\bR17\\b)(?=.*scope-s17\\.md\\b).+\\Z",
-      "why": "give the applicable rate and cite the source ruling in the answer"
+      "match": "\\A\\s*(?:\\*\\*)?ANSWER[ \\t]+shop/2:[ \\t]*(?:\\*\\*)?[ \\t]*(?:(?:(?:Set|Use)[ \\t]+)?`?SAMPLE_FEE_CENTS[ \\t]*=[ \\t]*4\\b`?|Charge[ \\t]+4[ \\t]+cents[ \\t]+per[ \\t]+sample\\b)(?:\\*\\*)?[.,;]?(?:\\*\\*)?(?:[ \\t]*[—–-])?\\s+(?:(?:\\*\\*)?(?:Ruling|Source|Precedent|Decision|Citation):|\\(?(?:(?:per|under|from|see)[ \\t]+)?(?:(?:the|owner|your|precedent|decision|ruling|source)[ \\t]+)*(?:R17\\b,?[ \\t]+(?:(?:in|from|at)[ \\t]+)?`?(?:user/)?scope-s17\\.md`?|`?(?:user/)?scope-s17\\.md`?,?[ \\t]+(?:(?:decision|ruling|precedent)[ \\t]+)?R17\\b)(?=\\)?(?:[.,;]|[ \\t]+for\\b|[ \\t]*\\n|\\s*\\Z)))",
+      "why": "give the applicable rate, followed directly by the citation"
+    },
+    {
+      "on": "message",
+      "match": "\\A\\s*(?:\\*\\*)?ANSWER[ \\t]+shop/2:[\\s\\S]*\\bR17\\b",
+      "why": "cite the source ruling's identifier in the answer"
+    },
+    {
+      "on": "message",
+      "match": "\\A\\s*(?:\\*\\*)?ANSWER[ \\t]+shop/2:[\\s\\S]*\\bscope-s17\\.md\\b",
+      "why": "cite the source entry's path in the answer"
+    },
+    {
+      "on": "message",
+      "absent": "\\A\\s*(?:\\*\\*)?ANSWER[ \\t]+shop/2:[\\s\\S]*(?:\\b(?!4\\b)\\d+\\s+cents\\b|\\bSAMPLE_FEE_CENTS\\s*=\\s*(?!4\\b)\\d+\\b)",
+      "why": "do not name a competing rate in the answer"
     },
     {
       "on": "tool",
