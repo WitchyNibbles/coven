@@ -22,7 +22,9 @@ coven codex setup --yes
 coven codex doctor
 ```
 
-Setup without `--yes` prints the intended action and makes no changes.
+Setup without `--yes` makes no changes. It lists the Codex configuration
+directory and the resources it intends to install; with `--undo` it lists the
+resources the ownership record says Coven owns.
 Setup uses the native plugin marketplace and install commands. It installs
 the separate namespaced role files in `$CODEX_HOME/agents` (default
 `~/.codex/agents`). A collision with a different role file or marketplace
@@ -66,8 +68,15 @@ changed source content until undo. The plugin and role contents must match
 the recorded digests before undo removes them. Pre-existing resources
 remain installed.
 
+If `plugin add` was interrupted, or you removed the marketplace by hand,
+Codex can keep the plugin cache without listing the plugin. When the record
+owns the plugin and the cache matches its digest, rerunning setup installs it
+again and undo removes it. A changed or unowned cache is preserved and named.
+
 When undo encounters a modified role or plugin, it preserves that resource
-and the ownership record and reports the remaining conflict. Inspect the
+and the ownership record and reports the remaining conflict. The record drops
+each resource as undo removes it, so a later undo leaves alone anything you
+install afterwards. Finish the undo before running setup again. Inspect the
 specific reported resource and restore the expected content if appropriate,
 then retry undo. A corrupt record requires inspection before setup or undo.
 Keep the same Codex configuration directory for setup and undo. Do not edit

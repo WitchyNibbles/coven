@@ -559,17 +559,50 @@ def _locked(home: Path) -> Iterator[None]:
         os.close(fd)
 
 
+def _native_listing(root: Path, *, market: bool, plugin: bool) -> list[str]:
+    lines = [f"  marketplace {MARKET} from {root}"] if market else []
+    return [*lines, f"  plugin {PLUGIN}"] if plugin else lines
+
+
+def _file_listing(home: Path, roles: frozenset[str]) -> list[str]:
+    lines = [f"  role file {home / 'agents' / name}" for name in sorted(roles)]
+    return [*lines, f"  ownership record {home / OWNERSHIP}"]
+
+
+def _install_preview(home: Path) -> list[str]:
+    root = (paths.root() / "codex/content").resolve()
+    return [
+        "Would install Coven native Codex development content",
+        f"Codex config directory: {home}",
+        *_native_listing(root, market=True, plugin=True),
+        *_file_listing(home, ROLE_FILES),
+        "Identical resources already present are kept and not owned",
+    ]
+
+
+def _undo_preview(home: Path) -> list[str]:
+    lines = [
+        "Would undo Coven-owned native Codex content",
+        f"Codex config directory: {home}",
+    ]
+    owned = Ownership.load(home)
+    if owned is None:
+        return [*lines, "No Coven native Codex ownership record; nothing to undo"]
+    return [
+        *lines,
+        *_native_listing(owned.source.root, market=owned.market, plugin=owned.plugin),
+        *_file_listing(home, owned.roles),
+        "Changed resources are preserved",
+    ]
+
+
 def setup(*, yes: bool, undo: bool) -> int:
-    if not yes:
-        print(
-            "Would undo Coven-owned native Codex content"
-            if undo
-            else "Would install Coven native Codex development content"
-        )
-        print("Use --yes to apply")
-        return 0
     home = _home()
     try:
+        if not yes:
+            preview = _undo_preview(home) if undo else _install_preview(home)
+            print("\n".join([*preview, "Use --yes to apply"]))
+            return 0
         with _locked(home):
             if undo:
                 _undo(home)

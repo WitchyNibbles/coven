@@ -649,3 +649,51 @@ def test_setup_interrupted_between_role_files_is_recoverable(
     assert _setup(*extra) == 0
     roles = {path.name for path in (native.home / "agents").iterdir()}
     assert roles == (set() if extra else setup.ROLE_FILES)
+
+
+def test_setup_dry_run_lists_the_directory_and_intended_resources(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["codex", "setup"]) == 0
+    lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    assert f"Codex config directory: {native.home}" in lines
+    assert f"marketplace {MARKET} from {native.source}" in lines
+    assert f"plugin {PLUGIN}" in lines
+    for name in setup.ROLE_FILES:
+        assert f"role file {_role(native, name)}" in lines
+    assert f"ownership record {_record_path(native)}" in lines
+    assert not native.calls
+    assert not list(native.home.iterdir())
+
+
+def test_undo_dry_run_lists_only_what_the_record_owns(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    existing = _existing_role(native)
+    _existing_marketplace(native)
+    assert _setup() == 0
+    record = _record_path(native).read_bytes()
+    native.calls.clear()
+    capsys.readouterr()
+    assert cli.main(["codex", "setup", "--undo"]) == 0
+    output = capsys.readouterr().out
+    lines = [line.strip() for line in output.splitlines()]
+    assert f"Codex config directory: {native.home}" in lines
+    assert f"plugin {PLUGIN}" in lines
+    assert f"role file {_role(native, 'coven-explorer.toml')}" in lines
+    assert f"role file {existing}" not in lines
+    assert f"marketplace {MARKET}" not in output
+    assert not native.calls
+    assert _record_path(native).read_bytes() == record
+    assert native.installed
+    assert _role(native, "coven-explorer.toml").is_file()
+
+
+def test_undo_dry_run_without_a_record_says_there_is_nothing_to_undo(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["codex", "setup", "--undo"]) == 0
+    output = capsys.readouterr().out
+    assert f"Codex config directory: {native.home}" in output
+    assert "nothing to undo" in output
+    assert not list(native.home.iterdir())
