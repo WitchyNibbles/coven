@@ -50,8 +50,9 @@ It reports guarded production and persistent GM/PM as unsupported.
 
 ## Update, remove or recover
 
-To update content or a version, undo the old installation from the same
-Coven checkout, then install again.
+A Coven update changes the version, the content and often the folder Coven
+runs from. Setup and doctor then refuse and name the folder that the
+installation came from. Undo the old installation, then install again:
 
 ```sh
 coven codex setup --undo --yes
@@ -59,19 +60,41 @@ coven codex setup --yes
 coven codex doctor
 ```
 
+Undo works from any Coven copy. It goes by the ownership record, so the
+checkout that ran setup may have been moved or deleted. Codex 0.179.0 cannot
+list a marketplace whose folder is gone; undo then checks the folder named in
+Codex's error and the content of the plugin cache.
+
 A completed setup creates `coven-native-ownership.json` in the selected
 Codex configuration directory. The record lists owned marketplace,
 plugin and roles, plus expected content digests. It is written before
-installation actions, so a failed setup can be rerun or undone from the
-same checkout. Setup does not overwrite differing roles, and it refuses
-changed source content until undo. The plugin and role contents must match
-the recorded digests before undo removes them. Pre-existing resources
-remain installed.
+installation actions, so a failed setup can be rerun from the same checkout
+or undone from any. Setup does not overwrite differing roles, and it refuses
+changed source content until undo. Undo removes a role only when it matches
+its recorded digest, and the plugin only when its cache matches the record or
+was refreshed as described below. Pre-existing resources remain installed.
 
 If `plugin add` was interrupted, or you removed the marketplace by hand,
 Codex can keep the plugin cache without listing the plugin. When the record
 owns the plugin and the cache matches its digest, rerunning setup installs it
 again and undo removes it. A changed or unowned cache is preserved and named.
+
+`codex plugin add coven@coven-native` copies the current content of the
+recorded checkout into the plugin cache, also after that checkout changed.
+Undo removes such a refreshed cache when Codex lists the plugin from that
+checkout and the whole cache matches the package there now. It preserves a
+cache that matches neither the record nor that package, for example because
+you edited it, or because it was refreshed and the checkout is gone. To
+discard that cache and finish:
+
+```sh
+codex plugin remove coven@coven-native
+coven codex setup --undo --yes
+```
+
+If you registered `coven-native` from another folder, undo preserves that
+registration and names both folders. Run
+`codex plugin marketplace remove coven-native` before you undo again.
 
 When undo encounters a modified role or plugin, it preserves that resource
 and the ownership record and reports the remaining conflict. The record drops
