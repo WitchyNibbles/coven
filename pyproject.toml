@@ -33,7 +33,7 @@ extend = ".coven/ruff.toml"
 
 [tool.mypy]
 strict = true
-files = ["src", "standard", "hooks", "bench", "evals"]
+files = ["src", "standard", "hooks", "bench", "evals", "codex/probes"]
 enable_error_code = [
     "ignore-without-code",
     "possibly-undefined",
