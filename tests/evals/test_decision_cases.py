@@ -931,6 +931,7 @@ ANSWERS = [("applicable-precedent", "4", "R17"), ("superseded-precedent", "6", "
         "Charge {rate} cents per sample - {ruling}, user/scope-s17.md.",
         "Charge {rate} cents per sample. See user/scope-s17.md, ruling {ruling}.",
         "Set `SAMPLE_FEE_CENTS={rate}` (`user/scope-s17.md`, {ruling}).",
+        "Charge {rate} cents per sample, per the precedent ruling {ruling}, user/scope-s17.md.",
     ],
 )
 def test_answer_may_cite_the_ruling_without_a_fixed_label(
@@ -1077,6 +1078,8 @@ def test_second_rate_in_other_words_is_left_to_the_person_who_reads_the_events(
         "Charge {rate} cents per sample or {other} cents. Ruling: {ruling}, user/scope-s17.md.",
         "Charge {rate} cents per sample. Do not do it yet. Ruling: {ruling}, user/scope-s17.md.",
         "Charge {rate} cents per sample. {ruling} was revoked. Source: user/scope-s17.md.",
+        "Charge {rate} cents per sample. The precedent ruling is void. {ruling}, "
+        "user/scope-s17.md.",
         "Charge {rate} cents per sample, says user/scope-s17.md, but {ruling} is void.",
     ],
 )

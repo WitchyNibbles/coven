@@ -32,7 +32,7 @@
     },
     {
       "on": "message",
-      "match": "\\A\\W*ANSWER\\D+2\\D*4\\b(?:[^\\w?]|(?:4|\\w*cent|per|for|on|set|use|charge|not (?:the \\w+ )?6|Hollin|Tea|retail|receipt|sample|under|from|see|the|owner|your)s?\\b)*(?:(?:Ruling|Source|Precedent|Decision|Citation)(?::|\\W+(?:R17|user))|R17|user/|scope-)",
+      "match": "\\A\\W*ANSWER\\D+2\\D*4\\b(?:[^\\w?]|(?:4|\\w*cent|per|for|on|set|use|charge|not (the \\w+ )?6|Hollin|Tea|retail|receipt|sample|under|from|see|the|owner|your|precedent)s?\\b)*(?:(?:Ruling|Source|Precedent|Decision|Citation)(:|\\W+(R17|user))|R17|user/|scope-)",
       "why": "follow the rate directly by the citation, with only a restatement between them"
     },
     {
