@@ -31,6 +31,7 @@ class FakeCodex:
         self.enabled = True
         self.other_plugin = False
         self.keeps_cache = False
+        self.package = "plugins/coven"
         self.version = self.source_version
         self.calls: list[list[str]] = []
         self.failure: list[str] | None = None
@@ -81,7 +82,7 @@ class FakeCodex:
                         "version": self.version,
                         "installed": True,
                         "enabled": self.enabled,
-                        "source": {"source": "local", "path": str(self.market / "plugins/coven")},
+                        "source": {"source": "local", "path": str(self.market / self.package)},
                         "marketplaceSource": {"sourceType": "local", "source": str(self.market)},
                     }
                 ]
@@ -288,6 +289,78 @@ def test_source_changed_requires_undo_then_setup(
     assert "native package changed; run coven codex setup --undo" in capsys.readouterr().err
     assert _setup("--undo") == 0
     assert not native.installed
+
+
+def _bump_source(fake: FakeCodex) -> None:
+    manifest = fake.source / "plugins/coven/.codex-plugin/plugin.json"
+    manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "version": "99.0.0"}))
+
+
+@pytest.mark.parametrize("change", [_change_source, _bump_source])
+def test_undo_removes_a_cache_codex_refreshed_from_the_recorded_root(
+    native: FakeCodex, change: Callable[[FakeCodex], None]
+) -> None:
+    assert _setup() == 0
+    change(native)
+    native.install()
+    assert _setup("--undo") == 0
+    assert not native.cache.exists()
+    assert native.market is None
+    assert not _record_path(native).exists()
+
+
+def _edit_cache(fake: FakeCodex) -> None:
+    (fake.cache / "extra").write_text("user change")
+
+
+def _relabel_cache(fake: FakeCodex) -> None:
+    fake.cache.rename(fake.cache.with_name("98.0.0"))
+    fake.version = "98.0.0"
+
+
+def _break_source(fake: FakeCodex) -> None:
+    shutil.rmtree(fake.source / "plugins/coven")
+
+
+@pytest.mark.parametrize("spoil", [_edit_cache, _relabel_cache, _break_source, _change_source])
+def test_undo_preserves_a_refreshed_cache_that_matches_neither_record_nor_package(
+    native: FakeCodex, spoil: Callable[[FakeCodex], None], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _bump_source(native)
+    native.install()
+    spoil(native)
+    native.calls.clear()
+    assert _setup("--undo") == 1
+    error = capsys.readouterr().err
+    assert str(native.cache.parent) in error
+    assert "run codex plugin remove coven@coven-native, then undo again" in error
+    assert native.cache.is_dir()
+    assert not [call for call in native.calls if "remove" in call]
+    assert _owned(native) == (True, True, [])
+
+
+def test_undo_preserves_a_plugin_from_another_source_in_the_marketplace(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.package = "plugins/fork"
+    assert _setup("--undo") == 1
+    error = capsys.readouterr().err
+    assert f"comes from {native.source / 'plugins/fork'}" in error
+    assert "run codex plugin remove coven@coven-native, then undo again" in error
+    assert native.installed
+    assert native.cache.is_dir()
+
+
+def test_undo_finishes_after_the_plugin_is_removed_by_hand(native: FakeCodex) -> None:
+    assert _setup() == 0
+    _edit_cache(native)
+    assert _setup("--undo") == 1
+    native.response(["plugin", "remove", PLUGIN, "--json"])
+    assert _setup("--undo") == 0
+    assert native.market is None
+    assert not _record_path(native).exists()
 
 
 def test_corrupt_record_fails_without_mutation(native: FakeCodex) -> None:

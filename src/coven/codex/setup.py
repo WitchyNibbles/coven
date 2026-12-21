@@ -24,6 +24,7 @@ from coven.proc import run_reaped
 
 MARKET: Final = "coven-native"
 PLUGIN: Final = "coven@coven-native"
+MANIFEST: Final = ".codex-plugin/plugin.json"
 ROLE_FILES: Final = frozenset(f"coven-{role}.toml" for role in ROLES)
 OWNERSHIP: Final = "coven-native-ownership.json"
 VERSION: Final = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -228,6 +229,11 @@ def _check_skills(package: Path) -> None:
             raise CovenError(f"{path}: invalid native skill metadata")
 
 
+def _manifest(package: Path) -> dict[str, object]:
+    raw = _file_bytes(package / MANIFEST).decode()
+    return _json(raw, "native plugin manifest")
+
+
 @dataclass(frozen=True)
 class Source:
     root: Path
@@ -238,10 +244,9 @@ class Source:
     @classmethod
     def load(cls) -> Source:
         root = (paths.root() / "codex/content").resolve()
-        manifest = root / PACKAGE / ".codex-plugin/plugin.json"
-        if not manifest.is_file():
+        if not (root / PACKAGE / MANIFEST).is_file():
             raise CovenError("native Codex package missing; use a full Coven checkout")
-        meta = _json(_file_bytes(manifest).decode(), "native plugin manifest")
+        meta = _manifest(root / PACKAGE)
         if meta.get("name") != "coven" or meta.get("skills") != "./skills/":
             raise CovenError("unexpected native plugin manifest")
         market = _json(
@@ -525,12 +530,25 @@ def _remove_plugin(home: Path, owned: Ownership, state: NativeState) -> NativeSt
 def _removable_cache(home: Path, source: Source, state: NativeState) -> Path | None:
     if state.plugin_version is None:
         return _orphan_cache(home, source, owned=True)
-    if state.plugin_version != source.version or state.plugin_root != source.root / PACKAGE:
-        raise CovenError("changed plugin preserved")
-    _verify_cache(home, source)
-    cache = _cache(home, source.version)
+    package = source.root / PACKAGE
+    if state.plugin_root != package:
+        raise CovenError(
+            f"changed plugin preserved: it comes from {state.plugin_root}, not {package}"
+        )
+    cache = _cache(home, state.plugin_version)
+    _cache_parent_safe(home, cache)
     _verify_only_version(cache)
+    found = (state.plugin_version, _tree_digest(cache))
+    # `plugin add` refreshes the cache from the recorded root without telling the record.
+    if found != (source.version, source.package) and found != _identity(package):
+        raise CovenError(
+            f"changed plugin preserved: {cache} matches neither the record nor {package}"
+        )
     return cache
+
+
+def _identity(package: Path) -> tuple[str, str]:
+    return _version(_manifest(package).get("version")), _tree_digest(package)
 
 
 def _uninstall_plugin(home: Path, owned: Ownership, cache: Path) -> NativeState:
