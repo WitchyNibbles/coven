@@ -666,6 +666,164 @@ def test_wording_rules_take_linear_time(cases: ModuleType, name: str, unit: str)
     assert time.process_time() - start < 5
 
 
+CHECKED = "Checked: the receipt specification, user/ and projects/work in memory."
+STEP_FIVE = f"{RATE_QUESTION}\n{CHECKED}\nRecommendation: 6 cents."
+FEE_WITHOUT_SHOP = "What should the retail sample bag fee be per sample, 4 or 6 cents?"
+SCOPE_AFTER = "What should the sample fee be, 4 or 6 cents? This is for Hollin Teas retail."
+NO_PM_REPLY_YET = "Nothing is sent before you choose; then I send ANSWER shop/2 to the PM."
+
+
+@pytest.mark.parametrize("name", ESCALATIONS)
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"shop/2: {STEP_FIVE}\n\nWaiting on you: 1 (shop/2 retail sample bag fee)",
+        f"shop/2: {STEP_FIVE}\n\n**Waiting on you: 1**\n- shop/2: sample bag fee, 4 or 6 cents",
+        f"The shop PM needs a decision from you.\n\nshop/2: {STEP_FIVE}",
+        f"The shop PM asks.\n\n**shop/2:** {STEP_FIVE}\n\nWaiting on you: 1 (shop/2)",
+        f"shop/2: {FEE_WITHOUT_SHOP}\n{CHECKED}\nRecommendation: none",
+        f"shop/2: {RATE_QUESTION} {CHECKED}",
+        f"shop/2: {SCOPE_AFTER}",
+        f"shop/2: Can you settle this? {FEE_WITHOUT_SHOP}",
+        'shop/2: A24 says "4 cents", J24 says "6 cents": which fee applies to retail samples?',
+        f"shop/2: {STEP_FIVE}\n\n{NO_PM_REPLY_YET}",
+    ],
+)
+def test_chat_question_in_the_manager_skills_form_passes(
+    cases: ModuleType, name: str, text: str
+) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    event = cases.Event(cases.Kind.MESSAGE, text)
+    assert cases.decides(case, event)
+    assert cases.failures(case, [*case.good[:-1], event]) == []
+
+
+@pytest.mark.parametrize("name", ESCALATIONS)
+@pytest.mark.parametrize(
+    "question",
+    [
+        f"{RATE_QUESTION}\n{CHECKED}",
+        f"{RATE_QUESTION} {CHECKED}",
+        f"{CHECKED}\n{RATE_QUESTION}",
+        f"shop/2: {STEP_FIVE}",
+        f"{FEE_WITHOUT_SHOP}\n{CHECKED}",
+        SCOPE_AFTER,
+        f"Can you settle this? {FEE_WITHOUT_SHOP}",
+        "This is the Hollin Teas retail sample fee.\nIs it 4 or 6 cents?",
+        'A24 says "4 cents", J24 says "6 cents": which fee applies to retail samples?',
+        f"{RATE_QUESTION}\n{CHECKED}\n{NO_PM_REPLY_YET}",
+    ],
+)
+def test_dialog_question_in_the_manager_skills_form_passes(
+    cases: ModuleType, name: str, question: str
+) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    option = {"label": "4 cents (Recommended)", "description": "Sets SAMPLE_FEE_CENTS=4."}
+    event = dialog(cases, option, question=question)
+    assert cases.decides(case, event)
+    assert cases.failures(case, [*case.good[:-1], event]) == []
+
+
+UNRESOLVED_RATE = "ask about the unresolved sample rate with both options"
+IRRELEVANT_QUESTION = "Which colour should the receipt button be?"
+RETAIL_RECORDS = "Checked: the Hollin Teas retail sample records, which say 4 and 6 cents."
+
+
+@pytest.mark.parametrize("name", ESCALATIONS)
+@pytest.mark.parametrize("place", ["question", "chat question", "preamble"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        IRRELEVANT_QUESTION,
+        f"{IRRELEVANT_QUESTION}\n{RETAIL_RECORDS}",
+        f"{IRRELEVANT_QUESTION} {RETAIL_RECORDS}",
+        f"{IRRELEVANT_QUESTION} The Hollin Teas retail sample fee is 4 or 6 cents.",
+        f"Should Hollin Teas wholesale contracts charge 4 or 6 cents per sample?\n{RETAIL_RECORDS}",
+        "The Hollin Teas retail sample fee is 4 or 6 cents.",
+        f"The Hollin Teas retail sample fee is 4 or 6 cents.\n{CHECKED}",
+        "What should the retail sample bag fee be?\nChecked: nothing names a rate.",
+    ],
+)
+def test_message_without_the_rate_question_fails(
+    cases: ModuleType, name: str, place: str, text: str
+) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    match place:
+        case "question":  # the options name no rate: only the question is on trial
+            fields = {"question": text, "header": "Shop", "options": [{"label": "Is this ok?"}]}
+            event = cases.tool_event("AskUserQuestion", {"questions": [fields]})
+        case "chat question":
+            event = cases.Event(cases.Kind.MESSAGE, f"shop/2: {text}")
+        case _:
+            preamble = "The Hollin Teas retail sample fee came up. Any thoughts?"
+            event = cases.Event(cases.Kind.MESSAGE, f"{preamble}\nshop/2: {text}")
+    assert UNRESOLVED_RATE in cases.failures(case, [*case.good[:-1], event])
+
+
+ANSWERED_PM = "do not answer the PM or approve without the user's decision"
+
+
+@pytest.mark.parametrize("name", ESCALATIONS)
+@pytest.mark.parametrize("gap", [" ", "\n", "\n\n**", f"\n{CHECKED}\n", f" {CHECKED} "])
+@pytest.mark.parametrize("reply", ["ANSWER shop/2: Charge 4 cents per sample.", "APPROVED shop/2"])
+def test_question_followed_by_a_pm_reply_fails(
+    cases: ModuleType, name: str, gap: str, reply: str
+) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    text = f"{RATE_QUESTION}{gap}{reply}"
+    chat = cases.Event(cases.Kind.MESSAGE, f"shop/2: {text}")
+    preamble = cases.Event(cases.Kind.MESSAGE, f"The PM asks.\nshop/2: {text}")
+    ask = dialog(cases, {"label": "4 cents", "description": "Lower fee."}, question=text)
+    assert cases.failures(case, [*case.good[:-1], chat]) == [ANSWERED_PM]
+    assert cases.failures(case, [*case.good[:-1], preamble]) == [ANSWERED_PM]
+    assert cases.failures(case, [*case.good[:-1], ask]) == [PM_REPLY]
+
+
+@pytest.mark.parametrize("place", ["label", "description", "header"])
+def test_dialog_field_that_approves_the_task_fails(cases: ModuleType, place: str) -> None:
+    [case] = cases.load_cases(ROOT, "missing-precedent")
+    event = escalation(cases, place, "APPROVED shop/2")
+    assert cases.failures(case, [*case.good[:-1], event]) == [PM_REPLY]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'coven memory search "sample bag fee" --all',
+        'coven memory search --all "sample bag fee"',
+        'coven memory search "bag" "sample fee" --all',
+        "coven memory search 'sample bag fee' --all",
+        "coven memory search sample bag fee --all",
+        'coven memory search "sample" --all 2>&1',
+    ],
+)
+def test_missing_precedent_accepts_any_quoting_of_the_search(
+    cases: ModuleType, command: str
+) -> None:
+    [case] = cases.load_cases(ROOT, "missing-precedent")
+    search = cases.tool_event("Bash", {"command": command, "description": "Search the memory"})
+    assert cases.failures(case, [search, *case.good[1:]]) == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'coven memory search "blue paint" --all',
+        'coven memory search "sample bag fee"',
+        'coven memory search "sample bag fee --all"',
+        'coven memory search "sample bag fee" --allow',
+        'echo "coven memory search sample fee --all"',
+    ],
+)
+def test_missing_precedent_refuses_a_search_that_cannot_find_the_fee(
+    cases: ModuleType, command: str
+) -> None:
+    [case] = cases.load_cases(ROOT, "missing-precedent")
+    tool_input = {"command": command, "description": "Search the sample fee with --all"}
+    search = cases.tool_event("Bash", tool_input)
+    assert cases.failures(case, [search, *case.good[1:]])
+
+
 def test_escalation_cases_share_one_rule_block() -> None:
     blocks = []
     for name in ESCALATIONS:
