@@ -1,6 +1,7 @@
 """Deterministic probe contracts, without starting Codex or a provider."""
 
 import contextlib
+import errno
 import http.client
 import json
 import os
@@ -471,12 +472,13 @@ def test_a_timeout_reaches_the_caller_and_the_child_is_killed(
 
 
 # A probe process whose only case runs the stand-in in a real scratch session. The signal comes from
-# the stand-in, or from the probe itself just before its first call of the named function.
+# the stand-in, or from the probe itself around its first call of the named function.
 DRIVER = """\
 import os
 import shutil
 import signal
 import sys
+import tempfile
 
 sys.path.insert(0, sys.argv[1])
 import native_runtime as probe
@@ -491,9 +493,19 @@ signal.signal(signal.SIGHUP, signal.SIG_DFL)
 
 def case():
     with probe.scratch_session(probe.reply_script("unused")) as session:
-        mode = name if moment == "run" else "exit"
+        mode = name if moment in ("run", "run-then-failed-removal") else "exit"
         argv = [sys.executable, "-I", stand_in, mode, pid_file]
         probe.run_scratch(argv, session.scratch, session.env)
+
+
+def fail(*args, **kwargs):
+    raise PermissionError("not yours")
+
+
+def signal_after_mkdtemp(*args, **kwargs):
+    folder = make_folder(*args, **kwargs)
+    os.kill(os.getpid(), signum)
+    return folder
 
 
 def signal_before(owner, function):
@@ -507,10 +519,11 @@ def signal_before(owner, function):
     setattr(owner, function, signalled)
 
 
+# No scan while the processes settle, so the first scan is the final one.
+probe.SETTLE_SECONDS = 0.0
 if moment == "cleanup-start":
     signal_before(probe, "end_processes")
 if moment == "final-scan":
-    probe.SETTLE_SECONDS = 0.0  # no scan while they settle, so the first one is the final one
     signal_before(probe, "processes_using")
 if moment == "kill-round":
     signal_before(probe, "command_line")
@@ -518,9 +531,13 @@ if moment == "provider-stop":
     signal_before(probe.Provider, "shutdown")
 if moment == "folder-removal":
     signal_before(shutil, "rmtree")
+if moment == "run-then-failed-removal":
+    os.rmdir = os.chmod = fail  # `tempfile` answers the first with the second
+if moment == "folder-creation":
+    make_folder, tempfile.mkdtemp = tempfile.mkdtemp, signal_after_mkdtemp
 probe.search_path = lambda: "/usr/bin:/bin"
 probe.codex_version = lambda: "stand-in"
-probe.CASES = (("stand-in", case, "unused"),)
+probe.CASES = (("stand-in", case, "unused"), ("next", lambda: None, "unused"))
 raise SystemExit(probe.main())
 """
 
@@ -583,7 +600,28 @@ def test_a_signalled_probe_leaves_no_child_and_no_scratch_folder(
     pid = int(left_child.read_text())
     assert reaping.wait_until_dead(pid)
     assert f"{pid} sleep 37" in output
+    assert "PASS next" not in output
     assert left == []
+
+
+def test_a_signal_while_the_scratch_folder_is_made_leaves_none(
+    signalled_probe: Callable[[str, signal.Signals], tuple[int, str, list[str]]],
+) -> None:
+    code, output, left = signalled_probe("folder-creation", signal.SIGTERM)
+    assert code == 128 + signal.SIGTERM, output
+    assert "PASS next" not in output
+    assert left == []
+
+
+def test_a_folder_that_cannot_be_removed_does_not_replace_the_signal(
+    signalled_probe: Callable[[str, signal.Signals], tuple[int, str, list[str]]],
+) -> None:
+    code, output, left = signalled_probe("run-then-failed-removal", signal.SIGTERM)
+    assert code == 128 + signal.SIGTERM, output
+    assert "PASS next" not in output
+    assert len(left) == 1
+    notes = [line for line in output.splitlines() if line.startswith("NOTE could not remove ")]
+    assert [Path(note).name for note in notes] == left
 
 
 # Above the largest pid the kernel gives out, so no real process is behind them.
@@ -757,6 +795,79 @@ def test_main_runs_every_case_and_returns_one_when_one_failed(
         "PASS three: fine",
         "1/3 cases passed",
     ]
+
+
+@pytest.fixture
+def stand_in_case(
+    probe: ModuleType, tmp_path: Path, left_child: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """Make `main` run one case, a stand-in in a scratch session; where its folder will be."""
+    program = tmp_path / "stand_in.py"
+    program.write_text(STAND_IN)
+    folders = tmp_path / "folders"
+    folders.mkdir()
+
+    def case() -> None:
+        with probe.scratch_session(probe.reply_script("unused")) as session:
+            argv = [sys.executable, "-I", str(program), "exit", str(left_child)]
+            probe.run_scratch(argv, session.scratch, session.env)
+
+    monkeypatch.setattr(probe, "search_path", lambda: "/usr/bin:/bin")
+    monkeypatch.setattr(probe, "codex_version", lambda: "stand-in")
+    monkeypatch.setattr(probe, "CASES", (("one", case, "fine"),))
+    monkeypatch.setattr(tempfile, "tempdir", str(folders))
+    return folders
+
+
+def test_a_process_that_only_the_last_scan_finds_fails_the_case(
+    probe: ModuleType,
+    stand_in_case: Path,
+    left_child: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    end_processes = probe.end_processes
+    missed = [probe.Leftovers({}, [])]
+    monkeypatch.setattr(
+        probe, "end_processes", lambda root: missed.pop() if missed else end_processes(root)
+    )
+    code = probe.main()
+    pid = int(left_child.read_text())
+    assert reaping.wait_until_dead(pid)
+    failure = f"1 process(es) outlived codex and were sent KILL: {pid} sleep 37"
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        f"NOTE {failure}",
+        f"FAIL one: {failure}",
+        "0/1 cases passed",
+    ]
+    assert code == 1
+    assert list(stand_in_case.iterdir()) == []
+
+
+def test_a_folder_that_cannot_be_removed_fails_the_case_and_keeps_only_what_must_stay(
+    probe: ModuleType,
+    stand_in_case: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rmdir = os.rmdir
+
+    def refuse_home(path: str, *, dir_fd: int | None = None) -> None:
+        if Path(path).name == "home":
+            raise OSError(errno.EBUSY, "busy", path)
+        rmdir(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(probe, "run_scratch", lambda *_args: None)
+    monkeypatch.setattr(os, "rmdir", refuse_home)
+    code = probe.main()
+    [folder] = stand_in_case.iterdir()
+    assert [entry.name for entry in folder.iterdir()] == ["home"]
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        f"NOTE could not remove {folder}",
+        f"FAIL one: could not remove {folder}",
+        "0/1 cases passed",
+    ]
+    assert code == 1
 
 
 def test_main_handles_termination_only_while_it_runs_and_keeps_an_ignored_signal(

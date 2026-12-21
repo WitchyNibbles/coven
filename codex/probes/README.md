@@ -39,9 +39,13 @@ After each CLI process the probe looks in `/proc` for anything still using the
 scratch directory. It kills what it finds, looks again until it finds nothing,
 names each one on a `NOTE` line and fails the case. It does the same when the run
 ends on a timeout, Ctrl-C, `SIGTERM` or `SIGHUP`, and removes the scratch
-directory. A signal that arrives during this cleanup waits until it is done, which
-takes a few seconds at most, and then ends the probe. A `SIGKILL` of the probe
-itself cannot be handled and skips this.
+directory. If it cannot remove it, it names the directory on a `NOTE` line and
+fails the case.
+
+A signal that arrives during this cleanup waits until it is done, which takes a few
+seconds at most, and then ends the probe. `SIGKILL` and `SIGQUIT` (Ctrl-\) end the
+probe at once and skip the cleanup. Two signals that each land in the few
+instructions before a cleanup starts can skip it too.
 
 ## Files
 

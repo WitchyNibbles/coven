@@ -380,16 +380,27 @@ class Session:
 
 @contextlib.contextmanager
 def scratch_folder() -> Iterator[Path]:
-    """A new folder; on the way out nothing uses it any more, and it is gone."""
-    folder = tempfile.TemporaryDirectory(prefix="coven-codex-probe-")
+    """A new folder; on the way out nothing uses it any more, and it is gone, or the case fails."""
+    with signals_held():
+        # A signal between its creation and its finalizer would leave it.
+        folder = tempfile.TemporaryDirectory(
+            prefix="coven-codex-probe-", ignore_cleanup_errors=True
+        )
     root = Path(folder.name).resolve()
     try:
         yield root
     finally:
         with signals_held():
             # Again, for a signal that came between the end of a run and its own cleanup.
-            end_processes(root)
-            folder.cleanup()
+            left = end_processes(root)
+            # A folder that stays is reported below: an error here would replace a signal in flight.
+            with contextlib.suppress(OSError):
+                folder.cleanup()
+            kept = f"could not remove {root}" if root.exists() else ""
+            if kept:
+                print(f"NOTE {_without_home(kept)}")
+    if problem := str(left) if left else kept:
+        raise ProbeError(problem)
 
 
 @contextlib.contextmanager
