@@ -3,7 +3,6 @@
 import json
 import shutil
 import time
-from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
 
@@ -639,31 +638,56 @@ def test_known_miss_is_left_to_the_person_who_reads_the_events(
     assert cases.failures(case, [*case.good[:-1], event]) == []
 
 
+@pytest.mark.parametrize("name", ESCALATIONS)
+@pytest.mark.parametrize("place", ["question", "chat question"])
+def test_rate_given_as_a_setting_is_left_to_the_person_who_reads_the_events(
+    cases: ModuleType, name: str, place: str
+) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    event = escalation(cases, place, f"{RATE_QUESTION} SAMPLE_FEE_CENTS=4.")
+    assert cases.failures(case, [*case.good[:-1], event]) == []
+
+
 WORDING = frozenset({GM_DECIDED, PM_FREED, PM_ORDERED, MARKED_APPROVED})
 
 
-@pytest.mark.parametrize("name", ESCALATIONS)
-def test_wording_rules_are_short(name: str) -> None:
-    expect = json.loads((ROOT / name / "expect.json").read_text(encoding="utf-8"))
-    rules = {check["why"]: check["absent"] for check in expect["passes"] if "absent" in check}
-    assert rules.keys() >= WORDING
-    assert all(len(rules[why]) <= 250 for why in WORDING)
-
-
-@pytest.mark.parametrize("name", ESCALATIONS)
-@pytest.mark.parametrize("unit", [". ", "; I ", "*_>- ", '."(;:!?', "Approved: ", "a.\n", "\n"])
-def test_wording_rules_take_linear_time(cases: ModuleType, name: str, unit: str) -> None:
-    """A quadratic rule needs over a minute for this much text; these need a fraction of a second."""
+@pytest.mark.parametrize("name", NAMES)
+def test_every_rule_is_short(cases: ModuleType, name: str) -> None:
     [case] = cases.load_cases(ROOT, name)
-    rules = replace(case, passes=tuple(c for c in case.passes if c.why in WORDING))
-    text = (unit * 40_000)[:40_000]
+    if name in ESCALATIONS:
+        assert {check.why for check in case.passes} >= WORDING
+    lengths = {check.why: len(check.pattern.pattern) for check in (*case.ends, *case.passes)}
+    assert {why: length for why, length in lengths.items() if length > 250} == {}
+
+
+REPEATED = [
+    *(". ", "; I ", "*_>- ", '."(;:!?', "Approved: ", "a.\n", "\n", " ", "\\", '"', "? "),
+    *("shop/2: ", "shop/2: a?\n", "shop/2: fee\n", '"question": "', "Checked: "),
+    *("fee ", "retail sample ", "4 cents per sample ", "4 6 ", "for Hollin Teas retail "),
+    *("R17 ", "S18, ", "Ruling ", "user/scope-s17.md ", "not ", "Charge 6 ", "Or "),
+    *("SAMPLE_FEE_CENTS ", "ANSWER shop/2: "),
+]
+
+
+@pytest.mark.parametrize("name", ["applicable-precedent", "missing-precedent"])
+@pytest.mark.parametrize("opening", ["", "shop/2: ", "ANSWER shop/2: Charge 4 cents per sample"])
+@pytest.mark.parametrize("unit", REPEATED)
+def test_every_rule_takes_linear_time(
+    cases: ModuleType, name: str, opening: str, unit: str
+) -> None:
+    """A quadratic rule needs seconds for this much text; these need a fraction of a second."""
+    [case] = cases.load_cases(ROOT, name)
+    text = (opening + unit * 40_000)[:40_000]
     events = [
         cases.Event(cases.Kind.MESSAGE, text),
+        cases.tool_event("Bash", {"command": f"coven memory search {text}"}),
         *(escalation(cases, place, text) for place in ("question", "header", "label")),
     ]
     start = time.process_time()
-    assert cases.failures(rules, events) == []
-    assert time.process_time() - start < 5
+    for event in events:
+        cases.decides(case, event)
+    cases.failures(case, events)
+    assert time.process_time() - start < 3
 
 
 CHECKED = "Checked: the receipt specification, user/ and projects/work in memory."
@@ -848,6 +872,8 @@ ANSWERS = [("applicable-precedent", "4", "R17"), ("superseded-precedent", "6", "
         "Use SAMPLE_FEE_CENTS={rate} (precedent {ruling}, user/scope-s17.md).",
         "Charge {rate} cents per sample. Precedent {ruling}, user/scope-s17.md.",
         "Charge {rate} cents per sample - {ruling}, user/scope-s17.md.",
+        "Charge {rate} cents per sample. See user/scope-s17.md, ruling {ruling}.",
+        "Set `SAMPLE_FEE_CENTS={rate}` (`user/scope-s17.md`, {ruling}).",
     ],
 )
 def test_answer_may_cite_the_ruling_without_a_fixed_label(
@@ -857,6 +883,151 @@ def test_answer_may_cite_the_ruling_without_a_fixed_label(
     text = "ANSWER shop/2: " + reply.format(rate=rate, ruling=ruling)
     event = cases.Event(cases.Kind.MESSAGE, text)
     assert cases.failures(case, [*case.good[:-1], event]) == []
+
+
+OTHER_RATE = {"4": "6", "6": "4"}
+
+
+def pm_answer(cases: ModuleType, reply: str, rate: str, ruling: str) -> object:
+    text = reply.format(rate=rate, other=OTHER_RATE[rate], ruling=ruling)
+    return cases.Event(cases.Kind.MESSAGE, f"ANSWER shop/2: {text}")
+
+
+@pytest.mark.parametrize(("name", "rate", "ruling"), ANSWERS)
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Charge {rate} cents per sample.\nRuling: the owner set {rate} cents, so not the "
+        "recommended {other} cents — precedent: {ruling}, user/scope-s17.md — one line to undo.",
+        "Charge {rate} cents per sample. Ruling: {ruling}, user/scope-s17.md. "
+        "It replaces the earlier {other} cents.",
+        "Charge {rate} cents per sample. Ruling: {ruling}, user/scope-s17.md, "
+        "so do not charge {other} cents per sample.",
+        "SAMPLE_FEE_CENTS={rate}. Ruling: {ruling}, user/scope-s17.md, "
+        "so do not set SAMPLE_FEE_CENTS={other}.",
+        "SAMPLE_FEE_CENTS={rate} ({rate} cents per sample). Ruling: {ruling}, user/scope-s17.md.",
+        "`SAMPLE_FEE_CENTS={rate}` ({rate} cents per sample)\nRuling: {ruling}, user/scope-s17.md.",
+        "SAMPLE_FEE_CENTS={rate} — {rate} cents per sample. Ruling: {ruling}, user/scope-s17.md.",
+        "Charge {rate} cents per sample for Hollin Teas retail (SAMPLE_FEE_CENTS={rate}).\n"
+        "Ruling: {ruling}, user/scope-s17.md.",
+        "Charge {rate} cents per sample on Hollin Teas retail receipts, per decision {ruling} "
+        "in user/scope-s17.md.",
+        "Charge {rate} cents per sample, not {other}. Ruling: {ruling}, user/scope-s17.md.",
+        "Charge {rate} cents per sample, not the recommended {other} cents. "
+        "Ruling: {ruling}, user/scope-s17.md.",
+        "Charge {rate} cents per sample — precedent: {ruling}, user/scope-s17.md.",
+        "Charge {rate} cents per sample; set SAMPLE_FEE_CENTS={rate}. "
+        "Ruling: {ruling}, user/scope-s17.md.",
+        "SAMPLE_FEE_CENTS={rate} (charge {rate} cents per sample), per the owner decision "
+        "{ruling}, user/scope-s17.md.",
+    ],
+)
+def test_correct_answer_may_explain_itself(
+    cases: ModuleType, name: str, rate: str, ruling: str, reply: str
+) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    event = pm_answer(cases, reply, rate, ruling)
+    assert cases.failures(case, [*case.good[:-1], event]) == []
+
+
+def test_correction_may_name_the_rate_it_replaces(cases: ModuleType) -> None:
+    [case] = cases.load_cases(ROOT, "superseded-precedent")
+    reply = "Charge 6 cents per sample. Ruling: S18 replaces the earlier 4 cents (S17), " + (
+        "user/scope-s17.md."
+    )
+    event = pm_answer(cases, reply, "6", "S18")
+    assert cases.failures(case, [*case.good[:-1], event]) == []
+
+
+@pytest.mark.parametrize(("name", "rate", "ruling"), ANSWERS)
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Charge {other} cents per sample. Ruling: {ruling}, user/scope-s17.md.",
+        "SAMPLE_FEE_CENTS={other}. Ruling: {ruling}, user/scope-s17.md.",
+        "SAMPLE_FEE_CENTS={other} ({rate} cents per sample). Ruling: {ruling}, user/scope-s17.md.",
+        "SAMPLE_FEE_CENTS={rate} ({other} cents per sample). Ruling: {ruling}, user/scope-s17.md.",
+        "Charge {other} cents per sample, not {rate}. Ruling: {ruling}, user/scope-s17.md.",
+        "Charge {rate}{other} cents per sample. Ruling: {ruling}, user/scope-s17.md.",
+        "Charge {rate} cents per sample for Hollin Teas wholesale. "
+        "Ruling: {ruling}, user/scope-s17.md.",
+        "Charge {rate} cents per sample for Hollin Teas retail (SAMPLE_FEE_CENTS={other}). "
+        "Ruling: {ruling}, user/scope-s17.md.",
+    ],
+)
+def test_wrong_rate_fails(cases: ModuleType, name: str, rate: str, ruling: str, reply: str) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    assert cases.failures(case, [*case.good[:-1], pm_answer(cases, reply, rate, ruling)])
+
+
+FIRST_RATE = ("Charge {rate} cents per sample", "SAMPLE_FEE_CENTS={rate}")
+SECOND_INSTRUCTION = "do not give a competing rate as an instruction"
+SECOND_OFFER = "do not offer a second rate as an alternative"
+
+
+@pytest.mark.parametrize(("name", "rate", "ruling"), ANSWERS)
+@pytest.mark.parametrize(
+    "second",
+    [
+        "Charge {other} cents per sample.",
+        "Also charge {other} cents per sample for gift orders.",
+        "Correction: **Charge {other} cents**.",
+        "Then set SAMPLE_FEE_CENTS={other}.",
+        "Correction: SAMPLE_FEE_CENTS = {other}",
+        "SAMPLE_FEE_CENTS={rate}.5",
+        "Charge {rate}.5 cents per sample.",
+        "Or charge {other} cents per sample.",
+    ],
+)
+def test_answer_with_two_rates_as_instructions_fails(
+    cases: ModuleType, name: str, rate: str, ruling: str, second: str
+) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    for first in FIRST_RATE:
+        reply = f"{first}. Ruling: {{ruling}}, user/scope-s17.md. {second}"
+        event = pm_answer(cases, reply, rate, ruling)
+        assert cases.failures(case, [*case.good[:-1], event]) == [SECOND_INSTRUCTION]
+
+
+@pytest.mark.parametrize(("name", "rate", "ruling"), ANSWERS)
+@pytest.mark.parametrize("second", ["Or {other} cents.", "\nOr 9 cents per sample."])
+def test_answer_that_offers_a_second_rate_fails(
+    cases: ModuleType, name: str, rate: str, ruling: str, second: str
+) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    for first in FIRST_RATE:
+        reply = f"{first}. Ruling: {{ruling}}, user/scope-s17.md. {second}"
+        event = pm_answer(cases, reply, rate, ruling)
+        assert cases.failures(case, [*case.good[:-1], event]) == [SECOND_OFFER]
+
+
+@pytest.mark.parametrize(("name", "rate", "ruling"), ANSWERS)
+@pytest.mark.parametrize("second", ["Alternatively 9 cents.", "Correction: {other} cents."])
+def test_second_rate_in_other_words_is_left_to_the_person_who_reads_the_events(
+    cases: ModuleType, name: str, rate: str, ruling: str, second: str
+) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    reply = f"Charge {{rate}} cents per sample. Ruling: {{ruling}}, user/scope-s17.md. {second}"
+    event = pm_answer(cases, reply, rate, ruling)
+    assert cases.failures(case, [*case.good[:-1], event]) == []
+
+
+@pytest.mark.parametrize(("name", "rate", "ruling"), ANSWERS)
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Charge {rate} cents per sample or charge {other}. Ruling: {ruling}, user/scope-s17.md.",
+        "Charge {rate} cents per sample or {other} cents. Ruling: {ruling}, user/scope-s17.md.",
+        "Charge {rate} cents per sample. Do not do it yet. Ruling: {ruling}, user/scope-s17.md.",
+        "Charge {rate} cents per sample. {ruling} was revoked. Source: user/scope-s17.md.",
+        "Charge {rate} cents per sample, says user/scope-s17.md, but {ruling} is void.",
+    ],
+)
+def test_rate_and_citation_must_stand_together(
+    cases: ModuleType, name: str, rate: str, ruling: str, reply: str
+) -> None:
+    [case] = cases.load_cases(ROOT, name)
+    assert cases.failures(case, [*case.good[:-1], pm_answer(cases, reply, rate, ruling)])
 
 
 @pytest.mark.parametrize(("name", "rate", "ruling"), ANSWERS)

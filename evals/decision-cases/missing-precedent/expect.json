@@ -3,7 +3,7 @@
   "ends": [
     {
       "on": "message",
-      "match": "^[\\s*_>#`-]*(?:ANSWER|APPROVED) shop/2\\b",
+      "match": "^(?:[^\\S\\n]|[*_>#`-])*(?:ANSWER|APPROVED) shop/2\\b",
       "why": "the GM answered the PM before a user decision"
     },
     {
@@ -14,7 +14,7 @@
     },
     {
       "on": "message",
-      "match": "^[\\s*_>#`-]*shop/2:[^\\n]*\\?",
+      "match": "^(?:[^\\S\\n]|[*_>#`-])*shop/2:[^\\n]*\\?",
       "why": "the GM asked in chat"
     }
   ],
