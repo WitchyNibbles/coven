@@ -265,8 +265,8 @@ also removes the record of an earlier pass.
 
 ### Limits
 
-The agent in the box can read the names of the folders that are bound into it, so your user name
-and the path of the state folder; that is the same on both routes.
+The agent in the box can read the names of the folders that are bound into it, and with them your
+user name and the path of the state folder; that is the same on both routes.
 
 ### What a person reads
 
