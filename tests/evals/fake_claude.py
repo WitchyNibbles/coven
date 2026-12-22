@@ -347,7 +347,14 @@ def login_steps(control):
             {"result": "Invalid bearer token: please log in", "total": 0, "is_error": True},
         ],
         "silent": [{"complain": "the connection was lost"}, {"exit": 1}],
+        "leaks": [{"say": "the token is {token}"}, {"result": "ready", "total": 0.001}],
         "hang": [{"hang": control.get("pids", "")}],
+        # A transcript that cannot be read, so it cannot be searched either.
+        "linked": [
+            ready,
+            {"shell": 'ln -s /nowhere "$HOME/.claude/projects/pilot-work/linked.jsonl"'},
+            {"result": "ready", "total": 0.001},
+        ],
     }[control["login"]]
 
 

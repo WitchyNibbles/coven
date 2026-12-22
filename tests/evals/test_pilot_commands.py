@@ -588,3 +588,59 @@ def test_a_login_check_with_a_reply_passes_although_its_budget_ran_out(pilot: Pi
     assert pilot.ends() == [("login-check", "passed")]
     assert pilot.charges()[0] >= 0.06
     assert pilot.scratch() == []
+
+
+def test_a_login_check_that_wrote_the_token_fails_and_keeps_it_masked(pilot: Pilot) -> None:
+    pilot.configure()
+    pilot.plan()
+    pilot.control(login="leaks")
+
+    failed = pilot.command("login-check")
+
+    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert "revoke" in failed.stdout
+    assert TOKEN not in failed.stdout + failed.stderr
+    [(_, end)] = pilot.ends()
+    assert end != "passed"
+    assert list((pilot.state / "runs" / "login-check").rglob("*.jsonl"))
+    pilot.assert_token_not_kept()
+
+
+@pytest.mark.parametrize(
+    ("stop", "code"), [(signal.SIGINT, 130), (signal.SIGTERM, 143)], ids=["ctrl-c", "term"]
+)
+def test_a_stopped_login_check_is_charged_and_leaves_nothing(
+    stop: signal.Signals, code: int, pilot: Pilot
+) -> None:
+    pilot.configure()
+    pilot.plan()
+    pilot.control(login="hang")
+    harness = pilot.start("login-check")
+    try:
+        pids = pilot.waiting_pids()
+        harness.send_signal(stop)
+        out, errors = harness.communicate(timeout=60)
+    finally:
+        harness.kill()
+        harness.wait(timeout=30)
+
+    assert harness.returncode == code, out + errors
+    assert "Traceback" not in errors
+    assert [name for name, _ in pilot.ends()] == ["login-check"]
+    assert pilot.charges() == [pytest.approx(0.05 * CAPS["run_cap_usd"])]
+    wait_until(lambda: not any(alive(pid) for pid in pids), 10)
+    assert pilot.scratch() == []
+
+
+def test_a_login_check_whose_transcripts_cannot_all_be_searched_fails(pilot: Pilot) -> None:
+    pilot.configure()
+    pilot.plan()
+    pilot.control(login="linked")
+
+    failed = pilot.command("login-check")
+
+    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert "searched" in failed.stdout
+    [(_, end)] = pilot.ends()
+    assert end != "passed"
+    assert pilot.scratch() == []

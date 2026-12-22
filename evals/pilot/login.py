@@ -119,6 +119,8 @@ def login_check(state: Path, caps: Config, token_file: Path | None, *, again: bo
             stderr = _read_if_there(host / "stderr").decode(errors="replace")
             if keeper.leaked:
                 why = f"{LEAKED}: revoke it and log in again"
+            elif faults:  # what was not searched may hold the token
+                why = faults[0]
             elif _replied(lines):
                 why = ""
             else:
