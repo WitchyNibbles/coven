@@ -732,7 +732,12 @@ def _after_install(home: Path) -> None:
         "Codex runs coven's hooks only after you review them: open codex, run /hooks and review "
         "coven's hooks. Sessions already open stay as they are."
     )
-    print("\n".join(_store_writes(home)[0]))
+    # The install has worked by now: a report that cannot be made must not read as a failed setup.
+    try:
+        lines = _store_writes(home)[0]
+    except (OSError, UnicodeDecodeError) as error:
+        lines = [f"Store writes: unknown; {error}"]
+    print("\n".join(lines))
 
 
 def _after_undo(home: Path) -> None:
@@ -777,14 +782,14 @@ def doctor() -> int:
             )
         _minimum(home)
         _ready(home, source, owns_plugin=owned is not None and owned.plugin)
+        print("Coven native Codex local development configuration ready")
+        if problems := _hook_problems(home, source):
+            print("\n".join(["Shared memory: not active", *problems]))
+        else:
+            print("Shared memory: active in sessions started from now on")
+        writes, too_wide = _store_writes(home)
+        print("\n".join(writes))
     except (OSError, UnicodeDecodeError) as error:
         raise CovenError(f"native Codex doctor failed: {error}") from error
-    print("Coven native Codex local development configuration ready")
-    if problems := _hook_problems(home, source):
-        print("\n".join(["Shared memory: not active", *problems]))
-    else:
-        print("Shared memory: active in sessions started from now on")
-    writes, too_wide = _store_writes(home)
-    print("\n".join(writes))
     print("Guarded production and persistent GM/PM: unsupported")
     return 1 if problems or too_wide else 0

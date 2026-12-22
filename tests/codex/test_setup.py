@@ -1463,6 +1463,44 @@ def test_doctor_says_when_the_rules_could_not_be_checked(
     assert lines[-1] == UNSUPPORTED
 
 
+def _delete_the_current_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+
+
+def test_doctor_in_a_deleted_folder_fails_without_a_traceback(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _setup() == 0
+    _delete_the_current_folder(tmp_path, monkeypatch)
+    capsys.readouterr()
+
+    assert cli.main(["codex", "doctor"]) == 1
+
+    assert "native Codex doctor failed: " in capsys.readouterr().err
+
+
+def test_setup_that_installed_does_not_say_it_failed_in_a_deleted_folder(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _delete_the_current_folder(tmp_path, monkeypatch)
+
+    assert _setup() == 0
+
+    said = capsys.readouterr()
+    assert native.installed
+    assert "setup failed" not in said.err
+    assert any(line.startswith("Store writes: unknown; ") for line in said.out.splitlines())
+
+
 def test_setup_says_the_hooks_need_a_review(
     native: FakeCodex, capsys: pytest.CaptureFixture[str]
 ) -> None:
