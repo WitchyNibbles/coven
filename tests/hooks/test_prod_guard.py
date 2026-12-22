@@ -5224,8 +5224,6 @@ CODEX_WRITERS_RUN = [  # `codex setup` writes the Codex home, in the same forms 
     "coven codex ${s}",
     "coven codex $(printf setup)",
     'coven codex "$(printf setup)"',
-    "coven codex `printf setup`",
-    "coven memory `printf sync`",
     "xargs coven codex < f",
     "xargs -I{} coven codex {} < f",
     "parallel coven codex ::: setup",
@@ -5320,6 +5318,42 @@ def test_writer_refusal_names_the_subcommand(
 ) -> None:
     proc = run(bash(command), role="pm")
     assert (proc.returncode, proc.stderr.strip()) == (2, message)
+
+
+BACKTICKED_SECOND_WORDS = [  # backticks give the word after `codex` or `memory`
+    "coven codex `printf setup`",
+    "coven memory `printf sync`",
+    'coven codex "`printf setup`"',
+    "coven codex `true` setup",
+    'sh -c "coven codex \\`printf setup\\`"',
+]
+MARKDOWN_MENTIONS = [  # a closing backtick right after `memory` or `codex` in text
+    "sed -i 's/`coven memory`/the memory commands/' README.md",
+    "sed -n '/`coven codex`/p' codex/README.md",
+    "awk '/`coven memory`/ {print}' docs/known-gaps.md",
+    "python3 -c \"print('run `coven memory` here')\"",
+    "python3 - <<'EOF'\ntext = 'run `coven codex` here'\nprint(text)\nEOF",
+    "node -e \"console.log('see `coven memory`')\"",
+    "git log --grep='`coven memory`'",
+    "git log -S '`coven codex`' --oneline",
+    "gh api repos/o/r/issues -f body='run `coven memory`'",
+    "jq -n --arg text '`coven codex`' '$text'",
+    "cat > notes.md <<EOF\nrun \\`coven memory\\` here\nEOF",
+    "coven guard explain 'echo `coven memory`'",
+]
+
+
+@pytest.mark.parametrize("command", BACKTICKED_SECOND_WORDS)
+def test_pm_cannot_give_the_second_word_from_backticks(run: Run, store: Path, command: str) -> None:
+    assert_pm_refused_gm_not(run, command, "cannot run coven")
+
+
+@pytest.mark.parametrize("command", MARKDOWN_MENTIONS)
+def test_pm_may_name_a_nested_command_between_markdown_backticks(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
 
 
 def assert_pm_refused_gm_not(run: Run, command: str, refusal: str) -> None:

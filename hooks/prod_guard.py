@@ -105,8 +105,8 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   that prints (`_printing_commands`) on a line with no `$`, backtick, `<` or unquoted
   parenthesis (`_file_name_words`); written to a file, piped to a shell, `xargs` or a writer, or
   captured, it may become a command, so it stays refused;
-- run `coven approve`, `coven setup`, `coven memory adopt|init|sync`, or `coven` with a
-  subcommand the guard cannot tell;
+- run `coven approve`, `coven setup`, `coven codex setup`, `coven memory adopt|init|sync`, or
+  `coven` with a subcommand the guard cannot tell;
 - run a remote CLI (ssh, scp, rsync, psql, curl and the like) whose host is not written out in the
   command, since a target pattern could not see it.
 
@@ -150,7 +150,9 @@ default, since the command may run under others.
 Known limits of the restricted rules: a path built in code (`python3 -c "...'~/cov'+'en-memory'"`)
 is not read; in the user folder's zone a written `${...}`, `$X` or `$(...)` that may lead there
 fails closed (`_writes_unpinned`), as do a loop and an `xargs` over it, but a plain `$D/x` stays
-allowed (`D=$(echo ~/.cla)ude; rm -rf $D/skills` gets through).
+allowed (`D=$(echo ~/.cla)ude; rm -rf $D/skills` gets through). A backtick glued to `coven memory`
+or `coven codex` is not read as giving the second word (`` coven codex`echo ' setup'` `` gets
+through).
 
 Limits. The whole check has a deadline of DEADLINE seconds and each git call a timeout; past either,
 the call is refused. The guard is best effort against a session that follows its role: its rules are
@@ -6605,13 +6607,15 @@ def _runnable(words: Sequence[str]) -> list[int]:
     return indices
 
 
-def _writer_at(words: Sequence[str], index: int, *, fed: bool, cut: bool) -> str | None:
+def _writer_at(
+    words: Sequence[str], index: int, *, fed: bool, cut: bool, glued: bool
+) -> str | None:
     """The refused subcommand a program at `index` runs, UNTOLD_SUBCOMMAND when coven runs
     one the text does not show, or None. A word holding `$` counts as coven when a refused
     subcommand follows it (`$g setup`); coven's own subcommand is untold when it holds `$`,
-    when a backtick cuts the command before it or before its second word, or when xargs or
-    parallel (`fed`) supplies the arguments. A coven name with an expansion glued after it
-    (`coven${IFS}setup`) has an untold subcommand too."""
+    when a backtick cuts the command before it or before its second word (but not one `glued`
+    to the first word), or when xargs or parallel (`fed`) supplies the arguments. A coven name
+    with an expansion glued after it (`coven${IFS}setup`) has an untold subcommand too."""
     word = words[index]
     name, dollar, _ = word.partition("$")
     if dollar and _names_coven(name):
@@ -6621,7 +6625,8 @@ def _writer_at(words: Sequence[str], index: int, *, fed: bool, cut: bool) -> str
         return sub if "$" in word and sub in REFUSED_SUBCOMMANDS else None
     if sub in REFUSED_SUBCOMMANDS:
         return sub
-    if fed or (cut and (sub is None or sub in NESTED_COMMANDS)) or (sub is not None and "$" in sub):
+    untold_by_cut = cut and (sub is None or (sub in NESTED_COMMANDS and not glued))
+    if fed or untold_by_cut or (sub is not None and "$" in sub):
         return UNTOLD_SUBCOMMAND
     return None
 
@@ -6636,8 +6641,11 @@ def _segment_writer(segment: str, *, continued: bool, cut: bool) -> str | None:
         return first
     head = _command_head(words).indices
     runner = next((i for i in head if _basename(words[i]) in INPUT_RUNNERS), len(words))
+    # A backtick right after `memory` or `codex` (escaped or not) most often closes markdown
+    # text; one that gives the second word follows a space or a quote.
+    glued = segment.rstrip("\\").endswith(tuple(NESTED_COMMANDS))
     for index in _runnable(words):
-        found = _writer_at(words, index, fed=runner < index, cut=cut)
+        found = _writer_at(words, index, fed=runner < index, cut=cut, glued=glued)
         if found:
             return found
     return None
