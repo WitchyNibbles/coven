@@ -347,6 +347,9 @@ Each run made one Bash call that writes a marker file.
 | Timeout, command missing, file not executable | **Command ran** | Blocked |
 | Exit 0 with plain text on stdout | Command ran | **Command ran** |
 | Late but inside the timeout, deny with a reason | Blocked | Blocked |
+| A stray line on stdout, then a JSON deny, exit 0 | not run | **Command ran** |
+| A JSON deny and then more text, or two JSON objects | not run | Blocked, as a failure |
+| A stray line on stdout, then exit 2 with a reason on stderr | not run | Blocked, with the reason |
 
 `onFailure` is in the source and in the experimental schema, and not on the hooks
 page. `hooks/list` does not show it. A hook that exceeds its timeout is killed
@@ -374,6 +377,12 @@ no answer in three runs of three.
   skipped and the call runs. The same failure on `SessionStart` with `block`
   sends no model request and `codex exec` exits 0 with no message.
 - A plugin hook that was never trusted is skipped, whatever `onFailure` says.
+- A release that adds a hook does not inherit trust. After a reviewed release with
+  `SessionStart` only, the next one listed `SessionStart` as `modified` and the added
+  `PreToolUse` as `untrusted`, and the call ran. Between removing the old plugin and
+  adding the new one there is no hook, and the call ran too.
+- A thread that was open before the review keeps running without the hook. A new
+  thread on the same app-server gets it.
 - Installing the same content again needs no new review. Removing the plugin
   leaves its trust entries in `config.toml`.
 
@@ -384,14 +393,49 @@ no answer in three runs of three.
 | `--disable hooks`, `-c features.hooks=false` | Hooks off, no message; `hooks/list` is empty |
 | `[features] hooks = false` in a trusted project's `.codex/config.toml` | Hooks off, no message |
 | Plugin removed or disabled, `--disable plugins` | Plugin hooks gone, no message |
+| `[plugins."<id>"] enabled = false` in a trusted project's config | Plugin hooks gone, no message |
+| `codex exec --ignore-user-config` | Plugin hooks gone, no message |
+| `-p <profile>` whose file has `[features] hooks = false` | Hooks off, no message |
 | `hooks.state` or `plugins = false` in a project's config | No effect on the user's hooks |
 | Hooks file deleted or hooks turned off while a session runs | The session keeps its hooks |
-| `/etc/codex/requirements.toml` with `[features] hooks = true` | Neither `--disable hooks` nor a project's config turns them off |
+| `/etc/codex/requirements.toml` with `[features] hooks = true` | `--disable hooks` and `hooks = false` no longer work. The plugin rows above still do, also with `plugins = true` pinned |
 
 The last row was tried in a private `/etc` (bubblewrap). The file needs root to
 write. The same file can pin `unified_exec_tty = false` and `plugins = true`.
 `configRequirements/read` returns the pins, or `requirements: null` without the
 file.
+
+### Managed hooks
+
+The same root-owned file can hold a hook: a `[hooks]` section with `managed_dir` and
+`[[hooks.PreToolUse]]`. It was run in a private `/etc`, first with a test script and
+then with a copy of coven's real engines. It needs no plugin and no review, and
+`hooks/list` shows it as `managed`.
+
+| Tried against the managed hook | Result |
+|---|---|
+| A trusted project that sets `hooks`, `plugins` and the plugin to false | Blocked |
+| `--disable hooks`, `-c features.hooks=false`, a profile, `--ignore-user-config` | Blocked |
+| `enabled = false` for its key in a project's config or by `-c` | Blocked |
+| Crash, exit 1, timeout, broken JSON, missing script, missing interpreter, with `onFailure: "block"` | Blocked |
+| Exit 0 with plain text | **Command ran** |
+| The same file without `[features] hooks = true`, and `--disable hooks` or a project's `hooks = false` | **Command ran** |
+| The same file without `unified_exec_tty = false`, and text typed into a terminal | **Typed command ran**, no hook saw it |
+| A thread that was open before the file appeared | **Command ran**; a new thread on the same server was blocked |
+
+`managed_dir` names the folder in listings. The command itself is what the file says,
+so the script, its folder and its interpreter have to belong to root. A
+`requirements.toml` that does not parse stops Codex with an error; an unknown feature
+name does not. `configRequirements/read` returns the hook's command, timeout and
+`onFailure`, and the pins.
+
+Plugin hook and managed hook ran side by side: 1.1 to 1.4 s for a whole run with
+both, 0.9 to 1.2 s with the plugin hook alone, 1.2 to 1.4 s with the managed hook
+alone. The gate took about 0.21 s a call with bytecode and 0.47 s from a folder without
+it that it cannot write.
+
+A process that starts Codex in a mount namespace of its own, as these runs did, decides
+which `/etc` Codex sees. So does whoever can use `sudo` without a password.
 
 ### Which calls a hook sees
 
@@ -411,8 +455,39 @@ and the agent tools. The outer code-mode `exec` call raises no hook of its own.
 - A heredoc `apply_patch` as the whole shell command raises `Bash` and then
   `apply_patch`. After another command (`true; apply_patch <<...`) it raises
   `Bash` alone, and the patch still applies.
-- A hook that rewrites a command does not change what the other hooks see. One
+- A hook that rewrites a call (`updatedInput`) does not change what the other hooks see,
+  in either order. The rewritten command or patch then runs, and no hook judged it. One
   denial among several hooks blocks the call.
+- `shell_environment_policy.set`, also from a trusted project's config, gave the command
+  another `HOME` and another variable. The hook's environment did not change.
+- The `shell` parameter of a call is not in the hook's input. It did not matter: a
+  script or `python3` named there did not run, Codex used `sh`, bash or zsh instead.
+
+### Names and paths as the hook sees them
+
+**MCP tools.** Every character but ASCII letters, digits and `_` becomes `_`: server
+`prod-db` with tool `run-query` is `mcp__prod_db__run_query`, and `a.b` is `a_b`. Blanks
+from this at the start of a tool's name are dropped. When two tools collapse into one
+name, each gets `_` and the first 12 hex digits of the SHA-1 of
+`server NUL server NUL NUL tool NUL tool`; when two servers do, the server's part gets a
+hash. A name longer than 128 characters is cut and hashed the same way, and a long
+server name can push the tool's name out completely. The hook's name can differ by an
+underscore from the one the model uses. A comparison that ignores the separators and
+12-digit hashes found all 61 of 61 names, and also some neighbours.
+
+**Paths of `apply_patch` and `view_image`.** `~` and `$HOME` are plain folder names, and
+`..` is collapsed as text before links are followed. For a patch,
+`normpath(join(cwd, path))` was the file Codex wrote in 12 cases of 12, with symlinked
+folders in five; `realpath(join(cwd, path))` was wrong in four of them. An update through
+a link to a file changes the target, and a delete removes the link.
+
+**Patch headers.** Vertical tab, form feed, U+0085, U+00A0, U+2028 and U+3000 are
+accepted before `***`, dropped at the end of a name and kept inside it. U+001C and U+001F
+are refused before `***` and kept at the end of a name, where Python's `str.strip()`
+drops them. A second blank after the colon belongs to the name.
+
+**A patch in a shell command.** `cd sub && apply_patch <<...` raises `Bash` and then
+`apply_patch` with `cwd` set to `sub`. `cd sub; apply_patch <<...` raises `Bash` alone.
 
 ### Identity
 
@@ -464,7 +539,7 @@ to `$CODEX_HOME` and to the role record. A resume and a fork of it without the
 variable were refused the store write as well. Each run took 1.2 to 2.5 s in
 total. The hooks stayed trusted after writing their bytecode.
 
-Three things need translating:
+These things need translating:
 
 - `apply_patch` passes the production guard unless each path becomes an `Edit`
   with a `file_path`. Judging the raw patch as text also refuses a harmless patch
@@ -473,11 +548,30 @@ Three things need translating:
   Code's user folder protects the Codex home. No new rule is needed.
 - `${CODEX_HOME}/config.toml` passes as written and is refused once the variable
   is renamed to `CLAUDE_CONFIG_DIR`.
+- Doing only that is wrong. An approval for `CLAUDE_CONFIG_DIR=/x psql ...` then let
+  `CODEX_HOME=/x psql ...` through, one for `CODEX_HOME=/y psql ...` never matched, and a
+  `pm` session could write to the user's own `CLAUDE_CONFIG_DIR`. Judging the call as
+  written and then a second time with the change gave the right answer in each case.
+- The guard compares tool names exactly. A target `mcp__prod-db__run-query` did not stop
+  `mcp__prod_db__run_query`.
+- The guard expands `~` and variables before it resolves a path. As `pm`, patches of
+  `~/../../coven-memory/user/x.md`, `$HOME/../../coven-memory/user/x.md`,
+  `~/../../.config/coven/config.json` and `~/../../.codex/config.toml` were allowed with
+  the raw path and refused with `normpath(join(cwd, path))`. A folder named `$HOME` that
+  links to the store passed even then, and was refused with its `realpath`.
+- A shell patch (`true; apply_patch <<...`) into the store or coven's config was refused
+  from its text, also after a `cd` and with a relative path. One of
+  `~/../../.codex/config.toml` was allowed.
+- For a user of the machine who has no coven config, the gate refuses only what the
+  secrets check refuses.
 
 Two things the spec wants are not covered by any existing rule:
 
 - The guard refuses a restricted session that starts `claude`. It has no such rule
-  for `codex`: `codex exec --disable hooks` passes.
+  for `codex`. As `pm`, these pass: `codex exec --disable hooks`, `codex features disable
+  hooks`, `codex plugin remove`, `codex plugin marketplace remove`, `codex mcp add`,
+  `codex queue`, `coven codex undo`, and a write to a project's `.codex/config.toml` or to
+  `/etc/codex`.
 - Neither `deny_secrets.py` nor the guard refuses a command that reads
   `$CODEX_HOME/auth.json`. The same holds for `~/.claude/.credentials.json` in
   Claude Code. The paths were tried in a scratch home with no such files.
@@ -486,7 +580,9 @@ Two things the spec wants are not covered by any existing rule:
 
 - The TUI: its trust review, its startup warning, `/clear` and the real shared
   daemon.
-- macOS, Windows, hosted web search and MCP Apps calls.
+- macOS, Windows, hosted web search, MCP Apps calls and remote environments.
+- `/etc/codex` with real root ownership: the runs used a private `/etc` whose files
+  belonged to the user.
 - A live model.
 - Whether a later Codex keeps `onFailure`, the trust of plugin files or the
   transcript's first line as they are.
