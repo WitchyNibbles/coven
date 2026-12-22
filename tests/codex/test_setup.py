@@ -274,6 +274,65 @@ def test_doctor_refuses_bad_native_state(native: FakeCodex, case: str) -> None:
     assert cli.main(["codex", "doctor"]) == 1
 
 
+def _bytecode(fake: FakeCodex) -> Path:
+    """What Python leaves in the installed copy once a hook has run."""
+    path = fake.cache / "hooks/__pycache__/launch.cpython-312.pyc"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"compiled")
+    return path
+
+
+def test_bytecode_in_the_cache_is_not_a_change(native: FakeCodex) -> None:
+    assert _setup() == 0
+    _bytecode(native)
+    assert cli.main(["codex", "doctor"]) == 0
+    assert _setup("--undo") == 0
+    assert not native.cache.exists()
+
+
+def _source_file_beside_bytecode(fake: FakeCodex) -> None:
+    _bytecode(fake).with_name("launch.py").write_text("raise SystemExit\n")
+
+
+def _link_beside_bytecode(fake: FakeCodex) -> None:
+    _bytecode(fake).with_name("hooklog.cpython-312.pyc").symlink_to(fake.source / "agents")
+
+
+def _linked_bytecode_folder(fake: FakeCodex) -> None:
+    elsewhere = _bytecode(fake).parent.rename(fake.home / "elsewhere")
+    (fake.cache / "hooks/__pycache__").symlink_to(elsewhere)
+
+
+def _bytecode_outside_its_folder(fake: FakeCodex) -> None:
+    _bytecode(fake).rename(fake.cache / "hooks/launch.pyc")
+
+
+def _bytecode_in_a_deeper_folder(fake: FakeCodex) -> None:
+    deeper = _bytecode(fake).parent / "more"
+    deeper.mkdir()
+    (deeper / "launch.pyc").write_bytes(b"compiled")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _source_file_beside_bytecode,
+        _link_beside_bytecode,
+        _linked_bytecode_folder,
+        _bytecode_outside_its_folder,
+        _bytecode_in_a_deeper_folder,
+    ],
+)
+def test_any_other_new_file_in_the_cache_is_a_change(
+    native: FakeCodex, change: Callable[[FakeCodex], None]
+) -> None:
+    assert _setup() == 0
+    change(native)
+    assert cli.main(["codex", "doctor"]) == 1
+    assert _setup("--undo") == 1
+    assert native.cache.is_dir()
+
+
 def test_older_cli_refused(native: FakeCodex) -> None:
     native.cli_version = "codex-cli 0.178.0"
     assert _setup() == 1

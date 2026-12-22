@@ -194,6 +194,11 @@ def _file_bytes(path: Path) -> bytes:
     return path.read_bytes()
 
 
+def _is_bytecode(path: Path) -> bool:
+    """Whether `path` is what Python writes beside a hook that ran; Codex's trust skips it too."""
+    return path.suffix == ".pyc" and path.parent.name == "__pycache__" and path.is_file()
+
+
 def _tree_digest(root: Path) -> str:
     if root.is_symlink() or not root.is_dir():
         raise CovenError(f"{root}: expected a package directory, no symlinks")
@@ -201,7 +206,7 @@ def _tree_digest(root: Path) -> str:
     for path in sorted(root.rglob("*")):
         if path.is_symlink():
             raise CovenError(f"{path}: package contains a symlink")
-        if path.is_dir():
+        if path.is_dir() or _is_bytecode(path):
             continue
         entries[path.relative_to(root).as_posix()] = _hash(_file_bytes(path))
     if not entries:

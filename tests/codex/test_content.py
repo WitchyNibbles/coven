@@ -1,15 +1,19 @@
 """Public renderer contract and generated content parity."""
 
 import json
+import os
 import re
 import shutil
+import sys
 import tomllib
 from pathlib import Path
 
 import pytest
+from isolation import require_scratch_home
 from support import REPO
 
-from coven.codex.content import ContentError, render_content
+from coven.codex.content import HOOK_FILES, ContentError, render_content
+from coven.proc import run_reaped
 
 SKILLS = {
     "ceo-review",
@@ -17,6 +21,7 @@ SKILLS = {
     "office-hours",
     "grill-me",
     "project-standard",
+    "shared-memory",
     "native-development",
 }
 ROLES = {"coven-explorer", "coven-implementer", "coven-reviewer", "coven-final-reviewer"}
@@ -27,7 +32,7 @@ def _tree(root: Path) -> dict[Path, bytes]:
 
 
 def _sources(tmp_path: Path) -> Path:
-    for source in ("skills", "agents", ".claude-plugin", "codex/overrides"):
+    for source in ("skills", "agents", "hooks", ".claude-plugin", "codex/overrides"):
         shutil.copytree(REPO / source, tmp_path / source)
     return tmp_path
 
@@ -45,6 +50,7 @@ def test_marketplace_package_and_role_metadata(tmp_path: Path) -> None:
     manifest = json.loads((package / ".codex-plugin/plugin.json").read_text())
     assert manifest["name"] == "coven"
     assert manifest["skills"] == "./skills/"
+    assert manifest["hooks"] == "./hooks/hooks.json"
     assert (
         manifest["version"]
         == json.loads((REPO / ".claude-plugin/plugin.json").read_text())["version"]
@@ -179,3 +185,94 @@ def test_grill_me_native_metadata_has_interface(tmp_path: Path) -> None:
     assert "  display_name:" in metadata
     assert "  short_description:" in metadata
     assert "  allow_implicit_invocation: false" in metadata
+
+
+def _package(tmp_path: Path) -> Path:
+    render_content(REPO, tmp_path / "output")
+    return tmp_path / "output/plugins/coven"
+
+
+def _session_handlers(package: Path) -> list[dict[str, object]]:
+    hooks = json.loads((package / "hooks/hooks.json").read_text())["hooks"]
+    return [handler for group in hooks["SessionStart"] for handler in group["hooks"]]
+
+
+def test_hook_files_are_byte_identical_copies(tmp_path: Path) -> None:
+    package = _package(tmp_path)
+    for name in HOOK_FILES:
+        assert (package / "hooks" / name).read_bytes() == (REPO / "hooks" / name).read_bytes(), name
+
+
+def test_the_session_hook_runs_from_the_package_alone(tmp_path: Path) -> None:
+    package = tmp_path / "installed"
+    shutil.copytree(_package(tmp_path), package)
+    store = tmp_path / "store"
+    for folder, line in (
+        ("user", "- [Tea](likes-tea.md): they like tea"),
+        ("projects/app", "- [Build](build.md): how it builds"),
+    ):
+        (store / folder).mkdir(parents=True)
+        (store / folder / "INDEX.md").write_text(line + "\n")
+    config = require_scratch_home() / ".config/coven/config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"memory_path": str(store)}))
+    project = tmp_path / "app"
+    project.mkdir()
+    # The fields of the SessionStart payload that Codex 0.179.0 was seen to send.
+    payload = {
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "session_id": "0199c000-0000-7000-8000-000000000001",
+        "cwd": str(project),
+        "transcript_path": str(tmp_path / "rollout.jsonl"),
+    }
+    python = tmp_path / "bin/python3"
+    python.parent.mkdir()
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{python.parent}{os.pathsep}{os.environ['PATH']}",
+        "PLUGIN_ROOT": str(package),
+    }
+    [handler] = _session_handlers(package)
+
+    done = run_reaped(
+        ["sh", "-c", str(handler["command"])], input=json.dumps(payload), env=env, timeout=60
+    )
+
+    assert done.returncode == 0, done.stderr
+    context = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "- [Tea](likes-tea.md): they like tea" in context
+    assert "- [Build](build.md): how it builds" in context
+
+
+def test_session_hooks_never_block(tmp_path: Path) -> None:
+    handlers = _session_handlers(_package(tmp_path))
+    assert handlers
+    assert all("onFailure" not in handler for handler in handlers)
+
+
+def test_codex_does_not_cut_the_memory_block(tmp_path: Path) -> None:
+    [handler] = _session_handlers(_package(tmp_path))
+    assert handler["additionalContextLimit"] == 0
+
+
+def test_the_codex_skill_writes_only_through_save(tmp_path: Path) -> None:
+    skill = (_package(tmp_path) / "skills/shared-memory/SKILL.md").read_text()
+    assert "coven memory save" in skill
+    assert "git -C" not in skill
+    assert "git rm" not in skill
+    assert "the Read tool" not in skill
+    assert "`user/prod-*.md`" in skill  # what save refuses is the general manager's
+
+
+def test_a_missing_hook_file_does_not_replace_existing_output(tmp_path: Path) -> None:
+    source = _sources(tmp_path / "repo")
+    out = tmp_path / "out"
+    render_content(source, out)
+    original = _tree(out)
+    (source / "hooks/launch.py").unlink()
+    with pytest.raises(ContentError, match=r"hooks/launch\.py"):
+        render_content(source, out)
+    assert _tree(out) == original

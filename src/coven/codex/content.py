@@ -1,4 +1,4 @@
-"""Render Coven's development skills and roles into a local Codex marketplace."""
+"""Render Coven's skills, roles and session hook into a local Codex marketplace."""
 
 from __future__ import annotations
 
@@ -12,9 +12,70 @@ from coven import paths
 from coven.content import split_frontmatter
 
 CONTENT: Final = paths.root() / "codex" / "content"
-SKILLS: Final = ("ceo-review", "clean-code", "grill-me", "office-hours", "project-standard")
+SKILLS: Final = (
+    "ceo-review",
+    "clean-code",
+    "grill-me",
+    "office-hours",
+    "project-standard",
+    "shared-memory",
+)
 ROLES: Final = ("explorer", "implementer", "reviewer", "final-reviewer")
 PACKAGE: Final = Path("plugins/coven")
+HOOKS: Final = Path("hooks/hooks.json")
+# The engines of `hooks/` that the plugin ships, copied byte for byte.
+HOOK_FILES: Final[tuple[str, ...]] = (
+    "fail-closed.sh",
+    "hook_support.py",
+    "hooklog.py",
+    "launch.py",
+    "memory_context.py",
+    "project_key.py",
+)
+# No `onFailure`: a session start that blocks sends no request and says nothing. The limit is 0
+# because `memory_context.py` already stops at 8,000 characters, and Codex would cut the middle.
+SESSION_HOOKS: Final = {
+    "hooks": {
+        "SessionStart": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": 'sh "${PLUGIN_ROOT}/hooks/fail-closed.sh" '
+                        '"${PLUGIN_ROOT}/hooks/memory_context.py"',
+                        "timeout": 30,
+                        "additionalContextLimit": 0,
+                    }
+                ]
+            }
+        ]
+    }
+}
+# What the memory skill says for Claude Code, and what it says for Codex, whose sandbox cannot
+# write the store: only `coven memory save` writes it from there.
+MEMORY_WORDING: Final = (
+    ("`/coven:setup`", "`coven setup`"),
+    ("that turn out wrong with `git rm`.", "that turn out wrong."),
+    (
+        """- **One commit per change:**
+  `git -C <store> add <files> && git -C <store> commit -m "memory: <add|update|remove> <slug>"`,
+  with `<files>` relative to the store (or absolute), for example
+  `git -C <store> add user/<name>.md`. The store's pre-commit hook refuses text that looks like a
+  token and rebuilds the indexes, so never use `--no-verify`. On an `index.lock` error, retry once,
+  then tell the user.
+""",
+        """- **One commit per change:** Write the entry to a file in the project or the temporary folder.
+  Run `coven memory save projects/<key>/<name>.md --from <file> -m 'memory: add <slug>'`, or
+  `--delete` instead of `--from <file>`, and then `coven memory sync`. Keep each command plain: no
+  `cd`, variable, pipe or redirect, or Codex runs it in the sandbox, where the store is read-only.
+  If it still fails there, ask for approval to run it outside. The store's pre-commit hook refuses
+  text that looks like a token and rebuilds the indexes. `save` refuses `systems/` entries,
+  `user/prod-*.md` and `projects/<key>/*-state.md`: only the general manager writes those.
+""",
+    ),
+    ("the `coven:manager` skill writes", "the general manager writes"),
+    ("entry with the Read tool.", "entry by reading its file."),
+)
 
 
 class ContentError(Exception):
@@ -113,6 +174,7 @@ def _manifests(repo: Path, out: Path) -> None:
         "version": _version(repo),
         "description": "Coven's native development skills for Codex",
         "skills": "./skills/",
+        "hooks": f"./{HOOKS.as_posix()}",
     }
     _write(out / ".agents/plugins/marketplace.json", _json_text(marketplace))
     _write(out / PACKAGE / ".codex-plugin/plugin.json", _json_text(manifest))
@@ -125,6 +187,9 @@ def _skill(repo: Path, out: Path, name: str, root: Path) -> None:
         description = _replace(
             description, "superpowers:brainstorming", "a separate design review", rel
         )
+    if name == "shared-memory":
+        for old, new in MEMORY_WORDING:
+            body = _replace(body, old, new, rel)
     folder = out / PACKAGE / "skills" / name
     # JSON string quoting is valid YAML and avoids punctuation in plain scalars.
     _write(
@@ -143,6 +208,17 @@ def _skill(repo: Path, out: Path, name: str, root: Path) -> None:
             '  short_description: "Work through a design with focused questions"\n'
             "policy:\n  allow_implicit_invocation: false\n",
         )
+
+
+def _session_hook(repo: Path, out: Path) -> None:
+    package = out / PACKAGE
+    _write(package / HOOKS, _json_text(SESSION_HOOKS))
+    for name in HOOK_FILES:
+        rel = Path("hooks") / name
+        try:
+            shutil.copy2(repo / rel, package / rel)
+        except OSError as error:
+            raise ContentError(f"{rel}: {error}") from error
 
 
 def _role(repo: Path, out: Path, name: str) -> None:
@@ -204,6 +280,7 @@ def render_content(repo: Path, out: Path) -> None:
     with tempfile.TemporaryDirectory(dir=out.parent) as temp:
         stage = Path(temp) / "content"
         _manifests(repo, stage)
+        _session_hook(repo, stage)
         for skill in SKILLS:
             _skill(repo, stage, skill, Path("skills"))
         _skill(repo, stage, "native-development", Path("codex/overrides/skills"))
