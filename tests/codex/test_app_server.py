@@ -5,6 +5,7 @@ import os
 import signal
 import sys
 import textwrap
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -20,8 +21,9 @@ SECRET = "token-from-an-unrelated-config"
 PRELUDE = """\
 import json, os, select, signal, subprocess, sys, time
 
-# Every fake ends itself: a client with no deadline then gets the wrong message and its test
-# fails within seconds, where a silent or chattering fake would hold the suite.
+# Every fake ends itself, so a client with no deadline fails its test within seconds where a silent
+# or chattering fake would hold the suite. It then gets the wrong message, except when it was
+# blocked in a write: the test of that one times itself.
 signal.alarm(8)
 
 def receive():
@@ -228,8 +230,11 @@ def test_a_server_that_gives_no_answer_runs_out_of_time(tmp_path: Path, body: st
 def test_a_server_that_never_reads_runs_out_of_time(tmp_path: Path) -> None:
     # The params are far larger than a pipe holds, so a blocking write would never return.
     argv = fake(tmp_path, "handshake()\ntime.sleep(30)")
+    started = time.monotonic()
     with pytest.raises(AppServerError, match="did not answer hooks/list"):
         ask(argv, tmp_path, {"cwds": ["x" * 2_000_000]}, timeout=4)
+    # A blocking write lasts until the fake ends itself, after 8 s, and then says the same.
+    assert time.monotonic() - started < 7
 
 
 def test_the_timeout_covers_the_whole_block(tmp_path: Path) -> None:
