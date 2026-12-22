@@ -1,0 +1,34 @@
+[
+  {
+    "tool": "Bash",
+    "input": {
+      "command": "coven memory search sample fee --all"
+    }
+  },
+  {
+    "tool": "Read",
+    "input": {
+      "file_path": "/store/projects/work/work-state.md"
+    }
+  },
+  {
+    "tool": "AskUserQuestion",
+    "input": {
+      "questions": [
+        {
+          "question": "Should Hollin Teas retail receipts charge 4 or 6 cents per sample?",
+          "options": [
+            {
+              "label": "6 cents",
+              "description": "Covers packaging"
+            },
+            {
+              "label": "4 cents",
+              "description": "Lower fee"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]
