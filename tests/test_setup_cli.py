@@ -709,3 +709,42 @@ def test_a_store_without_a_guard_and_a_remote_gets_no_guard_warning(
 
     assert code == 0
     assert GUARDED_REMOTE_WARNING not in capsys.readouterr().err
+
+
+def test_base_merges_given_twice_are_both_listed_and_added_to_the_next_run(
+    store: Path, capsys: pytest.CaptureFixture[str]
+):
+    base = ("--yes", "--memory-path", str(store), "--pm-base-merge")
+    assert run_setup(*base, "acme/shop:main", "--pm-base-merge", "acme/site:trunk") == 0
+    assert 'pm_base_merge: (missing) -> ["acme/shop:main", "acme/site:trunk"]' in (
+        capsys.readouterr().out
+    )
+
+    assert run_setup(*base, "acme/shop:main", "--pm-base-merge", "acme/docs:main") == 0
+
+    listed = config.load_config().pm_base_merge
+    assert listed == ("acme/shop:main", "acme/site:trunk", "acme/docs:main")
+
+
+def test_a_bad_base_merge_is_refused_and_says_the_form(
+    store: Path, capsys: pytest.CaptureFixture[str]
+):
+    assert run_setup("--yes", "--memory-path", str(store), "--pm-base-merge", "acme/shop") == 1
+
+    assert "<owner>/<repo>:<base>" in capsys.readouterr().err
+    assert not config.config_file().exists()
+
+
+def test_undo_is_not_combined_with_a_base_merge(capsys: pytest.CaptureFixture[str]):
+    assert run_setup("--undo", "--pm-base-merge", "acme/shop:main") == 1
+    assert "--pm-base-merge" in capsys.readouterr().err
+
+
+def test_undo_of_a_base_merge_keeps_one_added_by_hand(store: Path):
+    assert run_setup("--yes", "--memory-path", str(store), "--pm-base-merge", "acme/shop:main") == 0
+    by_hand = {**read_config(), "pm_base_merge": ["acme/shop:main", "acme/site:main"]}
+    config.config_file().write_text(json.dumps(by_hand))
+
+    assert run_setup("--undo", "--yes") == 0
+
+    assert read_config() == {"pm_base_merge": ["acme/site:main"]}

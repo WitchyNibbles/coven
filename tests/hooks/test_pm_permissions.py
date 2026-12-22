@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import pytest
+from isolation import require_scratch_home
 from support import cpu_clock, load_module
 
 SCRIPT = Path(__file__).resolve().parents[2] / "hooks" / "pm_permissions.py"
@@ -808,7 +809,11 @@ def test_a_refused_push_gets_the_message_that_sends_it_to_the_gm(repo):
 def test_a_command_with_a_push_among_other_things_gets_the_split_message(repo):
     for command in ("git add . && git push origin feature", "git push origin 'feature'"):
         message = denied(command, repo)
-        assert message.startswith(f"{PREFIX} {DENIED}")
+        if command.startswith("git add"):
+            assert message.startswith(f"{PREFIX} Nothing on this line ran.")
+            assert "You may run `git push origin feature` on its own" in message
+        else:
+            assert message.startswith(f"{PREFIX} {DENIED}")
         assert "Only plain pushes of feature branches and read-only git" in message
         assert "run the push as its own command, for example git push -u origin <branch>" in message
 
@@ -2210,9 +2215,27 @@ def assert_allowed(command, repo):
     assert verdict(fill(command, repo), repo) == {"behavior": "allow"}, command
 
 
+MIXED_LINES = {
+    'gh pr create --title "a" ; echo "b"',
+    'gh pr create --fill | tail -n "5"',
+    "gh run view 123 --json status;conclusion",
+    "gh run view 123 --log | grep error",
+    "gh run view 123; rm -rf x",
+    "git status && gh run list",
+    "gh run view 123 | grep x",
+    "git merge --abort; git status",
+    "git status; git merge --no-edit origin/main",
+    "git merge --no-edit origin/main | tail -n 5",
+}
+
+
 def assert_refused(command, repo):
     message = denied(fill(command, repo), repo)
-    assert message.startswith(f"{PREFIX} {DENIED}"), command
+    if command in MIXED_LINES:
+        assert message.startswith(f"{PREFIX} Nothing on this line ran."), command
+        assert "need no approval from this guard" in message
+    else:
+        assert message.startswith(f"{PREFIX} {DENIED}"), command
     return message
 
 
@@ -5597,3 +5620,714 @@ def test_the_module_text_says_xdg_config_home_is_not_covered():
     text = " ".join(pm.__doc__.split())
     assert "GH_CONFIG_DIR" in text
     assert "XDG_CONFIG_HOME is not checked" in text
+
+
+# --- reading CI runs -------------------------------------------------------------------------------
+
+RUN_APPROVED = [
+    "gh run view 123",
+    "gh run view 123 --log",
+    "gh run view 123 --log-failed",
+    "gh run view --log-failed 123",
+    "gh run view 123 --json status,conclusion,headBranch",
+    "gh run view 123 --job 456",
+    "gh run view 123 --job 456 --log",
+    "gh run view 123 --log-failed | tail -n 200",
+    "gh run view 123 --log-failed 2>&1 | tail -n 200",
+    "gh run view 123 --log 2>&1",
+    "gh run view 123 | head",
+    "gh run view 123 --repo Owner/Name",
+    "gh run view 123 --repo=owner/name",
+    "gh run view 123 -R Owner/Name --log-failed",
+    "gh run list",
+    "gh run list --branch feature",
+    "gh run list --branch feat/login-form --limit 5",
+    "gh run list --limit 5 --json databaseId,status",
+    "gh run list --repo Owner/Name --limit 5 | head -5",
+    "cd {repo} && gh run list",
+    "cd {repo} && gh run view 123 --log-failed | tail -n 50",
+]
+
+
+@pytest.mark.parametrize("command", RUN_APPROVED)
+def test_reading_a_ci_run_is_approved(github_repo, command):
+    assert_allowed(command, github_repo)
+    assert guard(request(fill(command, github_repo), github_repo)) == (0, "", "")
+
+
+RUN_REFUSED = [
+    "gh run",
+    "gh run view",
+    "gh run view --log",
+    "gh run view feature",
+    "gh run view 12a",
+    "gh run view 123 456",
+    "gh run view 123 --",
+    "gh run view 123 -- --log",
+    "gh run view 123 --web",
+    "gh run view 123 -w",
+    "gh run view 123 --jq .status",
+    "gh run view 123 -q .status",
+    "gh run view 123 --template x",
+    "gh run view 123 -t x",
+    "gh run view 123 --exit-status",
+    "gh run view 123 --attempt 2",
+    "gh run view 123 --verbose",
+    "gh run view 123 -v",
+    "gh run view 123 -j 456",
+    "gh run view 123 --job",
+    "gh run view 123 --job build",
+    "gh run view 123 --job=456",
+    "gh run view 123 --json",
+    "gh run view 123 --json status;conclusion",
+    "gh run view 123 --json status.name",
+    "gh run view 123 --json --web",
+    "gh run view 123 --json=status",
+    "gh run view 123 --branch feature",
+    "gh run view 123 --log=true",
+    "gh run view 123 --lo",
+    "gh run list feature",
+    "gh run list --branch",
+    "gh run list --branch --web",
+    "gh run list --branch a:b",
+    "gh run list --limit all",
+    "gh run list --limit -1",
+    "gh run list -L 5",
+    "gh run list -b feature",
+    "gh run list --workflow ci.yml",
+    "gh run list --user someone",
+    "gh run list --log",
+    "gh run list --all",
+    "gh run list --web",
+    "gh run rerun 123",
+    "gh run rerun 123 --failed",
+    "gh run cancel 123",
+    "gh run delete 123",
+    "gh run download 123",
+    "gh run download 123 --dir /tmp/x",
+    "gh run watch 123",
+    "gh run watch 123 --exit-status",
+    "gh -R Owner/Name run view 123",
+    "gh --repo Owner/Name run view 123",
+    "gh workflow run ci.yml",
+    # more than one command, another program, or a file
+    "gh run view 123 | sh",
+    "gh run view 123 --log | grep error",
+    "gh run view 123 --log | tail -n 5 | sh",
+    "gh run view 123 --log > log.txt",
+    "gh run view 123 2> err",
+    "gh run view 123 && gh run list",
+    "gh run list; gh run view 123",
+    "gh run view 123; rm -rf x",
+    "gh run view 123 && gh run rerun 123",
+    "gh run view 123 || gh pr view 12",
+    "git status && gh run list",
+    "gh run view 123\ngh run rerun 123",
+    "gh run view 123 & gh run list",
+    "gh run view $(cat id)",
+    "gh run view 123 --title 'x'",
+    "gh run list --branch 'x'",
+    "FOO=1 gh run view 123",
+    "env gh run view 123",
+    'bash -c "gh run view 123"',
+    "/usr/bin/gh run view 123",
+]
+
+
+@pytest.mark.parametrize("command", RUN_REFUSED)
+def test_any_other_gh_run_is_refused_and_by_the_guard_too(github_repo, command):
+    assert_refused(command, github_repo)
+    assert_guarded(command, github_repo)
+
+
+@pytest.mark.parametrize("value", ["Other/Name", "github.com/Owner/Name", "", "Owner"])
+@pytest.mark.parametrize("option", ["--repo ", "--repo=", "-R "])
+def test_a_run_of_another_repository_is_refused(github_repo, option, value):
+    for read in ("view 123", "list"):
+        assert "another repository" in assert_refused(f"gh run {read} {option}{value}", github_repo)
+
+
+@pytest.mark.parametrize("name", ["GH_REPO", "GH_HOST", "GH_CONFIG_DIR"])
+def test_a_gh_override_refuses_reading_runs_but_leaves_gh_pr_alone(github_repo, monkeypatch, name):
+    monkeypatch.setenv(name, "elsewhere")
+    for command in ("gh run view 123", "gh run list --repo Owner/Name"):
+        assert f"{name} is set" in assert_refused(command, github_repo)
+        assert_guarded(command, github_repo)
+    assert_allowed("gh pr view 12", github_repo)
+
+
+def test_a_run_repo_is_checked_in_every_directory_the_command_may_run_in(github_repo, tmp_path):
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", str(other)], check=True, env=clean_env())
+    git(other, "remote", "add", "origin", "https://github.com/acme/two.git")
+    command = f"cd {other}; gh run view 123 --repo acme/two"
+    assert "another repository" in assert_refused(command, github_repo)
+
+
+def test_the_refusal_of_a_rerun_says_the_gm_reruns_a_failed_check_once(github_repo):
+    message = assert_refused("gh run rerun 123 --failed", github_repo)
+    assert "the GM re-runs a failed check once" in message
+
+
+@pytest.mark.parametrize(
+    "command", ["gh run watch 123", "gh run view 123 --web", "gh run view 123 | grep x", "gh run"]
+)
+def test_a_refused_gh_run_names_the_approved_forms(github_repo, command):
+    message = assert_refused(command, github_repo)
+    assert "gh run view <id>" in message
+    assert "gh run list" in message
+    assert "--body-file" not in message
+
+
+def test_the_module_text_describes_the_gh_run_forms():
+    text = " ".join(pm.__doc__.split())
+    assert "gh run view <id>" in text
+    assert "gh run list" in text
+
+
+# --- merging the base into the project manager's own branch ----------------------------------------
+# Nothing here merges: the hook only reads the repository and coven's config.
+
+SHOP_URL = "https://github.com/Acme/shop.git"
+MERGE = "git merge --no-edit origin/main"
+ABORT = "git merge --abort"
+
+
+def write_coven_config(**fields):
+    file = require_scratch_home() / ".config" / "coven" / "config.json"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps(fields))
+    return file
+
+
+@pytest.fixture
+def shop(repo):
+    """A clone on branch feature whose origin is a repository the user listed, with a guard."""
+    set_origin(repo, SHOP_URL)
+    write_coven_config(guard="required", pm_base_merge=["acme/shop:main"])
+    return repo
+
+
+def assert_merge_approved(command, repo):
+    """Both modes let it through: the permission answer allows, and the guard keeps silent."""
+    assert_allowed(command, repo)
+    assert guard(request(fill(command, repo), repo)) == (0, "", ""), command
+
+
+def assert_merge_refused(command, repo):
+    """Both modes refuse it, and the message names the two forms and who can list a repo."""
+    message = assert_refused(command, repo)
+    assert_guarded(fill(command, repo), repo)
+    assert "git merge --no-edit <remote>/<base>" in message
+    assert "git merge --abort" in message
+    assert "coven setup --pm-base-merge" in message
+    assert "only the user" in message
+    return message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        MERGE,
+        ABORT,
+        f"{MERGE} 2>&1",
+        "git --no-pager merge --no-edit origin/main",
+        "git -C {repo} merge --no-edit origin/main",
+        "git -C {repo} merge --abort",
+        "cd {repo} && git merge --no-edit origin/main",
+        "cd {repo}; git merge --no-edit origin/main",
+    ],
+)
+def test_the_base_merge_and_its_abort_are_approved_in_a_listed_repo(shop, command):
+    assert_merge_approved(command, shop)
+
+
+def test_the_installed_hook_approves_a_base_merge(shop, run_hook):
+    done = run_hook(SCRIPT, request(MERGE, shop), {ROLE: "pm"})
+    assert json.loads(done.stdout)["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/acme/SHOP",
+        scp_url("git", "github.com", "acme/shop.git"),
+        ssh_url("git", "github.com", "/acme/shop.git"),
+    ],
+)
+def test_the_listed_repo_is_read_from_each_github_url_form(shop, url):
+    set_origin(shop, url)
+    assert_merge_approved(MERGE, shop)
+    assert_merge_approved(ABORT, shop)
+
+
+@pytest.mark.parametrize("command", ["git -C {wt} {merge}", "cd {wt} && git {merge}"])
+@pytest.mark.parametrize("merge", ["merge --no-edit origin/main", "merge --abort"])
+def test_a_merge_in_the_pms_worktree_is_approved_from_the_main_checkout(
+    shop, tmp_path, command, merge
+):
+    git(shop, "checkout", "-q", "main")
+    worktree = feature_worktree(shop, tmp_path)
+    assert_merge_approved(command.format(wt=worktree, merge=merge), shop)
+
+
+@pytest.mark.parametrize("merge", [MERGE, ABORT])
+def test_a_merge_after_a_cd_and_a_semicolon_is_checked_in_the_current_folder_too(
+    shop, tmp_path, merge
+):
+    git(shop, "checkout", "-q", "main")
+    worktree = feature_worktree(shop, tmp_path)
+    assert "merging into main" in assert_merge_refused(f"cd {worktree}; {merge}", shop)
+    assert "merging into main" in assert_merge_refused(f"(cd {worktree} && {merge})", shop)
+
+
+OTHER_MERGES = [
+    "git merge",
+    "git merge feature",
+    "git merge main",
+    "git merge origin/main",
+    "git merge origin/main --no-edit",
+    "git merge --no-edit",
+    "git merge --no-edit main",
+    "git merge --no-edit origin",
+    "git merge --no-edit origin/",
+    "git merge --no-edit /main",
+    "git merge --no-edit origin/pre",
+    "git merge --no-edit origin/Main",
+    "git merge --no-edit origin/feature",
+    "git merge --no-edit origin/main origin/pre",
+    "git merge --no-edit origin/main main",
+    "git merge --no-edit origin/main^2",
+    "git merge --no-edit origin/main~1",
+    "git merge --no-edit origin/main@{1}",
+    "git merge --no-edit origin/main:f",
+    "git merge --no-edit -- origin/main",
+    "git merge --no-edit -origin/main",
+    "git merge --no-edit refs/remotes/origin/main",
+    "git merge --no-edit remotes/origin/main",
+    "git merge --no-edit 1234567890123456789012345678901234567890",
+    "git merge --no-edit FETCH_HEAD",
+    "git merge --no-edit --no-ff origin/main",
+    "git merge --no-ff origin/main",
+    "git merge --squash origin/main",
+    "git merge --no-edit --squash origin/main",
+    "git merge --no-edit -X theirs origin/main",
+    "git merge -X theirs origin/main",
+    "git merge --no-edit -s ours origin/main",
+    "git merge --no-edit --no-verify origin/main",
+    "git merge --no-edit --autostash origin/main",
+    "git merge --no-edit --allow-unrelated-histories origin/main",
+    "git merge --edit origin/main",
+    "git merge --no-edi origin/main",
+    "git merge -m x origin/main",
+    'git merge -m "Merge the base" origin/main',
+    "git merge --continue",
+    "git merge --quit",
+    "git merge --abort origin/main",
+    "git merge --abort --no-edit",
+    "git merge --abor",
+    "git -c merge.ff=no merge --no-edit origin/main",
+    "git --git-dir=x merge --no-edit origin/main",
+    # not its own command, or hidden behind something
+    "git fetch origin main && git merge --no-edit origin/main",
+    "git merge --no-edit origin/main && git push origin feature",
+    "git merge --no-edit origin/main || git merge --abort",
+    "git merge --abort; git status",
+    "git status; git merge --no-edit origin/main",
+    "git merge --no-edit origin/main | tail -n 5",
+    "git merge --no-edit origin/main | sh",
+    "git merge --no-edit origin/main > log",
+    "git merge --no-edit $BASE",
+    "git merge --no-edit origin/main\ngit merge feature",
+    'bash -c "git merge --no-edit origin/main"',
+    "env git merge --no-edit origin/main",
+    "command git merge --no-edit origin/main",
+    "timeout 9 git merge --no-edit origin/main",
+    "sudo git merge --abort",
+    "nice git merge --abort",
+    "GIT_DIR=x git merge --no-edit origin/main",
+    "/usr/bin/git merge --no-edit origin/main",
+]
+
+
+@pytest.mark.parametrize("command", OTHER_MERGES)
+def test_every_other_merge_is_refused_and_names_the_two_forms(shop, command):
+    assert_merge_refused(command, shop)
+
+
+def test_a_gh_pr_merge_is_not_told_about_the_base_merge(shop):
+    assert "--pm-base-merge" not in assert_refused("gh pr merge 12", shop)
+    assert "--pm-base-merge" not in assert_refused("git push --force origin fix/merge", shop)
+
+
+BAD_COVEN_CONFIGS = {
+    "missing": None,
+    "not json": "{not json",
+    "not an object": "[]",
+    "no guard": '{"pm_base_merge": ["acme/shop:main"]}',
+    "null guard": '{"guard": null, "pm_base_merge": ["acme/shop:main"]}',
+    "bad guard": '{"guard": "on", "pm_base_merge": ["acme/shop:main"]}',
+    "no list": '{"guard": "required"}',
+    "empty list": '{"guard": "required", "pm_base_merge": []}',
+    "a bad entry": '{"guard": "required", "pm_base_merge": ["acme/shop:main", "acme/shop"]}',
+    "a text": '{"guard": "required", "pm_base_merge": "acme/shop:main"}',
+    "another repo": '{"guard": "required", "pm_base_merge": ["acme/site:main"]}',
+    "another owner": '{"guard": "required", "pm_base_merge": ["other/shop:main"]}',
+    "a bad store": '{"guard": "required", "memory_path": 1, "pm_base_merge": ["acme/shop:main"]}',
+}
+
+
+@pytest.mark.parametrize("text", BAD_COVEN_CONFIGS.values(), ids=BAD_COVEN_CONFIGS.keys())
+@pytest.mark.parametrize("command", [MERGE, ABORT])
+def test_a_merge_without_a_usable_listing_is_refused(shop, text, command):
+    file = write_coven_config()
+    if text is None:
+        file.unlink()
+    else:
+        file.write_text(text)
+    assert_merge_refused(command, shop)
+
+
+def test_a_guard_file_without_the_latch_does_not_allow_a_merge(shop):
+    guard_file = require_scratch_home() / "coven-memory" / "systems" / "guard.json"
+    guard_file.parent.mkdir(parents=True)
+    guard_file.write_text('{"systems": {}}')
+    write_coven_config(pm_base_merge=["acme/shop:main"])
+    assert '"guard": "required"' in assert_merge_refused(MERGE, shop)
+
+
+def test_another_base_is_refused_and_the_refusal_names_the_entry_it_looked_for(shop):
+    write_coven_config(guard="required", pm_base_merge=["acme/shop:pre"])
+    assert "acme/shop:main is not listed" in assert_merge_refused(MERGE, shop)
+    assert_merge_approved("git merge --no-edit origin/pre", shop)
+
+
+@pytest.mark.parametrize("branch", ["main", "pre", "staging", "Trunk"])
+def test_a_merge_into_a_protected_branch_is_refused(shop, branch):
+    git(shop, "checkout", "-q", "-B", branch)
+    for command in (MERGE, ABORT):
+        assert f"merging into {branch} (protected" in assert_merge_refused(command, shop)
+
+
+def test_a_merge_into_the_remotes_default_branch_is_refused(shop):
+    release_line_is_the_default(shop)
+    for command in (MERGE, ABORT):
+        assert "merging into release-line (protected" in assert_merge_refused(command, shop)
+
+
+def test_a_merge_into_another_listed_base_of_the_same_repo_is_refused(shop):
+    write_coven_config(guard="required", pm_base_merge=["acme/shop:main", "Acme/Shop:release"])
+    branch_on_origin(shop, "release")
+    assert "release is the base" in assert_merge_refused(MERGE, shop)
+
+
+@pytest.mark.parametrize("command", [MERGE, ABORT])
+def test_a_merge_into_another_remotes_default_branch_is_refused(shop, command):
+    add_remote(shop, "upstream")
+    git(shop, "checkout", "-q", "-b", "dev/topic")
+    git(shop, "update-ref", "refs/remotes/upstream/dev/topic", "HEAD")
+    git(shop, "symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/dev/topic")
+    assert "merging into dev/topic (protected" in assert_merge_refused(command, shop)
+
+
+@pytest.mark.parametrize("command", [MERGE, ABORT])
+def test_a_merge_into_a_remote_default_is_refused_even_if_its_target_is_missing(shop, command):
+    add_remote(shop, "upstream")
+    git(shop, "symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/feature")
+    assert "merging into feature (protected" in assert_merge_refused(command, shop)
+
+
+def test_a_merge_into_the_listed_base_itself_is_refused(shop):
+    write_coven_config(guard="required", pm_base_merge=["acme/shop:release-2"])
+    branch_on_origin(shop, "release-2")
+    merge = "git merge --no-edit origin/release-2"
+    for command in (merge, ABORT):
+        assert "release-2 is the base" in assert_merge_refused(command, shop)
+    git(shop, "checkout", "-q", "feature")
+    assert_merge_approved(merge, shop)
+
+
+def test_a_merge_on_a_detached_head_is_refused(shop):
+    git(shop, "checkout", "-q", "--detach")
+    for command in (MERGE, ABORT):
+        assert "HEAD is detached" in assert_merge_refused(command, shop)
+
+
+def test_a_merge_on_a_branch_with_no_commit_is_refused(shop):
+    git(shop, "checkout", "-q", "--orphan", "fresh")
+    for command in (MERGE, ABORT):
+        assert "fresh is not a local branch" in assert_merge_refused(command, shop)
+
+
+def test_a_merge_of_a_base_that_was_never_fetched_is_refused_and_says_to_fetch(shop):
+    git(shop, "update-ref", "-d", "refs/remotes/origin/main")
+    assert "git fetch origin main" in assert_merge_refused(MERGE, shop)
+
+
+SHADOWS = {
+    "a tag": ("update-ref", "refs/tags/origin/main", "HEAD"),
+    "a local branch": ("update-ref", "refs/heads/origin/main", "HEAD"),
+    "a ref right under refs": ("update-ref", "refs/origin/main", "HEAD"),
+    "a tag that is a symbolic ref": ("symbolic-ref", "refs/tags/origin/main", "refs/heads/pre"),
+    "the remote branch made a symbolic ref": (
+        "symbolic-ref",
+        "refs/remotes/origin/main",
+        "refs/heads/pre",
+    ),
+}
+
+
+@pytest.mark.parametrize("shadow", SHADOWS.values(), ids=SHADOWS.keys())
+@pytest.mark.parametrize("warns", ["true", "false"])
+def test_a_merge_of_a_name_git_would_read_as_another_ref_is_refused(shop, shadow, warns):
+    git(shop, "config", "core.warnAmbiguousRefs", warns)
+    git(shop, *shadow)
+    assert "another ref" in assert_merge_refused(MERGE, shop)
+
+
+def test_a_merge_of_a_name_that_is_a_file_in_the_git_folder_is_refused(shop):
+    (shop / ".git" / "origin").mkdir()
+    (shop / ".git" / "origin" / "main").write_text(git(shop, "rev-parse", "HEAD").stdout)
+    assert "another ref" in assert_merge_refused(MERGE, shop)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("branch.feature.mergeOptions", "--squash"),
+        ("branch.feature.mergeOptions", "-X theirs"),
+        ("merge.mine.driver", "mydriver %A %B"),
+        ("merge.default", "union"),
+        ("pull.twohead", "ours"),
+        ("core.worktree", "../.."),  # the folder above the checkout
+    ],
+)
+def test_config_that_changes_what_a_merge_does_is_refused(shop, key, value):
+    git(shop, "config", key, value)
+    assert f"{key.lower()} is set" in assert_merge_refused(MERGE, shop)
+    assert_merge_approved(ABORT, shop)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("branch.other.mergeOptions", "--squash"),
+        ("merge.ff", "false"),
+        ("merge.conflictStyle", "diff3"),
+        ("merge.mine.name", "a driver with no program"),
+        ("commit.gpgSign", "true"),
+        ("submodule.recurse", "true"),
+        ("fetch.prune", "true"),
+    ],
+)
+def test_config_that_leaves_the_merge_what_it_says_is_accepted(shop, key, value):
+    git(shop, "config", key, value)
+    assert_merge_approved(MERGE, shop)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("remote.origin.uploadpack", "x"),
+        ("remote.origin.vcs", "hg"),
+        ("remote.origin.fetch", "+refs/heads/*:refs/heads/*"),
+        ("remotes.origin", "origin backup"),
+        ("url.https://github.com/acme/site.insteadOf", SHOP_URL),
+        ("remote.origin.url", "https://example.com/acme/shop.git"),
+        ("remote.origin.url", "https://github.com/acme/site.git"),
+        ("remote.origin.url", "ext::sh -c x"),
+        ("remote.origin.url", "../origin.git"),
+    ],
+)
+def test_a_merge_from_a_remote_that_does_not_pass_the_checks_is_refused(shop, key, value):
+    git(shop, "config", key, value)
+    assert_merge_refused(MERGE, shop)
+
+
+def test_a_merge_from_a_remote_with_a_second_url_is_refused(shop):
+    git(shop, "config", "--add", "remote.origin.url", "https://github.com/acme/site.git")
+    assert_merge_refused(MERGE, shop)
+
+
+def test_a_merge_from_a_name_that_is_no_remote_is_refused(shop):
+    git(shop, "update-ref", "refs/remotes/ghost/main", "HEAD")
+    assert "ghost is not a configured remote" in assert_merge_refused(
+        "git merge --no-edit ghost/main", shop
+    )
+
+
+def test_the_base_of_a_listed_upstream_merges_into_a_branch_of_a_fork(shop):
+    set_origin(shop, "https://github.com/someone/shop.git")
+    git(shop, "remote", "add", "upstream", SHOP_URL)
+    git(shop, "update-ref", "refs/remotes/upstream/main", "HEAD")
+    assert "someone/shop:main is not listed" in assert_merge_refused(MERGE, shop)
+    assert_merge_approved("git merge --no-edit upstream/main", shop)
+    assert_merge_approved(ABORT, shop)
+
+
+@pytest.mark.parametrize("name", ["GIT_DIR", "GIT_CONFIG_COUNT", "GIT_MERGE_AUTOEDIT"])
+@pytest.mark.parametrize("command", [MERGE, ABORT])
+def test_a_git_variable_in_the_environment_refuses_a_merge(shop, monkeypatch, name, command):
+    monkeypatch.setenv(name, "1")
+    assert f"{name} is set in the environment" in assert_merge_refused(command, shop)
+
+
+def test_a_merge_in_progress_refuses_a_second_one_and_allows_the_abort(shop, tmp_path):
+    for folder in (shop, feature_worktree(shop, tmp_path)):
+        marker = Path(git(folder, "rev-parse", "--git-path", "MERGE_HEAD").stdout.strip())
+        (folder / marker).write_text(git(folder, "rev-parse", "HEAD").stdout)
+        message = assert_merge_refused(MERGE, folder)
+        assert "a merge is already in progress" in message
+        assert "git commit" in message
+        assert_merge_approved(ABORT, folder)
+
+
+def test_a_merge_outside_a_worktree_is_refused(shop, tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    for command in (MERGE, ABORT):
+        assert_merge_refused(command, plain)
+        assert_merge_refused(f"git -C {tmp_path / 'missing'} {command[4:]}", shop)
+        assert "is not a worktree" in assert_merge_refused(command, shop / ".git")
+
+
+def test_the_module_text_describes_the_base_merge():
+    text = " ".join(pm.__doc__.split())
+    assert "git merge --no-edit <remote>/<base>" in text
+    assert "git merge --abort" in text
+    assert "pm_base_merge" in text
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git pull",
+        "git pull --rebase origin main",
+        "git -C . pull",
+        "env git --no-pager pull",
+        'bash -c "git pull"',
+        "bash -c 'git -C . pull'",
+        "command git pu''ll",
+        "git 2>/dev/null pull",
+        "bash -c 'echo $(git pull)'",
+        "bash -c 'git -C \"some folder\" pull'",
+    ],
+)
+def test_a_pm_cannot_pull_and_is_told_how_to_bring_in_the_base(repo, command):
+    assert_guarded(command, repo)
+    message = denied(command, repo)
+    assert "a PM does not run git pull" in message
+    assert "git fetch <remote> <base>" in message
+    assert "git merge --no-edit <remote>/<base>" in message
+    assert "each as its own command" in message
+    assert "pm_base_merge" in message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker pull x",
+        "npm run pull",
+        "git log pull",
+        "git -C . show -- pull",
+        "git diff -- pull",
+        "git push origin pull",
+        'bash -c "docker pull x"',
+        'bash -c "git log pull"',
+    ],
+)
+def test_a_pull_word_that_is_not_the_git_subcommand_is_not_blocked(repo, command):
+    git(repo, "branch", "pull")
+    assert guard(request(command, repo)) == (0, "", "")
+
+
+def test_a_mixed_line_sends_only_the_refused_command_to_the_gm(repo):
+    line = "git worktree add -b x ../wt main && which python3; gh auth status 2>&1 | head -3"
+    message = denied(line, repo)
+    assert guard(request(line, repo)) == (2, "", message + "\n")
+    assert message.startswith(f"{PREFIX} Nothing on this line ran.")
+    assert "need no approval from this guard" in message
+    assert "git worktree add -b x ../wt main" in message
+    assert "which python3" in message
+    assert "head -3" in message
+    assert "run each on its own" in message
+    assert "Refused `gh auth status 2>&1`" in message
+    assert "gh auth status is not approved automatically" in message
+    assert "Do not try another form" in message
+    assert "send it to the GM" in message
+    assert DENIED not in message
+
+
+def test_a_mixed_line_rechecks_the_push_in_the_right_directory(repo, tmp_path):
+    other = tmp_path / "other"
+    git(repo, "worktree", "add", "-q", str(other), "main")
+    message = denied(f"cd {other} && which python3 && git push", repo)
+    assert "Nothing on this line ran" in message
+    assert "which python3" in message
+    assert "cd " in message
+    assert "pushing to main" in message
+    assert "You may run `git push` on its own" not in message
+
+
+def test_a_mixed_line_keeps_a_relative_cd_with_the_commands_after_it(repo):
+    (repo / "sub").mkdir()
+    message = denied("cd sub && git add a && git push origin feature", repo)
+    assert "`cd sub && git add a`" in message
+    assert "You may run `cd sub && git push origin feature` on its own" in message
+    assert "Do not try another form" not in message
+
+
+def test_a_mixed_line_keeps_quotes_and_redirects_when_checking_a_push(repo):
+    for line in ("ls && git push origin 'feature'", "ls && git push origin feature > out"):
+        message = denied(line, repo)
+        assert "Nothing on this line ran" in message
+        assert "Refused `git push" in message
+        assert "git push -u origin <branch>" in message
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "git status || cd sub && git add a && git push",
+        "cd sub && git add a; git push",
+        "ls | cd sub && gh auth status",
+        "ls\ngh auth status",
+    ],
+)
+def test_a_mixed_line_never_suggests_splitting_an_uncertain_directory_or_newline(repo, line):
+    assert denied(line, repo).startswith(f"{PREFIX} {DENIED}")
+
+
+def test_an_unapproved_fetch_is_not_listed_as_needing_no_approval(repo):
+    message = denied("ls && git fetch --all && gh auth status", repo)
+    assert "Refused `git fetch --all`" in message
+    assert "Refused `gh auth status`" in message
+
+
+def test_a_mixed_line_limits_the_command_names(repo):
+    long = "x" * 100
+    message = denied(f"echo {long}; whoami; pwd; fourth; gh one; gh two; gh three; gh four", repo)
+    assert "Nothing on this line ran" in message
+    assert "echo xxx" in message
+    assert "x" * 61 not in message
+    assert "fourth" not in message
+    assert "gh four" not in message
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "git push origin main; gh auth status",
+        "echo $(pwd); gh auth status",
+        "echo $HOME; gh auth status",
+        "echo *.txt; gh auth status",
+        "echo $((1+2)); gh auth status",
+        "echo 'unfinished; gh auth status",
+        "env echo ok; gh auth status",
+        "ls; bash -c 'gh auth status'",
+        "ls; gh auth status | sh",
+        "cat <<EOF\na\nEOF\ngh auth status",
+    ],
+)
+def test_a_guarded_or_uncertain_line_keeps_the_whole_line_refusal(repo, line):
+    assert denied(line, repo).startswith(f"{PREFIX} {DENIED}")

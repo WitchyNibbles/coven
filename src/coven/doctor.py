@@ -20,7 +20,7 @@ from typing import Any, Final, Literal
 
 from coven import claude_version, guard, paths, safe_json, settings
 from coven.claude_version import dotted
-from coven.config import load_config
+from coven.config import GUARD_REQUIRED, load_config
 from coven.errors import CovenError
 from coven.memory import folders, store
 from coven.text import DETAIL_LIMIT, one_line
@@ -453,6 +453,18 @@ def _guard(now: datetime) -> Outcome:
         return Outcome("warn", one_line(f"cannot check the guard: {error}"))
 
 
+def _base_merges(_now: datetime) -> Outcome:
+    """The repos where a project manager may merge the base. The pm-permissions hook reads the list
+    only with the latch in the config, so a list without it does nothing."""
+    config = load_config()
+    if not config.pm_base_merge:
+        return _ok("no repo listed")
+    listed = one_line(", ".join(config.pm_base_merge), 2 * DETAIL_LIMIT)
+    if config.guard is None:
+        return Outcome("warn", f'ignored: the config has no "guard": "{GUARD_REQUIRED}" ({listed})')
+    return _ok(listed)
+
+
 def _refusal_role(record: dict[str, object]) -> str:
     if "role" not in record:
         return "role not logged"  # a record from before the hook logged it
@@ -527,6 +539,7 @@ CHECKS: Final[tuple[tuple[str, Status, Callable[[datetime], Outcome]], ...]] = (
     ("owned settings", "warn", _owned),
     ("hook errors", "warn", _hook_log),
     ("guard", "warn", _guard),
+    ("pm base merges", "warn", _base_merges),
     ("guard refusals", "warn", _guard_refusals),
 )
 

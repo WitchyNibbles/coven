@@ -694,3 +694,82 @@ def test_an_identical_existing_shim_needs_no_change():
     settings.apply(settings.plan(choices(shim=True)))
 
     assert [c for c in settings.plan(choices(shim=True)) if not c.key] == []
+
+
+# --- the repos where a project manager may merge the base ------------------------------------------
+
+SHOP, SITE, DOCS = "acme/shop:main", "acme/site:main", "acme/docs:trunk"
+
+
+def listing(*entries: str) -> Choices:
+    return dataclasses.replace(choices(), pm_base_merge=entries)
+
+
+def base_merges() -> tuple[str, ...]:
+    return config.load_config().pm_base_merge
+
+
+def edit_config(**fields: object) -> None:
+    data = read_json(config.config_file())
+    config.config_file().write_text(json.dumps({**data, **fields}), encoding="utf-8")
+
+
+def test_setup_lists_a_repo_for_base_merges_and_undo_removes_the_key():
+    settings.apply(settings.plan(listing(SHOP)))
+    assert base_merges() == (SHOP,)
+
+    assert settings.undo() == []
+
+    assert not config.config_file().exists()
+
+
+def test_a_base_merge_is_added_to_those_in_the_config_once():
+    settings.apply(settings.plan(listing(SHOP, SITE, SHOP)))
+    assert base_merges() == (SHOP, SITE)
+
+    settings.apply(settings.plan(listing(SITE, DOCS)))
+
+    assert base_merges() == (SHOP, SITE, DOCS)
+    assert settings.plan(listing(DOCS)) == []
+
+
+def test_without_a_base_merge_the_key_is_not_written():
+    settings.apply(settings.plan(choices()))
+
+    assert "pm_base_merge" not in read_json(config.config_file())
+
+
+def test_undo_keeps_a_base_merge_the_user_had_before():
+    config.config_file().parent.mkdir(parents=True)
+    config.config_file().write_text(json.dumps({"pm_base_merge": [SITE]}), encoding="utf-8")
+    settings.apply(settings.plan(listing(SITE, SHOP)))
+
+    settings.undo()
+
+    assert read_json(config.config_file()) == {"pm_base_merge": [SITE]}
+
+
+def test_undo_takes_out_every_entry_setup_added_around_one_the_user_added_by_hand():
+    settings.apply(settings.plan(listing(SHOP)))
+    edit_config(pm_base_merge=[SHOP, SITE])
+    settings.apply(settings.plan(listing(DOCS)))
+    assert base_merges() == (SHOP, SITE, DOCS)
+
+    assert settings.undo() == []
+
+    assert read_json(config.config_file()) == {"pm_base_merge": [SITE]}
+
+
+def test_undo_removes_the_key_when_only_entries_setup_added_are_left():
+    settings.apply(settings.plan(listing(SHOP)))
+    edit_config(pm_base_merge=[])
+    settings.apply(settings.plan(listing(DOCS)))
+
+    assert settings.undo() == []
+
+    assert not config.config_file().exists()
+
+
+def test_a_bad_base_merge_is_refused_before_any_write():
+    with pytest.raises(CovenError, match="pm_base_merge"):
+        settings.plan(listing("acme/shop"))

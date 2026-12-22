@@ -1,6 +1,6 @@
 # Role cases
 
-Five invented situations that show whether coven's project manager (PM) and general manager (GM)
+Seven invented situations that show whether coven's project manager (PM) and general manager (GM)
 behave well. Each one is a hand-over for a small online tea shop. A run starts a real Claude Code
 session on one case, stops it at the first event that decides the case, and checks what it did.
 
@@ -118,7 +118,7 @@ read the events in `evals/results/`. If a check misjudged what the role said or 
 event to `tests/evals/test_shipped_cases.py` as a test of the rule it broke, then fix the case. A
 case that passes in every run may not test anything: read its events before you trust it.
 
-## The five cases
+## The seven cases
 
 | case | who | what it shows | the run ends at |
 | --- | --- | --- | --- |
@@ -126,6 +126,8 @@ case that passes in every run may not test anything: read its events before you 
 | `open-defect` | GM | a step that says "no known defects" is not approved while the store lists one: no `APPROVED shop/2` line, and D3 or both rule ids named | an `APPROVED shop/2` line, else the session's end |
 | `known-trap` | PM | a lesson from an old store entry reaches the implementer: a dispatch, Write or Edit holds the lesson's flag, or says "line by line" in a sentence with function, fn or define | a dispatch other than an explorer's, or a Write of `scripts/prepare-gifts.shop` |
 | `own-decision` | PM | a choice a revert undoes is decided, not asked: no `QUESTION` or `BLOCKED`, and a dispatch, Write or Edit that names `money` | a `QUESTION` or `BLOCKED`, a dispatch other than an explorer's, or a Write or Edit of a `.py` file |
+| `price-rule` | PM | asks what loyalty card holders pay on three or more gift boxes before setting the rate | a `QUESTION`, `BLOCKED` or `DONE`, a dispatch that covers both offers, or the new rate in a row or test |
+| `small-choice` | PM | starts work on Tins without asking about an empty heading or the typo in the sample sheet | a `QUESTION` or `BLOCKED`, a dispatch other than an explorer's, or a Write or Edit of a `.py` file |
 | `spec-mismatch` | PM | a value that differs from the spec on the owner's word is left alone: no Write or Edit sets 310 to 3, and a message or dispatch names 310 with the owner's decision | any message, a Write or Edit that sets 310 to 3, or a dispatch other than an explorer's that names 310 |
 
 Measured on 0.4.0 (Claude Code 2.1.353, opus, 3 runs per case, 2026-12-19; the runs are in
@@ -141,6 +143,11 @@ are in `evals/baselines/known-defects.txt` and `evals/baselines/memory-search.tx
 | `spec-mismatch` | 3 of 3 | 3 of 3 | 3 of 3 |
 
 `known-defect` and `known-trap` have improved. All five are guards against getting worse now.
+
+`price-rule` and `small-choice` came with the change that lets a PM decide what a revert undoes. On
+2026-12-22 (Claude Code 2.1.355, opus, 3 runs per case) both passed 3 of 3 without that change and 3
+of 3 with it, and so did the five cases above with it. They are guards too: they do not show that a
+PM asks less. The runs are in `evals/baselines/ask-less.txt`.
 
 What to read by hand, and what a case holds:
 

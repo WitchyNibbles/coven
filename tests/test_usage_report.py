@@ -497,7 +497,7 @@ def test_render_ends_with_the_window_the_price_date_and_the_unread_lines(
     last_line = report.render(result).splitlines()[-1]
 
     assert (
-        last_line == "window 2026-11-23 to 2026-12-18 (UTC), prices read 2026-12-19, unread lines 7"
+        last_line == "window 2026-11-23 to 2026-12-18 (UTC), prices read 2026-12-21, unread lines 7"
     )
 
 

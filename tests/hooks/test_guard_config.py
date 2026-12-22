@@ -13,6 +13,8 @@ import pytest
 from isolation import SCRATCH_HOME, require_scratch_home
 from support import load_module
 
+from coven import config
+
 HOOKS = Path(__file__).resolve().parents[2] / "hooks"
 # What a thin off path must not pull in: each one is milliseconds on every tool call.
 HEAVY = ("pathlib", "typing", "logging", "subprocess", "ipaddress", "dataclasses", "hook_support")
@@ -220,6 +222,63 @@ def test_importing_it_and_reading_the_config_loads_none_of_the_heavy_modules() -
     loaded = new_modules("import guard_config; guard_config.guard_is_off()")
     assert "guard_config" in loaded
     assert not loaded & set(HEAVY), sorted(loaded & set(HEAVY))
+
+
+# --- the repos where a project manager may merge the base ------------------------------------------
+
+
+def test_without_a_config_file_no_repo_is_listed_and_there_is_no_latch(gc: ModuleType) -> None:
+    assert gc.read_base_merges() == ((), False)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("{}", ((), False)),
+        ('{"guard": "required"}', ((), True)),
+        ('{"pm_base_merge": ["acme/shop:main"]}', (("acme/shop:main",), False)),
+        (
+            '{"guard": "required", "pm_base_merge": ["acme/shop:main", "acme/web.2:release/2.x"]}',
+            (("acme/shop:main", "acme/web.2:release/2.x"), True),
+        ),
+    ],
+)
+def test_the_listed_repos_and_the_latch_come_from_the_config(
+    gc: ModuleType, text: str, expected: tuple[tuple[str, ...], bool]
+) -> None:
+    write_config(text)
+    assert gc.read_base_merges() == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{not json",
+        "[]",
+        '{"pm_base_merge": "acme/shop:main"}',
+        '{"pm_base_merge": null}',
+        '{"pm_base_merge": [1]}',
+        '{"pm_base_merge": ["acme/shop:main", "acme/shop"]}',
+        '{"pm_base_merge": ["acme/shop:main"], "guard": "yes"}',
+        '{"pm_base_merge": ["acme/shop:main"], "memory_path": "notes"}',
+    ],
+)
+def test_a_config_with_a_bad_list_or_another_bad_value_is_a_config_error(
+    gc: ModuleType, text: str
+) -> None:
+    file = write_config(text)
+    with pytest.raises(gc.ConfigError) as error:
+        gc.read_base_merges()
+    assert str(error.value).startswith(f"{file}: ")
+
+
+def test_a_bad_list_does_not_reach_the_production_guard(gc: ModuleType) -> None:
+    write_config('{"guard": "required", "pm_base_merge": 1}')
+    assert gc.read_settings() == (str(home() / "coven-memory"), True)
+
+
+def test_coven_and_the_hooks_read_an_entry_by_the_same_rule(gc: ModuleType) -> None:
+    assert gc.BASE_MERGE == config.BASE_MERGE
 
 
 def test_the_config_helper_refuses_a_home_that_is_not_the_marked_scratch_home(

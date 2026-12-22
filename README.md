@@ -174,7 +174,8 @@ test-first work, and a full check before it says it is done. Throw the folder aw
 ✦ You talk to the GM. Hand it a project ("manage my projects") and it starts one background PM
 session for that project, answers the PM's questions from evidence, and brings you only real
 questions, production steps and results. A PM writes the code with its own helpers (an explorer, an
-implementer, a reviewer, a final reviewer), opens a pull request, and never merges.
+implementer, a reviewer, a final reviewer) and opens a pull request. You merge it. Once a day,
+the GM includes a short digest of decisions in its first message, with behaviour changes first.
 
 The GM drives three commands, and you can run them too. Each one prints a line to run and starts
 nothing itself:
@@ -187,13 +188,13 @@ nothing itself:
   `coven pm status` shows each PM session's state, its last messages and what waits on the GM.
 
 - A PM is held back from pushing to `main`, `master` or another protected branch (including the
-  remote's default branch), from force-pushing, and from merging: a deny rule, a guard hook and
-  the pm-permissions hook all check it. These guards are best effort against a PM that follows its
-  role. The real wall is branch protection on the default branch in GitHub, so turn it on (see
-  [known gaps](docs/known-gaps.md)). A production step (anything that
-  changes a live system, a first push to a public repo, a release) goes to the GM, which shows it to
-  you. With no guard it runs the step in your own session, where you see each permission prompt;
-  with a [production guard](#production-guard) the PM runs only the commands you approved.
+  remote's default branch), from force-pushing and from merging a PR or into a shared branch.
+  With the guard on, you can let a PM bring the base into its own feature branch with
+  `coven setup --pm-base-merge <owner>/<repo>:<base>`. These checks are best effort. Turn on
+  branch protection for the default branch in GitHub (see [known gaps](docs/known-gaps.md)).
+- A production step (a live change, a first push to a public repo, a release) goes to the GM.
+  With no guard, it asks you every time and runs the step in your session, where you see each
+  permission prompt. With a [production guard](#production-guard) the PM runs approved commands.
 - Each PM runs with its own permission mode, so your own sessions keep whatever mode you use. The
   pm-permissions hook decides each `git push` and `gh` command the PM tries, and denies the rest.
 - Each repo needs one interactive trust prompt the first time a PM starts there: run `claude` in
@@ -262,7 +263,9 @@ approval for the exact command. With no guard set up, nothing changes for you.
   `systems/<system>.md` and `systems/guard.json` in the memory store, checks the targets with
   `coven guard check <file>`, commits them, then runs `coven setup --yes` to switch the guard on.
   A store with a guard never pushes: `coven memory sync` keeps it on your machine.
-- **Approve.** A PM sends a production step, the GM shows it to you, and on a yes
+- **Decide.** Your [private autonomy policy](docs/autonomy-policy.md) takes precedence over
+  what the GM learns from your answers. It asks you about any step it cannot decide.
+- **Approve.** On a yes from you or by delegation,
   `coven approve <id> --expires-in 2h` commits an approval for those exact commands (at most 12
   hours). The PM runs them, the guard refuses anything else, and the GM takes the approval back
   with `coven approve --revoke <id>` when the task is done. `coven approve` refuses a step that
