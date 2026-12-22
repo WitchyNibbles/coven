@@ -89,7 +89,9 @@ def write_transcripts():
     projects = Path(os.environ["HOME"]) / ".claude" / "projects"
     for name, lines in plan.get("transcripts", {{}}).items():
         (projects / name).parent.mkdir(parents=True, exist_ok=True)
-        (projects / name).write_text("".join(json.dumps(line) + "\\n" for line in lines))
+        (projects / name).write_text(
+            "".join(line if isinstance(line, str) else json.dumps(line) + "\\n" for line in lines)
+        )
 
 
 if plan.get("writes_when_ended"):
@@ -899,12 +901,100 @@ def test_transcripts_never_reach_the_results(command: Callable[..., int], scene:
     assert TOKEN not in kept.read_text()
 
 
+def test_a_transcript_entry_without_an_output_count_does_not_replace_the_streams(
+    scene: Scene,
+) -> None:
+    renamed = {"prompt_tokens": 1000, "completion_tokens": 100}
+    outcome = play_stopped(
+        scene, {SESSION: [written("m1", usage=renamed), written("m2", usage=renamed)]}
+    )
+    assert outcome.cost_usd == pytest.approx(2 * PLACEHOLDER_COST)
+
+
+def test_a_run_cut_off_by_the_time_limit_costs_what_its_transcripts_hold(scene: Scene) -> None:
+    stream = [assistant(text("still looking"), id="m1", usage=PLACEHOLDER)]
+    outcome = scene.play(
+        stream, setup={"timeout": 5.0}, linger=True, transcripts={SESSION: [written("m1", 400)]}
+    )
+    assert "time limit" in outcome.reasons[0]
+    assert outcome.cost_usd == pytest.approx(0.006)
+    assert (outcome.lower_bound, outcome.cost_gap) == (True, None)
+
+
+# When the transcripts cannot have given the output counts, the run says so
+
+NO_TRANSCRIPT = "no transcript of the session was found"
+NONE_HELD = "the transcripts hold none of the messages the stream showed"
+UNREAD = "some transcript lines could not be read"
+TORN = '{"type": "assist'  # the last line of a session that was killed while it wrote
+SPOILED = "no longer a line of JSON\n"
+
+
+@pytest.mark.parametrize(
+    ("stream", "transcripts", "gap"),
+    [
+        pytest.param(STOPPED, {}, NO_TRANSCRIPT, id="no-file"),
+        pytest.param(STOPPED, {SESSION: [written("other")]}, NONE_HELD, id="none-held"),
+        pytest.param(STOPPED, {SESSION: [written("m1")]}, None, id="some-held"),
+        pytest.param(STOPPED[1:], {SESSION: [written("other")]}, None, id="only-deciding-one"),
+        pytest.param(
+            STOPPED, {SESSION: [written("m1"), SPOILED, written("m2")]}, UNREAD, id="unread"
+        ),
+        pytest.param(STOPPED, {SESSION: [written("m1"), written("m2"), TORN]}, None, id="torn"),
+        pytest.param(
+            STOPPED,
+            {SESSION: [written("m1"), written("m2"), TORN], SUBAGENT: [SPOILED, written("s1")]},
+            UNREAD,
+            id="unread-beside-torn",
+        ),
+    ],
+)
+def test_a_stopped_run_records_why_its_transcripts_may_fall_short(
+    scene: Scene,
+    stream: list[str],
+    transcripts: Mapping[str, Sequence[object]],
+    gap: str | None,
+) -> None:
+    outcome = scene.play(stream, setup={"timeout": 30.0}, linger=True, transcripts=transcripts)
+    assert outcome.cost_gap == gap
+
+
+@pytest.mark.parametrize(
+    ("transcripts", "warned"),
+    [
+        (
+            {},
+            f"{NO_TRANSCRIPT}, so the cost is far too low and --max-cost-usd is not held",
+        ),
+        (
+            {SESSION: [written("m1"), SPOILED, written("m2")]},
+            f"{UNREAD}, so the cost may be too low and --max-cost-usd may not be held",
+        ),
+    ],
+    ids=["far-too-low", "may-be-too-low"],
+)
+def test_a_cost_that_misses_its_output_counts_is_said_on_stderr_and_under_the_table(
+    command: Callable[..., int],
+    scene: Scene,
+    capsys: pytest.CaptureFixture[str],
+    transcripts: Mapping[str, Sequence[object]],
+    warned: str,
+) -> None:
+    make_case(scene.tmp_path / "cases", name="late-order")
+    scene.fake.plays(STOPPED, linger=True, transcripts=transcripts)
+    assert command("--runs", "2", "--timeout", "30") == 0
+    seen = capsys.readouterr()
+    runs = [f"late-order run {number}: {warned}" for number in (1, 2)]
+    assert seen.err.splitlines() == [f"run.py: warning: {line}" for line in runs]
+    assert seen.out.splitlines()[-2:] == runs
+
+
 def test_a_zero_total_beside_messages_that_used_tokens_is_not_a_free_run(scene: Scene) -> None:
     crashed = result("", subtype="error_during_execution", error=True, cost=0)
     outcome = scene.play([assistant(text("a")), crashed])
     assert outcome.status == "error"
     assert outcome.cost_usd == pytest.approx(MESSAGE_COST)
-    assert outcome.lower_bound is True
+    assert (outcome.lower_bound, outcome.cost_gap) == (True, NO_TRANSCRIPT)
 
 
 def test_a_zero_total_with_no_tokens_used_is_the_cost(scene: Scene) -> None:
@@ -1190,16 +1280,25 @@ def test_a_stopped_run_shows_its_cost_as_a_lower_bound(
     command: Callable[..., int], scene: Scene, capsys: pytest.CaptureFixture[str]
 ) -> None:
     make_case(scene.tmp_path / "cases", name="late-order")
-    scene.fake.plays(ORDERS_DESK, linger=True)
-    assert command("--runs", "1", "--timeout", "30") == 0
-    rows = table_rows(capsys.readouterr().out)
-    assert rows == {"late-order": ["1", "0", "0", "0", ">=$0.0060"]}
+    scene.fake.plays(ORDERS_DESK, linger=True)  # and writes no transcript
+    assert command("--runs", "1", "--timeout", "30", "--keep") == 0
+    seen = capsys.readouterr()
+    assert table_rows(seen.out) == {"late-order": ["1", "0", "0", "0", ">=$0.0060"]}
+    assert f"late-order run 1: {NO_TRANSCRIPT}" in seen.out
+    assert f"run.py: warning: late-order run 1: {NO_TRANSCRIPT}" in seen.err
+    (kept,) = (scene.tmp_path / "results").rglob("*.json")
+    assert json.loads(kept.read_text())["cost_gap"] == NO_TRANSCRIPT
 
 
 @pytest.mark.parametrize(
     ("stream", "noted"),
-    [(ORDERS_DESK, True), ([result("Refund order 1042.", cost=0.25)], False)],
-    ids=["stopped", "own-total"],
+    [
+        (ORDERS_DESK, True),
+        ([result("Refund order 1042.", cost=0.25)], False),
+        # The cell reads `unknown`: the transcripts below do not hold this message.
+        ([assistant(DECIDING, id="m3", model="mystery-model-1")], False),
+    ],
+    ids=["stopped", "own-total", "unknown"],
 )
 def test_the_output_says_what_a_lower_bound_leaves_out(
     command: Callable[..., int],
@@ -1209,13 +1308,16 @@ def test_the_output_says_what_a_lower_bound_leaves_out(
     noted: bool,
 ) -> None:
     make_case(scene.tmp_path / "cases", name="late-order")
-    scene.fake.plays(stream)
+    scene.fake.plays(stream, transcripts={SESSION: [written("m1"), written("m2")]})
     command("--runs", "1")
     note = (
         "\n\n>= is a lower bound, not a total: the session gave no total of its own, and of a "
-        "response\nstill being written when it ended, the output is not counted.\n"
+        "response\nstill being written when it ended, the output is not counted. A few finished "
+        "responses\nmay be undercounted too.\n"
     )
-    assert capsys.readouterr().out.endswith(note) is noted
+    seen = capsys.readouterr()
+    assert seen.out.endswith(note) is noted
+    assert (">= is a lower bound" in seen.out, seen.err) == (noted, "")
 
 
 def test_an_error_makes_exit_status_one_and_shows_its_reason(

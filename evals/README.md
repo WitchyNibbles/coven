@@ -34,7 +34,8 @@ The session gets a throwaway home, a throwaway project folder called `work`, a t
 store and a throwaway folder for Claude Code's own temporary files. It never reads your settings,
 your plugins or your login. Its copy of coven leaves out `evals/`, `bench/`, `tests/evals/`,
 `docs/specs/`, `docs/plans/` and `docs/decision-memory-evals.md`, which hold the cases and their
-pass criteria. In a case, the GM cannot write the store, and may say so in its answer.
+pass criteria. In a case, the GM cannot write the store, and may say so in its answer. The role
+under test can read its own transcripts in its throwaway home; grading uses only the stream.
 
 ## Give it a token
 
@@ -66,8 +67,15 @@ The stream does not give a message's real output count, so the runner takes it f
 the session writes in its throwaway home. It reads them once the session is ended and deletes them
 with the home; they never go to `evals/results/`. A response still being written when the session is
 stopped, often the one that made the deciding call, is not in the figure in full: its output is not
-counted. A request that Claude Code writes to no transcript is not in it either. The real cost is
-higher by those.
+counted. A few finished responses may be undercounted too. A request that Claude Code writes to no
+transcript is not in it either. The real cost is higher by those.
+
+The transcript format is Claude Code's own and can change. For a run without its own total, the
+runner warns on stderr, under the table and in the kept file (`cost_gap`) when it finds no
+transcript, when the transcripts hold none of the stream's messages (of more than one), or when
+they have lines it cannot read (a last line cut off by the stop does not count). With no transcript
+or none of the messages, the figure is far too low and `--max-cost-usd` is not held. With unread
+lines it may be. The limit goes on working on the figure there is.
 
 A run that ends by itself shows the session's own total. A total of zero beside messages that used
 tokens is not taken (a session that crashes can report that): the messages are summed instead.
