@@ -707,12 +707,16 @@ def _undo_preview(home: Path) -> list[str]:
     ]
 
 
-def _store_writes(home: Path) -> tuple[list[str], bool]:
-    """What the rules let a session here write in the store, and whether doctor fails for it."""
+def _sandbox_report(home: Path) -> tuple[list[str], bool]:
+    """What gets out of the sandbox of a session here, and whether doctor fails for it."""
+    folder = Path.cwd()
+    # coven's plugin is installed, so Codex may run its hook, rule or no rule.
+    bash = store_rules.bash_problem(folder)
     try:
-        return store_rules.report(home, Path.cwd(), pinned.pinned_coven())
+        lines, failed = store_rules.report(home, folder, pinned.pinned_coven())
     except CovenError as error:
-        return [f"Store writes: unknown; {error}"], True
+        lines, failed = [f"Store writes: unknown; {error}"], True
+    return ([bash, *lines], True) if bash else (lines, failed)
 
 
 def _hook_problems(home: Path, source: Source) -> list[str]:
@@ -734,7 +738,7 @@ def _after_install(home: Path) -> None:
     )
     # The install has worked by now: a report that cannot be made must not read as a failed setup.
     try:
-        lines = _store_writes(home)[0]
+        lines = _sandbox_report(home)[0]
     except (OSError, UnicodeDecodeError) as error:
         lines = [f"Store writes: unknown; {error}"]
     print("\n".join(lines))
@@ -787,9 +791,9 @@ def doctor() -> int:
             print("\n".join(["Shared memory: not active", *problems]))
         else:
             print("Shared memory: active in sessions started from now on")
-        writes, too_wide = _store_writes(home)
-        print("\n".join(writes))
+        report, unsafe = _sandbox_report(home)
+        print("\n".join(report))
     except (OSError, UnicodeDecodeError) as error:
         raise CovenError(f"native Codex doctor failed: {error}") from error
     print("Guarded production and persistent GM/PM: unsupported")
-    return 1 if problems or too_wide else 0
+    return 1 if problems or unsafe else 0

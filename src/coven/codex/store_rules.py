@@ -1,7 +1,8 @@
 """The Codex rule that lets coven's memory save and sync run without asking.
 
 coven only prints it: the user puts it in the rules folder, and Codex reads it at its next start.
-The command line it is for, and why it is a whole line, are in `pinned.py`.
+The command line it is for, and why it is a whole line, are in `pinned.py`. `bash_problem` asks what
+a session can change of the `bash` that starts that line, and Codex's hooks, outside the sandbox.
 """
 
 from __future__ import annotations
@@ -43,6 +44,53 @@ def _too_wide(coven: Path | None) -> list[tuple[str, ...]]:
     return commands
 
 
+def bash_problem(folder: Path) -> str | None:
+    """What to say when a session in `folder` could choose the `bash` that Codex starts its hooks,
+    and what a rule lets out, with; None when it cannot. Both run outside the sandbox. Codex takes
+    the account's login shell when that is a bash, else the first `bash` on the PATH it was started
+    with (0.179.0, `shell-command/src/shell_detect.rs` and `core/src/session/mod.rs`)."""
+    if shell := login_bash():
+        if not _changeable(shell, folder):
+            return None
+        return (
+            f"Outside the sandbox: a session can change {shell}, the login shell that starts "
+            "Codex's hooks and allowed commands; remove the rule"
+        )
+    for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        place = Path(entry)
+        # An empty or relative entry stands for the current folder, which a session writes.
+        if not place.is_absolute() or _changeable(place, folder):
+            return _chosen_through(entry)
+        bash = place / "bash"
+        if bash.is_file() and os.access(bash, os.X_OK):
+            return _chosen_through(entry) if _changeable(bash, folder) else None
+    return None
+
+
+def login_bash() -> Path | None:
+    """The account's login shell when it is a bash that exists, from the password database."""
+    try:
+        shell = Path(pwd.getpwuid(os.getuid()).pw_shell)
+    except KeyError:
+        return None
+    return shell if shell.stem == "bash" and shell.is_file() else None
+
+
+def _chosen_through(entry: str) -> str:
+    """The line for a PATH `entry` through which a session can choose `bash`."""
+    if not entry:
+        where = "the current folder (an empty PATH entry)"
+    elif not Path(entry).is_absolute():
+        where = f"the relative PATH entry {entry}"
+    else:
+        where = entry
+    return (
+        "Outside the sandbox: a session can choose the `bash` that starts Codex's hooks and allowed "
+        f"commands, through {where} on PATH; remove the rule, or start Codex from a terminal whose "
+        "PATH does not have that folder in front and run this check in that same terminal"
+    )
+
+
 def rules_file(home: Path) -> Path:
     """Where the user puts the rule."""
     return home / "rules/coven.rules"
@@ -76,72 +124,22 @@ def _store_writes(
         else []
     )
     released = coven is not None and allowed(*pinned.command_start(coven), *SAVE)
-    chosen = _session_bash(folder) if released else None
-    if chosen:
-        lines.append(chosen)
-    failed = wide or chosen is not None
     open_part = None if coven is None else _changeable_part(coven, folder)
     if coven is None or open_part:
         line, unsafe = _without_rule(open_part, folder, released)
-        return [*lines, line], failed or unsafe
+        return [*lines, line], wide or unsafe
     if missing := _missing_programs():
         *first, last = SEARCHED.split(os.pathsep)
         folders = f"{', '.join(first)} or {last}" if first else last
         line = f"Store writes: no {missing} in {folders}, so the rule would not run coven"
-        return [*lines, line], failed
+        return [*lines, line], wide
     if wide:
         lines += _text(home, coven)
     elif not released:
         lines += ["Store writes: Codex asks or refuses", *_text(home, coven)]
-    elif chosen is None:
-        lines.append("Store writes: without asking")
-    return lines, failed
-
-
-def _session_bash(folder: Path) -> str | None:
-    """What to say when a session could choose the `bash` that runs the pinned line outside the
-    sandbox; None when it cannot. Codex takes the account's login shell when that is a bash, else the
-    first `bash` on the PATH it was started with (0.179.0, `shell-command/src/shell_detect.rs`)."""
-    if shell := login_bash():
-        if not _changeable(shell, folder):
-            return None
-        return (
-            f"Store writes: a session can change {shell}, the login shell that runs the line "
-            "outside the sandbox; remove the rule"
-        )
-    for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
-        place = Path(entry)
-        # An empty or relative entry stands for the current folder, which a session writes.
-        if not place.is_absolute() or _changeable(place, folder):
-            return _chosen_through(entry)
-        bash = place / "bash"
-        if bash.is_file() and os.access(bash, os.X_OK):
-            return _chosen_through(entry) if _changeable(bash, folder) else None
-    return None
-
-
-def login_bash() -> Path | None:
-    """The account's login shell when it is a bash that exists, from the password database."""
-    try:
-        shell = Path(pwd.getpwuid(os.getuid()).pw_shell)
-    except KeyError:
-        return None
-    return shell if shell.stem == "bash" and shell.is_file() else None
-
-
-def _chosen_through(entry: str) -> str:
-    """The line for a PATH `entry` through which a session can choose `bash`."""
-    if not entry:
-        where = "the current folder (an empty PATH entry)"
-    elif not Path(entry).is_absolute():
-        where = f"the relative PATH entry {entry}"
     else:
-        where = entry
-    return (
-        "Store writes: a session can choose the `bash` that runs the line outside the sandbox, "
-        f"through {where} on PATH; remove the rule, or start Codex from a terminal whose PATH does "
-        "not have that folder in front and run this check in that same terminal"
-    )
+        lines.append("Store writes: without asking")
+    return lines, wide
 
 
 def _without_rule(part: str | None, folder: Path, released: bool) -> tuple[str, bool]:

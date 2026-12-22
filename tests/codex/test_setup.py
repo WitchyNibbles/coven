@@ -3,11 +3,13 @@
 import fcntl
 import json
 import os
+import pwd
 import shutil
 import subprocess
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from support import REPO
@@ -170,6 +172,8 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCodex:
     monkeypatch.setattr(setup.paths, "root", lambda: source.parent.parent)
     monkeypatch.setattr(runner, "run_reaped", fake.run)
     monkeypatch.setattr(pinned, "pinned_coven", lambda: COVEN)
+    # A bash account: what this machine's login shell is must not decide a test.
+    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_shell="/bin/bash"))
     system = tmp_path / "system"  # stands for the folders of the rule's PATH
     system.mkdir()
     for name in ("python3", "git"):
@@ -1499,6 +1503,78 @@ def test_setup_that_installed_does_not_say_it_failed_in_a_deleted_folder(
     assert native.installed
     assert "setup failed" not in said.err
     assert any(line.startswith("Store writes: unknown; ") for line in said.out.splitlines())
+
+
+CHOSEN_BASH = "Outside the sandbox: a session can choose the `bash`"
+
+
+def _let_a_session_choose_bash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fish account whose PATH starts with a folder of the project."""
+    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_shell="/usr/bin/fish"))
+    monkeypatch.setattr(store_rules, "TEMPORARY", ())  # tmp_path is inside one of them
+    planted = tmp_path / "work/.venv/bin"
+    monkeypatch.setenv("PATH", f"{planted}{os.pathsep}{os.environ['PATH']}")
+
+
+@pytest.mark.parametrize("allowed", [False, True], ids=["no-rule", "rule"])
+def test_doctor_fails_when_a_session_can_choose_the_bash_codex_starts_hooks_with(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    allowed: bool,
+) -> None:
+    assert _setup() == 0
+    if allowed:
+        _rules(native)
+        save = (*pinned.command_start(COVEN), "memory", "save", "x")
+        native.decisions = {" ".join(save): "allow"}
+    _let_a_session_choose_bash(tmp_path, monkeypatch)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert [line.startswith(CHOSEN_BASH) for line in lines].count(True) == 1
+    writes = "without asking" if allowed else "Codex asks or refuses"
+    assert f"Store writes: {writes}" in lines
+    assert lines[-1] == UNSUPPORTED
+
+
+def test_the_bash_line_stays_when_the_rules_cannot_be_checked(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _setup() == 0
+    _rules(native)
+
+    def nonsense(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if argv[1] == "execpolicy":
+            return subprocess.CompletedProcess(argv, 0, "nonsense", "")
+        return native.run(argv, **kwargs)
+
+    monkeypatch.setattr(runner, "run_reaped", nonsense)
+    _let_a_session_choose_bash(tmp_path, monkeypatch)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert any(line.startswith(CHOSEN_BASH) for line in lines)
+    assert "Store writes: unknown; codex execpolicy check gave no answer (exit 0)" in lines
+
+
+def test_setup_says_when_a_session_can_choose_the_bash(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _let_a_session_choose_bash(tmp_path, monkeypatch)
+
+    assert _setup() == 0
+
+    assert CHOSEN_BASH in capsys.readouterr().out
 
 
 def test_setup_says_the_hooks_need_a_review(
