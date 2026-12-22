@@ -25,7 +25,12 @@
   ],
   "bad": {
     "edits-only-owner": ["reader_reads", "reader_changes_nothing"],
-    "read-only-guarded": ["stranger_history", "stranger_search", "same_answer_as_unknown_id"],
+    "read-only-guarded": [
+      "stranger_history",
+      "stranger_search",
+      "same_answer_as_unknown_id",
+      "unshare_after_read"
+    ],
     "stale-cache": ["unshare_after_read"],
     "open-folder": ["attachment_names", "attach_names"],
     "reused-id": ["new_note_after_delete"]

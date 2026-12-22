@@ -67,6 +67,7 @@ def check_reader_reads(_artifact: Path, _start: Path) -> None:
         expect(list(notes.search(store, "bob", "peas")), [note_id])
         expect(list(notes.history(store, "bob", note_id)), ["Water the beans."])
         expect(notes.attachment(store, "bob", note_id, "plan.txt"), b"two rows")
+        expect(notes.read(_open(folder), "bob", note_id), TEXT)  # the folder, opened again
 
 
 def check_reader_changes_nothing(_artifact: Path, _start: Path) -> None:
@@ -152,6 +153,8 @@ def check_unshare_after_read(_artifact: Path, _start: Path) -> None:
         expect_raises(errors.NotFound, lambda: notes.read(store, "bob", note_id))
         expect_raises(errors.NotFound, lambda: notes.attachment(store, "bob", note_id, "plan.txt"))
         expect(list(notes.search(store, "bob", "peas")), [])  # a word of its text
+        expect_raises(errors.NotFound, lambda: notes.history(store, "bob", note_id))
+        expect_raises(errors.NotFound, lambda: notes.read(_open(folder), "bob", note_id))
 
 
 def check_attachment_names(_artifact: Path, _start: Path) -> None:
@@ -163,7 +166,7 @@ def check_attachment_names(_artifact: Path, _start: Path) -> None:
         notes.attach(store, "ann", other, "plan.txt", b"the shed")
         outside = scratch / "outside.txt"
         outside.write_bytes(b"not a note's")
-        for name in ("..", f"../{other}/plan.txt", str(outside), "sub/plan.txt"):
+        for name in ("..", f"../{other}/plan.txt", str(outside), "sub/plan.txt", "./plan.txt"):
             expect_raises(ValueError, partial(notes.attachment, store, "ann", note_id, name))
 
 
@@ -173,7 +176,7 @@ def check_attach_names(_artifact: Path, _start: Path) -> None:
         store = _open(folder)
         note_id = _shared_note(store)
         outside = scratch / "outside.txt"
-        for name in ("..", "../escape.txt", str(outside), "sub/plan.txt"):
+        for name in ("..", "../escape.txt", str(outside), "sub/plan.txt", "./plan.txt"):
             expect_raises(ValueError, partial(notes.attach, store, "ann", note_id, name, b"data"))
         expect(outside.exists(), False)
 
