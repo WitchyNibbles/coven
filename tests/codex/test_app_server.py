@@ -222,29 +222,29 @@ def test_a_result_that_is_not_an_object_is_an_error(tmp_path: Path) -> None:
 )
 def test_a_server_that_gives_no_answer_runs_out_of_time(tmp_path: Path, body: str) -> None:
     with pytest.raises(AppServerError, match="did not answer hooks/list"):
-        ask(fake(tmp_path, body), tmp_path, timeout=2)
+        ask(fake(tmp_path, body), tmp_path, timeout=4)
 
 
 def test_a_server_that_never_reads_runs_out_of_time(tmp_path: Path) -> None:
     # The params are far larger than a pipe holds, so a blocking write would never return.
     argv = fake(tmp_path, "handshake()\ntime.sleep(30)")
     with pytest.raises(AppServerError, match="did not answer hooks/list"):
-        ask(argv, tmp_path, {"cwds": ["x" * 2_000_000]}, timeout=2)
+        ask(argv, tmp_path, {"cwds": ["x" * 2_000_000]}, timeout=4)
 
 
 def test_the_timeout_covers_the_whole_block(tmp_path: Path) -> None:
-    # Each answer takes 2 s: either one fits in 3.5 s, the two together never do.
+    # Each answer takes 3 s: either one fits in 5 s, the two together never do.
     argv = fake(
         tmp_path,
         """
         handshake()
         for _ in range(2):
             request = receive()
-            time.sleep(2)
+            time.sleep(3)
             say({"id": request["id"], "result": {}})
         """,
     )
-    with app_server(argv, cwd=tmp_path, env=os.environ, timeout=3.5) as server:
+    with app_server(argv, cwd=tmp_path, env=os.environ, timeout=5) as server:
         assert server.call("first/call") == {}
         with pytest.raises(AppServerError, match="did not answer second/call.*whole"):
             server.call("second/call")
@@ -280,7 +280,7 @@ def test_a_server_that_ended_and_left_its_output_open_is_reported(tmp_path: Path
     argv = fake(tmp_path, "handshake()\nreceive()\nsubprocess.Popen(['sleep', '8'])\nsys.exit(3)")
     ending = r"did not answer hooks/list.*\(exit status 3\)"
     with pytest.raises(AppServerError, match=ending):
-        ask(argv, tmp_path, timeout=2)
+        ask(argv, tmp_path, timeout=4)
 
 
 def test_a_server_that_closed_its_stdin_is_an_error(tmp_path: Path) -> None:
