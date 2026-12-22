@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -43,6 +45,27 @@ REPO_VARIABLES = frozenset(
 GIT_TIMEOUT = 60  # seconds per git command
 GH_TIMEOUT = 30  # seconds for the gh call that checks a remote's visibility
 LOCK_RETRY_DELAY = 0.5  # seconds before the one retry of a command that met `index.lock`
+
+
+class ReadOnlyStore(CovenError):
+    """The store takes no write, as in a sandbox that keeps it read-only, or by its permissions."""
+
+
+def git_dir(path: Path) -> Path:
+    return Path(git(path, "rev-parse", "--absolute-git-dir").stdout.rstrip("\n"))
+
+
+def require_writable(folder: Path) -> None:
+    """`ReadOnlyStore` when `folder`, the git folder of a store, refuses a new file. Any other
+    failure is left to the write that needs the folder."""
+    try:
+        with tempfile.NamedTemporaryFile(dir=folder, prefix="coven-write-"):
+            pass
+    except OSError as error:
+        if error.errno in (errno.EROFS, errno.EACCES, errno.EPERM):
+            raise ReadOnlyStore(
+                f"the store is read-only here ({folder}: {error.strerror}), so nothing was changed"
+            ) from error
 
 
 def remote_warning(remote: str) -> str | None:
@@ -369,6 +392,7 @@ def sync_store(path: Path) -> list[str]:
         raise CovenError(
             f"{path} is not a coven memory store; run coven memory init --path {shlex.quote(str(path))}"
         )
+    require_writable(git_dir(path))
     _require_clean(path)
     report: list[str] = []
     if is_guarded(path):

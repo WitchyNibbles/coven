@@ -504,7 +504,8 @@ def save(
             f"{store_path} is not a coven memory store; run coven memory init --path "
             f"{shlex.quote(str(store_path))}"
         )
-    git_dir = Path(store.git(store_path, "rev-parse", "--absolute-git-dir").stdout.rstrip("\n"))
+    git_dir = store.git_dir(store_path)
+    store.require_writable(git_dir)
     try:
         with _one_save_at_a_time(git_dir):
             _check_store_is_ready(store_path, git_dir, entry)

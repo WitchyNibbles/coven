@@ -15,9 +15,17 @@ from typing import NamedTuple
 
 import pytest
 from isolation import require_scratch_home
-from memory_support import Lab
+from memory_support import (
+    NOT_AS_ROOT,
+    Lab,
+    install_shim,
+    read_only,
+    refusal_in_codex,
+    use_store,
+)
 
 from coven import cli, config
+from coven.codex import pinned
 from coven.errors import CovenError
 from coven.memory import save, store
 from coven.proc import run_reaped
@@ -276,6 +284,60 @@ def test_a_link_in_the_store_is_refused(
 
     assert memory.state() == before
     assert sorted(p.read_bytes() for p in outside.rglob("*") if p.is_file()) == there
+
+
+def _save_by_cli(memory: Memory) -> int:
+    source = str(memory.source())
+    return cli.main(["memory", "save", ENTRY, "--from", source, "-m", "keep a fact"])
+
+
+@NOT_AS_ROOT
+def test_a_read_only_store_says_which_command_to_run_in_codex(
+    memory: Memory, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shim = install_shim()
+    use_store(memory.store)
+    before = memory.state()
+    capsys.readouterr()
+
+    with read_only(memory.store):
+        assert _save_by_cli(memory) == 1
+
+    assert capsys.readouterr().err == refusal_in_codex(memory.store, shim, "save")
+    assert memory.state() == before
+
+
+@NOT_AS_ROOT
+def test_without_a_coven_to_name_a_read_only_store_is_still_said(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(pinned, "pinned_coven", lambda: None)
+    use_store(memory.store)
+    capsys.readouterr()
+
+    with read_only(memory.store):
+        assert _save_by_cli(memory) == 1
+
+    said = capsys.readouterr().err
+    assert said.startswith("coven: the store is read-only here (")
+    assert said.endswith("so nothing was changed\n")
+
+
+@NOT_AS_ROOT
+def test_a_role_is_not_told_how_to_write_a_read_only_store(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install_shim()
+    use_store(memory.store)
+    monkeypatch.setenv("COVEN_SESSION_ROLE", "pm")
+    capsys.readouterr()
+
+    with read_only(memory.store):
+        assert _save_by_cli(memory) == 1
+
+    said = capsys.readouterr().err
+    assert "COVEN_SESSION_ROLE" in said
+    assert "/usr/bin/env" not in said
 
 
 @pytest.mark.parametrize("role", ["pm", "gm", ""], ids=["pm", "gm", "empty"])

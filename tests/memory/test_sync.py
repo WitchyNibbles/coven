@@ -4,7 +4,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from memory_support import Lab
+from memory_support import (
+    NOT_AS_ROOT,
+    Lab,
+    install_shim,
+    read_only,
+    refusal_in_codex,
+    use_store,
+)
 
 from coven import cli
 from coven.errors import CovenError
@@ -214,6 +221,23 @@ def test_sync_command_prints_the_report(
     (config / "config.json").write_text(f'{{"memory_path": "{root}"}}')
     assert cli.main(["memory", "sync"]) == 0
     assert "pushed 1 commit(s)" in capsys.readouterr().out
+
+
+@NOT_AS_ROOT
+@pytest.mark.parametrize("remote", [True, False], ids=["remote", "no remote"])
+def test_sync_of_a_read_only_store_says_which_command_to_run_in_codex(
+    lab: Lab, bare_remote: Path, capsys: pytest.CaptureFixture[str], remote: bool
+) -> None:
+    root = lab.store("a", bare_remote if remote else None)
+    shim = install_shim()
+    use_store(root)
+    capsys.readouterr()
+
+    with read_only(root):
+        assert cli.main(["memory", "sync"]) == 1
+
+    assert capsys.readouterr() == ("", refusal_in_codex(root, shim, "sync"))
+    assert lab.git(bare_remote, "for-each-ref") == ""  # nothing was pushed
 
 
 def test_sync_command_reports_errors_without_a_traceback(

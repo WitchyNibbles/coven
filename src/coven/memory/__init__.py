@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
+import shlex
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from coven.codex import pinned
 from coven.config import load_config
-from coven.errors import warn
+from coven.errors import CovenError, warn
 from coven.memory import adopt, save, search, store
 
 SEARCH_DESCRIPTION = (
@@ -30,16 +34,33 @@ def run_init(args: argparse.Namespace) -> int:
     return 0
 
 
+@contextlib.contextmanager
+def _naming_the_codex_command(command: str) -> Iterator[None]:
+    """A Codex session cannot write the store. Its user's rule lets one command line out, which
+    differs per machine, so no skill can hold it: the refusal says it."""
+    try:
+        yield
+    except store.ReadOnlyStore as error:
+        coven = pinned.pinned_coven()
+        if coven is None:
+            raise
+        line = shlex.join([*pinned.command_start(coven), "memory", command])
+        raise CovenError(f"{error}; in Codex run this with the same arguments: {line}") from error
+
+
 def run_save(args: argparse.Namespace) -> int:
     source = None if args.source is None else Path(args.source)
-    save.save(_store_path(None), args.entry, source, args.message, os.environ)
+    with _naming_the_codex_command("save"):
+        save.save(_store_path(None), args.entry, source, args.message, os.environ)
     print(f"{'deleted' if source is None else 'saved'} {args.entry}")
     return 0
 
 
 def run_sync(_args: argparse.Namespace) -> int:
     path = _store_path(None)
-    for line in store.sync_store(path):
+    with _naming_the_codex_command("sync"):
+        report = store.sync_store(path)
+    for line in report:
         print(line)
     return 0
 
