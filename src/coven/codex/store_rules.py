@@ -54,7 +54,7 @@ def bash_problem(folder: Path) -> str | None:
             return None
         return (
             f"Outside the sandbox: a session can change {shell}, the login shell that starts "
-            "Codex's hooks and allowed commands; remove the rule"
+            "Codex's hooks and allowed commands; use a bash login shell that no session can change"
         )
     for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
         place = Path(entry)
@@ -86,8 +86,8 @@ def _chosen_through(entry: str) -> str:
         where = entry
     return (
         "Outside the sandbox: a session can choose the `bash` that starts Codex's hooks and allowed "
-        f"commands, through {where} on PATH; remove the rule, or start Codex from a terminal whose "
-        "PATH does not have that folder in front and run this check in that same terminal"
+        f"commands, through {where} on PATH; start Codex from a terminal whose PATH does not have "
+        "that folder in front and run this check in that same terminal, or use a bash login shell"
     )
 
 

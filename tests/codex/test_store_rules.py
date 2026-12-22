@@ -425,8 +425,8 @@ def test_the_shim_comes_before_the_coven_on_path(codex: Codex) -> None:
 def _chosen(where: str | Path) -> str:
     return (
         "Outside the sandbox: a session can choose the `bash` that starts Codex's hooks and allowed "
-        f"commands, through {where} on PATH; remove the rule, or start Codex from a terminal whose "
-        "PATH does not have that folder in front and run this check in that same terminal"
+        f"commands, through {where} on PATH; start Codex from a terminal whose PATH does not have "
+        "that folder in front and run this check in that same terminal, or use a bash login shell"
     )
 
 
@@ -562,7 +562,7 @@ def test_a_login_bash_that_a_session_can_change_is_a_problem(
 
     assert _problem(fish) == (
         f"Outside the sandbox: a session can change {shell}, the login shell that starts Codex's "
-        "hooks and allowed commands; remove the rule"
+        "hooks and allowed commands; use a bash login shell that no session can change"
     )
 
 
