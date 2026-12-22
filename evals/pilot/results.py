@@ -12,13 +12,13 @@ from typing import Final
 from bench_readers import as_object
 
 from coven import safe_json
-from pilot.box import BoxError
 from pilot.campaign import changed_tasks, planned_digests, recovered
+from pilot.evidence import ERRORS
 from pilot.fixtures import Task, load_tasks, task_digest
 from pilot.ledger import ROUTES, Cell, Config, Refused
 from pilot.play import Outcome
 from pilot.report import UNSTARTED, PublicCell, cost_ratio, public_cell, render
-from pilot.score import Score, score, write_blind_diffs
+from pilot.score import Score, score, why_unread, write_blind_diffs
 
 AMOUNTS: Final = "report-amounts.md"
 _SHOWN: Final = 12  # characters of a task's digest
@@ -117,8 +117,8 @@ def _score_cell(state: Path, task: Task, cell: Cell, run: Outcome) -> str:
     (kept / "score.json").unlink(missing_ok=True)
     try:
         found = score(task, cell.route, bundle if bundle.is_file() else None, run)
-    except BoxError as error:
-        return f"{cell.name}: not scored: {error}"
+    except ERRORS as error:
+        return f"{cell.name}: not scored: {why_unread(error)}"
     record = asdict(found) | {"task_sha256": task_digest(task)}
     (kept / "score.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
     if found.starting_tests_unreported:
@@ -146,7 +146,7 @@ def score_campaign(state: Path, caps: Config) -> list[str]:
             if cell.name in ends
         ]
         try:
-            write_blind_diffs(state, campaign.seed)
+            said += write_blind_diffs(state, campaign.seed)
         except Refused as error:
             return [*said, f"the blind diffs stay as they are: {error}"]
     return [*said, f"the blind diffs and the score sheet are in {state / 'blind'}"]

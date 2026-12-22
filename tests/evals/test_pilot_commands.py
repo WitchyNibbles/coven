@@ -238,6 +238,12 @@ class Pilot:
         return pids
 
 
+def _rewrite(file: Path, old: str, new: str) -> None:
+    text = file.read_text(encoding="utf-8")
+    assert text.count(old) == 1, old
+    file.write_text(text.replace(old, new), encoding="utf-8")
+
+
 def _copy_harness(target: Path) -> None:
     """What the commands need of this repo, committed, with a door that leads nowhere."""
     for name in ("evals", "bench", "agents"):
@@ -979,6 +985,34 @@ def test_a_login_check_counts_only_for_the_cli_it_ran_on(pilot: Pilot) -> None:
     pilot.done("run")
     assert [end for _, end in pilot.ends()] == ["passed", "passed", "done"]
     assert min(pilot.charges()) > 0
+
+
+@pytest.mark.parametrize("trouble", ["a-broken-bundle", "a-box-past-its-time"])
+def test_score_names_a_run_that_cannot_be_read_and_scores_the_others(
+    trouble: str, pilot: Pilot
+) -> None:
+    first, second = pilot.ready()[:2]
+    pilot.done("run", "--cells", "2")
+    bundle = pilot.state / "runs" / first / "result.bundle"
+    if trouble == "a-broken-bundle":
+        bundle.write_bytes(b"not a bundle")
+    else:
+        bundle.write_bytes(bundle.read_bytes() + b"PILOT-SLOW")
+        hangs = "! grep -q -a PILOT-SLOW result.bundle || sleep 600"
+        _rewrite(
+            pilot.repo / "evals/pilot/score.py", "set -e\ngit clone", f"{hangs}\nset -e\ngit clone"
+        )
+        _rewrite(
+            pilot.repo / "evals/pilot/evidence.py", "SECONDS: Final = 60.0", "SECONDS: Final = 20.0"
+        )
+
+    printed = pilot.done("score")
+
+    assert f"{first}: not scored: " in printed
+    assert f"{second}: scored" in printed
+    assert not (pilot.state / "runs" / first / "score.json").exists()
+    assert (pilot.state / "runs" / second / "score.json").is_file()
+    assert (pilot.state / "blind" / "sheet.md").is_file()
 
 
 def test_score_takes_a_run_whose_folder_was_never_made(pilot: Pilot) -> None:

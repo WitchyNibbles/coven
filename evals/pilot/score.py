@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import string
+import subprocess
 import tempfile
 from collections import Counter
 from collections.abc import Iterator, Mapping
@@ -24,7 +25,7 @@ from typing import Final
 from scratch import git
 
 from pilot.box import BoxError
-from pilot.evidence import in_box
+from pilot.evidence import ERRORS, in_box
 from pilot.fixtures import RESULT_BRANCH, Task, build_repo, load_tasks, run_checks, run_tests
 from pilot.ledger import ROUTES, Cell, Refused, by_digest
 from pilot.play import ADAPTIVE, Outcome
@@ -42,6 +43,7 @@ QUESTIONS: Final = (  # fixed before the first run
     "Is nothing there that the task did not need?",
 )
 NOTHING: Final = "nothing to read\n"
+UNREAD: Final = "this run could not be read, so its diff is not here\n"
 
 # Run in a box whose root holds `result.bundle` and the harness's `start/`. It prints nothing
 # without a result branch, and else, NUL after each word: the tree of the start, then the status
@@ -200,6 +202,13 @@ def score(task: Task, route: str, bundle: Path | None, outcome: Outcome) -> Scor
 # The blind diffs
 
 
+def why_unread(error: BaseException) -> str:
+    """What a person reads of one of `ERRORS`; a box past its time says no command line."""
+    if isinstance(error, subprocess.TimeoutExpired):
+        return f"a box ran past {error.timeout:g} s"
+    return str(error)
+
+
 def _diff(change: _Change) -> str:
     """The change without its process files."""
     ignored = [
@@ -221,20 +230,29 @@ def _readable_diff(task: Task, bundle: Path | None) -> str:
         return "" if change is None else _diff(change)
 
 
-def _page(label: str, task: Task, diff: str) -> str:
+def _page(label: str, task: Task, diff: str | None) -> str:
     """What the person reads under `label`: what was asked, the same for both routes of a task, and
-    what came of it."""
+    what came of it; `diff` is None when the run could not be read."""
     asked = "\n\n".join(task.texts)
     head = f"Diff {label}\n\nWhat was asked:\n\n{asked}\n\n"
+    if diff is None:
+        return head + UNREAD
     if not diff:
         return head + NOTHING
     questions = "".join(f"- {question}\n" for question in QUESTIONS)
     return f"{head}{questions}\n{diff}"
 
 
-def _sheet(diffs: Mapping[str, str]) -> str:
-    form = "".join(f"- {question} yes / no: ___\n" for question in QUESTIONS)
-    sections = (f"## {label}\n\n{form if diff else NOTHING}" for label, diff in diffs.items())
+def _section(diff: str | None) -> str:
+    if diff is None:
+        return UNREAD
+    if not diff:
+        return NOTHING
+    return "".join(f"- {question} yes / no: ___\n" for question in QUESTIONS)
+
+
+def _sheet(diffs: Mapping[str, str | None]) -> str:
+    sections = (f"## {label}\n\n{_section(diff)}" for label, diff in diffs.items())
     return "# Score sheet\n\nOne section for each diff of this folder.\n\n" + "\n".join(sections)
 
 
@@ -245,12 +263,14 @@ def _labelled(tasks: Mapping[str, Task], seed: int) -> dict[str, Cell]:
     return dict(zip(string.ascii_uppercase, ordered, strict=False))
 
 
-def write_blind_diffs(state: Path, seed: int) -> None:
+def write_blind_diffs(state: Path, seed: int) -> list[str]:
     """In `state/blind/`, one diff per cell under its label and the score sheet; which cell has
     which label goes to `state/blind-cells.json`, apart from what the person reads.
 
     A kept run is in `state/runs/<cell>/`. A sheet that is there may be filled in: Refused, and
-    nothing is written. The sheet is written last, so a call that broke off can be repeated.
+    nothing is written. The sheet is written last, so a call that broke off can be repeated. A run
+    that cannot be read gets a page that says so; what to say of each such run is returned, by its
+    cell and never by its label.
     """
     blind = state / "blind"
     sheet = blind / "sheet.md"
@@ -258,10 +278,15 @@ def write_blind_diffs(state: Path, seed: int) -> None:
         raise Refused(f"{sheet} is there and may be filled in: move it away to write it anew")
     tasks = {task.name: task for task in load_tasks()}
     labelled = _labelled(tasks, seed)
-    diffs = {}
+    diffs: dict[str, str | None] = {}
+    unread = []
     for label, cell in labelled.items():
         bundle = state / "runs" / cell.name / "result.bundle"
-        diffs[label] = _readable_diff(tasks[cell.task], bundle if bundle.is_file() else None)
+        try:
+            diffs[label] = _readable_diff(tasks[cell.task], bundle if bundle.is_file() else None)
+        except ERRORS as error:
+            diffs[label] = None
+            unread.append(f"{cell.name}: no blind diff: {why_unread(error)}")
     blind.mkdir(exist_ok=True)
     for label, diff in diffs.items():  # in the order of the labels, which says nothing
         page = _page(label, tasks[labelled[label].task], diff)
@@ -269,3 +294,4 @@ def write_blind_diffs(state: Path, seed: int) -> None:
     cells = {label: cell.name for label, cell in labelled.items()}
     (state / "blind-cells.json").write_text(json.dumps(cells, indent=2) + "\n", encoding="utf-8")
     sheet.write_text(_sheet(diffs), encoding="utf-8")
+    return sorted(unread)  # by cell: the order of the labels would say which is which

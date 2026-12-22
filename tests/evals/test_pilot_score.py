@@ -24,6 +24,7 @@ with pytest.MonkeyPatch.context() as patch:
     play: ModuleType = importlib.import_module("pilot.play")
     score: ModuleType = importlib.import_module("pilot.score")
     box: ModuleType = importlib.import_module("pilot.box")
+    evidence: ModuleType = importlib.import_module("pilot.evidence")
 
 pytestmark = pytest.mark.usefixtures("fake_bwrap")
 
@@ -520,6 +521,37 @@ def test_a_scoring_that_broke_off_before_the_sheet_can_be_run_again(tmp_path: Pa
 
     assert (state / "blind/sheet.md").is_file()
     assert set(_labels(state).values()) == _cell_names()
+
+
+@pytest.mark.parametrize("trouble", ["a-broken-bundle", "a-box-past-its-time"])
+def test_a_run_that_cannot_be_read_is_named_and_the_others_get_their_diffs(
+    trouble: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _blind_state(tmp_path)
+    bundle = state / "runs/bugfix-default/result.bundle"
+    if trouble == "a-broken-bundle":
+        bundle.write_bytes(b"not a bundle")
+    else:
+        bundle.write_bytes(bundle.read_bytes() + b"PILOT-SLOW")
+        hangs = "! grep -q -a PILOT-SLOW result.bundle || sleep 600\n"
+        monkeypatch.setattr(score, "OPEN", hangs + score.OPEN)
+        monkeypatch.setattr(evidence, "EVIDENCE_SECONDS", 20.0)
+
+    [said] = score.write_blind_diffs(state, 7)
+
+    assert said.startswith("bugfix-default: ")
+    labels = _labels(state)
+    assert not [label for label in labels if f"{label}.diff" in said]
+    pages = {
+        cell: (state / f"blind/{label}.diff").read_text(encoding="utf-8")
+        for label, cell in labels.items()
+    }
+    assert "+++ b/loanshelf/opening.py" in pages["bugfix-adaptive"]
+    assert "could not be read" in pages["bugfix-default"]
+    assert "nothing to read" not in pages["bugfix-default"]
+    label = next(label for label, cell in labels.items() if cell == "bugfix-default")
+    section = (state / "blind/sheet.md").read_text(encoding="utf-8").split(f"## {label}\n")[1]
+    assert "could not be read" in section.split("\n## ")[0]
 
 
 def test_the_reader_gets_what_was_asked_with_each_diff(tmp_path: Path) -> None:
