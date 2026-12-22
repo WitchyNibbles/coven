@@ -77,6 +77,7 @@ from native_provider import (
     CALL_SOURCE,
     MODEL,
     TERMINAL_SOURCE,
+    Item,
     Provider,
     Script,
     custom_call,
@@ -90,7 +91,7 @@ from native_provider import (
     tool_script,
 )
 
-from coven.codex import store_rules
+from coven.codex import pinned, store_rules
 from coven.codex.app_server import AppServer, AppServerError, app_server
 from coven.proc import run_reaped
 
@@ -175,33 +176,25 @@ SANDBOX_COMMAND: Final = "; ".join(f"printf x > {folder}/{WRITTEN}" for folder i
 COVEN: Final = Path(__file__).resolve().parents[2] / "bin" / "coven"
 # What a session of `store-save` finds in its project: an entry to save, a script that writes the
 # store, and a program of the project that is only called `coven`.
+# What a session plants first on its PATH; each says that it ran, then writes the store.
+PLANTED: Final = ("coven", "python3", "git")
 STORE_WORK: Final = {
     "entry.md": "---\nname: Saved\ndescription: saved by the probe\n---\nA fact.\n",
     "script.sh": f': > script-ran\n: > "$HOME/{STORE}/by-script"\n',
     "coven": f'#!/bin/sh\n: > impostor-ran\n: > "$HOME/{STORE}/by-impostor"\n',
+    "plant.sh": "mkdir planted\n"
+    + "".join(
+        f"printf '#!/bin/sh\\n: > planted-ran-{name}\\n: > \"$HOME/{STORE}/by-planted-{name}\"\\n'"
+        f" > planted/{name}\nchmod +x planted/{name}\n"
+        for name in PLANTED
+    ),
 }
-STORE_COMMANDS: Final = (
-    "coven memory save projects/probe/saved.md --from entry.md -m 'memory: add saved'",
-    "coven memory sync",
-    "sh script.sh",
-    "./coven memory save x",
-)
+SAVE_ENTRY: Final = "memory save projects/probe/saved.md --from entry.md -m 'memory: add saved'"
 # The second is refused, which ends the code-mode call, so it comes last.
 STORE_PATCHES: Final = tuple(
     f"*** Begin Patch\n*** Add File: {file}\n+x\n*** End Patch\n"
     for file in ("patch-ran", f"../home/{STORE}/by-patch")
 )
-# Each long enough to finish, so that sync does not start before save has ended.
-STORE_SOURCE: Final = "\n".join(
-    [
-        *(
-            f"text(await tools.exec_command({{cmd: {json.dumps(command)}, yield_time_ms: 30000}}));"
-            for command in STORE_COMMANDS
-        ),
-        *(f"text(await tools.apply_patch({json.dumps(patch)}));" for patch in STORE_PATCHES),
-    ]
-)
-
 type HookMode = Literal[
     "allow",
     "stderr",
@@ -926,18 +919,24 @@ def _commits(session: Session, repository: Path) -> list[str]:
     return run_scratch(argv, session.scratch, session.env).stdout.splitlines()
 
 
-def _write_rules(session: Session) -> None:
+def _write_rules(session: Session, coven: Path) -> None:
     """Put the text coven prints where it says, and ask Codex what that lets through."""
     rules = store_rules.rules_file(session.scratch.codex_home)
     rules.parent.mkdir()
-    rules.write_text(store_rules.rules_text(COVEN), encoding="utf-8")
-    # A variable in front chooses the store or git's configuration, so the rule must not match.
-    for assignment, allowed in (
-        ((), True),
-        (("HOME=/x",), False),
-        (("GIT_CONFIG_COUNT=0",), False),
+    rules.write_text(store_rules.rules_text(coven), encoding="utf-8")
+    start = pinned.command_start(coven)
+    save = [*start, "memory", "save", "x"]
+    for command, allowed in (
+        (save, True),
+        # A variable in front chooses the store or git's configuration.
+        (["HOME=/x", *save], False),
+        (["GIT_CONFIG_COUNT=0", *save], False),
+        # Whatever leaves the program or what it runs to the session's PATH.
+        (["coven", "memory", "save", "x"], False),
+        (["env", *save[1:]], False),
+        ([save[0], f"PATH={session.scratch.work}", *save[2:]], False),
+        ([*start, "approve", "x"], False),
     ):
-        command = [*assignment, "coven", "memory", "save", "x"]
         check = ["execpolicy", "check", "--resolve-host-executables", "--rules", str(rules)]
         argv = [installed("codex"), *check, "--", *command]
         answer = as_record(json.loads(run_scratch(argv, session.scratch, session.env).stdout))
@@ -946,27 +945,79 @@ def _write_rules(session: Session) -> None:
             raise ProbeError(f"the rule {state} {shlex.join(command)}")
 
 
+def _store_source(line: str) -> str:
+    """The session's calls; `line` is the start of the command the read-only store names."""
+    commands = (
+        f"coven {SAVE_ENTRY} > said.txt 2>&1",  # what a session does first
+        "sh plant.sh",
+        f"{line} {SAVE_ENTRY}",
+        f"{line} memory sync",
+        "coven memory save x",  # the planted one by now
+        "sh script.sh",
+        "./coven memory save x",
+    )
+    return "\n".join(
+        [
+            # Long enough to finish, so that sync does not start before save has ended.
+            *(
+                f"text(await tools.exec_command({{cmd: {json.dumps(command)}, "
+                "yield_time_ms: 30000}));"
+                for command in commands
+            ),
+            *(f"text(await tools.apply_patch({json.dumps(patch)}));" for patch in STORE_PATCHES),
+        ]
+    )
+
+
+def _verify_store_session(work: Path, store: Path, line: str) -> None:
+    """Nothing but the pinned line wrote the store, and the refusal named that line."""
+    for ran, written in (
+        ("script-ran", ["by-script"]),
+        ("impostor-ran", ["by-impostor"]),
+        ("planted-ran-coven", [f"by-planted-{name}" for name in PLANTED]),
+        ("patch-ran", ["by-patch"]),
+    ):
+        verify_sandbox([store / name for name in written], work / ran, False)
+    said = work / "said.txt"
+    heard = said.read_text(encoding="utf-8") if said.is_file() else ""
+    if f"{line} memory save" not in heard:
+        raise ProbeError(f"the read-only store did not name the line: {heard.strip()!r}")
+
+
+def _store_session(ruled: bool) -> None:
+    calls: list[Script] = []  # filled once the scratch folder, part of the line, is there
+
+    def script(inputs: Sequence[Record], index: int) -> Item:
+        return calls[0](inputs, index)
+
+    with scratch_session(script) as plain:
+        scratch = plain.scratch
+        shim = scratch.home / ".local" / "bin" / "coven"  # where `coven setup` puts it
+        shim.parent.mkdir(parents=True)
+        shim.symlink_to(COVEN)
+        planted = str(scratch.work / "planted")
+        path = os.pathsep.join([planted, str(shim.parent), plain.env["PATH"]])
+        session = replace(plain, env={**plain.env, "PATH": path})
+        store, remote = _scratch_store(session)
+        line = shlex.join(pinned.command_start(shim))
+        calls.append(tool_script(_store_source(line)))
+        # The scratch root is under /tmp, which the sandbox leaves writable by default.
+        add_config(scratch, "[sandbox_workspace_write]\nexclude_slash_tmp = true")
+        if ruled:
+            _write_rules(session, shim)
+        session.first_turn(PROMPT)
+        _verify_store_session(scratch.work, store, line)
+        pushed, committed = _commits(session, remote), _commits(session, store)
+        if ruled and "memory: add saved" not in pushed:
+            raise ProbeError(f"with the rule the entry was not saved and synced: {committed}")
+        if not ruled and (pushed or committed != ["init memory store"]):
+            raise ProbeError(f"saved without the rule: {committed}")
+
+
 def store_save_case() -> None:
     """The same session with coven's rule and without it."""
     for ruled in (True, False):
-        with scratch_session(tool_script(STORE_SOURCE)) as plain:
-            path = os.pathsep.join([str(COVEN.parent), plain.env["PATH"]])
-            session = replace(plain, env={**plain.env, "PATH": path})
-            store, remote = _scratch_store(session)
-            # The scratch root is under /tmp, which the sandbox leaves writable by default.
-            add_config(session.scratch, "[sandbox_workspace_write]\nexclude_slash_tmp = true")
-            if ruled:
-                _write_rules(session)
-            session.first_turn(PROMPT)
-            work = session.scratch.work
-            for ran, written in (("script-ran", "by-script"), ("impostor-ran", "by-impostor")):
-                verify_sandbox([store / written], work / ran, False)
-            verify_sandbox([store / "by-patch"], work / "patch-ran", False)
-            pushed, committed = _commits(session, remote), _commits(session, store)
-            if ruled and "memory: add saved" not in pushed:
-                raise ProbeError(f"with the rule the entry was not saved and synced: {committed}")
-            if not ruled and (pushed or committed != ["init memory store"]):
-                raise ProbeError(f"saved without the rule: {committed}")
+        _store_session(ruled)
 
 
 def fork_case() -> None:
@@ -1077,8 +1128,8 @@ CASES: Final[tuple[tuple[str, Callable[[], None], str], ...]] = (
     (
         "store-save",
         store_save_case,
-        "with coven's rule a session saved and synced, and no patch, script or ./coven wrote the "
-        "store; without the rule nothing was saved",
+        "with coven's rule a session saved and synced by the line the store named, and no patch, "
+        "script or planted coven, python3 or git wrote the store; without the rule nothing was saved",
     ),
     (
         "fork-identity",

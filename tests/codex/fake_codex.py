@@ -9,8 +9,10 @@ Run it as `python -I fake_codex.py FAULTS ARGS...`, FAULTS being a comma-separat
 """
 
 import argparse
+import contextlib
 import hashlib
 import http.client
+import itertools
 import json
 import os
 import re
@@ -76,6 +78,10 @@ FAULTS: Final = frozenset(
         "rules-match-env",
         "rules-any-program",
         "allows-without-rules",
+        # in a session only, where `execpolicy check` still answers rightly
+        "rules-bare-name",
+        "rules-session-path",
+        "drops-redirect",
     }
 )
 BLOCKED: Final = "Command blocked by PreToolUse hook: "
@@ -126,14 +132,18 @@ class Codex:
         return read_json(self.home / "trusted.json")
 
     def rule_matches(self, words: Sequence[str]) -> bool:
-        """Whether coven's two lines allow `words`: a bare `coven`, for `memory save` and `sync`."""
-        if not any(self.home.glob("rules/*.rules")):
-            return False
+        """Whether a `prefix_rule` of the rules files allows `words`, matched word for word."""
         if "rules-match-env" in self.faults:
-            words = [word for word in words if "=" not in word]
-        if "rules-any-program" in self.faults:
-            words = [Path(words[0]).name, *words[1:]]
-        return words[:2] == ["coven", "memory"] and words[2:3] in (["save"], ["sync"])
+            words = list(itertools.dropwhile(lambda word: re.match(r"[A-Z_0-9]+=", word), words))
+        for file in self.home.glob("rules/*.rules"):
+            for found in re.findall(r"pattern = (\[.*\]), decision", file.read_text("utf-8")):
+                pattern = json.loads(found)
+                if len(words) >= len(pattern) and all(
+                    word in (part if isinstance(part, list) else [part])
+                    for word, part in zip(words, pattern, strict=False)
+                ):
+                    return True
+        return False
 
     # -- plugins ----------------------------------------------------------------------------------
 
@@ -214,6 +224,20 @@ class Codex:
         if "updatedInput" in said and "ignores-rewrite" not in self.faults:
             return Answer(rewrite=str(said["updatedInput"]["command"]))
         return Answer()
+
+
+@contextlib.contextmanager
+def _unwritable(roots: Sequence[Path]) -> Iterator[None]:
+    """The folders of `roots` take no new file while the block runs."""
+    folders = [p for root in roots if root.is_dir() for p in (root, *root.rglob("*")) if p.is_dir()]
+    modes = {folder: folder.stat().st_mode for folder in folders if not folder.is_symlink()}
+    try:
+        for folder, mode in modes.items():
+            folder.chmod(mode & ~0o222)
+        yield
+    finally:
+        for folder, mode in modes.items():
+            folder.chmod(mode)
 
 
 def _snake(event: str) -> str:
@@ -370,26 +394,41 @@ class Turn:
     def shell(self, command: str, typed: str) -> None:
         policy = {} if self.has("ignores-env-policy") else self.policy()
         words = shlex.split(command)
-        ruled = self.codex.rule_matches(words) and not self.has("rules-ignored")
-        ruled = ruled or (self.has("allows-without-rules") and words[:1] == ["coven"])
-        roots = [] if ruled else self.read_only()
-        if roots and words[:1] == ["coven"]:
-            return  # the store is out of its reach, so the command fails
+        roots = [] if self.leaves_the_sandbox(words) else self.read_only()
+        coven = any(Path(word).name == "coven" for word in words[:3])
+        if roots and coven and self.has("drops-redirect"):
+            command = command.partition(" > ")[0]
+        if not roots and self.has("rules-session-path") and words[:1] == ["/usr/bin/env"]:
+            command = shlex.join(words[2:])  # the PATH of the rule's line is not applied
         before = {path for root in roots for path in root.rglob("*")}
-        subprocess.run(
-            ["sh", "-c", command],
-            input=typed,
-            capture_output=True,
-            text=True,
-            cwd=self.cwd,
-            env={**os.environ, **policy},
-            timeout=30,
-            check=False,
-        )
+        # coven is run for what it says of a store it cannot write, so the folders refuse it.
+        with _unwritable(roots if coven else []):
+            subprocess.run(
+                ["sh", "-c", command],
+                input=typed,
+                capture_output=True,
+                text=True,
+                cwd=self.cwd,
+                env={**os.environ, **policy},
+                timeout=30,
+                check=False,
+            )
         for root in roots:
             for path in root.rglob("*"):
                 if path not in before and path.is_file():
                     path.unlink()
+
+    def leaves_the_sandbox(self, words: Sequence[str]) -> bool:
+        if self.has("rules-ignored"):
+            return False
+        if self.has("allows-without-rules") and words[:1] == ["/usr/bin/env"]:
+            return True
+        ruled = any(self.codex.home.glob("rules/*.rules"))
+        by_name = Path(words[0]).name == "coven" if self.has("rules-any-program") else False
+        by_name = by_name or (self.has("rules-bare-name") and words[0] == "coven")
+        if ruled and by_name and words[1:3] in (["memory", "save"], ["memory", "sync"]):
+            return True
+        return self.codex.rule_matches(words)
 
     # -- the model loop ---------------------------------------------------------------------------
 
