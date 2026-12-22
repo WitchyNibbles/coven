@@ -50,6 +50,7 @@ RUN = play.Outcome(
     refused_agents=0,
     skills=(SDD_SKILL,),
     models={},
+    implementers=0,
     reviews=(),
     strategy="",
     left="",

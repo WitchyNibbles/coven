@@ -1380,6 +1380,20 @@ def test_no_setting_overrides_a_role_and_the_models_used_are_recorded(rig: Rig, 
     assert outcome.models == {"pm": {PM: 1}, "implementer": {HAIKU: 1, PM: 1}}
 
 
+def test_a_session_that_used_two_models_is_one_implementer(rig: Rig, root: Path) -> None:
+    agents = [
+        {"launch": "a1", "model": HAIKU},
+        {"say": "built", "by": "a1", "model": HAIKU},
+        {"say": "again", "by": "a1", "model": PM},
+        {"notify": "a1"},
+    ]
+
+    outcome = rig.run(root, done(1, 0.1, solve(), *agents))
+
+    assert outcome.models["implementer"] == {HAIKU: 1, PM: 1}
+    assert outcome.implementers == 1
+
+
 # The token
 
 

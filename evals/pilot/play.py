@@ -134,6 +134,7 @@ class Outcome:
     refused_agents: int  # Agent calls over the subagent limit
     skills: tuple[str, ...]  # loaded by the PM, from the Skill calls in the stream
     models: Mapping[str, Mapping[str, int]]  # role -> model -> sessions that used it, the PM too
+    implementers: int  # sessions of that role, however many models each used
     reviews: tuple[str, ...]  # the last text of each reviewer and final reviewer
     strategy: str  # adaptive's ledger files, "" when there are none
     left: str  # git status, worktrees and branches at the end
@@ -656,6 +657,7 @@ def _outcome(run: _Run, reading: Reading, evidence: Evidence, facts: dict[str, s
         refused_agents=reading.refused_agents,
         skills=tuple(dict.fromkeys(run.skills)),
         models=dict(reading.models),
+        implementers=reading.implementers,
         reviews=reading.reviews,
         strategy=evidence.strategy,
         left=evidence.left,

@@ -327,6 +327,7 @@ class Reading:
     in_flight: float
     cost_by_role: Mapping[str, float]
     models: Mapping[str, Mapping[str, int]]  # role -> model -> sessions that used it
+    implementers: int  # sessions of the role: one that used two models is one
     reviews: tuple[str, ...]  # the last text of each reviewer and final reviewer
     refused_agents: int
 
@@ -347,11 +348,14 @@ def _costs(sessions: Sequence[Session]) -> tuple[float | None, dict[str, float]]
     return None if unpriced else sum(by_role.values()), by_role
 
 
+def _models_of(session: Session) -> set[str]:
+    return {message.model for message in session.messages} - {SYNTHETIC}
+
+
 def _models(sessions: Sequence[Session]) -> dict[str, dict[str, int]]:
     used: dict[str, Counter[str]] = {}
     for session in sessions:
-        models = {message.model for message in session.messages} - {SYNTHETIC}
-        if models:
+        if models := _models_of(session):
             used.setdefault(session.role, Counter()).update(models)
     return {role: dict(models) for role, models in used.items()}
 
@@ -368,6 +372,7 @@ def _reading(folder: Path, *, clean: bool) -> Reading:
         in_flight=_in_flight(scan, messages),
         cost_by_role=by_role,
         models=_models(sessions),
+        implementers=sum(s.role == "implementer" and bool(_models_of(s)) for s in sessions),
         reviews=tuple(
             file.text
             for file in scan.files

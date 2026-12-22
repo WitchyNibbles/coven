@@ -50,6 +50,7 @@ RUN = play.Outcome(
     refused_agents=0,
     skills=(),
     models={},
+    implementers=0,
     reviews=(),
     strategy="",
     left="",
@@ -103,12 +104,13 @@ def test_a_public_cell_counts_what_the_run_did() -> None:
         refused_hosts=("example.com:443",),
         refused_agents=2,
         reviews=("fine", "fine too"),
-        models={"implementer": {"m1": 2, "m2": 1}, "project-manager": {"m1": 1}},
+        implementers=2,  # one of them used two models
+        models={"implementer": {"claude-opus-5-5": 2, "claude-haiku-4-5": 1}},
         cost_by_role={"implementer": 1.0, "project-manager": 3.0},
     )
 
     assert (public.end, public.minutes, public.interruptions) == ("done", 2.5, 11)
-    assert (public.reviews, public.implementers, public.refused_agents) == (2, 3, 2)
+    assert (public.reviews, public.implementers, public.refused_agents) == (2, 2, 2)
     assert (public.checks_passed, public.checks_total, public.regressions) == (1, 2, 1)
     assert public.cost_share_by_role == {"implementer": 0.25, "project-manager": 0.75}
 
