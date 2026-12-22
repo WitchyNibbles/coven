@@ -13,6 +13,7 @@ from isolation import require_scratch_home
 from support import REPO
 
 from coven.codex.content import HOOK_FILES, ContentError, render_content
+from coven.memory.store import ReadOnlyStore, require_writable
 from coven.proc import run_reaped
 
 SKILLS = {
@@ -265,6 +266,26 @@ def test_the_codex_skill_writes_only_through_save(tmp_path: Path) -> None:
     assert "git rm" not in skill
     assert "the Read tool" not in skill
     assert "`user/prod-*.md`" in skill  # what save refuses is the general manager's
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_the_codex_skill_says_to_run_the_line_a_read_only_store_prints(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    store.mkdir()
+    store.chmod(0o555)
+    try:
+        with pytest.raises(ReadOnlyStore) as refused:
+            require_writable(store)
+    finally:
+        store.chmod(0o755)
+    opening = str(refused.value).split(" (")[0]
+
+    skill = (_package(tmp_path) / "skills/shared-memory/SKILL.md").read_text()
+    words = " ".join(skill.split())
+
+    assert f"`{opening}`" in words  # the words the CLI prints, so the session knows them
+    assert "Run that start with the same arguments" in words
+    assert "for the rest of the session" in words
 
 
 def test_the_codex_skill_names_no_rules_that_codex_does_not_load(tmp_path: Path) -> None:

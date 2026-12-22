@@ -52,7 +52,8 @@ SESSION_HOOKS: Final = {
     }
 }
 # What the memory skill says for Claude Code, and what it says for Codex, whose sandbox cannot
-# write the store: only `coven memory save` writes it from there.
+# write the store: only `coven memory save` and `sync` write it from there, by the pinned line of
+# `pinned.py`, which the skill cannot hold.
 MEMORY_WORDING: Final = (
     (  # Codex loads no routing instructions, so no memory rule is loaded ahead of this skill.
         """The routing instructions keep the short memory rules that are always loaded. This skill holds the
@@ -72,11 +73,14 @@ rest of the protocol.
 """,
         """- **One commit per change:** Write the entry to a file in the project or the temporary folder.
   Run `coven memory save projects/<key>/<name>.md --from <file> -m 'memory: add <slug>'`, or
-  `--delete` instead of `--from <file>`, and then `coven memory sync`. Keep each command plain: no
-  `cd`, variable, pipe or redirect, or Codex runs it in the sandbox, where the store is read-only.
-  If it still fails there, ask for approval to run it outside. The store's pre-commit hook refuses
-  text that looks like a token and rebuilds the indexes. `save` refuses `systems/` entries,
-  `user/prod-*.md` and `projects/<key>/*-state.md`: only the general manager writes those.
+  `--delete` instead of `--from <file>`, and then `coven memory sync`. Codex's sandbox keeps the
+  store read-only, so the command prints `the store is read-only here` and the start of the command
+  to run instead. Run that start with the same arguments, and use it for `memory save` and
+  `memory sync` for the rest of the session. Keep that command plain: no `cd`, variable, pipe or
+  redirect, or Codex runs it in the sandbox. If it still fails there, ask for approval to run it
+  outside. The store's pre-commit hook refuses text that looks like a token and rebuilds the
+  indexes. `save` refuses `systems/` entries, `user/prod-*.md` and `projects/<key>/*-state.md`:
+  only the general manager writes those.
 """,
     ),
     ("the `coven:manager` skill writes", "the general manager writes"),
