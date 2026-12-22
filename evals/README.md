@@ -251,10 +251,11 @@ Only `login-check` and `run` spend money.
 ### When `preflight` has to run again
 
 `login-check` and `run` refuse until `preflight` has passed on these files as they are now,
-uncommitted changes included:
+uncommitted changes included, and `run` looks again before each run:
 
 - `evals/pilot/box.py`, `forward.py`, `play.py`, `meter.py`, `evidence.py` and `keep.py`
-- `evals/bench_readers.py`, `bench/prices.py` and `bench/usage_transcripts.py`
+- `evals/bench_readers.py`, `evals/scratch.py`, `bench/prices.py` and `bench/usage_transcripts.py`
+- `src/coven/pm/profile.py`
 
 The money cap, the masking of the token and the kept evidence depend on them. A failed `preflight`
 also removes the record of an earlier pass.

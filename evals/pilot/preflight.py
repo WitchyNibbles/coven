@@ -44,6 +44,8 @@ GUARDED: Final = (
     "evals/bench_readers.py",
     "bench/prices.py",
     "bench/usage_transcripts.py",
+    "evals/scratch.py",  # masks the token
+    "src/coven/pm/profile.py",  # the session's settings and permission mode
 )
 # Asks for a socket that would reach the machine that hosts this one, and connects it to nothing.
 _VSOCK_PROBE: Final = """\

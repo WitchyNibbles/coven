@@ -236,9 +236,9 @@ def run_cells(
     """Plays the next `count` cells of the plan, or those that are left, and yields each with how
     it ended. It stops after a fault."""
     with recovered(state, caps) as campaign:
-        require_preflight(state)
         token = read_token(token_file)
         for _ in range(count):
+            require_preflight(state)  # again: each box reads `forward.py` from the live repo
             if changed := changed_tasks(campaign.frozen):
                 raise Refused(
                     f"the task {', '.join(changed)} is not as it was when the campaign was planned:"

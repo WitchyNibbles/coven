@@ -37,6 +37,8 @@ GUARDED = (
     "evals/bench_readers.py",
     "bench/prices.py",
     "bench/usage_transcripts.py",
+    "evals/scratch.py",
+    "src/coven/pm/profile.py",
 )
 MODE_CHECK = "the permission mode is bypassPermissions"
 PLUGIN_CHECK = "both plugins loaded"
@@ -239,8 +241,9 @@ def _copy_harness(target: Path) -> None:
     for name in ("evals", "bench", "agents"):
         ignore = shutil.ignore_patterns("__pycache__", "results")
         shutil.copytree(REPO / name, target / name, ignore=ignore)
-    for name in (".gitignore", "hooks/hook_support.py", ".claude-plugin/plugin.json"):
-        (target / name).parent.mkdir(exist_ok=True)
+    plain = (".gitignore", "hooks/hook_support.py", ".claude-plugin/plugin.json")
+    for name in (*plain, "src/coven/pm/profile.py"):
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / name, target / name)
     box = target / "evals" / "pilot" / "box.py"
     text = box.read_text(encoding="utf-8")
@@ -856,7 +859,11 @@ def test_score_warns_and_the_report_says_so_when_a_check_changed_after_the_run(
 
 
 @pytest.mark.parametrize(
-    ("changed", "named"), [("evals/pilot/checks/security.py", "the task security ")]
+    ("changed", "named"),
+    [
+        ("evals/pilot/checks/security.py", "the task security "),
+        ("evals/pilot/forward.py", "evals/pilot/forward.py changed since preflight passed"),
+    ],
 )
 def test_run_looks_again_before_each_cell(changed: str, named: str, pilot: Pilot) -> None:
     order = pilot.ready()
