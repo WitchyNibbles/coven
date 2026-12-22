@@ -5110,8 +5110,12 @@ def test_an_mcp_string_with_a_regex_is_read_as_it_was(
 
 UNTOLD_MESSAGE = (
     "coven prod-guard: a 'pm' session cannot run coven with a subcommand it cannot tell"
-    " (it may be approve, setup or memory adopt|init|sync): it changes the memory store or"
-    " coven's config; ask the GM"
+    " (it may be approve, setup, codex setup or memory adopt|init|sync): it changes the memory"
+    " store, coven's config or the Codex home; ask the GM"
+)
+CODEX_SETUP_MESSAGE = (
+    "coven prod-guard: a 'pm' session cannot run coven codex setup: it changes the Codex home;"
+    " ask the GM"
 )
 
 
@@ -5190,6 +5194,54 @@ WRITERS_TOO = [
     "bash -c 'uv run coven setup'",
     "sh -c 'python3 -m coven memory sync'",
 ]
+CODEX_WRITERS_RUN = [  # `codex setup` writes the Codex home, in the same forms as the others
+    "coven codex setup",
+    "coven codex setup --yes",
+    "coven codex setup --undo --yes",
+    "uvx coven codex setup",
+    "pipx run coven codex setup --yes",
+    "uv run coven codex setup",
+    "python -m coven codex setup",
+    "python3 -mcoven codex setup",
+    "python3 src/coven/__main__.py codex setup",
+    ".venv/bin/coven codex setup",
+    "/home/user/.local/bin/coven codex setup --yes",
+    "env -i coven codex setup",
+    "sudo -E coven codex setup",
+    "timeout 60 coven codex setup",
+    "nohup coven codex setup &",
+    "coven --verbose codex setup",
+    "coven -- codex setup",
+    "coven 2>/dev/null codex setup",
+    "coven codex 2>/dev/null setup",
+    "cov''en co''dex set''up",
+    "coven codex se\\\ntup",
+    "g=coven; $g codex setup",
+    "${g} codex setup",
+    "$(echo coven) codex setup",
+    "`echo coven` codex setup",
+    "coven codex $X",
+    "coven codex ${s}",
+    "coven codex $(printf setup)",
+    'coven codex "$(printf setup)"',
+    "coven codex `printf setup`",
+    "coven memory `printf sync`",
+    "xargs coven codex < f",
+    "xargs -I{} coven codex {} < f",
+    "parallel coven codex ::: setup",
+    "sh -c 'coven codex setup'",
+    "bash -lc 'uv run coven codex setup --yes'",
+    "watch -n 5 'coven codex setup'",
+    "su -c 'coven codex setup' me",
+    "eval 'coven codex setup'",
+    "echo 'coven codex setup' | sh",
+    "sh <<< 'coven codex setup'",
+    "sh <<'EOF'\ncoven codex setup\nEOF",
+    "python3 -c \"import os; os.system('coven codex setup')\"",
+    "python3 - <<'EOF'\nimport os\nos.system('coven codex setup')\nEOF",
+    "node -e \"require('child_process').execSync('coven codex setup')\"",
+    "perl -e 'system(\"coven codex setup\")'",
+]
 READERS = [
     "coven doctor",
     "coven pm status",
@@ -5220,10 +5272,21 @@ READERS_TOO = [
     "gh pr create --title t --body 'then coven setup'",
     "git commit -m \"$(cat <<'EOF'\ncoven setup now works\nEOF\n)\"",
 ]
+CODEX_READERS = [  # nothing here runs `codex setup`
+    "coven codex",
+    "coven codex --help",
+    "coven codex doctor",
+    "coven codex doctor {a,b}",
+    "uv run coven codex doctor",
+    "python3 -m coven codex doctor",
+    "sh -c 'coven codex doctor'",
+    "echo 'coven codex doctor' | sh",
+    "coven opencode setup",
+]
 
 
-@pytest.mark.parametrize("command", WRITERS + WRITERS_TOO)
-def test_pm_cannot_run_store_writing_subcommands(run: Run, store: Path, command: str) -> None:
+@pytest.mark.parametrize("command", WRITERS + WRITERS_TOO + CODEX_WRITERS_RUN)
+def test_pm_cannot_run_writing_subcommands(run: Run, store: Path, command: str) -> None:
     proc = run(bash(command), role="pm")
     assert proc.returncode == 2
     assert "cannot run coven" in proc.stderr
@@ -5231,7 +5294,7 @@ def test_pm_cannot_run_store_writing_subcommands(run: Run, store: Path, command:
     assert gm.returncode == 0, gm.stderr
 
 
-@pytest.mark.parametrize("command", READERS + READERS_TOO)
+@pytest.mark.parametrize("command", READERS + READERS_TOO + CODEX_READERS)
 def test_pm_may_run_or_mention_other_subcommands(run: Run, store: Path, command: str) -> None:
     proc = run(bash(command), role="pm")
     assert proc.returncode == 0, proc.stderr
@@ -5247,9 +5310,12 @@ def test_pm_may_run_or_mention_other_subcommands(run: Run, store: Path, command:
         ),
         ("coven $s", UNTOLD_MESSAGE),
         ("xargs coven < f", UNTOLD_MESSAGE),
+        ("coven codex setup --undo --yes", CODEX_SETUP_MESSAGE),
+        ("echo 'coven codex setup' | sh", CODEX_SETUP_MESSAGE),
+        ("coven codex $X", UNTOLD_MESSAGE),
     ],
 )
-def test_store_writer_refusal_names_the_subcommand(
+def test_writer_refusal_names_the_subcommand(
     run: Run, store: Path, command: str, message: str
 ) -> None:
     proc = run(bash(command), role="pm")
@@ -5270,6 +5336,8 @@ VARIABLE_WRITERS = [  # the name and the subcommand both come from variables
     "(env -i bash -c '$0 $1' coven setup &)",
     "read -r a b <<< 'coven setup'; $a $b",
     'f() { "$@"; }; f coven setup',
+    "g=coven s=setup; $g codex $s",
+    "read -r a b c <<< 'coven codex setup'; $a $b $c",
 ]
 
 
@@ -5283,6 +5351,8 @@ GLUED_WRITERS = [  # an expansion glued to the name: IFS splits it from the subc
     "coven$IFS'setup'",
     '"coven"${IFS}setup',
     ".venv/bin/coven${IFS}memory sync",
+    "coven${IFS}codex${IFS}setup",
+    "coven codex${IFS}setup",
 ]
 
 
@@ -5296,6 +5366,8 @@ SPLIT_STRING_WRITERS = [  # env's -S or --split-string glued to the command stri
     "env -iS'coven memory sync'",
     "env --split-string='coven setup'",
     "env --split='coven approve a1 --expires-in 1h'",
+    "env -S'coven codex setup'",
+    "env --split-string='coven codex setup --yes'",
 ]
 SPLIT_STRING_CLAUDE = ["env --split-string='claude -p x'", "env -S'claude -p x'"]
 
@@ -5320,6 +5392,7 @@ def test_pm_cannot_start_claude_through_a_glued_split_string(
         "python3 -Imcoven setup",
         "python3 -Im coven setup",
         "uv run python -Bmcoven memory sync",
+        "python3 -Imcoven codex setup",
     ],
 )
 def test_pm_cannot_run_coven_through_a_python_flag_cluster(
@@ -5334,7 +5407,12 @@ def test_pm_may_run_another_module_through_a_python_flag_cluster(run: Run, store
 
 
 @pytest.mark.parametrize(
-    "command", ["bash /dev/stdin <<< 'coven setup'", "echo 'coven memory sync' | sh /dev/fd/0"]
+    "command",
+    [
+        "bash /dev/stdin <<< 'coven setup'",
+        "echo 'coven memory sync' | sh /dev/fd/0",
+        "bash /dev/stdin <<< 'coven codex setup'",
+    ],
 )
 def test_pm_cannot_run_coven_through_a_shell_reading_dev_stdin(
     run: Run, store: Path, command: str
@@ -5361,6 +5439,11 @@ EXPANDING_SUBCOMMANDS = [  # brace expansion or an ANSI-C string builds the subc
     "coven s{etup,}",
     "coven $'\\x73etup'",
     "coven --verbose $'setup'",
+    "coven codex {setup,}",
+    "coven codex s{etup,}",
+    "coven codex $'\\x73etup'",
+    "coven codex $'setup'",
+    "coven {codex,} setup",
 ]
 
 
@@ -5386,6 +5469,9 @@ LAUNCHED_WRITERS = [  # environment and project runners that run the program the
     "direnv exec . coven setup",
     "nix-shell --run 'coven setup'",
     "nix develop -c coven setup",
+    "poetry run coven codex setup",
+    "mise exec -- coven codex setup --yes",
+    "nix-shell --run 'coven codex setup'",
 ]
 
 
@@ -9077,7 +9163,14 @@ def explained(payload: Payload, role: str | None) -> Any:
 
 @pytest.mark.parametrize(
     "command",
-    ["claude -p hi", "ssh $H uptime", f"unset {ROLE}", "coven approve a1", "rm -rf ~/coven-memory"],
+    [
+        "claude -p hi",
+        "ssh $H uptime",
+        f"unset {ROLE}",
+        "coven approve a1",
+        "coven codex setup",
+        "rm -rf ~/coven-memory",
+    ],
 )
 def test_explain_reports_the_restricted_rule_a_pm_would_hit(store: Path, command: str) -> None:
     unrestricted = explained(bash(command), None)
@@ -9107,6 +9200,7 @@ def test_a_target_refusal_wins_over_a_restricted_rule_in_the_verdict(store: Path
         bash("claude -p hi"),
         bash("ssh $H uptime"),
         bash("coven memory sync"),
+        bash("coven codex setup"),
         bash(f"unset {ROLE}"),
         bash("echo x > ~/coven-memory/approvals/a.json"),
         bash("echo x > ~/.config/coven/config.json"),
@@ -9123,14 +9217,15 @@ def test_decide_is_the_message_of_explain_for_the_restricted_rules(
     assert decide(payload, store, role) == explained(payload, role).message
 
 
-# Every coven subcommand, classified by reading what it does. A writer changes the memory store or
-# coven's config; the hook must refuse it to a restricted session. A new subcommand fails
-# `test_every_coven_subcommand_is_classified` until it is put in one of the two sets.
+# Every coven subcommand, classified by reading what it does. A store writer changes the memory
+# store or coven's config, a Codex writer the Codex home (CODEX_HOME); the hook must refuse both to
+# a restricted session. A new subcommand fails `test_every_coven_subcommand_is_classified` until it
+# is put in one of the three sets.
 STORE_WRITERS = frozenset({"approve", "setup", "memory adopt", "memory init", "memory sync"})
+CODEX_WRITERS = frozenset({"codex setup"})
 NON_WRITERS = frozenset(
     {
         "codex doctor",  # reads the Codex home and asks codex for its version and plugin list
-        "codex setup",  # writes the Codex home (CODEX_HOME) only, never the store or the config
         "doctor",  # read-only
         "guard check",  # reads the file it is given
         "guard explain",  # runs the guard's decision on a command, writes nothing
@@ -9165,8 +9260,10 @@ def subcommand_paths(parser: argparse.ArgumentParser, prefix: str = "") -> set[s
 
 def test_every_coven_subcommand_is_classified_as_a_writer_or_not() -> None:
     commands = subcommand_paths(cli.build_parser())
-    assert STORE_WRITERS.isdisjoint(NON_WRITERS)
-    assert commands == STORE_WRITERS | NON_WRITERS, "classify the new or removed coven subcommand"
+    writers = STORE_WRITERS | CODEX_WRITERS
+    assert STORE_WRITERS.isdisjoint(CODEX_WRITERS)
+    assert writers.isdisjoint(NON_WRITERS)
+    assert commands == writers | NON_WRITERS, "classify the new or removed coven subcommand"
 
 
 def test_the_hook_refuses_exactly_the_subcommands_that_write_the_store_or_the_config() -> None:
@@ -9174,7 +9271,12 @@ def test_the_hook_refuses_exactly_the_subcommands_that_write_the_store_or_the_co
     assert pg.STORE_WRITING_SUBCOMMANDS == STORE_WRITERS
 
 
-@pytest.mark.parametrize("command", sorted(STORE_WRITERS))
+def test_the_hook_refuses_exactly_the_subcommands_that_write_the_codex_home() -> None:
+    assert pg.CODEX_HOME_SUBCOMMANDS == CODEX_WRITERS
+    assert pg.REFUSED_SUBCOMMANDS == STORE_WRITERS | CODEX_WRITERS
+
+
+@pytest.mark.parametrize("command", sorted(STORE_WRITERS | CODEX_WRITERS))
 def test_a_pm_is_refused_every_writing_subcommand(store: Path, command: str) -> None:
     assert decide(bash(f"coven {command}"), store, "pm") is not None
 
@@ -9193,10 +9295,34 @@ def test_a_pm_running_opencode_setup_is_not_read_as_the_coven_setup_command(stor
     assert decide(bash("coven opencode setup", cwd="/tmp"), store, "pm") is None
 
 
-def test_a_pm_running_codex_setup_is_not_read_as_the_coven_setup_command(store: Path) -> None:
-    """`coven codex setup` writes only the Codex home, so the store rule does not apply when the
-    working directory is outside the store."""
-    assert decide(bash("coven codex setup", cwd="/tmp"), store, "pm") is None
+@pytest.mark.parametrize("options", ["", " --yes", " --undo --yes"])
+def test_a_pm_is_refused_codex_setup_outside_the_store(store: Path, options: str) -> None:
+    """`coven codex setup` writes the Codex home, not the store, and its message says so."""
+    command = bash(f"coven codex setup{options}", cwd="/tmp")
+    assert decide(command, store, "pm") == CODEX_SETUP_MESSAGE
+    assert decide(command, store, None) is None
+
+
+MENTIONS = [  # text that names a command without running it
+    "git commit -m 'run coven {}'",
+    "git commit -m \"$(cat <<'EOF'\ncoven {} now works\nEOF\n)\"",
+    "gh pr create --title t --body 'then coven {}'",
+    "grep -rn 'coven {}' docs",
+    "git ls-files | xargs grep -l 'coven {}'",
+    "echo coven {}",
+    "echo 'coven {}'",
+    "cat >> notes.md <<'EOF'\nrun coven {} in the GM\nEOF",
+    "coven memory search coven {}",
+]
+
+
+@pytest.mark.parametrize("mention", MENTIONS)
+def test_a_mention_of_codex_setup_is_read_as_a_mention_of_setup_is(
+    store: Path, mention: str
+) -> None:
+    codex = decide(bash(mention.replace("{}", "codex setup")), store, "pm")
+    setup = decide(bash(mention.replace("{}", "setup")), store, "pm")
+    assert (codex is None) == (setup is None), codex
 
 
 # --- explain gives the verdict the hook gives, in every state of the store ---

@@ -387,7 +387,7 @@ ANYWHERE_WRAPPERS: frozenset[str] = _WRAPPER_COMMANDS.ANYWHERE_WRAPPERS
 # head walk reads one as a wrapper. Where one has a run word (LAUNCHER_RUN_WORDS), every word
 # between the launcher and that word is skipped, whatever options it holds (`poetry -C dir run`);
 # else a subcommand word may follow it (LAUNCHER_COMMANDS) and, for direnv, a directory. The
-# store-writing check also reads every word after one as a program it may run.
+# coven-writer check also reads every word after one as a program it may run.
 LAUNCHER_RUN_WORDS: Mapping[str, frozenset[str]] = _WRAPPER_COMMANDS.LAUNCHER_RUN_WORDS
 LAUNCHERS: frozenset[str] = _WRAPPER_COMMANDS.LAUNCHERS
 PYTHON = re.compile(r"python[\d.]*")
@@ -857,12 +857,15 @@ FIND_ACTIONS = frozenset(
 # Fields whose value is a path in the built-in edit tools.
 PATH_KEYS = frozenset({"file_path", "notebook_path", "path"})
 
-# The coven subcommands that write the memory store or coven's config, each as the words the user
-# types. `memory` takes a second word: only `adopt`, `init` and `sync` write.
+# The coven subcommands a restricted session may not run, each as the words the user types: those
+# that write the memory store or coven's config, and those that write the Codex home (CODEX_HOME).
+# `memory` and `codex` take a second word: only the ones named here write.
 STORE_WRITING_SUBCOMMANDS = frozenset(
     {"approve", "setup", "memory adopt", "memory init", "memory sync"}
 )
-NESTED_COMMANDS = frozenset(name.split()[0] for name in STORE_WRITING_SUBCOMMANDS if " " in name)
+CODEX_HOME_SUBCOMMANDS = frozenset({"codex setup"})
+REFUSED_SUBCOMMANDS = STORE_WRITING_SUBCOMMANDS | CODEX_HOME_SUBCOMMANDS
+NESTED_COMMANDS = frozenset(name.split()[0] for name in REFUSED_SUBCOMMANDS if " " in name)
 # The coven CLI as a word, once a path, `-m` and a `__main__` are dropped: a uvx or pipx spec
 # (`coven@latest`, `coven==1.2`, `coven[x]`) names it too.
 COVEN_PROGRAM = re.compile(r"coven(?:[\[@=<>~!].*)?")
@@ -878,7 +881,8 @@ BRACE_EXPANSION = re.compile(r"\{(?=[^\s}])")  # `{setup,}`, not a `{ ...; }` gr
 CONTINUED = frozenset(")`}")
 BACKTICK = "`"
 UNTOLD_SUBCOMMAND = (
-    "with a subcommand it cannot tell (it may be approve, setup or memory adopt|init|sync)"
+    "with a subcommand it cannot tell"
+    " (it may be approve, setup, codex setup or memory adopt|init|sync)"
 )
 
 
@@ -6602,11 +6606,11 @@ def _runnable(words: Sequence[str]) -> list[int]:
 
 
 def _writer_at(words: Sequence[str], index: int, *, fed: bool, cut: bool) -> str | None:
-    """The store-writing subcommand a program at `index` runs, UNTOLD_SUBCOMMAND when coven
-    runs one the text does not show, or None. A word holding `$` counts as coven when a
-    store-writing subcommand follows it (`$g setup`); coven's own subcommand is untold when it
-    holds `$`, when a backtick cuts the command before it, or when xargs or parallel (`fed`)
-    supplies the arguments. A coven name with an expansion glued after it
+    """The refused subcommand a program at `index` runs, UNTOLD_SUBCOMMAND when coven runs
+    one the text does not show, or None. A word holding `$` counts as coven when a refused
+    subcommand follows it (`$g setup`); coven's own subcommand is untold when it holds `$`,
+    when a backtick cuts the command before it or before its second word, or when xargs or
+    parallel (`fed`) supplies the arguments. A coven name with an expansion glued after it
     (`coven${IFS}setup`) has an untold subcommand too."""
     word = words[index]
     name, dollar, _ = word.partition("$")
@@ -6614,21 +6618,21 @@ def _writer_at(words: Sequence[str], index: int, *, fed: bool, cut: bool) -> str
         return UNTOLD_SUBCOMMAND
     sub = _subcommand(words, index)
     if not _names_coven(word):
-        return sub if "$" in word and sub in STORE_WRITING_SUBCOMMANDS else None
-    if sub in STORE_WRITING_SUBCOMMANDS:
+        return sub if "$" in word and sub in REFUSED_SUBCOMMANDS else None
+    if sub in REFUSED_SUBCOMMANDS:
         return sub
-    if fed or (cut and sub is None) or (sub is not None and "$" in sub):
+    if fed or (cut and (sub is None or sub in NESTED_COMMANDS)) or (sub is not None and "$" in sub):
         return UNTOLD_SUBCOMMAND
     return None
 
 
 def _segment_writer(segment: str, *, continued: bool, cut: bool) -> str | None:
-    """The store-writing subcommand one simple command runs, or None. One that goes on after a
-    substitution (`continued`) runs whatever that printed, so a store-writing subcommand as its
-    first word counts."""
+    """The refused subcommand one simple command runs, or None. One that goes on after a
+    substitution (`continued`) runs whatever that printed, so a refused subcommand as its first
+    words counts."""
     words = _split_env_strings(_unquoted(segment).split())
     first = _subcommand(words, -1)
-    if continued and first in STORE_WRITING_SUBCOMMANDS:
+    if continued and first in REFUSED_SUBCOMMANDS:
         return first
     head = _command_head(words).indices
     runner = next((i for i in head if _basename(words[i]) in INPUT_RUNNERS), len(words))
@@ -6655,10 +6659,10 @@ def _writer_segments(text: str) -> Iterator[tuple[str, bool, bool]]:
 
 
 def _named_writer(text: str) -> str | None:
-    """A store-writing subcommand named as a word in `text` that also names coven, or None."""
+    """A refused subcommand named as a word in `text` that also names coven, or None."""
     tokens = [word for word in SHELL_SPLIT.split(_unquoted(text)) if word]
     pairs = (f"{first} {second}" for first, second in zip(tokens, tokens[1:], strict=False))
-    named = sorted({*tokens, *pairs} & STORE_WRITING_SUBCOMMANDS)
+    named = sorted({*tokens, *pairs} & REFUSED_SUBCOMMANDS)
     if named and any(_names_coven(word) for word in tokens):
         return named[0]
     return None
@@ -6674,7 +6678,7 @@ def _candidate_expands(text: str) -> bool:
 
 
 def _line_writer(text: str) -> str | None:
-    """A store-writing subcommand named in `text` with coven, where the line may assemble the
+    """A refused subcommand named in `text` with coven, where the line may assemble the
     call from what it names: a command candidate holds `$` (`g=coven s=setup; $g $s`), or a
     shell runs what stdin holds (`echo 'coven setup' | sh`)."""
     named = _named_writer(text)
@@ -6695,23 +6699,32 @@ def _view_writer(text: str) -> str | None:
     return next(filter(None, found), None) or _line_writer(text)
 
 
-def _store_writer(code: str) -> str | None:
-    """The store-writing coven subcommand `code` runs (UNTOLD_SUBCOMMAND when it runs coven
-    with one it does not show), or None. Read with line continuations kept and joined, as the
+def _coven_writer(code: str) -> str | None:
+    """The refused coven subcommand `code` runs (UNTOLD_SUBCOMMAND when it runs coven with one
+    it does not show), or None. Read with line continuations kept and joined, as the
     claude-start check reads them."""
     views = (code, code.replace(LINE_CONTINUATION, ""))
     return next(filter(None, (_view_writer(view) for view in views)), None)
 
 
-def _store_writer_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
-    """coven approve, setup and memory adopt|init|sync in a code position: they change the memory
-    store or coven's config."""
-    sub = _store_writer(_bash(call).code)
+def _written_by(sub: str) -> str:
+    """What a refused subcommand changes, as the refusal names it."""
+    if sub in CODEX_HOME_SUBCOMMANDS:
+        return "the Codex home"
+    if sub == UNTOLD_SUBCOMMAND:
+        return "the memory store, coven's config or the Codex home"
+    return "the memory store or coven's config"
+
+
+def _coven_writer_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
+    """coven approve, setup and memory adopt|init|sync, which change the memory store or coven's
+    config, and coven codex setup, which changes the Codex home, in a code position."""
+    sub = _coven_writer(_bash(call).code)
     if sub is None:
         return None
     return Refused(
-        f"{PREFIX} a '{role}' session cannot run coven {sub}: it changes the memory store or"
-        " coven's config; ask the GM",
+        f"{PREFIX} a '{role}' session cannot run coven {sub}: it changes {_written_by(sub)};"
+        " ask the GM",
         "coven-write",
     )
 
@@ -6735,7 +6748,7 @@ BASH_RULES: tuple[Rule, ...] = (
     _claude_code_rule,
     _start_claude_rule,
     _remote_host_rule,
-    _store_writer_rule,
+    _coven_writer_rule,
     _zone_rule,
 )
 

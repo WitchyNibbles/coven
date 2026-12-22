@@ -11,6 +11,9 @@
   install. `coven codex doctor` checks the result. `coven codex setup --undo --yes` removes what
   coven installed and keeps what was changed since. It works from any copy of coven, also when the
   one that installed it is gone. There is no production guard on Codex. See [codex/README.md](codex/README.md).
+- The production guard now refuses `coven codex setup` to a project manager, as it does
+  `coven setup`; `coven codex doctor` stays allowed. It also refuses `coven codex` or
+  `coven memory` when backticks give the second word, which it let pass for `memory`.
 - `coven memory search WORD... [--all]` finds the entries of the memory store that hold the words
   and prints each one's path, its description and the matching lines with their numbers. A word
   matches anywhere inside another one, without case or accents. It searches `user/`, `systems/` and

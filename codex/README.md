@@ -31,6 +31,9 @@ the separate namespaced role files in `$CODEX_HOME/agents` (default
 source stops setup before installing anything. Existing identical resources
 are preserved and excluded from the ownership record.
 
+In Claude Code, the production guard refuses `coven codex setup` to a project
+manager. `coven codex doctor` is allowed.
+
 Open a new Codex session and select `$coven:native-development` for an
 assigned development task. For delegated work, the native roles are
 `coven-explorer`, `coven-implementer`, `coven-reviewer` and

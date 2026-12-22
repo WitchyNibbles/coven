@@ -586,7 +586,7 @@ spliced names, short names, defaults and Grep and Glob braces). What is still op
 
 - There is no production guard on Codex, and no general or project managers.
 - The production guard in Claude Code does not protect the Codex home (`CODEX_HOME`, by default
-  `~/.codex`). It lets a project manager run `coven codex setup`, which writes there.
+  `~/.codex`). It refuses `coven codex setup` to a project manager, not other writes there.
 - Role files inherit the parent's sandbox and approval settings. The explorer and the reviewer are
   told not to edit; nothing enforces it.
 - While any other marketplace in the Codex configuration is broken, `codex plugin marketplace list`
