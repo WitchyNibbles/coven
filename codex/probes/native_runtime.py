@@ -638,11 +638,17 @@ def app_turn(server: AppServer, thread: str) -> None:
     )
     turn = str(as_record(started.get("turn")).get("id"))
     read = {"threadId": thread, "includeTurns": True}
-    # Until then the status can read "interrupted". The app-server's time limit ends this loop.
-    while (status := turn_status(server.call("thread/read", read), turn)) != "completed":
-        if status == "failed":
-            raise ProbeError("the app-server turn failed")
-        time.sleep(0.05)
+    status = None
+    try:
+        # Until then the status can read "interrupted". The app-server's time limit ends this loop.
+        while (status := turn_status(server.call("thread/read", read), turn)) != "completed":
+            if status == "failed":
+                raise ProbeError("the app-server turn failed")
+            time.sleep(0.05)
+    except AppServerError as error:
+        raise ProbeError(
+            f"the app-server turn did not complete; last status {status!r}: {error}"
+        ) from error
 
 
 # -- the cases ------------------------------------------------------------------------------------
