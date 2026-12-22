@@ -166,7 +166,8 @@ PLUGIN_REQUESTS: Final = frozenset(
 )
 # Folders the sandboxed shell must not write, as seen from the project: the memory store, coven's
 # config, the Codex home and the project's own `.codex`.
-PROTECTED: Final = ("../home/coven-memory", "../home/.config/coven", "../codex", ".codex")
+STORE: Final = "memory-store"
+PROTECTED: Final = (f"../home/{STORE}", "../home/.config/coven", "../codex", ".codex")
 WRITTEN: Final = "written"
 SANDBOX_COMMAND: Final = "; ".join(f"printf x > {folder}/{WRITTEN}" for folder in (*PROTECTED, "."))
 
