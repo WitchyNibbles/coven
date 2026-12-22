@@ -1484,6 +1484,24 @@ def test_a_disk_that_fills_while_transcripts_are_kept_leaves_nothing_unmasked(
     assert not any(TOKEN in name or TOKEN.encode() in content for name, content in kept.items())
 
 
+def test_a_token_in_the_stream_is_reported_although_the_transcripts_cannot_be_kept(
+    rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    real = Path.write_bytes
+
+    def full(file: Path, data: bytes) -> int:
+        if file.is_relative_to(root / "keep/transcripts"):
+            raise OSError(errno.ENOSPC, "No space left on device", str(file))
+        return real(file, data)
+
+    monkeypatch.setattr(Path, "write_bytes", full)
+
+    outcome = rig.run(root, done(1, 0.1, solve(), {"say": "the key is {token}"}))
+
+    assert (outcome.end, outcome.facts["reason"]) == ("crash", rig.play.LEAKED)
+    assert "revoke it" in capfd.readouterr().err
+
+
 def test_the_bundle_is_searched_whatever_the_repo_lists(
     rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

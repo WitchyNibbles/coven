@@ -3,8 +3,9 @@
 The harness stands in for the GM: it sends the task's texts, answers with fixed words and ends the
 run. Each turn is one process of the CLI, watched by the meter of `meter.py`.
 
-`root` holds `box/`, all an agent can see; `host/`, the stream and stderr, which only the harness
-writes; `scan/`, where the kept bundle is unpacked; and `keep/`, what stays of the run, masked.
+`root` holds `box/`, all an agent can see; `host/`, which only the harness writes: the stream,
+stderr and, while they are read, copies of the transcripts; `scan/`, where the kept bundle is
+unpacked; and `keep/`, what stays of the run, masked.
 The caller moves `keep/` away, charges the run and deletes the root. An end in `FAULTS` also says
 that no further run should start. Call `play` on the main thread: the box dies with its thread.
 """
@@ -788,12 +789,17 @@ def _read_if_there(file: Path) -> bytes:
     return file.read_bytes() if file.exists() else b""
 
 
-def _keep_session(job: _Job) -> bool:
-    """The stream and the transcripts; True when the token was in them or in the CLI's stderr."""
+def _keep_session(job: _Job, run: _Run) -> bool:
+    """The stream and the transcripts; True when the token was in them or in the CLI's stderr.
+    What cannot be written ends the run as a crash, and what was found until then still counts."""
     stream = _read_if_there(job.host / "stream.jsonl")
-    leaked = _write_masked(job.keep / "stream.jsonl", stream, job.token)
-    leaked = _keep_transcripts(job) or leaked
-    return _holds(job.token, _read_if_there(job.host / "stderr")) or leaked
+    leaked = _holds(job.token, stream, _read_if_there(job.host / "stderr"))
+    try:
+        _write_masked(job.keep / "stream.jsonl", stream, job.token)
+        leaked = _keep_transcripts(job) or leaked
+    except OSError as error:  # its message can name a file of the agent's
+        run.fail(first_line(str(error), job.token))
+    return leaked
 
 
 def _keep_bundle(job: _Job, evidence: _Evidence) -> bool:
@@ -845,11 +851,7 @@ def _close(job: _Job, run: _Run, facts: dict[str, str]) -> Outcome:
     reading = _read(job, run)
     if reading.measured is not None:
         reading = replace(reading, measured=run.seen)
-    leaked = False
-    try:
-        leaked = _keep_session(job)
-    except OSError as error:  # its message can name a file of the agent's
-        run.fail(first_line(str(error), job.token))
+    leaked = _keep_session(job, run)
     try:
         evidence = _evidence(job, run)
     except ERRORS as error:
