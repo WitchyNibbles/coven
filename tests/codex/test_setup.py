@@ -372,10 +372,13 @@ def test_corrupt_record_fails_without_mutation(native: FakeCodex) -> None:
     assert not native.installed
 
 
-def test_undo_preserves_marketplace_with_unrelated_plugin(native: FakeCodex) -> None:
+def test_undo_preserves_marketplace_with_unrelated_plugin(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
     assert _setup() == 0
     native.other_plugin = True
     assert _setup("--undo") == 1
+    assert "does not own: other@coven-native;" in capsys.readouterr().err
     assert native.market == native.source
 
 
@@ -703,7 +706,10 @@ def test_undo_with_a_deleted_root_keeps_a_marketplace_with_a_plugin_coven_does_n
     _delete_root(native)
     capsys.readouterr()
     assert _setup("--undo") == 1
-    assert "marketplace contains unrelated plugins; preserved" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "marketplace preserved, it holds content that the ownership record does not own" in error
+    assert f": {native.cache.parent.parent / name};" in error
+    assert "unrelated" not in error
     assert native.market == native.source
     assert (native.cache.parent.parent / name).is_dir()
 

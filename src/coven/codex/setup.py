@@ -142,7 +142,7 @@ class NativeState:
     plugin_version: str | None
     enabled: bool
     plugin_root: Path | None
-    other_plugins: bool
+    others: tuple[str, ...]  # what else the marketplace holds: plugin ids or cache folders
 
     @classmethod
     def load(cls, home: Path) -> NativeState:
@@ -153,14 +153,15 @@ class NativeState:
         )
         installed = _entries(plugins.get("installed"), "installed")
         plugin = _one(installed, "pluginId", PLUGIN)
-        other_plugins = len(installed) > (0 if plugin is None else 1)
+        ids = (_text(item.get("pluginId"), "pluginId") for item in installed)
+        others = tuple(sorted(name for name in ids if name != PLUGIN))
         root = None
         if market is not None:
             root = _local_source(market.get("marketplaceSource"), "sourceType", "source")
             if Path(_text(market.get("root"), "marketplace root")).resolve() != root:
                 raise CovenError("Coven marketplace root does not match registered source")
         if plugin is None:
-            return cls(root, None, False, None, other_plugins)
+            return cls(root, None, False, None, others)
         if not _boolean(plugin.get("installed"), "installed"):
             raise CovenError("Codex returned an uninstalled plugin in its installed list")
         if root is None:
@@ -172,7 +173,7 @@ class NativeState:
             _version(plugin.get("version")),
             _boolean(plugin.get("enabled"), "enabled"),
             _local_source(plugin.get("source"), "source", "path"),
-            other_plugins,
+            others,
         )
 
 
@@ -536,7 +537,7 @@ def _undo_state(home: Path, owned: Ownership) -> NativeState:
         others = set(cached.parent.iterdir()) if cached.parent.is_dir() else set()
         if owned.plugin:
             others.discard(cached)
-        return NativeState(root, None, False, None, bool(others))
+        return NativeState(root, None, False, None, tuple(sorted(map(str, others))))
 
 
 def _remove_plugin(home: Path, owned: Ownership, state: NativeState) -> NativeState:
@@ -610,8 +611,11 @@ def _remove_native(home: Path, owned: Ownership) -> None:
 
 
 def _remove_marketplace(home: Path, state: NativeState) -> None:
-    if state.other_plugins:
-        raise CovenError("marketplace contains unrelated plugins; preserved")
+    if state.others:
+        raise CovenError(
+            "marketplace preserved, it holds content that the ownership record does not own:"
+            f" {', '.join(state.others)}"
+        )
     result = _json(
         _run(home, "plugin", "marketplace", "remove", MARKET, "--json"), "marketplace remove"
     )
