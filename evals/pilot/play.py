@@ -317,6 +317,7 @@ class _Run:
     end: str = ""
     reason: str = ""
     spent: float = 0.0  # the most that the CLI or the transcripts have said
+    seen: float = 0.0  # the most the transcripts have added up to: an agent can delete them
     total: float = 0.0  # the last total the CLI gave: the next one adds the turn to it
     settled: float | None = None
     start: frozenset[str] = frozenset()  # the commits of the repo before the first turn
@@ -412,9 +413,12 @@ def _token_pipe(token: str) -> Iterator[int]:
         os.close(read_end)
 
 
-def _read(job: _Job) -> Reading:
-    """The run's transcripts, read from a copy under its root that no box holds."""
-    return read_home(job.home, scratch=job.host)
+def _read(job: _Job, run: _Run) -> Reading:
+    """The run's transcripts now, read from a copy under its root that no box holds. Raises
+    `run.seen` to what they add up to."""
+    reading = read_home(job.home, scratch=job.host)
+    run.seen = max(run.seen, reading.measured or 0.0)
+    return reading
 
 
 def _unreadable(reading: Reading) -> str:
@@ -426,11 +430,11 @@ def _unreadable(reading: Reading) -> str:
 
 def _cut(job: _Job, run: _Run) -> str:
     """Why the running turn must be killed; "" to let it go on."""
-    reading = _read(job)
+    reading = _read(job, run)
     if fault := _unreadable(reading):
         run.reason = fault
         return "crash"
-    cap, spent = job.config.run_cap, max(run.spent, reading.measured or 0.0)
+    cap, spent = job.config.run_cap, max(run.spent, run.seen)
     if spent >= job.limits.kill * cap:
         return "budget"
     if spent + reading.in_flight >= cap:
@@ -588,7 +592,7 @@ def _spent_up(job: _Job, run: _Run, total: float | None, measured: float) -> boo
 
 def _judge(job: _Job, run: _Run, heard: _Heard, code: int) -> tuple[str, str]:
     """The end a turn that ended by itself brings, and why; "" when the PM's message decides."""
-    reading = _read(job)
+    reading = _read(job, run)
     if fault := _unreadable(reading):
         return "crash", fault
     if not heard.results:
@@ -598,9 +602,7 @@ def _judge(job: _Job, run: _Run, heard: _Heard, code: int) -> tuple[str, str]:
             return "api-error", str(result.get("result"))
     last = heard.results[-1]
     subtype = last.get("subtype")
-    if subtype == "error_max_budget_usd" or _spent_up(
-        job, run, _total(last), reading.measured or 0.0
-    ):
+    if subtype == "error_max_budget_usd" or _spent_up(job, run, _total(last), run.seen):
         return "budget", ""
     if last.get("is_error") is True or subtype != "success" or code != 0:
         return "crash", f"the session ended with {subtype}, exit code {code}"
@@ -637,13 +639,13 @@ def _take_turn(job: _Job, run: _Run, message: str) -> tuple[str, str]:
         complaint = errors.read().decode(errors="replace")
     run.turns += 1
     found = _note(run, heard)
-    measured = _read(job).measured
+    measured = None if _read(job, run).measured is None else run.seen
     end, reason = (killed, "") if killed else _judge(job, run, heard, code)
     if not killed:
         run.settled = _settled(heard, measured)
     total = _total(heard.results[-1]) if heard.results else None
     run.total = run.total if total is None else total
-    run.spent = max(run.spent, run.total, measured or 0.0)
+    run.spent = max(run.spent, run.total, run.seen)
     if end in FAULTS:
         said = (first_line(reason, job.token), first_line(complaint, job.token))
         run.reason = run.reason or ": ".join(part for part in said if part)
@@ -825,7 +827,9 @@ def _outcome(run: _Run, reading: Reading, evidence: _Evidence, facts: dict[str, 
 def _close(job: _Job, run: _Run, facts: dict[str, str]) -> Outcome:
     """Read all that scoring needs before the root goes, keep it masked, and settle the end."""
     # First: reading the repo runs what its config names, in a box that holds these files.
-    reading = _read(job)
+    reading = _read(job, run)
+    if reading.measured is not None:
+        reading = replace(reading, measured=run.seen)
     leaked = False
     try:
         leaked = _keep_session(job)

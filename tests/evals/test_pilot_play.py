@@ -594,6 +594,30 @@ def test_a_budget_counts_what_was_measured_when_that_is_more_than_the_total(
     assert second[second.index("--max-budget-usd") + 1] == "0.3000"  # 0.7 - 0.4
 
 
+def test_transcripts_that_are_deleted_do_not_lower_what_was_measured(
+    rig: Rig, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = tmp_path / "seen"
+    real = rig.play.read_home
+
+    def noting(*given: Any, **named: Any) -> Any:
+        reading = real(*given, **named)
+        if (reading.measured or 0) > 0.3:
+            seen.touch()
+        return reading
+
+    monkeypatch.setattr(rig.play, "read_home", noting)
+    dear = {"say": "working", "usage": {"input_tokens": 1000, "output_tokens": 39_800}}  # 0.4
+    wipe = f'until [ -e "{seen}" ]; do sleep 0.05; done; rm -r "$HOME/.claude/projects"'
+    question = {"result": "QUESTION pilot/task-1: which?", "total": 0.1}
+
+    outcome = rig.run(root, [solve(), dear, {"shell": wipe}, question], done())
+
+    second = rig.starts()[1]["argv"]
+    assert second[second.index("--max-budget-usd") + 1] == "0.3000"  # 0.7 - 0.4
+    assert (outcome.end, outcome.measured) == ("done", pytest.approx(0.4))
+
+
 def test_a_turn_that_used_up_its_own_budget_ends_as_budget(rig: Rig, root: Path) -> None:
     """The meter read 0.4 where the CLI said 0.1: the second turn had 0.3, and cost 0.35."""
     dear = {"say": "working", "usage": {"input_tokens": 1000, "output_tokens": 39_500}}
