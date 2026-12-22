@@ -210,13 +210,21 @@ def _changed_since(commit: str) -> list[str]:
     return git(REPO, "diff", "--name-only", commit, "--", *GUARDED).split()
 
 
-def _record(state: Path) -> None:
-    if changed := _changed_since("HEAD"):
+def _head() -> str:
+    return git(REPO, "rev-parse", "HEAD").strip()
+
+
+def _record(state: Path, commit: str) -> None:
+    """Records that what `commit` holds passed, if the repo still holds just that."""
+    if _head() != commit:
+        raise Refused("HEAD moved while preflight ran: run it again")
+    if changed := git(REPO, "diff", "--name-only", "HEAD").split():
         raise Refused(
-            f"uncommitted changes in {', '.join(changed)}, so no commit can stand for what passed"
+            f"uncommitted changes in {', '.join(changed)}, so no commit can stand for what passed:"
+            " commit them and run preflight again"
         )
     state.mkdir(parents=True, exist_ok=True)
-    record = {"harness_commit": git(REPO, "rev-parse", "HEAD").strip()}
+    record = {"harness_commit": commit}
     (state / RECORD).write_text(json.dumps(record) + "\n", encoding="utf-8")
 
 
@@ -227,12 +235,13 @@ def run_preflight(state: Path, files: AbstractContextManager[Frozen]) -> list[Ch
     recorded in `state`; an earlier record is dropped first, so a failure leaves none.
     """
     (state / RECORD).unlink(missing_ok=True)
+    commit = _head()  # before anything of it runs
     checks = [Check("the box refuses a vsock socket", _refuses_vsock())]
     if checks[0].passed:
         with files as frozen:
             checks += _session_checks(_play(frozen), frozen.coven)
     if all(check.passed for check in checks):
-        _record(state)
+        _record(state, commit)
     return checks
 
 

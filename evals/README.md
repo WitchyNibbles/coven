@@ -228,7 +228,8 @@ Only `login-check` and `run` spend money.
 
 - `preflight` needs no login. It checks that the box refuses a vsock socket, then plays a session
   against a fake API on this machine with a token that logs in nowhere, and prints `pass` or `fail`
-  for each thing it looked at.
+  for each thing it looked at. It records nothing when the repo has uncommitted changes to tracked
+  files by its end, or HEAD moved while it ran.
 - `plan` freezes the `claude` program, coven and superpowers, runs `preflight` on those copies,
   records a digest of each task (its texts, its files and its checks) and prints the order of the
   twelve runs. After the first run it is refused.

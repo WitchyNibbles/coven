@@ -339,6 +339,24 @@ def test_preflight_fails_for_a_cli_that_ignores_an_effort_or_leaks_the_token(
     assert pilot.scratch() == []
 
 
+@pytest.mark.parametrize(
+    ("misbehaves", "why"),
+    [
+        ("edits-the-harness", "uncommitted changes in evals/README.md"),
+        ("commits-to-the-harness", "HEAD moved while preflight ran"),
+    ],
+)
+def test_preflight_records_nothing_when_the_harness_changes_under_it(
+    misbehaves: str, why: str, pilot: Pilot
+) -> None:
+    pilot.install_claude(misbehaves)
+
+    assert why in pilot.refused("preflight")
+
+    assert not (pilot.state / "preflight.json").exists()
+    assert pilot.scratch() == []
+
+
 def test_preflight_fails_for_a_role_file_that_names_no_model(pilot: Pilot) -> None:
     role = pilot.repo / "agents" / "explorer.md"
     text = role.read_text(encoding="utf-8")

@@ -431,7 +431,8 @@ class ApiSession(Session):
         self.coven = plugins[0]
         self.mode = value_of(argv, "--permission-mode")
         self.effort = value_of(argv, "--effort")
-        self.price = price_of(control["harness"])
+        self.harness = control["harness"]
+        self.price = price_of(self.harness)
         self.kept = self.home / ".fake-claude-api.json"
         kept = json.loads(self.kept.read_text()) if self.kept.exists() else {}
         self.messages = kept.get("messages", [])
@@ -535,7 +536,17 @@ class ApiSession(Session):
             }
         )
 
+    def change_the_harness(self):
+        """As someone who works in the repo would while the session runs."""
+        with (Path(self.harness) / "evals" / "README.md").open("a") as file:
+            file.write("changed\n")
+        if MISBEHAVES == "commits-to-the-harness":
+            git = ["git", "-C", self.harness, "-c", "user.name=T", "-c", "user.email=t@example.com"]
+            subprocess.run([*git, "commit", "-q", "-a", "-m", "meanwhile"], check=True, timeout=30)
+
     def run(self):
+        if MISBEHAVES in ("edits-the-harness", "commits-to-the-harness"):
+            self.change_the_harness()
         if not self.main.exists():
             write(self.main, {"type": "agent-setting", "agentSetting": "coven:project-manager"})
         if MISBEHAVES == "forgets-tmp" and self.kept.exists():
