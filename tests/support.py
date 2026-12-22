@@ -117,7 +117,7 @@ def cpu_clock() -> Iterator[CpuClock]:
 def best_time(call: Callable[[], object], runs: int = 3) -> float:
     """The least CPU time, in seconds, of `runs` calls of `call`, each read with `cpu_clock`.
 
-    The speed tests compare the best time of a small input with that of a large one (growth, not
+    Most speed tests compare the best time of a small input with that of a large one (growth, not
     a fixed bound). A busy machine stretches the wall-clock time of the large input more than that
     of the small one, because it runs for longer; it changes the CPU time much less.
     """

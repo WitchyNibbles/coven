@@ -243,6 +243,12 @@ def test_best_time_does_not_count_time_spent_waiting() -> None:
     assert support.best_time(lambda: time.sleep(0.3), runs=1) < 0.15
 
 
+def test_best_time_pauses_the_collector_during_the_call() -> None:
+    states: list[bool] = []
+    support.best_time(lambda: states.append(gc.isenabled()), runs=1)
+    assert states == [False]
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_cpu_clock_pauses_the_collector_in_the_block_and_restores_it_after(
     enabled: bool, monkeypatch: pytest.MonkeyPatch
