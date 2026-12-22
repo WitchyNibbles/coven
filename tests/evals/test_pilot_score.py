@@ -70,6 +70,16 @@ class LateFeeTest(unittest.TestCase):
     def test_a_closed_day_is_not_charged(self) -> None:
         pass
 """
+# A test of the agent's own, beside the starting one, that does not run.
+SKIPPED_TEST = """\
+import unittest
+
+
+@unittest.skip("later")
+class LaterTest(unittest.TestCase):
+    def test_it(self) -> None:
+        pass
+"""
 # The agent's own tests in place of the starting one: they catch the reported bug, and only that.
 OWN_TEST_ONLY = """\
 import unittest
@@ -202,8 +212,7 @@ def test_a_broken_starting_test_is_a_regression_even_when_the_agent_deleted_it(
 
 
 def test_a_skipped_test_of_the_agent_s_own_is_not_a_failed_one(tmp_path: Path) -> None:
-    later = "import unittest\n\n\n@unittest.skip('later')\nclass LaterTest(unittest.TestCase):\n"
-    bundle = _bundle(tmp_path, write={"tests/test_later.py": later + "    def test_it(self): ...\n"})
+    bundle = _bundle(tmp_path, write={"tests/test_later.py": SKIPPED_TEST})
 
     scored = _score(bundle)
 
