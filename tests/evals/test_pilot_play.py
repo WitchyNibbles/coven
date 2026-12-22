@@ -789,6 +789,50 @@ def test_a_signal_kills_the_box_and_ends_the_run_as_stopped(
     assert "stream.jsonl" in kept_bytes(root)
 
 
+@pytest.mark.parametrize(
+    ("moment", "signum"),
+    [
+        ("reading-the-repo", signal.SIGTERM),
+        ("writing-the-outcome", signal.SIGHUP),
+        ("after-the-outcome", signal.SIGINT),
+    ],
+)
+def test_a_signal_while_the_run_is_kept_ends_it_as_stopped(
+    rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch, moment: str, signum: signal.Signals
+) -> None:
+    real_boxed, real_write = rig.play.run_boxed, rig.play._write_masked
+    sent, missed = [], []
+
+    def send(at: str) -> None:
+        if at == moment and not sent:
+            sent.append(at)
+            signal.raise_signal(signum)
+
+    def boxed(*given: Any, **named: Any) -> Any:
+        send("reading-the-repo")
+        return real_boxed(*given, **named)
+
+    def write(file: Path, data: bytes, token: str) -> Any:
+        if file.name != "outcome.json":
+            return real_write(file, data, token)
+        send("writing-the-outcome")
+        held = real_write(file, data, token)
+        send("after-the-outcome")
+        return held
+
+    monkeypatch.setattr(rig.play, "run_boxed", boxed)
+    monkeypatch.setattr(rig.play, "_write_masked", write)
+    previous = signal.signal(signum, lambda number, _frame: missed.append(number))
+    try:
+        outcome = rig.run(root, done(1, 0.1, solve()), signals=True)
+    finally:
+        signal.signal(signum, previous)
+
+    assert (sent, missed) == ([moment], [])
+    assert (outcome.end, outcome.settled) == ("stopped", 0.1)
+    assert json.loads(kept_bytes(root)["outcome.json"])["end"] == "stopped"
+
+
 def test_a_box_that_cannot_be_made_on_a_later_turn_is_a_crash(rig: Rig, root: Path) -> None:
     block = {"shell": 'rm -r "$HOME/../tmp" && ln -s nowhere "$HOME/../tmp"'}
 

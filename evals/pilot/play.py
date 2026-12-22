@@ -853,6 +853,11 @@ def _close(job: _Job, run: _Run, facts: dict[str, str]) -> Outcome:
     return replace(outcome, **clean)
 
 
+def _write_outcome(job: _Job, outcome: Outcome) -> None:
+    text = json.dumps(asdict(outcome), indent=2)
+    _write_masked(job.keep / "outcome.json", text.encode(), job.token)
+
+
 @contextlib.contextmanager
 def _stop_signals() -> Iterator[list[int]]:
     """While inside, TERM, HUP and Ctrl-C are only noted, for the run to end itself on them."""
@@ -896,6 +901,9 @@ def play(
         except ERRORS as error:
             state.fail(first_line(str(error), job.token))
         outcome = replace(_close(job, state, facts), seconds=monotonic() - started)
-        text = json.dumps(asdict(outcome), indent=2)
-        _write_masked(job.keep / "outcome.json", text.encode(), job.token)
+        _write_outcome(job, outcome)
+    # A signal can come after the end was decided; from here on the handlers are the caller's.
+    if stops and outcome.end != "stopped":
+        outcome = replace(outcome, end="stopped")
+        _write_outcome(job, outcome)
     return outcome
