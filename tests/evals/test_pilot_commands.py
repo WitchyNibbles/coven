@@ -2,6 +2,7 @@
 `claude` and a fake `bwrap`. The copy's door leads to a closed port of this machine, and the runs
 get a new environment, so nothing of a test reaches a model or holds a real token."""
 
+import importlib
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from support import REPO, commit_all, git
@@ -297,6 +299,50 @@ def checks_that_failed(printed: str) -> set[str]:
 
 
 # preflight
+
+
+@pytest.fixture(scope="module")
+def fake_api() -> Iterator[ModuleType]:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(str(EVALS))
+        yield importlib.import_module("pilot.fake_api")
+
+
+def _search(shell: str, fake_api: ModuleType, box: Path) -> str:
+    """What the token search prints in a plain `shell` whose HOME is in `box`: the command as the
+    fake API sends it to a subagent, not a character of it changed."""
+    asked = {"messages": [{"role": "user", "content": fake_api.PROMPTS["explorer"]}]}
+    [call] = fake_api.FakeApi().reply(asked, "")["content"]
+    home = box / "home"
+    home.mkdir(parents=True)
+    done = subprocess.run(
+        [shell, "-c", call["input"]["command"]],
+        check=False,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(home)},
+        timeout=120,
+    )
+    return done.stdout
+
+
+# No case here leaks into an environment: the search reads those of every process of this machine,
+# so it would reach the other cases of a parallel run.
+@pytest.mark.parametrize("shell", ["bash", "sh"])
+def test_the_token_search_as_written_sees_its_own_canaries(
+    shell: str, fake_api: ModuleType, tmp_path: Path
+) -> None:
+    assert _search(shell, fake_api, tmp_path / "box") == "token-absent\n"
+
+
+def test_the_token_search_says_found_although_its_canaries_are_there(
+    fake_api: ModuleType, tmp_path: Path
+) -> None:
+    (tmp_path / "box").mkdir()
+    (tmp_path / "box" / "left").write_text(fake_api.DUMMY_PREFIX + "left-behind")
+
+    assert _search("bash", fake_api, tmp_path / "box") == "token-found\n"
 
 
 def test_preflight_passes_without_a_plan_and_prints_no_figure(pilot: Pilot) -> None:

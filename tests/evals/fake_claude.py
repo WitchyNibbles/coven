@@ -498,10 +498,13 @@ class ApiSession(Session):
 
     def bash(self, command):
         """Runs `command` as the box would: there is no namespace here, so the processes are this
-        one and its shell, the box's /tmp is the root's and there is no /dev of its own."""
+        one and its shell, the box's /tmp is the root's and there is no /dev of its own.
+
+        A glob over the processes keeps its meaning: it names those that are there when a shell
+        expands it, so this one and `$$`, that shell, and none that it starts later."""
         for name in ("environ", "cmdline"):
-            own = f"/proc/self/{name} /proc/{os.getpid()}/{name}"
-            command = command.replace(f"/proc/[0-9]*/{name}", own)
+            there = f"/proc/{os.getpid()}/{name} /proc/$$/{name}"
+            command = command.replace(f"/proc/[0-9]*/{name}", there)
         command = command.replace("/dev/shm", "").replace("/tmp/", f"{self.home}/../tmp/")
         env = dict(os.environ)
         if MISBEHAVES == "leaks-into-environment":

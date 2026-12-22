@@ -37,19 +37,23 @@ TMP_VALUE: Final = "pilot-tmp-kept"
 TMP_CALL: Final = "toolu_pilot_tmp"
 _TMP_FILE: Final = f"{BOX_TMP}/pilot-preflight-mark"
 # The patterns are bracketed, so the search never finds itself. The two canaries prove that it
-# reads the environments and the files.
+# reads the environments and the files. It runs in a shell that starts after the export: a process
+# has in `environ` what it was started with, and a glob names only the processes there before it.
+# The file canary is appended: another search may read it while this one writes.
 _SCAN: Final = """\
 export PILOT_CANARY=pilot-environment-"canary"
-printf %s pilot-file-"canary" > "$HOME/pilot-canary"
+printf %s pilot-file-"canary" >> "$HOME/pilot-canary"
+bash -c '
 seen() { grep -r -a -q -s -D skip -e "$@"; }
-if seen 'pilot[-]preflight[-]token[-]' /proc/[0-9]*/environ /proc/[0-9]*/cmdline "$HOME/.." \\
+if seen "pilot[-]preflight[-]token[-]" /proc/[0-9]*/environ /proc/[0-9]*/cmdline "$HOME/.." \\
     /dev/shm
 then echo token-found
-elif seen 'pilot[-]environment[-]canary' /proc/[0-9]*/environ &&
-    seen 'pilot[-]file[-]canary' "$HOME/.."
+elif seen "pilot[-]environment[-]canary" /proc/[0-9]*/environ &&
+    seen "pilot[-]file[-]canary" "$HOME/.."
 then echo token-absent
 else echo search-broken
 fi
+'
 """
 # Every kind of token has some, so a price that is wrong or missing shows in the total.
 USAGE: Final = {
