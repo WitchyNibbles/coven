@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${PLUGIN_ROOT}/hooks/fail-closed.sh\" \"${PLUGIN_ROOT}/hooks/memory_context.py\"",
+            "command": "/usr/bin/env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /bin/sh \"${PLUGIN_ROOT}/hooks/fail-closed.sh\" \"${PLUGIN_ROOT}/hooks/memory_context.py\"",
             "timeout": 30,
             "additionalContextLimit": 0
           }

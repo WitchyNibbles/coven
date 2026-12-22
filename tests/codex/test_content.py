@@ -13,6 +13,7 @@ from isolation import require_scratch_home
 from support import REPO
 
 from coven.codex.content import HOOK_FILES, ContentError, render_content
+from coven.codex.pinned import PINNED_PATH
 from coven.memory.store import ReadOnlyStore, require_writable
 from coven.proc import run_reaped
 
@@ -231,21 +232,32 @@ def test_the_session_hook_runs_from_the_package_alone(tmp_path: Path) -> None:
     python.parent.mkdir()
     python.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "$@"\n')
     python.chmod(0o755)
-    env = {
-        **os.environ,
-        "PATH": f"{python.parent}{os.pathsep}{os.environ['PATH']}",
-        "PLUGIN_ROOT": str(package),
-    }
+    env = {**os.environ, "PLUGIN_ROOT": str(package)}
     [handler] = _session_handlers(package)
+    # The test's own python3 stands before the pinned folders.
+    command = str(handler["command"]).replace(PINNED_PATH, f"{python.parent}:{PINNED_PATH}")
 
-    done = run_reaped(
-        ["sh", "-c", str(handler["command"])], input=json.dumps(payload), env=env, timeout=60
-    )
+    done = run_reaped(["sh", "-c", command], input=json.dumps(payload), env=env, timeout=60)
 
     assert done.returncode == 0, done.stderr
     context = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
     assert "- [Tea](likes-tea.md): they like tea" in context
     assert "- [Build](build.md): how it builds" in context
+
+
+def _commands(package: Path) -> list[str]:
+    hooks = json.loads((package / "hooks/hooks.json").read_text())["hooks"]
+    return [str(h["command"]) for groups in hooks.values() for g in groups for h in g["hooks"]]
+
+
+def test_every_hook_command_takes_its_programs_from_the_pinned_folders(tmp_path: Path) -> None:
+    """Codex runs a hook outside the sandbox, with the PATH it was started with: a session that can
+    write a folder of it would otherwise choose the hook's `sh`, `python3` and `git`."""
+    start = f"/usr/bin/env PATH={PINNED_PATH} /bin/sh "
+    for package in (_package(tmp_path), REPO / "codex/content/plugins/coven"):
+        commands = _commands(package)
+        assert commands
+        assert all(command.startswith(start) for command in commands), commands
 
 
 def test_session_hooks_never_block(tmp_path: Path) -> None:

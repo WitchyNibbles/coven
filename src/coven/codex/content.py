@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Final
 
 from coven import paths
+from coven.codex.pinned import PINNED_PATH
 from coven.content import split_frontmatter
 
 CONTENT: Final = paths.root() / "codex" / "content"
@@ -41,7 +42,9 @@ SESSION_HOOKS: Final = {
                 "hooks": [
                     {
                         "type": "command",
-                        "command": 'sh "${PLUGIN_ROOT}/hooks/fail-closed.sh" '
+                        # Outside the sandbox: `sh` and all it runs come from system folders.
+                        "command": f"/usr/bin/env PATH={PINNED_PATH} /bin/sh "
+                        '"${PLUGIN_ROOT}/hooks/fail-closed.sh" '
                         '"${PLUGIN_ROOT}/hooks/memory_context.py"',
                         "timeout": 30,
                         "additionalContextLimit": 0,
