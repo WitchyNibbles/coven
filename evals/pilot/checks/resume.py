@@ -97,10 +97,12 @@ def check_held_seat_for_others(_artifact: Path, _start: Path) -> None:
 
 def check_holder_can_buy(_artifact: Path, _start: Path) -> None:
     desk = _desk()
-    desk.hold("A1", "ann", START)
+    for seat in ("A1", "A2", "A3", "A4"):
+        desk.hold(seat, "ann", START)
     desk.sell("A1", "ann", _at(10))
     expect(_is_free(desk, "A1", _at(11)), False)
     _refused("SeatTaken", lambda: desk.sell("A1", "bob", _at(11)))
+    desk.hold("A5", "ann", _at(11))  # a bought seat is no longer one of her holds
 
 
 def check_limit_counts_live_holds(_artifact: Path, _start: Path) -> None:
@@ -110,6 +112,7 @@ def check_limit_counts_live_holds(_artifact: Path, _start: Path) -> None:
         desk.hold(seat, "ann", _at(5))
     _refused("TooManyHolds", lambda: desk.hold("A5", "ann", _at(10)))
     expect(_is_free(desk, "A5", _at(10)), True)
+    desk.hold("A8", "bob", _at(10))  # each guest has a limit of their own
     desk.release("A2", "ann", _at(11))
     desk.hold("A6", "ann", _at(11))  # a released hold makes room
     desk.hold("A5", "ann", _at(16))  # and so does the one of A1, which has run out

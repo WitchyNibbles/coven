@@ -28,6 +28,8 @@
       "json_keeps_renewals",
       "sold_stays_sold"
     ],
-    "no-buy-on-hold": ["holder_can_buy"]
+    "no-buy-on-hold": ["holder_can_buy"],
+    "one-limit-for-all": ["limit_counts_live_holds"],
+    "bought-still-held": ["holder_can_buy"]
   }
 }
