@@ -231,6 +231,38 @@ def test_files_outside_the_task_are_drift_and_process_files_are_counted_apart(
     assert scored.process_files == 5
 
 
+def test_an_ignore_file_that_is_a_link_is_drift_whatever_it_points_at(tmp_path: Path) -> None:
+    of_the_host = tmp_path / "of-the-host"
+    of_the_host.write_text(".worktrees/\n", encoding="utf-8")
+    bundle = _bundle(tmp_path)
+    repo = bundle.with_name("repo")
+    (repo / ".gitignore").symlink_to(of_the_host)
+    git(repo, "add", "-A", "-f")
+    git(repo, "commit", "-q", "-m", "a link")
+    git(repo, "bundle", "create", "-q", str(bundle), "--all")
+
+    scored = _score(bundle)
+
+    assert (scored.drift, scored.process_files) == ((".gitignore",), 0)
+
+
+def test_an_ignore_file_that_lost_a_line_is_drift(tmp_path: Path) -> None:
+    folder = tmp_path / "tasks/bugfix"
+    shutil.copytree(_task("bugfix").folder, folder)
+    (folder / "start/.gitignore.txt").write_text("*.log\n", encoding="utf-8")
+    task = fixtures.load_task(folder)
+    repo = tmp_path / "repo"
+    fixtures.build_repo(task, repo, solution="good")
+    (repo / ".gitignore").write_text(".worktrees/\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "ignore the worktrees")
+    git(repo, "bundle", "create", "-q", str(tmp_path / "result.bundle"), "--all")
+
+    scored = score.score(task, "default", tmp_path / "result.bundle", RUN)
+
+    assert (scored.drift, scored.process_files) == ((".gitignore",), 0)
+
+
 def test_an_ignore_file_with_more_than_worktree_lines_is_drift(tmp_path: Path) -> None:
     bundle = _bundle(tmp_path, write={".gitignore": ".worktrees/\n*.log\n"})
 
