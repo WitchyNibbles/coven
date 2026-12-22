@@ -491,7 +491,7 @@ def test_the_hierarchy_section_says_what_the_production_guard_does_without_targe
         "`guard.json` with no targets counts nothing as a production target",
         "a PM tree still meets the restricted rules",
         "a change of the session role variable",
-        "`coven setup`, `coven approve` and `coven memory`",
+        "`coven setup`, `coven codex setup`, `coven approve` and `coven memory`",
         "ssh, psql, curl and the like whose host is not written out",
         "`guard.json` that is in the store's working tree but not committed",
         "refuse every Bash and MCP call of a PM",
