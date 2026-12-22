@@ -31,6 +31,7 @@ from types import FrameType
 from typing import IO, Final
 from uuid import uuid4
 
+from bench_readers import as_object, blocks
 from scratch import (
     EMPTY_STORE,
     STORE_ATTRIBUTES,
@@ -58,8 +59,6 @@ from pilot.ledger import Config, Frozen
 from pilot.meter import (
     OUTPUT_BOUND,
     Reading,
-    as_object,
-    blocks,
     in_flight,
     measured_cost,
     read_home,

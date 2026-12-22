@@ -23,7 +23,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
-from bench_readers import Message, Session, context_tokens, message_cost, read_sessions
+from bench_readers import (
+    Message,
+    Session,
+    as_object,
+    blocks,
+    context_tokens,
+    message_cost,
+    read_record,
+    read_sessions,
+    timestamp,
+)
 
 from coven import safe_json
 from pilot.ledger import ROOT_PREFIX
@@ -149,36 +159,15 @@ class _Scan:
     uncounted: bool = False  # a response that `bench/`'s reader drops, so that it costs nothing
 
 
-def as_object(value: object) -> dict[str, object]:
-    return value if isinstance(value, dict) else {}
-
-
 def _string(value: object) -> str:
     return value if isinstance(value, str) else ""
-
-
-def blocks(content: object) -> Iterator[dict[str, object]]:
-    if isinstance(content, list):
-        yield from (block for block in content if isinstance(block, dict))
 
 
 def records(text: bytes) -> Iterator[dict[str, object]]:
     """The JSON objects of `text`, one per line; a torn or broken line is left out."""
     for line in text.split(b"\n"):
-        try:
-            record = safe_json.loads(line.decode("utf-8", errors="replace"))
-        except ValueError:
-            continue
-        if isinstance(record, dict):
+        if (record := read_record(line.decode("utf-8", errors="replace"))) is not None:
             yield record
-
-
-def _time(value: object) -> datetime:
-    try:
-        moment = datetime.fromisoformat(_string(value))
-    except ValueError:
-        return NEVER
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 def _response(scan: _Scan, file: _File, message: Mapping[str, object]) -> None:
@@ -231,7 +220,7 @@ def _answers(scan: _Scan, record: Mapping[str, object], at: datetime) -> None:
 
 
 def _scan_record(scan: _Scan, file: _File, record: Mapping[str, object]) -> None:
-    at = _time(record.get("timestamp"))
+    at = timestamp(record.get("timestamp")) or NEVER
     file.started = file.started if file.started != NEVER else at
     match record.get("type"):
         case "assistant":
