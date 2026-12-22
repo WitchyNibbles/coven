@@ -142,9 +142,7 @@ class Rig:
             network=self.offline,
         )
         if outcome.end == "stopped" and not signals:  # `play` only notes it, and pytest goes on
-            pytest.exit(
-                "a stop signal came during a pilot run: the suite ends here", returncode=130
-            )
+            pytest.exit("a stop signal came during a pilot run: the suite ends here")
         return outcome
 
     def starts(self) -> list[dict[str, Any]]:
@@ -1463,22 +1461,26 @@ def test_names_that_are_one_when_masked_are_both_kept(rig: Rig, root: Path) -> N
     assert sorted(content.split()[3] for content in twins) == [b'"first', b'"second']
 
 
-def test_a_disk_that_fills_while_transcripts_are_kept_leaves_nothing_unmasked(
-    rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def fill_disk(monkeypatch: pytest.MonkeyPatch, under: Path) -> None:
+    """Every write of a file at or below `under` finds the disk full."""
     real = Path.write_bytes
 
     def full(file: Path, data: bytes) -> int:
-        if file.is_relative_to(root / "keep/transcripts"):
+        if file.is_relative_to(under):
             raise OSError(errno.ENOSPC, "No space left on device", str(file))
         return real(file, data)
 
     monkeypatch.setattr(Path, "write_bytes", full)
 
+
+def test_a_disk_that_fills_while_transcripts_are_kept_leaves_nothing_unmasked(
+    rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fill_disk(monkeypatch, root / "keep/transcripts")
+
     outcome = rig.run(root, done(1, 0.1, solve(), {"shell": TWINS}))
 
-    assert outcome.end == "crash"
-    assert "No space left" in outcome.facts["reason"]
+    assert (outcome.end, outcome.facts["reason"]) == ("crash", rig.play.LEAKED)
     kept = kept_bytes(root)
     assert "outcome.json" in kept
     assert not any(TOKEN in name or TOKEN.encode() in content for name, content in kept.items())
@@ -1487,19 +1489,75 @@ def test_a_disk_that_fills_while_transcripts_are_kept_leaves_nothing_unmasked(
 def test_a_token_in_the_stream_is_reported_although_the_transcripts_cannot_be_kept(
     rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    real = Path.write_bytes
-
-    def full(file: Path, data: bytes) -> int:
-        if file.is_relative_to(root / "keep/transcripts"):
-            raise OSError(errno.ENOSPC, "No space left on device", str(file))
-        return real(file, data)
-
-    monkeypatch.setattr(Path, "write_bytes", full)
+    fill_disk(monkeypatch, root / "keep/transcripts")
 
     outcome = rig.run(root, done(1, 0.1, solve(), {"say": "the key is {token}"}))
 
     assert (outcome.end, outcome.facts["reason"]) == ("crash", rig.play.LEAKED)
     assert "revoke it" in capfd.readouterr().err
+
+
+# Three session folders, in the order they are kept in; only the middle one holds the token.
+ONE_OF_THREE = r"""
+projects="$HOME/.claude/projects"
+mkdir -p "$projects/0" "$projects/a" "$projects/z"
+echo '{"type": "x"}' > "$projects/0/s.jsonl"
+printf '{"type": "x", "said": "%s"}\n' "$TOKEN" > "$projects/a/s.jsonl"
+echo '{"type": "x"}' > "$projects/z/s.jsonl"
+"""
+
+
+@pytest.mark.parametrize(
+    "unwritable",
+    ["transcripts/z", "transcripts/0", "stream.jsonl", "result.bundle"],
+    ids=["a-later-transcript", "an-earlier-transcript", "the-stream", "the-bundle"],
+)
+def test_a_write_that_fails_does_not_lose_the_warning_to_revoke(
+    rig: Rig,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    unwritable: str,
+) -> None:
+    fill_disk(monkeypatch, root / "keep" / unwritable)
+
+    outcome = rig.run(root, done(1, 0.1, solve(), {"shell": ONE_OF_THREE}))
+
+    assert (outcome.end, outcome.facts["reason"]) == ("crash", rig.play.LEAKED)
+    assert "revoke it" in capfd.readouterr().err
+    assert not any(TOKEN.encode() in content for content in kept_bytes(root).values())
+
+
+def test_a_transcript_that_cannot_be_written_is_a_crash(
+    rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fill_disk(monkeypatch, root / "keep/transcripts")
+
+    outcome = rig.run(root, done(1, 0.1, solve()))
+
+    assert outcome.end == "crash"
+    assert "No space left" in outcome.facts["reason"]
+
+
+def test_a_transcript_that_cannot_be_copied_out_is_a_crash(
+    rig: Rig, root: Path, meter: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = rig.play.copy_transcripts
+
+    def full(source: Any, target: Any) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def on_a_full_disk(home: Path, target: Path) -> Any:
+        with monkeypatch.context() as patch:
+            patch.setattr(meter.shutil, "copyfileobj", full)
+            return real(home, target)
+
+    monkeypatch.setattr(rig.play, "copy_transcripts", on_a_full_disk)
+
+    outcome = rig.run(root, done(1, 0.1, solve()))
+
+    assert outcome.end == "crash"
+    assert "could not all be copied" in outcome.facts["reason"]
 
 
 def test_the_bundle_is_searched_whatever_the_repo_lists(

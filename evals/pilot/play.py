@@ -320,6 +320,7 @@ class _Run:
     spent: float = 0.0  # the most that the CLI or the transcripts have said
     seen: float = 0.0  # the most the transcripts have added up to: an agent can delete them
     total: float = 0.0  # the last total the CLI gave: the next one adds the turn to it
+    leaked: bool = False  # the token was in something the run wrote
     settled: float | None = None
     start: frozenset[str] = frozenset()  # the commits of the repo before the first turn
     messages: list[tuple[str, str]] = field(default_factory=list)
@@ -743,12 +744,10 @@ def _holds(token: str, *contents: bytes) -> bool:
     return any(form in content for form in forms for content in contents if token)
 
 
-def _write_masked(file: Path, data: bytes, token: str) -> bool:
-    """Writes `data` to `file` without the token; True when it held it."""
-    text = data.decode(errors="surrogateescape")
-    clean = mask(text, token)
-    file.write_bytes(clean.encode(errors="surrogateescape"))
-    return clean != text
+def _write_masked(file: Path, data: bytes, token: str) -> None:
+    """Writes `data` to `file` without the token."""
+    text = mask(data.decode(errors="surrogateescape"), token)
+    file.write_bytes(text.encode(errors="surrogateescape"))
 
 
 def _numbered(folder: Path, name: str, fits: Callable[[Path], bool]) -> Path:
@@ -769,46 +768,53 @@ def _free_place(folder: Path, names: Sequence[str]) -> Path:
     return _numbered(folder, names[-1], lambda path: not path.exists())
 
 
-def _keep_transcripts(job: _Job) -> bool:
-    """The transcripts, masked, names too; True when one held the token. They are copied out of
-    the home into `host/` first, so that `keep/` never holds anything that is not masked."""
-    held = False
+@contextlib.contextmanager
+def _or_crash(job: _Job, run: _Run) -> Iterator[None]:
+    """A file that cannot be written ends the run as a crash, and what follows still happens."""
+    try:
+        yield
+    except OSError as error:  # its message can name a file of the agent's
+        run.fail(first_line(str(error), job.token))
+
+
+def _keep_transcripts(job: _Job, run: _Run) -> None:
+    """The transcripts, masked, names too. They are copied out of the home into `host/` first, so
+    that `keep/` never holds anything that is not masked. Each is searched before it is written."""
     with tempfile.TemporaryDirectory(dir=job.host) as folder:
         raw = Path(folder)
-        copy_transcripts(job.home, raw)
+        if not copy_transcripts(job.home, raw):
+            run.fail("the transcripts could not all be copied and searched")
         for source in sorted(path for path in raw.rglob("*") if path.is_file()):
             parts = source.relative_to(raw).parts
             names = [mask(part, job.token) for part in parts]
-            place = _free_place(job.keep / "transcripts", names)
-            masked = _write_masked(place, source.read_bytes(), job.token)
-            held = held or masked or tuple(names) != parts
-    return held
+            data = source.read_bytes()
+            run.leaked |= _holds(job.token, data) or tuple(names) != parts
+            with _or_crash(job, run):
+                place = _free_place(job.keep / "transcripts", names)
+                _write_masked(place, data, job.token)
 
 
 def _read_if_there(file: Path) -> bytes:
     return file.read_bytes() if file.exists() else b""
 
 
-def _keep_session(job: _Job, run: _Run) -> bool:
-    """The stream and the transcripts; True when the token was in them or in the CLI's stderr.
-    What cannot be written ends the run as a crash, and what was found until then still counts."""
+def _keep_session(job: _Job, run: _Run) -> None:
+    """The stream and the transcripts, searched also for what the CLI wrote to stderr."""
     stream = _read_if_there(job.host / "stream.jsonl")
-    leaked = _holds(job.token, stream, _read_if_there(job.host / "stderr"))
-    try:
+    run.leaked |= _holds(job.token, stream, _read_if_there(job.host / "stderr"))
+    with _or_crash(job, run):
         _write_masked(job.keep / "stream.jsonl", stream, job.token)
-        leaked = _keep_transcripts(job) or leaked
-    except OSError as error:  # its message can name a file of the agent's
-        run.fail(first_line(str(error), job.token))
-    return leaked
+    with _or_crash(job, run):
+        _keep_transcripts(job, run)
 
 
-def _keep_bundle(job: _Job, evidence: _Evidence) -> bool:
-    """True when a git object or the bundle holds the token; the bundle is kept only if not."""
+def _keep_bundle(job: _Job, run: _Run, evidence: _Evidence) -> None:
+    """Keeps the bundle only when no git object and nothing in it holds the token."""
     if _holds(job.token, evidence.objects, evidence.bundle):
-        return True
-    if evidence.bundle:
-        (job.keep / "result.bundle").write_bytes(evidence.bundle)
-    return False
+        run.leaked = True
+    elif evidence.bundle:
+        with _or_crash(job, run):
+            (job.keep / "result.bundle").write_bytes(evidence.bundle)
 
 
 def _masked(value: Any, token: str) -> Any:
@@ -851,7 +857,7 @@ def _close(job: _Job, run: _Run, facts: dict[str, str]) -> Outcome:
     reading = _read(job, run)
     if reading.measured is not None:
         reading = replace(reading, measured=run.seen)
-    leaked = _keep_session(job, run)
+    _keep_session(job, run)
     try:
         evidence = _evidence(job, run)
     except ERRORS as error:
@@ -859,14 +865,14 @@ def _close(job: _Job, run: _Run, facts: dict[str, str]) -> Outcome:
         run.fail(first_line(str(error), job.token))
     if run.end == "no-message" and not run.messages and not evidence.commits - run.start:
         run.end = "nothing"
-    leaked = _keep_bundle(job, evidence) or leaked
+    _keep_bundle(job, run, evidence)
     outcome = _outcome(run, reading, evidence, facts)
     clean = {item.name: _masked(getattr(outcome, item.name), job.token) for item in fields(outcome)}
-    if leaked or replace(outcome, **clean) != outcome:
+    if run.leaked or replace(outcome, **clean) != outcome:
         print(f"pilot: {LEAKED}: revoke it and log in again", file=sys.stderr)
         run.fail(LEAKED)
         clean["facts"] = {**clean["facts"], "reason": LEAKED}
-    clean["end"] = "stopped" if run.stops else run.end
+    clean["end"] = run.end  # a failure above may have changed it; `play` sees to a stop signal
     return replace(outcome, **clean)
 
 
