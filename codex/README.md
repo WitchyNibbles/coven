@@ -61,7 +61,8 @@ coven codex doctor
 ```
 
 Undo works from any Coven copy. It goes by the ownership record, so the
-checkout that ran setup may have been moved or deleted. Codex 0.179.0 cannot
+checkout that ran setup may have been moved or deleted, also when a symlink
+to a folder that is gone was left in its place. Codex 0.179.0 cannot
 list a marketplace whose folder is gone; undo then checks the folder named in
 Codex's error and the content of the plugin cache.
 
@@ -92,6 +93,12 @@ codex plugin remove coven@coven-native
 coven codex setup --undo --yes
 ```
 
+When `plugins/`, `plugins/cache/`, `plugins/cache/coven-native/` or
+`plugins/cache/coven-native/coven/` in the Codex home is a symlink, undo
+preserves the plugin and names the symlink. Replace it with a real folder,
+then undo again. Removing the plugin with Codex is not enough for the first
+three, because the symlink stays.
+
 If you registered `coven-native` from another folder, undo preserves that
 registration and names both folders. Run
 `codex plugin marketplace remove coven-native` before you undo again.
@@ -104,6 +111,10 @@ specific reported resource and restore the expected content if appropriate,
 then retry undo. A corrupt record requires inspection before setup or undo.
 Keep the same Codex configuration directory for setup and undo. Do not edit
 the ownership record to make an unrelated resource appear owned.
+
+A setup killed while it writes a role can leave a `coven-native-stage-*`
+folder in the Codex configuration directory. The next setup or undo removes
+it when it holds nothing but that role, unchanged, and otherwise leaves it.
 
 ## Generate and verify
 

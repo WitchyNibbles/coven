@@ -5,7 +5,7 @@ import json
 import os
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -372,10 +372,13 @@ def test_corrupt_record_fails_without_mutation(native: FakeCodex) -> None:
     assert not native.installed
 
 
-def test_undo_preserves_marketplace_with_unrelated_plugin(native: FakeCodex) -> None:
+def test_undo_preserves_marketplace_with_unrelated_plugin(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
     assert _setup() == 0
     native.other_plugin = True
     assert _setup("--undo") == 1
+    assert "does not own: other@coven-native;" in capsys.readouterr().err
     assert native.market == native.source
 
 
@@ -600,7 +603,21 @@ def _link_root_to_the_new_checkout(fake: FakeCodex) -> None:
     old.symlink_to(setup.paths.root())
 
 
-@pytest.mark.parametrize("leave", [_keep_root, _delete_root, _link_root_to_the_new_checkout])
+def _link_root_to_a_deleted_checkout(fake: FakeCodex) -> None:
+    old = fake.source.parent.parent
+    shutil.rmtree(old)
+    old.symlink_to(old.with_name("moved-then-deleted"))
+
+
+@pytest.mark.parametrize(
+    "leave",
+    [
+        _keep_root,
+        _delete_root,
+        _link_root_to_the_new_checkout,
+        _link_root_to_a_deleted_checkout,
+    ],
+)
 def test_undo_from_another_checkout_then_setup_there(
     native: FakeCodex,
     tmp_path: Path,
@@ -618,6 +635,27 @@ def test_undo_from_another_checkout_then_setup_there(
     native.source = content
     assert _setup() == 0
     assert native.market == content
+
+
+def test_undo_recognises_the_root_that_a_dangling_symlink_leads_to(native: FakeCodex) -> None:
+    assert _setup() == 0
+    _link_root_to_a_deleted_checkout(native)
+    native.market = native.source.resolve()
+    assert _setup("--undo") == 0
+    assert native.market is None
+    assert not _record_path(native).exists()
+
+
+def test_an_undo_that_stopped_still_knows_the_root_as_recorded(native: FakeCodex) -> None:
+    assert _setup() == 0
+    _link_root_to_a_deleted_checkout(native)
+    native.failure = ["plugin", "remove", PLUGIN, "--json"]
+    assert _setup("--undo") == 1
+    assert _owned(native) == (True, True, [])
+    native.failure = None
+    assert _setup("--undo") == 0
+    assert native.market is None
+    assert not _record_path(native).exists()
 
 
 @pytest.mark.parametrize("command", [["setup", "--yes"], ["doctor"]])
@@ -668,7 +706,10 @@ def test_undo_with_a_deleted_root_keeps_a_marketplace_with_a_plugin_coven_does_n
     _delete_root(native)
     capsys.readouterr()
     assert _setup("--undo") == 1
-    assert "marketplace contains unrelated plugins; preserved" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "marketplace preserved, it holds content that the ownership record does not own" in error
+    assert f": {native.cache.parent.parent / name};" in error
+    assert "unrelated" not in error
     assert native.market == native.source
     assert (native.cache.parent.parent / name).is_dir()
 
@@ -792,11 +833,64 @@ def test_undo_preserves_a_cache_with_additional_versions(
         native.forget_marketplace()
     native.calls.clear()
     assert _setup("--undo") == 1
-    refusal = f"{native.cache.parent}: plugin cache has additional versions"
+    refusal = f"{native.cache.parent}: plugin cache has additional versions: 0.0.1; preserved"
     assert refusal in capsys.readouterr().err
     assert ["plugin", "remove", PLUGIN, "--json"] not in native.calls
     assert native.cache.is_dir()
     assert other.is_dir()
+
+
+@pytest.mark.parametrize(
+    ("found", "holds"),
+    [(["98.0.0"], "98.0.0"), (["98.0.0", "0.0.1"], "0.0.1, 98.0.0"), ([], "nothing")],
+    ids=["one", "two", "none"],
+)
+def test_undo_names_what_a_cache_without_the_expected_version_holds(
+    native: FakeCodex, found: list[str], holds: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    shutil.rmtree(native.cache)
+    for name in found:
+        (native.cache.parent / name).mkdir()
+    assert _setup("--undo") == 1
+    error = capsys.readouterr().err
+    refusal = f"plugin cache holds {holds}, not the expected {native.version}; preserved"
+    assert f"{native.cache.parent}: {refusal}" in error
+    assert "additional versions" not in error
+    assert sorted(path.name for path in native.cache.parent.iterdir()) == sorted(found)
+
+
+CACHE_FOLDERS = [
+    "plugins",
+    "plugins/cache",
+    "plugins/cache/coven-native",
+    "plugins/cache/coven-native/coven",
+]
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["installed", "orphan"])
+@pytest.mark.parametrize("folder", CACHE_FOLDERS)
+def test_undo_says_to_replace_a_symlink_above_the_cache(
+    native: FakeCodex, tmp_path: Path, folder: str, listed: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    link = native.home / folder
+    moved = tmp_path / "moved"
+    link.rename(moved)
+    link.symlink_to(moved)
+    if not listed:
+        native.forget_marketplace()
+    native.calls.clear()
+    assert _setup("--undo") == 1
+    error = capsys.readouterr().err
+    assert f"{link}: Codex plugin cache contains a symlink" in error
+    assert "replace it with a real folder, then undo again" in error
+    assert "codex plugin remove" not in error
+    assert native.cache.is_dir()
+    assert not [call for call in native.calls if "remove" in call]
+    link.unlink()
+    moved.rename(link)
+    assert _setup("--undo") == 0
 
 
 def test_a_role_that_appears_during_setup_is_not_overwritten(
@@ -917,6 +1011,16 @@ def test_undo_dry_run_lists_only_what_the_record_owns(
     assert _role(native, "coven-explorer.toml").is_file()
 
 
+def test_undo_dry_run_names_the_root_as_recorded(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _link_root_to_a_deleted_checkout(native)
+    capsys.readouterr()
+    assert cli.main(["codex", "setup", "--undo"]) == 0
+    assert f"  marketplace {MARKET} from {native.source}\n" in capsys.readouterr().out
+
+
 def test_undo_without_a_codex_home_does_not_create_it(
     native: FakeCodex, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -947,6 +1051,182 @@ def test_a_kill_while_a_role_is_staged_leaves_nothing_in_the_agents_folder(
         "plugins",
         _record_path(native).name,
     }
+
+
+def _kill_setup_at(step: str, fake: FakeCodex, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The staging folder as a setup killed when it calls `os.<step>` on a role leaves it."""
+    call = getattr(os, step)
+    kept = fake.home.with_name("kept")
+    killed: list[Path] = []
+
+    def stop(source: Path, target: Path) -> None:
+        if Path(target).name not in setup.ROLE_FILES:
+            call(source, target)
+            return
+        killed.append(Path(source).parent)
+        shutil.copytree(killed[0], kept)
+        raise OSError("killed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, step, stop)
+        assert _setup() == 1
+    [stage] = killed
+    assert not stage.exists()
+    return kept.rename(stage)
+
+
+def _leave(_stage: Path) -> None:
+    pass
+
+
+def _empty_the_file(stage: Path) -> None:
+    [staged] = stage.iterdir()
+    staged.write_bytes(b"")
+
+
+def _remove_the_file(stage: Path) -> None:
+    [staged] = stage.iterdir()
+    staged.unlink()
+
+
+@pytest.mark.parametrize("extra", [[], ["--undo"]], ids=["setup", "undo"])
+@pytest.mark.parametrize(
+    ("step", "state"),
+    [
+        ("link", _leave),
+        ("link", _remove_the_file),
+        ("replace", _leave),
+        ("replace", _empty_the_file),
+    ],
+    ids=["written", "empty-folder", "unnamed", "empty-file"],
+)
+def test_the_staging_folder_of_a_killed_setup_is_removed(
+    native: FakeCodex,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    state: Callable[[Path], None],
+    extra: list[str],
+) -> None:
+    stage = _kill_setup_at(step, native, monkeypatch)
+    state(stage)
+    assert _setup(*extra) == 0
+    assert not stage.exists()
+
+
+def _edit_the_file(stage: Path) -> None:
+    [staged] = stage.iterdir()
+    staged.write_text("user change")
+
+
+def _add_a_file(stage: Path) -> None:
+    (stage / "notes.txt").write_text("user file")
+
+
+def _add_another_role(stage: Path) -> None:
+    content = setup.paths.root() / "codex/content/agents"
+    [staged] = stage.iterdir()
+    other = next(name for name in sorted(setup.ROLE_FILES) if name != staged.name)
+    shutil.copy2(content / other, stage)
+
+
+def _rename_the_file(stage: Path) -> None:
+    [staged] = stage.iterdir()
+    staged.rename(stage / "copy.toml")
+
+
+def _link_the_file(stage: Path) -> None:
+    [staged] = stage.iterdir()
+    target = staged.rename(stage.parent / "role-elsewhere")
+    staged.symlink_to(target)
+
+
+def _link_the_folder(stage: Path) -> None:
+    stage.symlink_to(stage.rename(stage.parent / "stage-elsewhere"))
+
+
+@pytest.mark.parametrize(
+    ("step", "spoil"),
+    [
+        ("link", _edit_the_file),
+        ("replace", _edit_the_file),
+        ("link", _add_a_file),
+        ("link", _add_another_role),
+        ("link", _rename_the_file),
+        ("link", _link_the_file),
+        ("link", _link_the_folder),
+    ],
+)
+def test_a_folder_that_may_not_be_a_staging_leftover_stays(
+    native: FakeCodex,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    spoil: Callable[[Path], None],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    stage = _kill_setup_at(step, native, monkeypatch)
+    spoil(stage)
+    before = {path: path.read_bytes() for path in stage.iterdir()}
+    capsys.readouterr()
+    assert _setup() == 0
+    assert _setup("--undo") == 0
+    assert {path: path.read_bytes() for path in stage.iterdir()} == before
+    assert not capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "name", ["coven-abcd1234", "coven-native-stage-copy", "coven-native-stage"]
+)
+def test_a_folder_with_another_name_is_not_a_staging_leftover(native: FakeCodex, name: str) -> None:
+    folder = native.home / name
+    folder.mkdir()
+    shutil.copy2(native.source / "agents/coven-reviewer.toml", folder)
+    assert _setup() == 0
+    assert _setup("--undo") == 0
+    assert (folder / "coven-reviewer.toml").is_file()
+
+
+@pytest.mark.parametrize("extra", [[], ["--undo"]], ids=["setup", "undo"])
+@pytest.mark.parametrize("state", [_leave, _remove_the_file], ids=["role", "empty-folder"])
+def test_a_file_saved_in_a_staging_leftover_after_the_check_stays(
+    native: FakeCodex,
+    monkeypatch: pytest.MonkeyPatch,
+    state: Callable[[Path], None],
+    extra: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    stage = _kill_setup_at("link", native, monkeypatch)
+    state(stage)
+    notes = stage / "notes.txt"
+    iterdir = Path.iterdir
+
+    def save_notes_after_listing(folder: Path) -> Iterator[Path]:
+        listed = list(iterdir(folder))
+        if folder == stage and not notes.exists():
+            notes.write_text("user file")
+        return iter(listed)
+
+    monkeypatch.setattr(Path, "iterdir", save_notes_after_listing)
+    capsys.readouterr()
+    assert _setup(*extra) == 0
+    assert list(iterdir(stage)) == [notes]
+    assert notes.read_text() == "user file"
+    assert not capsys.readouterr().err
+
+
+def test_a_staging_leftover_that_cannot_be_removed_does_not_stop_setup(
+    native: FakeCodex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage = _kill_setup_at("link", native, monkeypatch)
+    rmdir = Path.rmdir
+
+    def refuse(path: Path) -> None:
+        if path == stage:
+            raise PermissionError("refused")
+        rmdir(path)
+
+    monkeypatch.setattr(Path, "rmdir", refuse)
+    assert _setup() == 0
+    assert _setup("--undo") == 0
 
 
 def test_undo_dry_run_without_a_record_says_there_is_nothing_to_undo(

@@ -10,8 +10,8 @@ import re
 import subprocess
 import tempfile
 import tomllib
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
@@ -27,6 +27,9 @@ PLUGIN: Final = "coven@coven-native"
 MANIFEST: Final = ".codex-plugin/plugin.json"
 ROLE_FILES: Final = frozenset(f"coven-{role}.toml" for role in ROLES)
 OWNERSHIP: Final = "coven-native-ownership.json"
+STAGE: Final = "coven-native-stage-"
+STAGE_NAME: Final = re.compile(re.escape(STAGE) + r"[a-z0-9_]{8}")
+UNNAMED: Final = re.compile(r"coven-[a-z0-9_]{8}\.tmp")  # what write_atomic renames to the role
 VERSION: Final = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 DIGEST: Final = re.compile(r"[0-9a-f]{64}")
 MINIMUM: Final = (0, 179, 0)
@@ -41,6 +44,14 @@ class CodexFailure(CovenError):
     def __init__(self, args: tuple[str, ...], result: subprocess.CompletedProcess[str]) -> None:
         super().__init__(f"Codex {' '.join(args[:3])} failed (exit {result.returncode})")
         self.stderr = result.stderr
+
+
+class CacheSymlinkError(CovenError):
+    """A folder above the cached version is a symlink.
+
+    `codex plugin remove` deletes the lowest of these folders, symlink or not. It leaves a symlink
+    at any folder above that one in place, so undo would stop there again.
+    """
 
 
 def _home() -> Path:
@@ -138,7 +149,7 @@ class NativeState:
     plugin_version: str | None
     enabled: bool
     plugin_root: Path | None
-    other_plugins: bool
+    others: tuple[str, ...]  # what else the marketplace holds: plugin ids or cache folders
 
     @classmethod
     def load(cls, home: Path) -> NativeState:
@@ -149,14 +160,15 @@ class NativeState:
         )
         installed = _entries(plugins.get("installed"), "installed")
         plugin = _one(installed, "pluginId", PLUGIN)
-        other_plugins = len(installed) > (0 if plugin is None else 1)
+        ids = (_text(item.get("pluginId"), "pluginId") for item in installed)
+        others = tuple(sorted(name for name in ids if name != PLUGIN))
         root = None
         if market is not None:
             root = _local_source(market.get("marketplaceSource"), "sourceType", "source")
             if Path(_text(market.get("root"), "marketplace root")).resolve() != root:
                 raise CovenError("Coven marketplace root does not match registered source")
         if plugin is None:
-            return cls(root, None, False, None, other_plugins)
+            return cls(root, None, False, None, others)
         if not _boolean(plugin.get("installed"), "installed"):
             raise CovenError("Codex returned an uninstalled plugin in its installed list")
         if root is None:
@@ -168,7 +180,7 @@ class NativeState:
             _version(plugin.get("version")),
             _boolean(plugin.get("enabled"), "enabled"),
             _local_source(plugin.get("source"), "source", "path"),
-            other_plugins,
+            others,
         )
 
 
@@ -272,6 +284,7 @@ class Source:
 @dataclass(frozen=True)
 class Ownership:
     source: Source
+    recorded: Path  # the root as setup wrote it; `source.root` is where it leads now
     market: bool
     plugin: bool
     roles: frozenset[str]
@@ -314,6 +327,7 @@ class Ownership:
         )
         return cls(
             source,
+            root,
             _boolean(raw["market"], "market ownership"),
             _boolean(raw["plugin"], "plugin ownership"),
             owned,
@@ -322,7 +336,7 @@ class Ownership:
     def save(self, home: Path) -> None:
         payload = {
             "schema": 1,
-            "root": str(self.source.root),
+            "root": str(self.recorded),
             "version": self.source.version,
             "package": self.source.package,
             "role_hashes": self.source.roles,
@@ -354,7 +368,7 @@ def _cache_parent_safe(home: Path, cache: Path) -> None:
         if folder == home:
             break
         if folder.is_symlink():
-            raise CovenError(f"{folder}: Codex plugin cache contains a symlink")
+            raise CacheSymlinkError(f"{folder}: Codex plugin cache contains a symlink")
 
 
 def _verify_cache(home: Path, source: Source) -> None:
@@ -365,8 +379,15 @@ def _verify_cache(home: Path, source: Source) -> None:
 
 
 def _verify_only_version(cache: Path) -> None:
-    if set(cache.parent.iterdir()) != {cache}:
-        raise CovenError(f"{cache.parent}: plugin cache has additional versions; preserved")
+    found = {path.name for path in cache.parent.iterdir()}
+    if found == {cache.name}:
+        return
+    names = ", ".join(sorted(found - {cache.name})) or "nothing"
+    if cache.name in found:
+        problem = f"has additional versions: {names}"
+    else:
+        problem = f"holds {names}, not the expected {cache.name}"
+    raise CovenError(f"{cache.parent}: plugin cache {problem}; preserved")
 
 
 def _native_conflicts(home: Path, source: Source, state: NativeState, *, owns_plugin: bool) -> None:
@@ -415,13 +436,48 @@ def _create_role(home: Path, source: Source, name: str) -> None:
         raise CovenError("native role source changed during setup")
     # Publish a fully written file without replacing an existing role. It is staged outside
     # `agents`, where a killed run would leave a role file that undo does not know.
-    with tempfile.TemporaryDirectory(prefix="coven-", dir=home) as temp:
+    with tempfile.TemporaryDirectory(prefix=STAGE, dir=home) as temp:
         stage = Path(temp) / name
         settings.write_atomic(stage, data, mode=0o600, backup=False)
         try:
             os.link(stage, folder / name)
         except FileExistsError as error:
             raise CovenError(f"{folder / name}: role appeared during setup") from error
+
+
+def _is_staged_role(path: Path, roles: Mapping[str, str]) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    digest = _hash(path.read_bytes())
+    if UNNAMED.fullmatch(path.name):
+        return digest in {_hash(b""), *roles.values()}
+    return digest == roles.get(path.name)
+
+
+def _staged_roles(folder: Path, roles: Mapping[str, str]) -> list[Path] | None:
+    """The at most one recorded role in a folder that a killed `_create_role` left, else None."""
+    if not STAGE_NAME.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
+        return None
+    staged = list(folder.iterdir())
+    if len(staged) > 1 or not all(_is_staged_role(path, roles) for path in staged):
+        return None
+    return staged
+
+
+def _remove_stages(home: Path, roles: Mapping[str, str]) -> None:
+    """Remove the staging folders of killed runs; the lock proves that no run uses one now.
+
+    Only checked files are deleted: one saved there since makes `rmdir` fail, and stays.
+    """
+    for folder in list(home.glob(f"{STAGE}*")):
+        # A leftover is harmless, so one that cannot be read or removed must not stop the run.
+        with suppress(OSError):
+            staged = _staged_roles(folder, roles)
+            if staged is None:
+                continue
+            for path in staged:
+                path.unlink()
+            folder.rmdir()
 
 
 def _lost(prior: Ownership, state: NativeState, missing: frozenset[str]) -> list[str]:
@@ -447,13 +503,16 @@ def _install(home: Path) -> None:
     state = NativeState.load(home)
     _native_conflicts(home, source, state, owns_plugin=prior is not None and prior.plugin)
     if prior is None:
-        prior = Ownership(source, state.market is None, state.plugin_version is None, missing)
+        prior = Ownership(
+            source, source.root, state.market is None, state.plugin_version is None, missing
+        )
         prior.save(home)
     if lost := _lost(prior, state, missing):
         raise CovenError(
             f"a pre-existing resource disappeared or an unfinished undo removed it: {', '.join(lost)};"
             f" run {UNDO} until it reports no conflict, then coven codex setup --yes"
         )
+    _remove_stages(home, source.roles)
     if state.market is None:
         _run(home, "plugin", "marketplace", "add", str(source.root))
     if state.plugin_version is None:
@@ -506,21 +565,22 @@ def _remove_roles(home: Path, owned: Ownership) -> tuple[Ownership, list[str]]:
 def _undo_state(home: Path, owned: Ownership) -> NativeState:
     """The native state for undo, which also works once the recorded root is gone.
 
-    Codex then refuses to list, and its error names the marketplace and the root it registered.
+    Codex then refuses to list, and its error names the marketplace and the root it registered:
+    the recorded one, also when that is now a symlink, or the one it leads to.
     The plugin is judged by its cache, as one Codex does not list.
     """
     try:
         return NativeState.load(home)
     except CodexFailure as error:
         root = owned.source.root
-        gone = f"- `{MARKET}` at {root}: "
+        gone = tuple(f"- `{MARKET}` at {path}: " for path in (owned.recorded, root))
         if not any(line.startswith(gone) for line in error.stderr.splitlines()):
             raise CovenError(f"{error}; run codex plugin marketplace list to see why") from error
         cached = _cache(home, owned.source.version).parent
         others = set(cached.parent.iterdir()) if cached.parent.is_dir() else set()
         if owned.plugin:
             others.discard(cached)
-        return NativeState(root, None, False, None, bool(others))
+        return NativeState(root, None, False, None, tuple(sorted(map(str, others))))
 
 
 def _remove_plugin(home: Path, owned: Ownership, state: NativeState) -> NativeState:
@@ -530,6 +590,8 @@ def _remove_plugin(home: Path, owned: Ownership, state: NativeState) -> NativeSt
         return state
     try:
         cache = _removable_cache(home, owned.source, state)
+    except CacheSymlinkError as error:
+        raise CovenError(f"{error}; replace it with a real folder, then undo again") from error
     except CovenError as error:
         folder = _cache(home, owned.source.version).parent
         raise CovenError(
@@ -592,8 +654,11 @@ def _remove_native(home: Path, owned: Ownership) -> None:
 
 
 def _remove_marketplace(home: Path, state: NativeState) -> None:
-    if state.other_plugins:
-        raise CovenError("marketplace contains unrelated plugins; preserved")
+    if state.others:
+        raise CovenError(
+            "marketplace preserved, it holds content that the ownership record does not own:"
+            f" {', '.join(state.others)}"
+        )
     result = _json(
         _run(home, "plugin", "marketplace", "remove", MARKET, "--json"), "marketplace remove"
     )
@@ -607,6 +672,7 @@ def _undo(home: Path) -> None:
         print(NO_RECORD)
         return
     _minimum(home)
+    _remove_stages(home, owned.source.roles)
     owned, changed = _remove_roles(home, owned)
     try:
         _remove_native(home, owned)
@@ -662,7 +728,7 @@ def _undo_preview(home: Path) -> list[str]:
         return [*lines, NO_RECORD]
     return [
         *lines,
-        *_native_listing(owned.source.root, market=owned.market, plugin=owned.plugin),
+        *_native_listing(owned.recorded, market=owned.market, plugin=owned.plugin),
         *_file_listing(home, owned.roles),
         "Changed resources are preserved",
     ]
