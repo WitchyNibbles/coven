@@ -36,7 +36,9 @@ AGENT_TOOLS: Final = ("Agent", "Task")
 LIMIT_REFUSAL: Final = "Concurrent subagent limit reached"
 NOTIFICATION: Final = "<task-notification>"
 REVIEW_ROLES: Final = ("reviewer", "final-reviewer")
+SUBAGENTS_FOLDER: Final = "subagents"
 WRITTEN: Final = (".jsonl", ".meta.json")  # the files of a session
+MAX_DEPTH: Final = 8  # of folders under projects/; a session makes four
 NEVER: Final = datetime.min.replace(tzinfo=UTC)
 
 
@@ -74,25 +76,37 @@ def _copy_file(folder: int, name: str, target: Path) -> bool:
 
 
 def _is_link(folder: int, name: str) -> bool:
-    return stat.S_ISLNK(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode)
+    try:
+        return stat.S_ISLNK(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode)
+    except FileNotFoundError:  # gone since it was listed
+        return False
 
 
 def _copy_tree(folder: int, target: Path) -> bool:
-    unclean: list[OSError] = []
-    for here, folders, files, at in os.fwalk(".", dir_fd=folder, onerror=unclean.append):
+    unclean: list[str] = []
+
+    def failed(error: OSError) -> None:
+        if not isinstance(error, FileNotFoundError):  # gone since it was listed
+            unclean.append(str(error))
+
+    for here, folders, files, at in os.fwalk(".", dir_fd=folder, onerror=failed):
         if any(_is_link(at, name) for name in folders):
-            unclean.append(OSError("a linked folder"))
+            unclean.append("a linked folder")
+        if folders and len(Path(here).parts) >= MAX_DEPTH:
+            unclean.append("folders deeper than a session makes")
+            folders.clear()
         for name in files:
             if name.endswith(WRITTEN) and not _copy_file(at, name, target / here / name):
-                unclean.append(OSError("not a file a session writes"))
+                unclean.append("not a file a session writes")
     return not unclean
 
 
-def copy_transcripts(home: Path, target: Path) -> bool:
-    """Copies the transcripts of `home` to `target`. False when something in their place is not
-    what a session writes; the rest is copied all the same."""
+def copy_transcripts(home: Path, target: Path, *, below: Sequence[str] = ()) -> bool:
+    """Copies the transcripts of the home at `home`, or at the folders `below` it, to `target`.
+    False when something in their place is not what a session writes; the rest is copied all the
+    same. No link is followed from `home` on."""
     try:
-        folder = _open_folder(home.parent, (home.name, *PROJECTS))
+        folder = _open_folder(home.parent, (home.name, *below, *PROJECTS))
     except FileNotFoundError:  # no session has written yet
         return True
     except OSError:
@@ -226,8 +240,8 @@ def _scan_record(scan: _Scan, file: _File, record: Mapping[str, object]) -> None
             pass  # holds neither a message nor what one waits for
 
 
-def _file_of(path: Path) -> _File:
-    if path.parent.name != "subagents":
+def _file_of(path: Path, projects: Path) -> _File:
+    if SUBAGENTS_FOLDER not in path.relative_to(projects).parts[:-1]:
         return _File(agent="")
     file = _File(agent=path.stem.removeprefix(AGENT_PREFIX))
     try:
@@ -241,7 +255,7 @@ def _file_of(path: Path) -> _File:
 def _scan(folder: Path) -> _Scan:
     scan = _Scan()
     for path in sorted(folder.rglob("*.jsonl")):
-        file = _file_of(path)
+        file = _file_of(path, folder)
         for record in records(path.read_bytes()):
             _scan_record(scan, file, record)
         scan.files.append(file)
@@ -252,6 +266,15 @@ def _scan(folder: Path) -> _Scan:
 # The figures
 
 
+def _cost(model: str, usage: Mapping[str, object]) -> float | None:
+    """The price table's cost; None also for counts that give no amount of money."""
+    try:
+        cost = message_cost(model, usage)
+    except OverflowError:
+        return None
+    return cost if cost is not None and 0 <= cost < math.inf else None
+
+
 def _estimate(model: str, context: int) -> float:
     """What one more response can cost: the whole context written to the cache again for an
     hour, and as much output as a response may have."""
@@ -260,9 +283,9 @@ def _estimate(model: str, context: int) -> float:
         "cache_creation": {"ephemeral_1h_input_tokens": context},
         "output_tokens": OUTPUT_BOUND,
     }
-    cost = message_cost(model, usage)
+    cost = _cost(model, usage)
     if cost is None:
-        cost = message_cost(OPUS, usage)
+        cost = _cost(OPUS, usage)
     return math.inf if cost is None else cost  # no price at all: the run cannot go on
 
 
@@ -309,7 +332,7 @@ class Reading:
 
 
 def _priced(message: Message) -> float | None:
-    return 0.0 if message.model == SYNTHETIC else message_cost(message.model, message.usage)
+    return 0.0 if message.model == SYNTHETIC else _cost(message.model, message.usage)
 
 
 def _costs(sessions: Sequence[Session]) -> tuple[float | None, dict[str, float]]:
@@ -361,9 +384,7 @@ def read_home(home: Path) -> Reading:
     with tempfile.TemporaryDirectory(prefix="coven-pilot-meter-") as folder:
         mirror = Path(folder)
         clean = copy_transcripts(home, mirror / "home")
-        below = home / "box" / "home"
-        if not any(step.is_symlink() for step in (home / "box", below)) and below.is_dir():
-            clean = copy_transcripts(below, mirror / "below") and clean
+        clean = copy_transcripts(home, mirror / "below", below=("box", "home")) and clean
         return _reading(mirror, clean=clean)
 
 

@@ -315,6 +315,7 @@ class _Run:
     end: str = ""
     reason: str = ""
     spent: float = 0.0  # the most that the CLI or the transcripts have said
+    total: float = 0.0  # the last total the CLI gave: the next one adds the turn to it
     settled: float | None = None
     start: frozenset[str] = frozenset()  # the commits of the repo before the first turn
     messages: list[tuple[str, str]] = field(default_factory=list)
@@ -465,10 +466,10 @@ def _follow(
 ) -> str:
     """Watch `process` to its end, leaving nothing of it and nothing unread."""
     with selectors.DefaultSelector() as selector:
-        for pipe, sink in zip((process.stdout, process.stderr), sinks, strict=True):
-            if pipe is not None:
-                selector.register(pipe, selectors.EVENT_READ, sink)
         try:
+            for pipe, sink in zip((process.stdout, process.stderr), sinks, strict=True):
+                if pipe is not None:
+                    selector.register(pipe, selectors.EVENT_READ, sink)
             return _watch(job, run, process, selector)
         finally:
             stop_group(process, STOP_GRACE)
@@ -574,7 +575,8 @@ def _spent_up(job: _Job, run: _Run, total: float | None, measured: float) -> boo
         return True
     if total is None:
         return False
-    return total >= job.limits.stop * cap or round(total - run.spent, 9) >= _budget(job, run)
+    # Its own budget counts only the turn, so the turn's share of the total is compared too.
+    return total >= job.limits.stop * cap or round(total - run.total, 9) >= _budget(job, run)
 
 
 def _judge(job: _Job, run: _Run, heard: _Heard, code: int) -> tuple[str, str]:
@@ -633,10 +635,11 @@ def _take_turn(job: _Job, run: _Run, message: str) -> tuple[str, str]:
     if not killed:
         run.settled = _settled(heard, measured)
     total = _total(heard.results[-1]) if heard.results else None
-    run.spent = max(run.spent, total or 0.0, measured or 0.0)
+    run.total = run.total if total is None else total
+    run.spent = max(run.spent, run.total, measured or 0.0)
     if end in FAULTS:
-        said = first_line(complaint, job.token)
-        run.reason = run.reason or ": ".join(part for part in (reason, said) if part)
+        said = (first_line(reason, job.token), first_line(complaint, job.token))
+        run.reason = run.reason or ": ".join(part for part in said if part)
     return end, found[0] if found else ""
 
 
@@ -741,18 +744,21 @@ def _read_if_there(file: Path) -> bytes:
     return file.read_bytes() if file.exists() else b""
 
 
-def _keep_files(job: _Job, evidence: _Evidence) -> bool:
-    """The stream, the transcripts and the bundle; True when the token was in any of them, or in
-    what the CLI wrote to stderr. A bundle with the token in it is not kept."""
+def _keep_session(job: _Job) -> bool:
+    """The stream and the transcripts; True when the token was in them or in the CLI's stderr."""
     stream = _read_if_there(job.host / "stream.jsonl")
     leaked = _write_masked(job.keep / "stream.jsonl", stream, job.token)
     leaked = _keep_transcripts(job) or leaked
-    leaked = _holds(job.token, _read_if_there(job.host / "stderr")) or leaked
+    return _holds(job.token, _read_if_there(job.host / "stderr")) or leaked
+
+
+def _keep_bundle(job: _Job, evidence: _Evidence) -> bool:
+    """True when a git object or the bundle holds the token; the bundle is kept only if not."""
     if _holds(job.token, evidence.objects, evidence.bundle):
         return True
     if evidence.bundle:
         (job.keep / "result.bundle").write_bytes(evidence.bundle)
-    return leaked
+    return False
 
 
 def _masked(value: Any, token: str) -> Any:
@@ -767,8 +773,7 @@ def _masked(value: Any, token: str) -> Any:
             return value
 
 
-def _outcome(job: _Job, run: _Run, evidence: _Evidence, facts: dict[str, str]) -> Outcome:
-    reading = read_home(job.home)
+def _outcome(run: _Run, reading: Reading, evidence: _Evidence, facts: dict[str, str]) -> Outcome:
     return Outcome(
         end=run.end,
         settled=run.settled,
@@ -792,6 +797,9 @@ def _outcome(job: _Job, run: _Run, evidence: _Evidence, facts: dict[str, str]) -
 
 def _close(job: _Job, run: _Run, facts: dict[str, str]) -> Outcome:
     """Read all that scoring needs before the root goes, keep it masked, and settle the end."""
+    # First: reading the repo runs what its config names, in a box that holds these files.
+    reading = read_home(job.home)
+    leaked = _keep_session(job)
     try:
         evidence = _evidence(job)
     except ERRORS as error:
@@ -799,8 +807,8 @@ def _close(job: _Job, run: _Run, facts: dict[str, str]) -> Outcome:
         run.fail(first_line(str(error), job.token))
     if run.end == "no-message" and not run.messages and not evidence.commits - run.start:
         run.end = "nothing"
-    leaked = _keep_files(job, evidence)
-    outcome = _outcome(job, run, evidence, facts)
+    leaked = _keep_bundle(job, evidence) or leaked
+    outcome = _outcome(run, reading, evidence, facts)
     clean = {item.name: _masked(getattr(outcome, item.name), job.token) for item in fields(outcome)}
     if leaked or replace(outcome, **clean) != outcome:
         print(f"pilot: {LEAKED}: revoke it and log in again", file=sys.stderr)

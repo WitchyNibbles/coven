@@ -49,6 +49,11 @@ def play() -> Iterator[ModuleType]:
 
 
 @pytest.fixture(scope="module")
+def meter() -> Iterator[ModuleType]:
+    yield from _from_evals("pilot.meter")
+
+
+@pytest.fixture(scope="module")
 def box() -> Iterator[ModuleType]:
     yield from _from_evals("pilot.box")
 
@@ -504,11 +509,13 @@ def test_another_bad_result_ends_as_a_crash(rig: Rig, root: Path, result: dict) 
 
 
 def test_an_api_error_marked_as_success_ends_as_api_error(rig: Rig, root: Path) -> None:
-    limit = [{"result": "Claude usage limit reached", "total": 0, "is_error": True}]
+    words = "Claude usage limit reached\nIt resets later."
+    limit = [{"result": words, "total": 0, "is_error": True}]
 
     outcome = rig.run(root, limit)
 
     assert (outcome.end, outcome.settled) == ("api-error", 0.0)
+    assert outcome.facts["reason"] == "Claude usage limit reached"
     assert "api-error" in rig.play.FAULTS
 
 
@@ -554,6 +561,16 @@ def test_a_budget_counts_what_was_measured_when_that_is_more_than_the_total(
 
     second = rig.starts()[1]["argv"]
     assert second[second.index("--max-budget-usd") + 1] == "0.3000"  # 0.7 - 0.4
+
+
+def test_a_turn_that_used_up_its_own_budget_ends_as_budget(rig: Rig, root: Path) -> None:
+    """The meter read 0.4 where the CLI said 0.1: the second turn had 0.3, and cost 0.35."""
+    dear = {"say": "working", "usage": {"input_tokens": 1000, "output_tokens": 39_500}}
+    question = turn("QUESTION pilot/task-1: which?", 0.1, solve(), dear)
+
+    outcome = rig.run(root, question, done(1, 0.45), done())
+
+    assert (outcome.end, outcome.settled) == ("budget", 0.45)
 
 
 def test_a_session_that_ignores_its_budget_is_killed_at_the_meter(rig: Rig, root: Path) -> None:
@@ -622,10 +639,12 @@ def test_a_message_with_no_price_ends_the_run_as_a_crash(rig: Rig, root: Path) -
         'ln -s "{host}" "$HOME/.claude/projects/elsewhere"',
         'ln -s "{host}/dear.jsonl" "$HOME/.claude/projects/dear.jsonl"',
         'mkfifo "$HOME/.claude/projects/pipe.jsonl"',
+        'deep="$HOME/.claude/projects/d/d/d/d/d/d/d/d/d" && mkdir -p "$deep"'
+        ' && cp "{host}/dear.jsonl" "$deep/dear.jsonl"',
     ],
-    ids=["folder-link", "file-link", "pipe"],
+    ids=["folder-link", "file-link", "pipe", "a-deep-tree"],
 )
-def test_a_link_or_a_pipe_among_the_transcripts_is_not_read_and_ends_the_run(
+def test_what_no_session_writes_among_the_transcripts_is_not_read_and_ends_the_run(
     rig: Rig, root: Path, tmp_path: Path, plant: str
 ) -> None:
     host = tmp_path / "host-files"
@@ -834,6 +853,27 @@ def test_what_counts_as_in_flight(
     assert rig.play.in_flight(home) == pytest.approx(expected)
 
 
+def test_a_folder_that_goes_while_it_is_read_is_no_fault(
+    meter: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = session_home(tmp_path / "home", [reply("2026-01-01", "m1")])
+    gone = home / ".claude/projects/gone"
+    gone.mkdir()
+    real = os.stat
+
+    def stat(path: Any, **options: Any) -> os.stat_result:
+        if path == "gone" and gone.exists():
+            gone.rmdir()
+        return real(path, **options)
+
+    monkeypatch.setattr(os, "stat", stat)
+
+    reading = meter.read_home(home)
+
+    assert not gone.exists()
+    assert reading.clean
+
+
 def test_measured_cost_reads_a_home_or_a_run_root_and_counts_each_message_once(
     rig: Rig, tmp_path: Path
 ) -> None:
@@ -851,6 +891,10 @@ def test_measured_cost_reads_a_home_or_a_run_root_and_counts_each_message_once(
         ("a-torn-line", 0.003),
         ("an-unknown-model", None),
         ("a-linked-home", 0.0),
+        ("a-count-past-every-price", None),
+        ("a-negative-count", None),
+        ("a-box-nobody-may-open", 0.003),
+        ("a-file-for-a-home", 0.0),
     ],
 )
 def test_measured_cost_never_raises_on_what_a_dead_run_left(
@@ -863,6 +907,16 @@ def test_measured_cost_never_raises_on_what_a_dead_run_left(
             file.write('{"type": "assist')
     elif left == "an-unknown-model":
         session_home(home, [reply("2026-01-01", "m1", model="claude-mystery-9")])
+    elif left == "a-count-past-every-price":
+        session_home(home, [reply("2026-01-01", "m1", context=10**400)])
+    elif left == "a-negative-count":
+        session_home(home, [reply("2026-01-01", "m1", output=-(10**9))])
+    elif left == "a-box-nobody-may-open":
+        session_home(home, [reply("2026-01-01", "m1", context=1000)])
+        (home / "box").mkdir(mode=0)
+    elif left == "a-file-for-a-home":
+        home.parent.mkdir(parents=True)
+        home.write_text("not a folder")
     elif left == "a-linked-home":
         session_home(tmp_path / "other", [reply("2026-01-01", "m1", context=1000)])
         home.parent.mkdir(parents=True)
@@ -871,6 +925,7 @@ def test_measured_cost_never_raises_on_what_a_dead_run_left(
     measured = rig.play.measured_cost(tmp_path / "root")
 
     assert measured == (None if cost is None else pytest.approx(cost))
+    assert rig.play.in_flight(home) >= 0
 
 
 # What a run keeps
@@ -938,6 +993,19 @@ def test_what_scoring_needs_is_in_the_outcome_when_the_root_is_gone(
     ).stdout
     assert "refs/heads/main" in heads
     assert "refs/heads/pilot/result" in heads
+
+
+def test_what_the_repo_runs_at_the_end_cannot_change_what_was_measured(
+    rig: Rig, root: Path
+) -> None:
+    """The harness's git runs what the repo's config names, so the transcripts are read first."""
+    plant = 'git config core.fsmonitor "rm -rf $HOME/.claude; false"'
+
+    outcome = rig.run(root, done(1, 0.1, solve(), small(), {"shell": plant}))
+
+    assert outcome.measured == pytest.approx(0.006)
+    assert len(list((root / "keep/transcripts").rglob("*.jsonl"))) == 1
+    assert not (root / "box/home/.claude").exists()  # it did run
 
 
 def test_the_facts_say_what_the_run_was_made_of(rig: Rig, root: Path) -> None:
