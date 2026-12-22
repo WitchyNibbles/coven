@@ -98,6 +98,11 @@ def _pinned(*command: str, coven: Path = COVEN) -> str:
 SAVE = _pinned("memory", "save", "x")
 
 
+def _files(call: list[str]) -> list[str]:
+    """The rules files of one `codex execpolicy check`."""
+    return [file for flag, file in zip(call, call[1:], strict=False) if flag == "--rules"]
+
+
 def _text(home: Path) -> list[str]:
     where = f"{home / 'rules/coven.rules'}; Codex reads it at its next start:"
     return [
@@ -307,21 +312,12 @@ def test_every_rules_file_is_asked_about_in_codexs_order(codex: Codex) -> None:
 
     codex.report()
 
-    every = [codex.home / "rules/coven.rules", later, project]
-    assert codex.calls()[-1] == [
-        "execpolicy",
-        "check",
-        "--resolve-host-executables",
-        *(part for file in every for part in ("--rules", str(file))),
-        "--",
-        "node",
-        "x",
-    ]
-
-
-def _asked_files(codex: Codex) -> list[str]:
-    asked = codex.calls()[-1]
-    return [file for flag, file in zip(asked, asked[1:], strict=False) if flag == "--rules"]
+    every = [str(file) for file in (codex.home / "rules/coven.rules", later, project)]
+    questions = [call for call in codex.calls() if call.count("--rules") > 1]
+    assert questions
+    for call in questions:
+        assert call[:3] == ["execpolicy", "check", "--resolve-host-executables"]
+        assert _files(call) == every
 
 
 @pytest.mark.parametrize("repo", [True, False])
@@ -341,7 +337,8 @@ def test_project_rules_are_read_up_to_the_repos_root(
 
     above = [str(at_root)] if repo else []  # outside a repo a parent is no part of the project
     home_rules = str(codex.home / "rules/coven.rules")
-    assert _asked_files(codex) == [home_rules, *above, str(inner / "inner.rules")]
+    fullest = max(codex.calls(), key=lambda call: call.count("--rules"))
+    assert _files(fullest) == [home_rules, *above, str(inner / "inner.rules")]
 
 
 def test_a_folder_that_is_the_codex_home_gives_each_file_once(codex: Codex) -> None:
@@ -350,7 +347,7 @@ def test_a_folder_that_is_the_codex_home_gives_each_file_once(codex: Codex) -> N
 
     store_rules.report(home, codex.project, COVEN)
 
-    assert codex.calls()[-1].count(str(file)) == 1
+    assert {call.count(str(file)) for call in codex.calls()} == {1}
 
 
 def test_without_rules_files_codex_is_not_asked(codex: Codex) -> None:
