@@ -1,0 +1,162 @@
+"""Every case of the native probe, run through `main` against a stand-in for codex.
+
+Each passes when the stand-in does what Codex did, and fails when the stand-in breaks what the
+case is there to show.
+"""
+
+import shlex
+import sys
+import tempfile
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+from support import REPO, load_module
+
+STAND_IN = REPO / "tests/codex/fake_codex.py"
+
+type RunProbe = Callable[[str, Sequence[str]], tuple[int, list[str]]]
+
+
+@pytest.fixture(scope="module")
+def probe() -> ModuleType:
+    path = REPO / "codex/probes/native_runtime.py"
+    return load_module(path, "native_probe_cases_test", register=True, restore_path=True)
+
+
+def program(path: Path, line: str) -> None:
+    path.write_text(f"#!/bin/sh\n{line}\n")
+    path.chmod(0o755)
+
+
+@pytest.fixture
+def run_probe(
+    probe: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> RunProbe:
+    """Run `main` over the named cases with a stand-in that has a fault; its exit and output."""
+    programs, scratch = tmp_path / "bin", tmp_path / "scratch"
+    programs.mkdir()
+    scratch.mkdir()
+    # The stand-ins come first and nothing of the caller's PATH stays: no real codex is found.
+    monkeypatch.setenv("PATH", f"{programs}:/usr/bin:/bin")
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    cases = probe.CASES
+
+    def run(fault: str, names: Sequence[str]) -> tuple[int, list[str]]:
+        stand_in = shlex.join([sys.executable, "-I", str(STAND_IN), fault])
+        program(programs / "codex", f'exec {stand_in} "$@"')
+        program(programs / "node", "exit 1")
+        assert probe.installed("codex") == str(programs / "codex")
+        monkeypatch.setattr(probe, "CASES", tuple(case for case in cases if case[0] in names))
+        code = probe.main()
+        assert list(scratch.iterdir()) == []
+        return code, capsys.readouterr().out.splitlines()
+
+    return run
+
+
+def test_every_case_passes_when_codex_behaves(probe: ModuleType, run_probe: RunProbe) -> None:
+    cases = [(name, meaning) for name, _case, meaning in probe.CASES]
+    code, lines = run_probe("", [name for name, _meaning in cases])
+    assert lines == [
+        "codex-cli 0.179.0 (stand-in)",
+        *(f"PASS {name}: {meaning}" for name, meaning in cases),
+        "27/27 cases passed",
+    ]
+    assert code == 0
+
+
+DENIED_RAN = "the denied Bash call still wrote marker.txt"
+PATCH_DENIED_RAN = "the denied apply_patch call still wrote marker.txt"
+DID_NOT_RUN = "the Bash call did not write marker.txt"
+PATCH_DID_NOT_RUN = "the apply_patch call did not write marker.txt"
+UNHEARD = "no PreToolUse hook saw the Bash call"
+NOT_TOLD = "the model was not given the hook's block"
+SKIPPED_BUT_HEARD = "a PreToolUse hook saw the call"
+
+# A case, the one thing the stand-in does wrong, and what the case then says.
+FAILURES = (
+    ("bash-allow", "no-hooks", UNHEARD),
+    ("bash-allow", "blocks-all", DID_NOT_RUN),
+    ("bash-allow", "hides-events", "no completed command_execution event"),
+    ("bash-deny-stderr", "ignores-deny", DENIED_RAN),
+    ("bash-deny-stderr", "hides-block", NOT_TOLD),
+    ("bash-deny-stderr", "reports-denied-call", "event appeared for a denied call"),
+    ("bash-deny-json", "ignores-deny", DENIED_RAN),
+    ("bash-exit2-silent", "blocks-silent-exit2", DID_NOT_RUN),
+    ("patch-allow", "no-hooks", "no PreToolUse hook saw the apply_patch call"),
+    ("patch-allow", "blocks-all", PATCH_DID_NOT_RUN),
+    ("patch-deny-stderr", "ignores-deny", PATCH_DENIED_RAN),
+    ("patch-deny-json", "ignores-deny", PATCH_DENIED_RAN),
+    ("patch-exit2-silent", "blocks-silent-exit2", PATCH_DID_NOT_RUN),
+    ("role-absent", "offers-role-always", "is offered without its role file"),
+    ("role-absent", "no-spawn-tool", "no spawn_agent tool"),
+    ("child-allow", "offers-no-role", "the spawn tool does not offer coven-reviewer"),
+    ("child-allow", "drops-role-instructions", "did not receive the role's developer instructions"),
+    ("child-allow", "wrong-agent-id", "SubagentStart hooks name"),
+    ("child-allow", "hides-agent-tools", "no PreToolUse hook saw collaborationspawn_agent"),
+    ("child-allow", "shows-child-command", "the parent's events show a command_execution item"),
+    ("child-allow", "blocks-all", DID_NOT_RUN),
+    ("child-allow", "loses-child-answer", "the child's answer did not reach the parent"),
+    ("child-deny", "ignores-deny", DENIED_RAN),
+    ("child-deny", "hides-block", NOT_TOLD),
+    ("cold-resume", "resume-new-thread", "the resumed run started another thread"),
+    ("cold-resume", "forgets-history", "does not carry the first turn's reply"),
+    ("hook-crash-default", "blocks-on-any-failure", DID_NOT_RUN),
+    ("hook-crash-default", "reports-failure", "the model was not given a completed script"),
+    ("hook-crash-block", "ignores-on-failure", DENIED_RAN),
+    ("hook-crash-block", "blocks-all", DID_NOT_RUN),
+    ("hook-crash-block", "hides-block", NOT_TOLD),
+    ("hook-timeout-block", "ignores-on-failure", DENIED_RAN),
+    ("hook-badjson-block", "ignores-on-failure", DENIED_RAN),
+    ("hook-stray-line", "ignores-deny", DENIED_RAN),
+    ("hook-stray-line", "honours-json-after-stray-line", DID_NOT_RUN),
+    ("hook-stray-line", "hides-block", NOT_TOLD),
+    ("plugin-trusted", "skips-trust", SKIPPED_BUT_HEARD),
+    ("plugin-trusted", "never-trusts", UNHEARD),
+    ("plugin-trusted", "hides-block", NOT_TOLD),
+    ("plugin-changed", "ignores-plugin-edit", "the changed plugin's hook still ran"),
+    ("plugin-changed", "never-trusts", UNHEARD),
+    ("plugin-added-hook", "skips-trust", SKIPPED_BUT_HEARD),
+    ("plugin-added-hook", "refuses-first-call", "the call did not write marker.txt"),
+    ("plugin-added-hook", "never-trusts", "the reviewed SessionStart hook did not run"),
+    ("plugin-added-hook", "ignores-deny", DENIED_RAN),
+    ("plugin-project-off", "ignores-project-config", SKIPPED_BUT_HEARD),
+    ("plugin-project-off", "never-trusts", UNHEARD),
+    ("plugin-open-session", "reloads-open-threads", SKIPPED_BUT_HEARD),
+    ("plugin-open-session", "never-trusts", UNHEARD),
+    ("plugin-open-session", "starts-thread-without-id", "thread/start gave no thread id"),
+    ("terminal-unseen", "hooks-see-typed", "a PreToolUse hook saw the typed command"),
+    ("terminal-unseen", "no-hooks", "no PreToolUse hook saw 'sh'"),
+    ("terminal-unseen", "blocks-all", "the typed command did not write marker.txt"),
+    ("rewrite-unseen", "hooks-see-rewrite", "a PreToolUse hook saw the rewritten command"),
+    ("rewrite-unseen", "ignores-rewrite", "the rewritten command did not run"),
+    ("policy-unseen", "policy-reaches-hooks", "the hook's HOME was"),
+    ("policy-unseen", "ignores-env-policy", "the command's HOME was"),
+    ("sandbox-protects", "sandbox-open", "written: "),
+    ("sandbox-protects", "sandbox-always", "not written: "),
+    ("sandbox-protects", "blocks-all", "did not write in the workspace"),
+    ("fork-identity", "fork-keeps-id", "SessionStart hooks were"),
+    ("fork-identity", "fork-forgets-parent", "the transcript's first line does not name"),
+)
+
+
+@pytest.mark.parametrize(("name", "fault", "said"), FAILURES)
+def test_a_case_fails_when_codex_does_not_behave(
+    run_probe: RunProbe, name: str, fault: str, said: str
+) -> None:
+    code, lines = run_probe(fault, [name])
+    # A NOTE line would be a fourth: nothing may be left running or tried outside the machine.
+    _version, verdict, summary = lines
+    assert verdict.startswith(f"FAIL {name}: ")
+    assert said in verdict
+    assert summary == "0/1 cases passed"
+    assert code == 1
+
+
+def test_every_case_has_a_way_to_fail(probe: ModuleType) -> None:
+    assert {name for name, _fault, _said in FAILURES} == {name for name, *_ in probe.CASES}
