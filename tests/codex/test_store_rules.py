@@ -271,6 +271,10 @@ def test_a_real_python_passes_the_version_check(codex: Codex) -> None:
     assert codex.report() == (["Store writes: without asking"], False)
 
 
+def test_a_repo_is_marked_by_its_git_folder() -> None:
+    assert store_rules.ROOT_MARKER == ".git"
+
+
 def test_the_programs_are_looked_for_where_the_rules_path_points() -> None:
     assert PIN == f"PATH={SEARCHED}"
 
@@ -292,6 +296,31 @@ def test_every_rules_file_is_asked_about_in_codexs_order(codex: Codex) -> None:
         "node",
         "x",
     ]
+
+
+def _asked_files(codex: Codex) -> list[str]:
+    asked = codex.calls()[-1]
+    return [file for flag, file in zip(asked, asked[1:], strict=False) if flag == "--rules"]
+
+
+@pytest.mark.parametrize("repo", [True, False])
+def test_project_rules_are_read_up_to_the_repos_root(
+    codex: Codex, monkeypatch: pytest.MonkeyPatch, repo: bool
+) -> None:
+    # A `.git` above the temporary folder is not the test's to remove.
+    monkeypatch.setattr(store_rules, "ROOT_MARKER", ".test-repo")
+    if repo:
+        (codex.project / ".test-repo").mkdir()
+    at_root = codex.rules("root.rules", of="project")
+    inner = codex.project / "src/.codex/rules"
+    inner.mkdir(parents=True)
+    (inner / "inner.rules").write_text("# rules")
+
+    store_rules.report(codex.home, codex.project / "src", COVEN)
+
+    above = [str(at_root)] if repo else []  # outside a repo a parent is no part of the project
+    home_rules = str(codex.home / "rules/coven.rules")
+    assert _asked_files(codex) == [home_rules, *above, str(inner / "inner.rules")]
 
 
 def test_a_folder_that_is_the_codex_home_gives_each_file_once(codex: Codex) -> None:

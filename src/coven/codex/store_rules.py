@@ -32,6 +32,7 @@ SAVE: Final = ("memory", "save", "x")
 PINNED_PATH: Final = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 # Where the programs of that line are looked up; tests point it at stand-ins.
 SEARCHED: str = PINNED_PATH
+ROOT_MARKER: str = ".git"  # what makes a folder the root of its project
 
 
 def pinned_coven() -> Path | None:
@@ -166,12 +167,19 @@ def _changeable(coven: Path, folder: Path) -> bool:
 
 def _rule_files(home: Path, folder: Path) -> tuple[Path, ...]:
     """Home before project, by name: Codex's order, where a later `host_executable` wins."""
-    found = (
-        path.resolve()
-        for rules in (home / "rules", folder / ".codex/rules")
-        for path in sorted(rules.glob("*.rules"))
-    )
+    layers = [home / "rules", *(place / ".codex/rules" for place in _project_folders(folder))]
+    found = (path.resolve() for rules in layers for path in sorted(rules.glob("*.rules")))
     return tuple(dict.fromkeys(found))
+
+
+def _project_folders(folder: Path) -> list[Path]:
+    """`folder` and its parents up to its repo's root, the root first; `folder` alone outside one."""
+    start = folder.resolve()
+    chain = [start, *start.parents]
+    for depth, place in enumerate(chain):
+        if (place / ROOT_MARKER).exists():
+            return chain[depth::-1]
+    return chain[:1]
 
 
 def _unreadable(home: Path, files: Sequence[Path]) -> list[str]:
