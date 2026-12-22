@@ -11,8 +11,9 @@ it comes, stops the session at the first event the case says decides it, and gra
 
 A run that ends by itself costs what its session says. One that is stopped has no total: its cost is
 summed from its messages, with the output counts of the transcripts the session wrote in its
-throwaway home, and is a lower bound. When those transcripts are missing or cannot be read, the
-runner warns: the figure is then too low for the spending limit to hold.
+throwaway home, and is a lower bound. When there is no transcript, or it holds none of the
+stream's messages, the figure is far too low and no run starts after it. When only some lines cannot
+be read, the runner warns.
 
 A run is `pass` or `fail` by the case's checks, or `error` when the session did not give a result to
 grade: a login failure, a crash, the time limit, no start, a session cut off before a result of
@@ -180,10 +181,17 @@ class Gap(StrEnum):
     UNREAD = "some transcript lines could not be read"
 
     @property
+    def far_too_low(self) -> bool:
+        """Whether the figure is no figure to spend on, rather than one that may be too low."""
+        return self is not Gap.UNREAD
+
+    @property
     def effect(self) -> str:
-        if self is Gap.UNREAD:
-            return "the cost may be too low and --max-cost-usd may not be held"
-        return "the cost is far too low and --max-cost-usd is not held"
+        if self.far_too_low:
+            return (
+                "the cost is far too low, --max-cost-usd cannot be kept and no run starts after it"
+            )
+        return "the cost may be too low and --max-cost-usd may not be held"
 
 
 @dataclass(frozen=True)
@@ -857,18 +865,17 @@ def _run_all(plan: _Plan) -> Results:
     kept = RESULTS / datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     limit = plan.setup.budget_usd
     spent = 0.0
-    cost_unknown = False  # what a run cost is not known: the limit cannot be kept, so none starts
+    # A run's cost is unknown or far too low: the limit cannot be kept, so none starts.
+    cannot_keep = False
     for case, number in product(plan.cases, range(1, plan.runs + 1)):
         outcome = None
-        if spent < limit and not cost_unknown:
+        if spent < limit and not cannot_keep:
             outcome = _run_in_new_root(case, replace(plan.setup, budget_usd=limit - spent))
-            if outcome.cost_usd is None:
-                cost_unknown = True
-            else:
-                spent += outcome.cost_usd
-            if outcome.cost_gap is not None:  # said at once: the next run spends on this figure
-                warning = _warning(case.name, number, outcome.cost_gap)
-                print(f"run.py: warning: {warning}", file=sys.stderr)
+            gap = outcome.cost_gap
+            cannot_keep = outcome.cost_usd is None or (gap is not None and gap.far_too_low)
+            spent += outcome.cost_usd or 0.0
+            if gap is not None:  # said at once, not only under the table at the end
+                print(f"run.py: warning: {_warning(case.name, number, gap)}", file=sys.stderr)
             if plan.keep:
                 _keep(kept, case, number, outcome, plan.setup.token)
         results[case.name].append(outcome)

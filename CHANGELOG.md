@@ -80,9 +80,10 @@
   too low. The figure now comes from the transcripts the session writes in its throwaway home,
   subagents' included, and stays a lower bound (`>=`): a response still being written when the run
   is stopped is not in it in full, a few finished responses may be undercounted too, and the output
-  says so. It warns when the transcripts are missing or cannot be read, because the figure is then
-  too low for the limit to hold. A total of zero beside messages that used tokens is no longer
-  taken as a free run.
+  says so. When there is no transcript, or it holds none of the stream's messages, the figure is
+  far too low and no run starts after it, as after a run with no figure; lines that cannot be read
+  only bring a warning. A total of zero beside messages that used tokens is no longer taken as a
+  free run.
 
 ## 0.4.0 (2026-12-18)
 

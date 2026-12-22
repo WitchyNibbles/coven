@@ -790,8 +790,8 @@ def test_a_message_is_counted_once_with_the_last_usage_seen(scene: Scene) -> Non
 
 
 def test_the_result_lines_cost_wins_over_the_sum_and_is_not_a_lower_bound(scene: Scene) -> None:
-    outcome = scene.play([assistant(text("a")), result("order 1042", cost=4.5)])
-    assert (outcome.cost_usd, outcome.lower_bound) == (4.5, False)
+    outcome = scene.play([assistant(text("a")), result("order 1042", cost=4.5)])  # no transcript
+    assert (outcome.cost_usd, outcome.lower_bound, outcome.cost_gap) == (4.5, False, None)
 
 
 # The transcripts of the session: the real output counts of a run that has no result line
@@ -959,34 +959,48 @@ def test_a_stopped_run_records_why_its_transcripts_may_fall_short(
     assert outcome.cost_gap == gap
 
 
+STOPS = "the cost is far too low, --max-cost-usd cannot be kept and no run starts after it"
+WARNS = "the cost may be too low and --max-cost-usd may not be held"
+
+
 @pytest.mark.parametrize(
-    ("transcripts", "warned"),
+    ("transcripts", "expected"),
     [
-        (
-            {},
-            f"{NO_TRANSCRIPT}, so the cost is far too low and --max-cost-usd is not held",
-        ),
-        (
-            {SESSION: [written("m1"), SPOILED, written("m2")]},
-            f"{UNREAD}, so the cost may be too low and --max-cost-usd may not be held",
-        ),
+        ({}, (f"{NO_TRANSCRIPT}, so {STOPS}", 1)),
+        ({SESSION: [written("other")]}, (f"{NONE_HELD}, so {STOPS}", 1)),
+        ({SESSION: [written("m1"), SPOILED, written("m2")]}, (f"{UNREAD}, so {WARNS}", 2)),
     ],
-    ids=["far-too-low", "may-be-too-low"],
+    ids=["no-transcript", "none-held", "unread"],
 )
-def test_a_cost_that_misses_its_output_counts_is_said_on_stderr_and_under_the_table(
+def test_no_run_starts_after_one_whose_cost_is_far_too_low(
     command: Callable[..., int],
     scene: Scene,
     capsys: pytest.CaptureFixture[str],
     transcripts: Mapping[str, Sequence[object]],
-    warned: str,
+    expected: tuple[str, int],  # what is warned, and how many of the two runs start
 ) -> None:
+    warned, runs_started = expected
     make_case(scene.tmp_path / "cases", name="late-order")
     scene.fake.plays(STOPPED, linger=True, transcripts=transcripts)
-    assert command("--runs", "2", "--timeout", "30") == 0
+    status = command("--runs", "2", "--timeout", "30", "--max-cost-usd", "10")
+    assert len(scene.fake.records()) == runs_started
+    assert status == (0 if runs_started == 2 else 1)  # a run left out is not a clean end
     seen = capsys.readouterr()
-    runs = [f"late-order run {number}: {warned}" for number in (1, 2)]
-    assert seen.err.splitlines() == [f"run.py: warning: {line}" for line in runs]
-    assert seen.out.splitlines()[-2:] == runs
+    row = table_rows(seen.out)["late-order"]
+    assert row[:4] == [str(runs_started), "0", "0", str(2 - runs_started)]
+    said = [f"late-order run {number}: {warned}" for number in range(1, runs_started + 1)]
+    assert seen.err.splitlines() == [f"run.py: warning: {line}" for line in said]
+    assert seen.out.splitlines()[-runs_started:] == said
+
+
+def test_the_default_limit_is_not_gone_on_with_either(
+    command: Callable[..., int], scene: Scene
+) -> None:
+    make_case(scene.tmp_path / "cases", name="late-order")
+    make_case(scene.tmp_path / "cases", name="wrong-address")
+    scene.fake.plays(STOPPED, linger=True)  # no --max-cost-usd: its default is a limit too
+    assert command("--runs", "2", "--timeout", "30") == 1
+    assert len(scene.fake.records()) == 1
 
 
 def test_a_zero_total_beside_messages_that_used_tokens_is_not_a_free_run(scene: Scene) -> None:
@@ -1089,7 +1103,7 @@ def test_a_run_with_neither_result_cost_nor_price_is_an_error(scene: Scene) -> N
     outcome = scene.play([assistant(DECIDING, model="mystery-model-1")])
     assert outcome.status == "error"
     assert "price" in outcome.reasons[0]
-    assert outcome.cost_usd is None
+    assert (outcome.cost_usd, outcome.cost_gap) == (None, None)
 
 
 def test_an_unpriced_model_is_graded_when_the_result_line_has_the_cost(scene: Scene) -> None:
@@ -1362,7 +1376,7 @@ def test_the_root_is_deleted_after_every_run(
     monkeypatch.setenv("TMPDIR", str(scratch))
     monkeypatch.setattr(tempfile, "tempdir", None)
     make_case(scene.tmp_path / "cases", name="late-order")
-    scene.fake.plays(LOGIN_FAILURE)
+    scene.fake.plays(LOGIN_FAILURE, transcripts={SESSION: [written("m1")]})
     command("--runs", "2")
     assert len(scene.fake.records()) == 2
     assert list(scratch.iterdir()) == []
@@ -1405,7 +1419,8 @@ def test_keep_writes_the_events_of_each_run_with_the_token_replaced(
     command: Callable[..., int], scene: Scene
 ) -> None:
     make_case(scene.tmp_path / "cases", name="late-order")
-    scene.fake.plays([assistant(tool("SendMessage", to="desk", message=f"order 1042 {TOKEN}"))])
+    stream = [assistant(tool("SendMessage", to="desk", message=f"order 1042 {TOKEN}"))]
+    scene.fake.plays(stream, transcripts={SESSION: [written("m1")]})
     command("--runs", "2", "--keep")
     (stamp,) = (scene.tmp_path / "results").iterdir()
     assert sorted(path.name for path in stamp.iterdir()) == [

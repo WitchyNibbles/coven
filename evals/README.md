@@ -20,7 +20,9 @@ uv run python evals/run.py [--suite roles|decisions] [--case GLOB] [--runs 3] [-
 - `--runs`: how many times each case runs (default 3). One run proves little.
 - `--max-cost-usd`: no new run starts once this much has been spent, at list price (default 10). A
   run whose cost is unknown (no total from the session and a model with no price) ends the
-  spending too: no run starts after it, because the limit cannot be kept without the figure.
+  spending too: no run starts after it, because the limit cannot be kept without the figure. So
+  does a run whose cost is known to be far too low (see [Read the table](#read-the-table)). Both
+  hold for the default limit too.
 - `--timeout`: seconds one run may take (default 900).
 - `--model`: the model to use (default: Claude Code's own).
 - `--coven`: the coven folder to test (default: this repo).
@@ -74,8 +76,9 @@ The transcript format is Claude Code's own and can change. For a run without its
 runner warns on stderr, under the table and in the kept file (`cost_gap`) when it finds no
 transcript, when the transcripts hold none of the stream's messages (of more than one), or when
 they have lines it cannot read (a last line cut off by the stop does not count). With no transcript
-or none of the messages, the figure is far too low and `--max-cost-usd` is not held. With unread
-lines it may be. The limit goes on working on the figure there is.
+or none of the messages, the figure is far too low and `--max-cost-usd` cannot be kept, so no run
+starts after that one. With unread lines the figure may be too low and the limit may not be held:
+the runner only warns, and goes on with the figure there is.
 
 A run that ends by itself shows the session's own total. A total of zero beside messages that used
 tokens is not taken (a session that crashes can report that): the messages are summed instead.
@@ -85,7 +88,7 @@ tokens is not taken (a session that crashes can report that): the messages are s
 | pass | the session did what the case asks, and no check refused it |
 | fail | the session ended and a check refused it; the first reason says which |
 | error | the run could not be judged: the login failed, the time ran out, the session crashed, did not start or was cut off (its result is not of subtype `success`, for example when the turns or the budget ran out), or a message had no known price. It is neither a pass nor a fail: run it again |
-| not run | the spending limit was reached first, or an earlier run had no cost figure. It never counts as a pass |
+| not run | the spending limit was reached first, or an earlier run had no cost figure or one far too low. It never counts as a pass |
 
 The exit status is 0 when every planned run happened without an error (a case that fails is a
 result, not an error), 1 when a run had an error or was left out, and 2 for bad arguments, no token
