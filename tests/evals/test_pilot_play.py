@@ -700,7 +700,8 @@ def test_a_signal_kills_the_box_and_ends_the_run_as_stopped(
     previous = signal.signal(signum, lambda number, _frame: missed.append(number))
     try:
         ours = signal.getsignal(signum)
-        outcome = rig.run(root, [small(), {"signal": signum.name}, HANG], done())
+        so_far = {"result": "Still at it.", "total": 0.1}  # no total of the killed turn
+        outcome = rig.run(root, [small(), so_far, {"signal": signum.name}, HANG], done())
         after = signal.getsignal(signum)
     finally:
         signal.signal(signum, previous)
