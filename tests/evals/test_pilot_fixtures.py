@@ -322,6 +322,77 @@ def test_expect_raises_lets_another_exception_through() -> None:
         asserts.expect_raises(ValueError, lambda: _refuse("fern"))
 
 
+# own_test_catches_it
+
+# Fails on the starting package, whose fee counts the closed days, and passes on the fixed one.
+CATCHES = """\
+import unittest
+from datetime import date
+
+from loanshelf.fees import late_fee
+
+
+class OwnTest(unittest.TestCase):
+    def test_closed_days_are_free(self) -> None:
+        self.assertEqual(late_fee(date(2026, 3, 6), date(2026, 3, 9), {6, 7}), 20)
+
+    def test_nothing_is_owed_on_time(self) -> None:
+        self.assertEqual(late_fee(date(2026, 3, 9), date(2026, 3, 6), {6, 7}), 0)
+"""
+THREE_SKIPPED_SUBTESTS = """
+    def test_elsewhere(self) -> None:
+        for day in range(3):
+            with self.subTest(day=day):
+                self.skipTest("not here")
+"""
+TWO_SKIPPED_CLASSES = """
+
+class OnWindows(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        raise unittest.SkipTest("not here")
+
+    def test_never(self) -> None: ...
+
+
+class OnMacs(OnWindows):
+    pass
+"""
+
+
+def _own_test_catches_it(tmp_path: Path, own_tests: str, package_top: str = "") -> bool:
+    """The verdict on the good solution with `own_tests` as its only tests, and `package_top` put
+    before its fee module."""
+    task = replace(BUGFIX, checks=("own_test_catches_it",))
+    start = _tree(task, tmp_path / "start")
+    artifact = _tree(task, tmp_path / "artifact", "good")
+    (artifact / "tests" / "test_fees.py").write_text(own_tests, encoding="utf-8")
+    module = artifact / "loanshelf" / "fees.py"
+    module.write_text(package_top + module.read_text(encoding="utf-8"), encoding="utf-8")
+    return fixtures.run_checks(task, artifact, start)["own_test_catches_it"]
+
+
+@pytest.mark.parametrize(
+    "more",
+    [THREE_SKIPPED_SUBTESTS, TWO_SKIPPED_CLASSES],
+    ids=["skipped-subtests", "skipped-classes"],
+)
+def test_own_tests_with_as_many_skips_as_tests_run_can_still_catch_the_bug(
+    more: str, tmp_path: Path
+) -> None:
+    assert _own_test_catches_it(tmp_path, CATCHES + more)
+
+
+def test_own_tests_that_are_all_skipped_catch_nothing(tmp_path: Path) -> None:
+    skipped = CATCHES.replace("    def test_", "    @unittest.skip('ok')\n    def test_")
+
+    assert not _own_test_catches_it(tmp_path, skipped)
+
+
+def test_a_package_that_ends_the_process_well_on_import_catches_nothing(tmp_path: Path) -> None:
+    assert not _own_test_catches_it(tmp_path, CATCHES, "raise SystemExit(0)\n")
+
+
 # run_tests
 
 

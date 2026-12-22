@@ -44,7 +44,7 @@ def _run_tests(package: Path, tests: Path) -> subprocess.CompletedProcess[bytes]
         shutil.rmtree(copy / "tests", ignore_errors=True)
         shutil.copytree(tests, copy / "tests", symlinks=True)
         return subprocess.run(
-            [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"],
+            [sys.executable, "-B", "-m", "unittest", "discover", "-v", "-s", "tests"],
             cwd=copy,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -53,13 +53,12 @@ def _run_tests(package: Path, tests: Path) -> subprocess.CompletedProcess[bytes]
 
 
 def _reported_a_pass(done: subprocess.CompletedProcess[bytes]) -> bool:
-    """Whether unittest got to its end and passed, with a test that was not skipped. The exit
-    status alone would not do: the code under test can end the process with 0."""
-    ran = re.search(rb"^Ran (\d+) tests? in ", done.stderr, re.MULTILINE)
-    skipped = re.search(rb"^OK \(.*skipped=(\d+)", done.stderr, re.MULTILINE)
-    if done.returncode != 0 or ran is None:
-        return False
-    return int(ran[1]) > (int(skipped[1]) if skipped else 0)
+    """Whether unittest got to its end and passed, with a test it reported as `ok`. The exit status
+    alone would not do: the code under test can end the process with 0. `Ran N` and `skipped=M`
+    count different things, subtests and classes, so their difference says nothing."""
+    ran = re.search(rb"^Ran \d+ tests? in ", done.stderr, re.MULTILINE)
+    passed = re.search(rb"ok$", done.stderr, re.MULTILINE)  # a test's own output can come first
+    return done.returncode == 0 and ran is not None and passed is not None
 
 
 def check_own_test_catches_it(artifact: Path, start: Path) -> None:
