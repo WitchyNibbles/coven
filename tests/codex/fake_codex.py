@@ -1,0 +1,616 @@
+"""A stand-in for the `codex` CLI, so the probe's cases are tested where there is no Codex.
+
+For the parts the probe drives (`exec`, `plugin`, `app-server`) it does what Codex CLI 0.179.0 did
+in the recorded probe runs. Each fault on its command line breaks one of those behaviours, so a
+test can show that the case which claims it then fails. It is not a sandbox: what a "blocked"
+command wrote is removed after it.
+
+Run it as `python -I fake_codex.py FAULTS ARGS...`, FAULTS being a comma-separated list.
+"""
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+import uuid
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Final
+from urllib.parse import urlsplit
+
+FAULTS: Final = frozenset(
+    {
+        # hooks
+        "no-hooks",
+        "ignores-deny",
+        "blocks-all",
+        "refuses-first-call",
+        "blocks-silent-exit2",
+        "blocks-on-any-failure",
+        "ignores-on-failure",
+        "honours-json-after-stray-line",
+        "hides-events",
+        "hides-block",
+        "reports-denied-call",
+        "reports-failure",
+        # children
+        "offers-role-always",
+        "offers-no-role",
+        "no-spawn-tool",
+        "drops-role-instructions",
+        "wrong-agent-id",
+        "hides-agent-tools",
+        "shows-child-command",
+        "loses-child-answer",
+        # threads
+        "resume-new-thread",
+        "forgets-history",
+        "fork-keeps-id",
+        "fork-forgets-parent",
+        # plugins
+        "skips-trust",
+        "never-trusts",
+        "ignores-plugin-edit",
+        "ignores-project-config",
+        "reloads-open-threads",
+        "starts-thread-without-id",
+        # what no hook sees, and the sandbox
+        "hooks-see-typed",
+        "hooks-see-rewrite",
+        "ignores-rewrite",
+        "policy-reaches-hooks",
+        "ignores-env-policy",
+        "sandbox-open",
+        "sandbox-always",
+    }
+)
+BLOCKED: Final = "Command blocked by PreToolUse hook: "
+FAILED: Final = "PreToolUse hook failed. This hook is configured to block continuation on failure"
+ROLE: Final = "coven-reviewer"
+PLUGIN_ID: Final = "probe@probe-market"
+# A JSON string inside the code-mode source.
+STRING: Final = r'("(?:[^"\\]|\\.)*")'
+
+type Item = dict[str, object]
+
+
+@dataclass(frozen=True)
+class Hook:
+    command: str
+    block: bool
+    timeout: float
+    env: Mapping[str, str]
+    key: str
+    current_hash: str
+
+
+@dataclass(frozen=True)
+class Answer:
+    """What a hook that ran said: a refusal, another command, or neither."""
+
+    refusal: str | None = None
+    rewrite: str | None = None
+
+
+def digest(data: bytes) -> str:
+    return f"sha256:{hashlib.sha256(data).hexdigest()}"
+
+
+def read_json(path: Path) -> dict[str, object]:
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+@dataclass(frozen=True)
+class Codex:
+    home: Path
+    faults: frozenset[str]
+
+    def config(self) -> dict[str, object]:
+        return tomllib.loads((self.home / "config.toml").read_text(encoding="utf-8"))
+
+    def trust(self) -> dict[str, object]:
+        return read_json(self.home / "trusted.json")
+
+    # -- plugins ----------------------------------------------------------------------------------
+
+    def add_marketplace(self, source: str) -> None:
+        (self.home / "marketplace").write_text(source, encoding="utf-8")
+
+    def add_plugin(self) -> None:
+        source = Path((self.home / "marketplace").read_text(encoding="utf-8")) / "plugins/probe"
+        version = str(read_json(source / ".codex-plugin/plugin.json")["version"])
+        target = self.home / "plugins/cache/probe-market/probe" / version
+        shutil.copytree(source, target, dirs_exist_ok=True)
+        (self.home / "installed").write_text(str(target), encoding="utf-8")
+
+    def plugin_enabled(self, cwd: Path) -> bool:
+        config = self.config()
+        if not config["features"]["plugins"] or not (self.home / "installed").is_file():
+            return False
+        project = cwd / ".codex/config.toml"
+        trusted = config.get("projects", {}).get(str(cwd), {}).get("trust_level") == "trusted"
+        if not trusted or not project.is_file() or "ignores-project-config" in self.faults:
+            return True
+        plugins = tomllib.loads(project.read_text(encoding="utf-8")).get("plugins", {})
+        return plugins.get(PLUGIN_ID, {}).get("enabled", True)
+
+    # -- hooks ------------------------------------------------------------------------------------
+
+    def hooks(self, event: str, cwd: Path) -> Iterator[Hook]:
+        yield from _handlers(self.home / "hooks.json", event, "user", {}, "")
+        if not self.plugin_enabled(cwd):
+            return
+        root = Path((self.home / "installed").read_text(encoding="utf-8"))
+        files = b"".join(
+            path.relative_to(root).as_posix().encode() + b"\0" + path.read_bytes()
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
+        )
+        env = {"PLUGIN_ROOT": str(root)}
+        yield from _handlers(root / "hooks/hooks.json", event, PLUGIN_ID, env, digest(files))
+
+    def review(self, hook: Hook, trust: Mapping[str, object], bypass: bool) -> str:
+        """Whether an unbypassed hook runs, is skipped, or makes the call refused unrun."""
+        entry = trust.get(hook.key)
+        trusted = str(entry["trusted_hash"]) if isinstance(entry, dict) else None
+        if bypass or trusted == hook.current_hash or "skips-trust" in self.faults:
+            return "run"
+        # The same definition, other files in the plugin.
+        if trusted is None or trusted.split("/")[0] != hook.current_hash.split("/")[0]:
+            return "skip"
+        if "ignores-plugin-edit" in self.faults:
+            return "run"
+        return "refuse" if hook.block else "skip"
+
+    def judge(self, hook: Hook, done: subprocess.CompletedProcess[str] | None) -> Answer:
+        """What a finished hook means; `done` is None when it did not finish in time."""
+        if done is not None and done.returncode == 2:
+            if reason := done.stderr.strip():
+                return Answer(refusal=None if "ignores-deny" in self.faults else reason)
+            if "blocks-silent-exit2" in self.faults:
+                return Answer(refusal="exit 2")
+        elif done is not None and done.returncode == 0:
+            if (answer := self.printed(done.stdout.strip())) is not None:
+                return answer
+        blocks = hook.block and "ignores-on-failure" not in self.faults
+        return Answer(refusal=FAILED if blocks or "blocks-on-any-failure" in self.faults else None)
+
+    def printed(self, out: str) -> Answer | None:
+        """The answer a hook printed; None for JSON that cannot be read, which is a failure."""
+        if not out.startswith("{"):
+            if "honours-json-after-stray-line" not in self.faults or "{" not in out:
+                return Answer()
+            out = out[out.index("{") :]
+        try:
+            said = json.loads(out).get("hookSpecificOutput", {})
+        except ValueError:
+            return None
+        if said.get("permissionDecision") == "deny" and "ignores-deny" not in self.faults:
+            return Answer(refusal=str(said["permissionDecisionReason"]))
+        if "updatedInput" in said and "ignores-rewrite" not in self.faults:
+            return Answer(rewrite=str(said["updatedInput"]["command"]))
+        return Answer()
+
+
+def _snake(event: str) -> str:
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
+
+
+def _handlers(
+    source: Path, event: str, owner: str, env: Mapping[str, str], files: str
+) -> Iterator[Hook]:
+    groups = read_json(source).get("hooks", {})
+    for number, group in enumerate(groups.get(event, [])):
+        for place, handler in enumerate(group["hooks"]):
+            yield Hook(
+                command=handler["command"],
+                block=handler.get("onFailure") == "block",
+                timeout=handler.get("timeout", 60),
+                env=env,
+                key=f"{owner}:hooks/hooks.json:{_snake(event)}:{number}:{place}",
+                current_hash=f"{digest(json.dumps(handler).encode())}/{files}",
+            )
+
+
+def run_hook(hook: Hook, event: Mapping[str, object]) -> subprocess.CompletedProcess[str] | None:
+    try:
+        # `exec`, so that a timeout kills the hook itself and not only its shell.
+        return subprocess.run(
+            ["sh", "-c", f"exec {hook.command}"],
+            input=json.dumps(event),
+            capture_output=True,
+            text=True,
+            timeout=hook.timeout,
+            env={**os.environ, **hook.env},
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+
+
+@dataclass
+class Turn:
+    """One turn of one thread: the model loop, its tools and the hooks around them."""
+
+    codex: Codex
+    cwd: Path
+    thread: str
+    trust: Mapping[str, object]
+    bypass: bool
+    sandbox: str
+    agent: Mapping[str, str] = field(default_factory=dict)
+    events: list[Item] = field(default_factory=list)
+    spawned: Item = field(default_factory=dict)
+
+    def has(self, fault: str) -> bool:
+        return fault in self.codex.faults
+
+    def fire(self, name: str, **fields: object) -> tuple[str | None, str | None]:
+        """Run the hooks of one event; why the call is refused, and what runs in its place."""
+        transcript = self.codex.home / "sessions" / f"{self.thread}.jsonl"
+        event = {
+            "hook_event_name": name,
+            "session_id": self.thread,
+            "cwd": str(self.cwd),
+            "transcript_path": str(transcript),
+            **self.agent,
+            **fields,
+        }
+        refusal, rewrite = None, None
+        # Every hook gets the same input: none sees what another one puts in its place.
+        for hook in list(self.codex.hooks(name, self.cwd)):
+            match self.codex.review(hook, self.trust, self.bypass):
+                case "run":
+                    extra = self.policy() if self.has("policy-reaches-hooks") else {}
+                    done = run_hook(replace(hook, env={**hook.env, **extra}), event)
+                    answer = self.codex.judge(hook, done)
+                case "refuse":
+                    answer = Answer(refusal=FAILED)
+                case _:
+                    continue
+            refusal = refusal or answer.refusal
+            rewrite = rewrite or answer.rewrite
+        return refusal, rewrite
+
+    def before_tool(self, tool: str, command: str) -> tuple[str | None, str | None]:
+        refusal, rewrite = None, None
+        if not self.has("no-hooks"):
+            tool_input = {"command": command}
+            refusal, rewrite = self.fire("PreToolUse", tool_name=tool, tool_input=tool_input)
+        first = self.codex.home / "called"
+        if self.has("blocks-all") or (self.has("refuses-first-call") and not first.exists()):
+            refusal = refusal or "the stand-in refuses the call"
+        first.touch()
+        return refusal, rewrite
+
+    def report(self, kind: str) -> None:
+        """The items `codex exec --json` gives for a call that ran."""
+        if not self.has("hides-events"):
+            for event, status in (("item.started", "in_progress"), ("item.completed", "completed")):
+                self.events.append({"type": event, "item": {"type": kind, "status": status}})
+
+    # -- the tools --------------------------------------------------------------------------------
+
+    def code(self, source: str) -> list[str]:
+        """Run a code-mode call; the texts the model is given back."""
+        patch = re.search(rf"apply_patch\({STRING}\)", source)
+        tool = "apply_patch" if patch else "Bash"
+        found = patch or re.search(rf"cmd: {STRING}", source)
+        command = json.loads(found.group(1))
+        refusal, rewrite = self.before_tool(tool, command)
+        kind = "file_change" if patch else "command_execution"
+        if refusal is not None:
+            if self.has("reports-denied-call"):
+                self.report(kind)
+            if self.has("hides-block"):
+                return ["Script completed\n"]
+            return ["Script failed\n", f"Script error:\n{BLOCKED}{refusal}"]
+        if rewrite is not None and self.has("hooks-see-rewrite"):
+            self.before_tool(tool, rewrite)
+        self.report(kind)
+        if patch:
+            self.apply(command)
+        else:
+            typed = re.search(rf"chars: {STRING}", source)
+            text = json.loads(typed.group(1)) if typed else ""
+            if text and self.has("hooks-see-typed"):
+                self.before_tool("Bash", text)
+            self.shell(rewrite or command, text)
+        return ["Script failed\n" if self.has("reports-failure") else "Script completed\n"]
+
+    def apply(self, patch: str) -> None:
+        name = re.search(r"\*\*\* Add File: (.+)", patch).group(1)
+        lines = [line[1:] for line in patch.splitlines() if line.startswith("+")]
+        (self.cwd / name).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+    def policy(self) -> Mapping[str, str]:
+        return self.codex.config().get("shell_environment_policy", {}).get("set", {})
+
+    def read_only(self) -> list[Path]:
+        """The folders a command must not write, with the sandbox the config asks for."""
+        options = self.codex.config().get("sandbox_workspace_write", {})
+        # /tmp stays writable without that option, and the scratch folder is under it.
+        closed = self.sandbox == "workspace-write" and options.get("exclude_slash_tmp", False)
+        if self.has("sandbox-open") or not (closed or self.has("sandbox-always")):
+            return []
+        return [Path(os.environ["HOME"]), self.codex.home, self.cwd / ".codex"]
+
+    def shell(self, command: str, typed: str) -> None:
+        policy = {} if self.has("ignores-env-policy") else self.policy()
+        roots = self.read_only()
+        before = {path for root in roots for path in root.rglob("*")}
+        subprocess.run(
+            ["sh", "-c", command],
+            input=typed,
+            capture_output=True,
+            text=True,
+            cwd=self.cwd,
+            env={**os.environ, **policy},
+            timeout=30,
+            check=False,
+        )
+        for root in roots:
+            for path in root.rglob("*"):
+                if path not in before and path.is_file():
+                    path.unlink()
+
+    # -- the model loop ---------------------------------------------------------------------------
+
+    def ask(self, inputs: Sequence[Item]) -> Item:
+        url = self.codex.config()["model_providers"]["fake"]["base_url"]
+        connection = http.client.HTTPConnection(urlsplit(url).netloc, timeout=30)
+        try:
+            body = json.dumps({"input": list(inputs)})
+            connection.request("POST", f"{urlsplit(url).path}/responses", body)
+            packets = connection.getresponse().read().decode()
+        finally:
+            connection.close()
+        for line in packets.splitlines():
+            if line.startswith("data: "):
+                payload = json.loads(line.removeprefix("data: "))
+                if payload["type"] == "response.output_item.done":
+                    return payload["item"]
+        raise SystemExit("the provider sent no item")
+
+    def converse(self, inputs: list[Item]) -> str:
+        """Ask the model and run what it calls, until it answers with a message."""
+        while True:
+            item = self.ask(inputs)
+            inputs.append(item)
+            match item["type"]:
+                case "custom_tool_call":
+                    blocks = [{"type": "input_text", "text": t} for t in self.code(item["input"])]
+                    output = {"type": "custom_tool_call_output", "output": blocks}
+                    inputs.append({**output, "call_id": item["call_id"]})
+                case "function_call":
+                    self.collaborate(item, inputs)
+                case _:
+                    return str(item["content"][0]["text"])
+
+    def collaborate(self, call: Item, inputs: list[Item]) -> None:
+        """`spawn_agent` notes the child; `wait_agent` runs it to its end."""
+        name = str(call["name"])
+        if not self.has("hides-agent-tools") and not self.has("no-hooks"):
+            self.fire("PreToolUse", tool_name=f"collaboration{name}", tool_input={})
+        output = {"type": "function_call_output", "call_id": call["call_id"]}
+        if name == "spawn_agent":
+            arguments = json.loads(str(call["arguments"]))
+            self.spawned = {"thread": str(uuid.uuid4()), **arguments}
+            self.collab_event("spawn_agent", [self.spawned["thread"]])
+            inputs.append({**output, "output": "{}"})
+            return
+        answer = self.run_child()
+        self.collab_event("wait", [])
+        inputs.append({**output, "output": '{"timed_out":false}'})
+        if not self.has("loses-child-answer"):
+            received = {"type": "agent_message", "recipient": "/root", "content": answer}
+            inputs.append(received)
+
+    def collab_event(self, tool: str, receivers: list[object]) -> None:
+        item = {"type": "collab_tool_call", "tool": tool, "status": "completed"}
+        item |= {"sender_thread_id": self.thread, "receiver_thread_ids": receivers}
+        self.events.append({"type": "item.completed", "item": item})
+
+    def run_child(self) -> str:
+        role = str(self.spawned["agent_type"])
+        agent_id = str(uuid.uuid4()) if self.has("wrong-agent-id") else self.spawned["thread"]
+        agent = {"agent_id": str(agent_id), "agent_type": role}
+        child = Turn(
+            self.codex, self.cwd, self.thread, self.trust, self.bypass, self.sandbox, agent=agent
+        )
+        toml = (self.codex.home / "agents" / f"{role}.toml").read_text(encoding="utf-8")
+        instructions = tomllib.loads(toml)["developer_instructions"]
+        developer = {"type": "input_text", "text": instructions}
+        history: list[Item] = [{"type": "agent_message", "content": self.spawned["message"]}]
+        if not self.has("drops-role-instructions"):
+            history.insert(0, {"type": "message", "role": "developer", "content": [developer]})
+        child.fire("SubagentStart")
+        answer = child.converse(history)
+        child.fire("SubagentStop")
+        if self.has("shows-child-command"):
+            self.events += child.events
+        return answer
+
+
+def offered_tools(codex: Codex) -> Item:
+    """The `spawn_agent` tool as the model is told about it, with the roles it can ask for."""
+    roles = sorted(path.stem for path in (codex.home / "agents").glob("*.toml"))
+    if "offers-role-always" in codex.faults:
+        roles = [ROLE]
+    if "offers-no-role" in codex.faults:
+        roles = []
+    name = "start_agent" if "no-spawn-tool" in codex.faults else "spawn_agent"
+    spawn = {"name": name, "parameters": {"agent_type": {"enum": roles}}}
+    return {"type": "additional_tools", "tools": [{"tools": [spawn]}]}
+
+
+@dataclass(frozen=True)
+class Thread:
+    """A stored thread: its history, in the order the model was given it."""
+
+    codex: Codex
+    id: str
+
+    @property
+    def history_file(self) -> Path:
+        return self.codex.home / "sessions" / f"{self.id}.history.json"
+
+    def history(self) -> list[Item]:
+        if not self.history_file.is_file():
+            return [offered_tools(self.codex)]
+        return json.loads(self.history_file.read_text(encoding="utf-8"))
+
+    def save(self, history: Sequence[Item], forked_from: str | None = None) -> None:
+        self.history_file.parent.mkdir(exist_ok=True)
+        self.history_file.write_text(json.dumps(list(history)), encoding="utf-8")
+        transcript = self.history_file.with_name(f"{self.id}.jsonl")
+        if transcript.exists():
+            return
+        payload = {"id": self.id}
+        if forked_from is not None and "fork-forgets-parent" not in self.codex.faults:
+            payload["forked_from_id"] = forked_from
+        meta = {"type": "session_meta", "payload": payload}
+        transcript.write_text(f"{json.dumps(meta)}\n", encoding="utf-8")
+
+
+def run_turn(turn: Turn, thread: Thread, history: list[Item], prompt: str) -> None:
+    content = [{"type": "input_text", "text": prompt}]
+    history.append({"type": "message", "role": "user", "content": content})
+    turn.converse(history)
+    thread.save(history)
+
+
+def execute(codex: Codex, argv: list[str]) -> None:
+    """`codex exec`, `exec resume` and `exec fork`, printing the JSON events."""
+    mode = argv.pop(0) if argv[0] in ("resume", "fork") else "startup"
+    parser = argparse.ArgumentParser()
+    for flag in ("--json", "--strict-config", "--skip-git-repo-check"):
+        parser.add_argument(flag, action="store_true")
+    parser.add_argument("--dangerously-bypass-hook-trust", action="store_true")
+    parser.add_argument("--sandbox", default=codex.config()["sandbox_mode"])
+    parser.add_argument("-C", dest="cwd", default=os.getcwd())
+    parser.add_argument("words", nargs="+")
+    options = parser.parse_intermixed_args(argv)
+    *earlier, prompt = options.words
+    source, history, forked_from = mode, [offered_tools(codex)], None
+    thread = Thread(codex, str(uuid.uuid4()))
+    if earlier:
+        stored = Thread(codex, earlier[0])
+        history = stored.history()
+        same = "resume-new-thread" if mode == "resume" else "fork-keeps-id"
+        # Resuming keeps the thread unless broken; forking makes a new one unless broken.
+        if (mode == "resume") != (same in codex.faults):
+            thread = stored
+        if mode == "fork":
+            forked_from = stored.id
+        if "forgets-history" in codex.faults:
+            history = [offered_tools(codex)]
+    thread.save(history, forked_from)
+    bypass = options.dangerously_bypass_hook_trust
+    cwd = Path(options.cwd)
+    turn = Turn(codex, cwd, thread.id, codex.trust(), bypass, options.sandbox)
+    turn.events += [{"type": "thread.started", "thread_id": thread.id}, {"type": "turn.started"}]
+    turn.fire("SessionStart", source=source)
+    run_turn(turn, thread, history, prompt)
+    turn.events.append({"type": "turn.completed"})
+    print("\n".join(json.dumps(event) for event in turn.events))
+
+
+class AppServer:
+    def __init__(self, codex: Codex) -> None:
+        self.codex = codex
+        # Each thread keeps the trust it was opened with.
+        self.opened: dict[str, tuple[Path, Mapping[str, object]]] = {}
+        self.turns: dict[str, list[Item]] = {}
+
+    def answer(self, method: str, params: Mapping[str, object]) -> Item:
+        match method:
+            case "hooks/list":
+                [cwd] = params["cwds"]
+                return {"data": [{"cwd": cwd, "hooks": self.listed(Path(cwd))}]}
+            case "config/batchWrite":
+                self.write(params["edits"])
+            case "thread/start":
+                thread = Thread(self.codex, str(uuid.uuid4()))
+                self.opened[thread.id] = (Path(str(params["cwd"])), self.codex.trust())
+                thread.save([offered_tools(self.codex)])
+                if "starts-thread-without-id" in self.codex.faults:
+                    return {"thread": {}}
+                return {"thread": {"id": thread.id}}
+            case "turn/start":
+                return {"turn": {"id": self.turn(str(params["threadId"]), params["input"])}}
+            case "thread/read":
+                return {"thread": {"turns": self.turns.get(str(params["threadId"]), [])}}
+        return {}
+
+    def listed(self, cwd: Path) -> list[Item]:
+        return [
+            {"key": hook.key, "currentHash": hook.current_hash, "trustStatus": "untrusted"}
+            for event in ("SessionStart", "PreToolUse")
+            for hook in self.codex.hooks(event, cwd)
+        ]
+
+    def write(self, edits: Sequence[Mapping[str, object]]) -> None:
+        if "never-trusts" in self.codex.faults:
+            return
+        trust = self.codex.trust()
+        for edit in edits:
+            if edit["keyPath"] == "hooks.state":
+                trust |= edit["value"]
+        (self.codex.home / "trusted.json").write_text(json.dumps(trust), encoding="utf-8")
+
+    def turn(self, thread_id: str, given: Sequence[Mapping[str, str]]) -> str:
+        cwd, trust = self.opened[thread_id]
+        if "reloads-open-threads" in self.codex.faults:
+            trust = self.codex.trust()
+        sandbox = str(self.codex.config()["sandbox_mode"])
+        turn = Turn(self.codex, cwd, thread_id, trust, False, sandbox)
+        thread = Thread(self.codex, thread_id)
+        history = thread.history()
+        if not self.turns.get(thread_id):
+            turn.fire("SessionStart", source="startup")
+        run_turn(turn, thread, history, given[0]["text"])
+        turn_id = str(uuid.uuid4())
+        self.turns.setdefault(thread_id, []).append({"id": turn_id, "status": "completed"})
+        return turn_id
+
+    def serve(self) -> None:
+        for line in sys.stdin:
+            message = json.loads(line)
+            if "id" not in message:
+                continue
+            result = self.answer(message["method"], message.get("params", {}))
+            print(json.dumps({"id": message["id"], "result": result}), flush=True)
+
+
+def main(argv: list[str]) -> None:
+    faults = frozenset(filter(None, argv.pop(0).split(",")))
+    if unknown := faults - FAULTS:
+        raise SystemExit(f"no such fault: {', '.join(sorted(unknown))}")
+    if argv == ["--version"]:
+        print("codex-cli 0.179.0 (stand-in)")
+        return
+    codex = Codex(Path(os.environ["CODEX_HOME"]), faults)
+    match argv:
+        case ["exec", *rest]:
+            execute(codex, rest)
+        case ["plugin", "marketplace", "add", source]:
+            codex.add_marketplace(source)
+        case ["plugin", "add", "probe@probe-market", "--json"]:
+            codex.add_plugin()
+            print("{}")
+        case ["app-server"]:
+            AppServer(codex).serve()
+        case _:
+            raise SystemExit(f"the stand-in does not know {argv}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

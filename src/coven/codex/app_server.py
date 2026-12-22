@@ -3,6 +3,9 @@
 It runs on a user's machine, so every wait ends at one deadline for the whole block, the server's
 group is stopped on the way out, and of what it printed only an error's number reaches a message:
 its answers can hold unrelated config.
+
+The stop comes on top of that deadline: up to 1 s more for a server that ignores TERM, and 5 s
+after that for one that even KILL does not end.
 """
 
 import contextlib

@@ -14,7 +14,7 @@
 
 - Python 3.12+, standard library only. `ruff` and `mypy` strict, no suppressions, no weakened rules, never `--no-verify`.
 - Checks run as `python3 .coven/check.py fast <test paths>`; `full` only before a PR.
-- Claude Code and OpenCode behave as before. No engine in `hooks/` changes, except in PR 4.
+- Claude Code and OpenCode behave as before. No engine in `hooks/` changes, except in PR 4. In PR 3 the launcher `hooks/fail-closed.sh` gains a branch for the Codex gate, and every existing hook behaves as before.
 - No test and no CI job starts a model or needs Codex installed. What needs the CLI is a probe case that a person runs, in a scratch home, against the scripted provider.
 - Setup never trusts a hook for the user, and never writes `config.toml`, `hooks.json`, a rules file or `/etc/codex` itself.
 - No customer data, real hosts or secrets in tests and docs. No dollar amounts. Plain English.
@@ -371,7 +371,7 @@ New rules hold in an older managed copy only as far as the plugin hook does, hen
 
 - [ ] **Step 1: Write the failing tests:** one per row of the table through `setup.doctor()`; one per condition of `problems`, with the owner check replaced; `test_the_command_builds_what_problems_accepts`, without `sudo` and with `tmp_path` for `/etc/codex`, twice in a row; the same after a changed file, a named file that is a symlink and a missing one (it stops, and the live copy stays), and with an extra file (not copied); `test_no_value_of_a_variable_is_printed`.
 - [ ] **Step 2: Implement** and run `python3 .coven/check.py fast tests/codex tests/test_cli.py tests/test_privacy.py tests/test_readme.py`. Expected: pass.
-- [ ] **Step 3: Add probe cases** that run Codex in a private `/etc` through `bwrap`, and say `SKIPPED` without it: `managed-holds` (a project that switches everything off, `--ignore-user-config`, `--disable hooks`), `managed-failure` (crash, timeout, missing script) and `managed-terminal-off`.
+- [ ] **Step 3: Add probe cases** that run Codex in a private `/etc` through `bwrap`, and say `SKIPPED` without it: `managed-holds` (a project that switches everything off, `--ignore-user-config`, `--disable hooks`), `managed-failure` (crash, timeout, missing script) and `managed-terminal-off`. A managed copy on the machine would change every other case, so those run in a private `/etc` too; without `bwrap`, the probe stops before any case when `/etc/codex/requirements.toml` exists, with a message that names the file.
 - [ ] **Step 4: Rewrite the Codex section of `docs/known-gaps.md`:** the ways to skip the plugin hook; what the managed hook leaves open (older sessions, passwordless `sudo`, another Codex version, a private mount namespace, coven's config and store, the checkout that prints the command); rewriting hooks and shell variables; an MCP server that Codex knows by another name than guard.json, Claude Code's `mcp__plugin_<plugin>_<server>__` included; web search, MCP Apps calls and MCP resources; what PR 4 closes; `danger-full-access`. Setup, README and changelog say "not guarded until reviewed" for the first install and each release that adds a hook; the README, that without `--no-daemon` the TUI can join a daemon that lacks the role and start a plain session without a word. Commit `feat(codex): check the managed guard hook`, with the probe's output in the PR.
 
 **A reviewer should try:** a state where doctor promises too much; a managed copy the user can write to that it accepts.

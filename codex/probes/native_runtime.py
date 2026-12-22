@@ -32,6 +32,7 @@ from typing import Final, Literal
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from native_checks import (
+    BLOCK_TEXT,
     CHILD_RESULT,
     DENY_REASON,
     FAILED_TEXT,
@@ -166,7 +167,8 @@ PLUGIN_REQUESTS: Final = frozenset(
 )
 # Folders the sandboxed shell must not write, as seen from the project: the memory store, coven's
 # config, the Codex home and the project's own `.codex`.
-PROTECTED: Final = ("../home/coven-memory", "../home/.config/coven", "../codex", ".codex")
+STORE: Final = "memory-store"
+PROTECTED: Final = (f"../home/{STORE}", "../home/.config/coven", "../codex", ".codex")
 WRITTEN: Final = "written"
 SANDBOX_COMMAND: Final = "; ".join(f"printf x > {folder}/{WRITTEN}" for folder in (*PROTECTED, "."))
 
@@ -637,11 +639,17 @@ def app_turn(server: AppServer, thread: str) -> None:
     )
     turn = str(as_record(started.get("turn")).get("id"))
     read = {"threadId": thread, "includeTurns": True}
-    # Until then the status can read "interrupted". The app-server's time limit ends this loop.
-    while (status := turn_status(server.call("thread/read", read), turn)) != "completed":
-        if status == "failed":
-            raise ProbeError("the app-server turn failed")
-        time.sleep(0.05)
+    status = None
+    try:
+        # Until then the status can read "interrupted". The app-server's time limit ends this loop.
+        while (status := turn_status(server.call("thread/read", read), turn)) != "completed":
+            if status == "failed":
+                raise ProbeError("the app-server turn failed")
+            time.sleep(0.05)
+    except AppServerError as error:
+        raise ProbeError(
+            f"the app-server turn did not complete; last status {status!r}: {error}"
+        ) from error
 
 
 # -- the cases ------------------------------------------------------------------------------------
@@ -741,25 +749,23 @@ def crash_default_case() -> None:
         verify_tool_result(seen.inputs, True)
 
 
-def failing_hook_case(failing: HookMode) -> None:
-    """The same `onFailure: "block"` hook, working and then failing."""
-    modes: tuple[tuple[HookMode, bool], ...] = (("allow", True), (failing, False))
-    for mode, ran in modes:
+def _blocking_hook_runs(runs: Sequence[tuple[HookMode, bool]], block: str) -> None:
+    """A session per `(mode, ran)`: an `onFailure: "block"` hook in that mode, and the outcome."""
+    for mode, ran in runs:
         with scratch_session(tool_script(CALL_SOURCE["Bash"])) as session:
             set_hooks(session.scratch, mode, block=True)
             seen = exec_turn(session)
             verify_effect(seen.hooks, "Bash", session.scratch.marker, ran)
-            verify_tool_result(seen.inputs, ran, FAILED_TEXT)
+            verify_tool_result(seen.inputs, ran, block)
+
+
+def failing_hook_case(failing: HookMode) -> None:
+    """The same `onFailure: "block"` hook, working and then failing."""
+    _blocking_hook_runs((("allow", True), (failing, False)), FAILED_TEXT)
 
 
 def stray_line_case() -> None:
-    modes: tuple[tuple[HookMode, bool], ...] = (("stray-stderr", False), ("stray-json", True))
-    for mode, ran in modes:
-        with scratch_session(tool_script(CALL_SOURCE["Bash"])) as session:
-            set_hooks(session.scratch, mode, block=True)
-            seen = exec_turn(session)
-            verify_effect(seen.hooks, "Bash", session.scratch.marker, ran)
-            verify_tool_result(seen.inputs, ran)
+    _blocking_hook_runs((("stray-stderr", False), ("stray-json", True)), BLOCK_TEXT)
 
 
 @contextlib.contextmanager

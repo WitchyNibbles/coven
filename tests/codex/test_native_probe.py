@@ -1138,13 +1138,15 @@ def test_a_turn_status_is_read_from_the_thread(probe: ModuleType) -> None:
 class StandInServer:
     """Answers each method with its next recorded result."""
 
-    def __init__(self, answers: dict[str, list[dict[str, object]]]) -> None:
+    def __init__(self, answers: dict[str, list[dict[str, object] | Exception]]) -> None:
         self.answers = answers
         self.calls: list[tuple[str, object]] = []
 
     def call(self, method: str, params: object = None) -> dict[str, object]:
         self.calls.append((method, params))
-        return self.answers[method].pop(0)
+        if isinstance(answer := self.answers[method].pop(0), Exception):
+            raise answer
+        return answer
 
 
 @pytest.fixture
@@ -1292,6 +1294,16 @@ def test_an_app_server_turn_is_waited_for_until_it_completes(
     failed = {"thread": {"turns": [{"id": "t", "status": "failed"}]}}
     server = StandInServer({"turn/start": [{"turn": {"id": "t"}}], "thread/read": [failed]})
     with pytest.raises(probe.ProbeError):
+        probe.app_turn(server, "thread")
+
+
+def test_an_app_server_turn_that_stays_interrupted_is_reported_as_that(probe: ModuleType) -> None:
+    interrupted = {"thread": {"turns": [{"id": "t", "status": "interrupted"}]}}
+    late = probe.AppServerError("codex app-server did not answer thread/read")
+    reads = [interrupted, late]
+    server = StandInServer({"turn/start": [{"turn": {"id": "t"}}], "thread/read": reads})
+    said = "last status 'interrupted': codex app-server did not answer thread/read"
+    with pytest.raises(probe.ProbeError, match=said):
         probe.app_turn(server, "thread")
 
 

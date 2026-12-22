@@ -320,6 +320,9 @@ Not tested:
 
 These results do not make Codex ready for Coven's guard.
 
+The [M2 section](#hooks-trust-and-identity-for-the-guard-m2) has since covered several of these: failing
+hooks, writes to a running shell, plugin hooks and their trust, and the sandbox.
+
 ## Hooks, trust and identity for the guard (M2)
 
 2026-12-22, Codex CLI 0.179.0 on Linux (WSL2). The runs used the probe's scratch
