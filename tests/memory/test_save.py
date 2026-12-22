@@ -7,6 +7,7 @@ what matters about a refusal is that the store, its index and its history stay a
 import fcntl
 import json
 import os
+import shlex
 import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -19,6 +20,7 @@ from memory_support import Lab
 from coven import cli, config
 from coven.errors import CovenError
 from coven.memory import save, store
+from coven.proc import run_reaped
 
 ENTRY = "user/likes-tea.md"
 OLD_TEXT = "---\nname: Tea\ndescription: they like tea\n---\nGreen.\n"
@@ -76,7 +78,9 @@ class Memory(NamedTuple):
         return self.lab.git(self.store, "status", "--porcelain", "--untracked-files=all")
 
     def staged(self) -> list[str]:
-        return self.lab.git(self.store, "diff", "--cached", "--name-only", "--no-renames").split()
+        return self.lab.git(
+            self.store, "diff", "--cached", "--name-only", "--no-renames"
+        ).splitlines()
 
     def put(self, relative: str, text: str) -> Path:
         """A file of the store, written by hand."""
@@ -685,6 +689,29 @@ def test_a_failed_unstage_does_not_hide_why_the_commit_failed(
     assert "index.lock" in message
     assert message.index("refused by the test") < message.index("still staged")
     assert not (memory.store / ENTRY).exists()
+
+
+def test_a_failed_unstage_gives_the_command_that_unstages_what_the_save_staged(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store, "pause", lambda: None)
+    entry = "user/likes green tea.md"
+    refusing_commit_hook(
+        memory,
+        f"printf '%s' '{THEIR_TEXT}' > {THEIR_ENTRY}",
+        f"git add -- {THEIR_ENTRY}",
+        ": > .git/index.lock",
+    )
+    with pytest.raises(CovenError) as refused:
+        memory.save(entry)
+    assert memory.staged() == ["user/INDEX.md", entry, THEIR_ENTRY]
+
+    (memory.store / ".git" / "index.lock").unlink()
+    command = str(refused.value).partition("to unstage them, run: ")[2]
+    done = run_reaped(shlex.split(command), timeout=60)
+
+    assert done.returncode == 0, done.stderr
+    assert memory.staged() == [THEIR_ENTRY]
 
 
 def test_a_failed_restore_does_not_hide_why_the_commit_failed(memory: Memory) -> None:

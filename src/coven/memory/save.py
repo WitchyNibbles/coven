@@ -396,12 +396,15 @@ def _staged_by_save(path: Path, entry: str) -> dict[str, str]:
     return {name: info for name, info in files.items() if name == entry or _is_scope_index(name)}
 
 
-def _unstage(change: _Change, before: Mapping[str, str], staged: Mapping[str, str]) -> None:
-    """Give git's index back what it held `before`, where it holds what this save staged (`staged`,
-    all of git's index once the entry was) or what its commit's hook did. What another process
-    staged meanwhile stays."""
+def _staged_by_this_save(
+    change: _Change, before: Mapping[str, str], staged: Mapping[str, str]
+) -> list[str]:
+    """What git's index no longer holds as it did `before` because of this save: what the save
+    staged (`staged`, all of git's index once the entry was) or what its commit's hook did. What
+    another process staged meanwhile is not named."""
     path, entry, _ = change
     now = _staged_by_save(path, entry)
+    found: list[str] = []
     for name in sorted(before.keys() | now.keys()):
         if before.get(name) == now.get(name):
             continue
@@ -410,12 +413,24 @@ def _unstage(change: _Change, before: Mapping[str, str], staged: Mapping[str, st
         else:
             written = _written_by_commit(change, name, [staged], had_index=name in before)
             ours = _staged_contents(path, name) in written
-        if not ours:
-            continue
-        if name in before:
-            store.git(path, "update-index", "--add", "--cacheinfo", f"{before[name]},{name}")
-        else:
-            store.git(path, "update-index", "--force-remove", "--", name)
+        if ours:
+            found.append(name)
+    return found
+
+
+def _unstage(change: _Change, before: Mapping[str, str], staged: Mapping[str, str]) -> None:
+    """Give git's index back what it held `before`, where this save changed it."""
+    ours = _staged_by_this_save(change, before, staged)
+    try:
+        for name in ours:
+            if name in before:
+                cached = f"{before[name]},{name}"
+                store.git(change.root, "update-index", "--add", "--cacheinfo", cached)
+            else:
+                store.git(change.root, "update-index", "--force-remove", "--", name)
+    except CovenError as error:
+        command = shlex.join(["git", "-C", str(change.root), "reset", "-q", "--", *ours])
+        raise CovenError(f"{error}\nto unstage them, run: {command}") from error
 
 
 def _write(target: Path, data: bytes | None) -> None:
