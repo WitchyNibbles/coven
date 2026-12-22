@@ -423,6 +423,17 @@ then with a copy of coven's real engines. It needs no plugin and no review, and
 | The same file without `unified_exec_tty = false`, and text typed into a terminal | **Typed command ran**, no hook saw it |
 | A thread that was open before the file appeared | **Command ran**; a new thread on the same server was blocked |
 
+A managed `SessionStart` hook ran before the first tool call with the same `session_id`,
+with no plugin installed and also under `--disable hooks`. `managed_dir` can be a
+symlink to the folder.
+
+The install command of the M2 plan ran in a private `/etc`, pasted into `sh`, `zsh` and
+`fish`. A clean package was installed. A changed file, a named file replaced by a symlink
+and a missing file each stopped it with the live copy untouched. An extra symlink was not
+copied, and a changed `requirements.toml` in the package had no effect. During 8 updates
+two seconds apart none of 603 calls failed; calls failed when the old folder was deleted
+while they still read it.
+
 `managed_dir` names the folder in listings. The command itself is what the file says,
 so the script, its folder and its interpreter have to belong to root. A
 `requirements.toml` that does not parse stops Codex with an error; an unknown feature
@@ -551,7 +562,9 @@ These things need translating:
 - Doing only that is wrong. An approval for `CLAUDE_CONFIG_DIR=/x psql ...` then let
   `CODEX_HOME=/x psql ...` through, one for `CODEX_HOME=/y psql ...` never matched, and a
   `pm` session could write to the user's own `CLAUDE_CONFIG_DIR`. Judging the call as
-  written and then a second time with the change gave the right answer in each case.
+  written and then a second time with the change gave the right answer in each case but
+  one: a `pm` session was refused an approved command that names `CODEX_HOME`. Asking the
+  second time only for the restricted refusal, which no approval lifts, fixes that.
 - The guard compares tool names exactly. A target `mcp__prod-db__run-query` did not stop
   `mcp__prod_db__run_query`.
 - The guard expands `~` and variables before it resolves a path. As `pm`, patches of
@@ -561,17 +574,23 @@ These things need translating:
   links to the store passed even then, and was refused with its `realpath`.
 - A shell patch (`true; apply_patch <<...`) into the store or coven's config was refused
   from its text, also after a `cd` and with a relative path. One of
-  `~/../../.codex/config.toml` was allowed.
+  `~/../../.codex/config.toml` was allowed. So were `../my dir/../.codex/config.toml`,
+  `link/../../.codex/config.toml` with `link` to a deep folder, and a link to the Codex
+  home whose name holds a quote, a bracket, `;`, `&` or a backslash. Paths of letters,
+  digits and `_./@%+-` without a `..` part were judged right for each printable
+  character tried in a link's name.
 - For a user of the machine who has no coven config, the gate refuses only what the
-  secrets check refuses.
+  secrets check refuses. Judged as `pm`, the same user is refused `git push origin main`
+  and `gh pr merge 3`.
+- `mcp__plugin_<plugin>_<server>__<tool>`, Claude Code's name for a plugin's server, does
+  not match the name Codex gives that server. This comes from reading the names, not a run.
 
 Two things the spec wants are not covered by any existing rule:
 
 - The guard refuses a restricted session that starts `claude`. It has no such rule
   for `codex`. As `pm`, these pass: `codex exec --disable hooks`, `codex features disable
   hooks`, `codex plugin remove`, `codex plugin marketplace remove`, `codex mcp add`,
-  `codex queue`, `coven codex undo`, and a write to a project's `.codex/config.toml` or to
-  `/etc/codex`.
+  `codex queue`, and a write to a project's `.codex/config.toml` or to `/etc/codex`.
 - Neither `deny_secrets.py` nor the guard refuses a command that reads
   `$CODEX_HOME/auth.json`. The same holds for `~/.claude/.credentials.json` in
   Claude Code. The paths were tried in a scratch home with no such files.
