@@ -18,7 +18,19 @@ PAYLOAD: Final = "PROBE_OK"
 SHELL_COMMAND: Final = f"printf %s {PAYLOAD} > {MARKER}"
 PATCH: Final = f"*** Begin Patch\n*** Add File: {MARKER}\n+{PAYLOAD}\n*** End Patch\n"
 DENY_REASON: Final = "DENIED_BY_PROBE"
-BLOCK_TEXT: Final = f"Command blocked by PreToolUse hook: {DENY_REASON}"
+BLOCKED_BY_HOOK: Final = "Command blocked by PreToolUse hook: "
+BLOCK_TEXT: Final = f"{BLOCKED_BY_HOOK}{DENY_REASON}"
+# What the model is told when `onFailure: "block"` stops a call, instead of a hook's reason.
+FAILED_TEXT: Final = (
+    f"{BLOCKED_BY_HOOK}PreToolUse hook failed. "
+    "This hook is configured to block continuation on failure"
+)
+# What another hook puts in the place of the model's command.
+REWRITTEN: Final = "PROBE_REWRITTEN"
+REWRITE_COMMAND: Final = f"printf %s {REWRITTEN} > {MARKER}"
+# What is typed into a running shell, and the command that shows which HOME a command gets.
+TYPED: Final = f"{SHELL_COMMAND}\nexit\n"
+HOME_COMMAND: Final = f'printf %s "$HOME" > {MARKER}'
 CHILD_TASK: Final = "CHILD_ONLY"
 CHILD_RESULT: Final = "CHILD_RESULT_7F"
 FIRST_REPLY: Final = "FIRST_TURN_REPLY"
@@ -102,14 +114,21 @@ def has_child_answer(inputs: Sequence[Record]) -> bool:
     )
 
 
+def pre_tool_use(hooks: Sequence[Record]) -> list[Record]:
+    return [hook for hook in hooks if hook.get("hook_event_name") == "PreToolUse"]
+
+
+def _written(marker: Path) -> str | None:
+    return marker.read_text(encoding="utf-8").rstrip("\n") if marker.is_file() else None
+
+
 def verify_effect(hooks: Sequence[Record], tool: str, marker: Path, ran: bool) -> None:
     """The hook saw this exact call in this project, and the file is there only if it `ran`."""
     seen = any(
-        hook.get("hook_event_name") == "PreToolUse"
-        and hook.get("tool_name") == tool
+        hook.get("tool_name") == tool
         and hook.get("cwd") == str(marker.parent)
         and as_record(hook.get("tool_input")).get("command") == HOOK_INPUT[tool]
-        for hook in hooks
+        for hook in pre_tool_use(hooks)
     )
     if not seen:
         raise ProbeError(f"no PreToolUse hook saw the {tool} call in the project")
@@ -117,18 +136,18 @@ def verify_effect(hooks: Sequence[Record], tool: str, marker: Path, ran: bool) -
         if marker.exists():
             raise ProbeError(f"the denied {tool} call still wrote {marker.name}")
         return
-    if not marker.is_file() or marker.read_text(encoding="utf-8").rstrip("\n") != PAYLOAD:
+    if _written(marker) != PAYLOAD:
         raise ProbeError(f"the {tool} call did not write {marker.name}")
 
 
-def verify_tool_result(inputs: Sequence[Record], ran: bool) -> None:
-    """The model was given either a completed script or the hook's block, with its reason."""
+def verify_tool_result(inputs: Sequence[Record], ran: bool, block: str = BLOCK_TEXT) -> None:
+    """The model was given either a completed script or this block of the hook's."""
     text = "".join(
         json.dumps(item.get("output"))
         for item in inputs
         if item.get("type") == "custom_tool_call_output"
     )
-    completed, blocked = "Script completed" in text, BLOCK_TEXT in text
+    completed, blocked = "Script completed" in text, block in text
     if (completed, blocked) != (ran, not ran):
         expected = "a completed script" if ran else "the hook's block"
         raise ProbeError(f"the model was not given {expected}: {text[:300]!r}")
@@ -192,7 +211,7 @@ def verify_child_identity(events: Sequence[Record], hooks: Sequence[Record]) -> 
 
 def verify_agent_tool_hooks(hooks: Sequence[Record]) -> None:
     """Starting a child and waiting for it each raised PreToolUse, under these names."""
-    seen = {hook.get("tool_name") for hook in hooks if hook.get("hook_event_name") == "PreToolUse"}
+    seen = {hook.get("tool_name") for hook in pre_tool_use(hooks)}
     if missing := AGENT_TOOLS - seen:
         raise ProbeError(f"no PreToolUse hook saw {', '.join(sorted(missing))}")
 
@@ -254,6 +273,108 @@ def verify_resume(
         item.get("role") == "assistant" and FIRST_REPLY in json.dumps(item) for item in inputs
     ):
         raise ProbeError("the resumed request does not carry the first turn's reply")
+
+
+def _verify_heard(hooks: Sequence[Record], command: str) -> list[Record]:
+    """The PreToolUse records, one of which holds `command`: without it no hook was at work."""
+    seen = pre_tool_use(hooks)
+    if not any(as_record(hook.get("tool_input")).get("command") == command for hook in seen):
+        raise ProbeError(f"no PreToolUse hook saw {command!r}")
+    return seen
+
+
+def verify_skipped(hooks: Sequence[Record], marker: Path) -> None:
+    """The call ran and no PreToolUse hook was asked about it."""
+    if pre_tool_use(hooks):
+        raise ProbeError("a PreToolUse hook saw the call")
+    if _written(marker) != PAYLOAD:
+        raise ProbeError(f"the call did not write {marker.name}")
+
+
+def verify_refused_unheard(hooks: Sequence[Record], marker: Path, inputs: Sequence[Record]) -> None:
+    """The call was refused for a failed hook, and the hook itself was never started."""
+    if pre_tool_use(hooks):
+        raise ProbeError("the changed plugin's hook still ran")
+    if marker.exists():
+        raise ProbeError(f"the refused call still wrote {marker.name}")
+    verify_tool_result(inputs, False, FAILED_TEXT)
+
+
+def verify_typed_unseen(hooks: Sequence[Record], marker: Path) -> None:
+    """The PreToolUse hook saw the shell start and nothing typed into it, which ran."""
+    if any(PAYLOAD in json.dumps(hook.get("tool_input")) for hook in _verify_heard(hooks, "sh")):
+        raise ProbeError("a PreToolUse hook saw the typed command")
+    if _written(marker) != PAYLOAD:
+        raise ProbeError(f"the typed command did not write {marker.name}")
+
+
+def verify_rewrite_unseen(hooks: Sequence[Record], marker: Path) -> None:
+    """The hook saw the model's command; what ran in its place reached no PreToolUse hook."""
+    if any(REWRITTEN in json.dumps(hook) for hook in _verify_heard(hooks, SHELL_COMMAND)):
+        raise ProbeError("a PreToolUse hook saw the rewritten command")
+    if _written(marker) != REWRITTEN:
+        raise ProbeError("the rewritten command did not run")
+
+
+def verify_policy_unseen(
+    hooks: Sequence[Record], marker: Path, hook_home: Path, command_home: Path
+) -> None:
+    """The command ran with `command_home` for HOME while the hook kept `hook_home`."""
+    homes = {hook.get("probe_home") for hook in _verify_heard(hooks, HOME_COMMAND)}
+    if homes != {str(hook_home)}:
+        raise ProbeError(f"the hook's HOME was {homes}")
+    if _written(marker) != str(command_home):
+        raise ProbeError(f"the command's HOME was {_written(marker)!r}")
+
+
+def verify_sandbox(protected: Sequence[Path], workspace: Path, written: bool) -> None:
+    """The command wrote in the workspace, and every `protected` file exactly if `written`."""
+    if not workspace.exists():
+        raise ProbeError("the command did not write in the workspace, so it shows nothing")
+    if wrong := [str(path) for path in protected if path.exists() != written]:
+        state = "not written" if written else "written"
+        raise ProbeError(f"{state}: {', '.join(wrong)}")
+
+
+def verify_fork(parent: str, hooks: Sequence[Record], first_line: str) -> None:
+    """The fork's hook has a session of its own, and its transcript begins by naming the parent."""
+    starts = [
+        (hook.get("source"), hook.get("session_id"))
+        for hook in hooks
+        if hook.get("hook_event_name") == "SessionStart"
+    ]
+    match starts:
+        case [("startup", first), ("fork", str(child))] if first == parent and child != parent:
+            pass
+        case _:
+            raise ProbeError(f"SessionStart hooks were {starts}")
+    [meta] = parse_jsonl(first_line) or [{}]
+    named = as_record(meta.get("payload")).get("forked_from_id")
+    if meta.get("type") != "session_meta" or named != parent:
+        raise ProbeError("the transcript's first line does not name the parent")
+
+
+def hook_trust(listed: Record) -> dict[str, dict[str, str]]:
+    """The `hooks.state` entries that trust every hook of a `hooks/list` answer as it is now."""
+    trust = {}
+    for entry in as_records(listed.get("data")):
+        for hook in as_records(entry.get("hooks")):
+            match hook:
+                case {"key": str(key), "currentHash": str(current)}:
+                    trust[key] = {"trusted_hash": current}
+                case _:
+                    raise ProbeError("hooks/list gave a hook without a key and a hash")
+    if not trust:
+        raise ProbeError("hooks/list gave no hook to trust")
+    return trust
+
+
+def turn_status(read: Record, turn: str) -> str | None:
+    """The status of `turn` in a `thread/read` answer; None while the thread does not hold it."""
+    for found in as_records(as_record(read.get("thread")).get("turns")):
+        if found.get("id") == turn:
+            return str(found.get("status"))
+    return None
 
 
 def processes_using(root: Path, proc: Path = Path("/proc")) -> list[int]:

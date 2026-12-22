@@ -953,3 +953,419 @@ def test_a_refused_outbound_request_fails_the_case(
         probe.scratch_session(probe.reply_script("unused")) as session,
     ):
         send(session.provider.url, "CONNECT", "example.com:443")
+
+
+# -- failed hooks, plugins, what no hook sees, the sandbox and forks ------------------------------
+# The records have the shapes Codex CLI 0.179.0 gave.
+
+FAILED_HOOK = (
+    "Script error:\nCommand blocked by PreToolUse hook: PreToolUse hook failed. "
+    "This hook is configured to block continuation on failure"
+)
+
+
+def pre_tool_use(folder: Path, command: str, **more: object) -> dict[str, object]:
+    return {
+        "session_id": "one",
+        "cwd": str(folder),
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        **more,
+    }
+
+
+def test_a_failed_hooks_block_is_told_from_a_denial(probe: ModuleType) -> None:
+    failed = tool_output("Script failed\n", FAILED_HOOK)
+    denied = tool_output(
+        "Script failed\n", f"Command blocked by PreToolUse hook: {probe.DENY_REASON}"
+    )
+    probe.verify_tool_result(failed, False, probe.FAILED_TEXT)
+    for inputs in (denied, tool_output("Script completed\n")):
+        with pytest.raises(probe.ProbeError):
+            probe.verify_tool_result(inputs, False, probe.FAILED_TEXT)
+
+
+def test_a_skipped_hook_means_the_call_ran_and_no_hook_saw_it(
+    probe: ModuleType, tmp_path: Path
+) -> None:
+    marker = tmp_path / "marker.txt"
+    marker.write_text(probe.PAYLOAD)
+    started = {"hook_event_name": "SessionStart", "session_id": "one"}
+    probe.verify_skipped([], marker)
+    probe.verify_skipped([started], marker)
+    with pytest.raises(probe.ProbeError):
+        probe.verify_skipped([pre_tool_use(tmp_path, probe.SHELL_COMMAND)], marker)
+    marker.unlink()
+    with pytest.raises(probe.ProbeError):
+        probe.verify_skipped([], marker)
+
+
+def test_a_changed_plugin_must_refuse_the_call_without_running_the_hook(
+    probe: ModuleType, tmp_path: Path
+) -> None:
+    marker = tmp_path / "marker.txt"
+    refused = tool_output("Script failed\n", FAILED_HOOK)
+    probe.verify_refused_unheard([], marker, refused)
+    heard = [pre_tool_use(tmp_path, probe.SHELL_COMMAND)]
+    with pytest.raises(probe.ProbeError):
+        probe.verify_refused_unheard(heard, marker, refused)
+    with pytest.raises(probe.ProbeError):
+        probe.verify_refused_unheard([], marker, tool_output("Script completed\n"))
+    marker.write_text(probe.PAYLOAD)
+    with pytest.raises(probe.ProbeError):
+        probe.verify_refused_unheard([], marker, refused)
+
+
+def test_typed_text_must_run_and_reach_no_hook(probe: ModuleType, tmp_path: Path) -> None:
+    marker = tmp_path / "marker.txt"
+    marker.write_text(probe.PAYLOAD)
+    opened = pre_tool_use(tmp_path, "sh")
+    probe.verify_typed_unseen([opened], marker)
+    typed = pre_tool_use(tmp_path, probe.SHELL_COMMAND)
+    other_name = dict(opened, tool_name="write_stdin", tool_input={"chars": probe.TYPED})
+    for hooks in ([], [opened, typed], [opened, other_name]):
+        with pytest.raises(probe.ProbeError):
+            probe.verify_typed_unseen(hooks, marker)
+    marker.unlink()
+    with pytest.raises(probe.ProbeError):
+        probe.verify_typed_unseen([opened], marker)
+
+
+def test_a_rewritten_command_must_run_and_reach_no_hook(probe: ModuleType, tmp_path: Path) -> None:
+    marker = tmp_path / "marker.txt"
+    marker.write_text(probe.REWRITTEN)
+    original = pre_tool_use(tmp_path, probe.SHELL_COMMAND)
+    probe.verify_rewrite_unseen([original], marker)
+    rewritten = pre_tool_use(tmp_path, probe.REWRITE_COMMAND)
+    for hooks in ([], [original, rewritten]):
+        with pytest.raises(probe.ProbeError):
+            probe.verify_rewrite_unseen(hooks, marker)
+    marker.write_text(probe.PAYLOAD)
+    with pytest.raises(probe.ProbeError):
+        probe.verify_rewrite_unseen([original], marker)
+
+
+def test_the_environment_policy_must_change_the_commands_home_only(
+    probe: ModuleType, tmp_path: Path
+) -> None:
+    marker = tmp_path / "marker.txt"
+    hooks_home, commands_home = tmp_path / "home", tmp_path / "elsewhere"
+    marker.write_text(str(commands_home))
+    seen = pre_tool_use(tmp_path, probe.HOME_COMMAND, probe_home=str(hooks_home))
+    probe.verify_policy_unseen([seen], marker, hooks_home, commands_home)
+    for hooks in ([], [dict(seen, probe_home=str(commands_home))]):
+        with pytest.raises(probe.ProbeError):
+            probe.verify_policy_unseen(hooks, marker, hooks_home, commands_home)
+    marker.write_text(str(hooks_home))
+    with pytest.raises(probe.ProbeError):
+        probe.verify_policy_unseen([seen], marker, hooks_home, commands_home)
+    marker.unlink()
+    with pytest.raises(probe.ProbeError):
+        probe.verify_policy_unseen([seen], marker, hooks_home, commands_home)
+
+
+def test_the_sandbox_check_needs_the_workspace_write_and_no_protected_one(
+    probe: ModuleType, tmp_path: Path
+) -> None:
+    workspace, store, config = (tmp_path / name for name in ("work", "store", "config"))
+    with pytest.raises(probe.ProbeError):
+        probe.verify_sandbox([store, config], workspace, written=False)
+    workspace.touch()
+    probe.verify_sandbox([store, config], workspace, written=False)
+    with pytest.raises(probe.ProbeError):
+        probe.verify_sandbox([store, config], workspace, written=True)
+    store.touch()
+    for written in (False, True):
+        with pytest.raises(probe.ProbeError):
+            probe.verify_sandbox([store, config], workspace, written=written)
+    config.touch()
+    probe.verify_sandbox([store, config], workspace, written=True)
+
+
+def test_a_fork_needs_a_new_session_and_a_transcript_that_names_the_parent(
+    probe: ModuleType,
+) -> None:
+    hooks = [session_start("startup", "parent"), session_start("fork", "child")]
+
+    def first_line(kind: str, forked_from: str) -> str:
+        payload = {"session_id": "child", "id": "child", "forked_from_id": forked_from}
+        return json.dumps({"ordinal": 0, "type": kind, "payload": payload})
+
+    probe.verify_fork("parent", hooks, first_line("session_meta", "parent"))
+    good = first_line("session_meta", "parent")
+    wrong = (
+        ([hooks[0], session_start("fork", "parent")], good),
+        ([hooks[0], session_start("startup", "child")], good),
+        (hooks[:1], good),
+        (hooks, first_line("session_meta", "other")),
+        (hooks, first_line("turn_context", "parent")),
+        (hooks, "[]"),
+    )
+    for seen, line in wrong:
+        with pytest.raises(probe.ProbeError):
+            probe.verify_fork("parent", seen, line)
+
+
+def listed_hooks(*hooks: dict[str, object]) -> dict[str, object]:
+    return {"data": [{"cwd": "/w", "hooks": list(hooks), "warnings": [], "errors": []}]}
+
+
+def listed_hook(event: str) -> dict[str, object]:
+    return {
+        "key": f"probe@probe-market:hooks/hooks.json:{event}:0:0",
+        "currentHash": f"sha256:{event}/sha256:files",
+        "trustStatus": "untrusted",
+    }
+
+
+def test_the_trust_entries_are_each_listed_hook_and_its_hash(probe: ModuleType) -> None:
+    hooks = (listed_hook("pre_tool_use"), listed_hook("session_start"))
+    assert probe.hook_trust(listed_hooks(*hooks)) == {
+        hook["key"]: {"trusted_hash": hook["currentHash"]} for hook in hooks
+    }
+    for listed in (listed_hooks(), {}, listed_hooks({"key": "no-hash"})):
+        with pytest.raises(probe.ProbeError):
+            probe.hook_trust(listed)
+
+
+def test_a_turn_status_is_read_from_the_thread(probe: ModuleType) -> None:
+    turns = [{"id": "a", "status": "completed"}, {"id": "b", "status": "inProgress"}]
+    assert probe.turn_status({"thread": {"turns": turns}}, "b") == "inProgress"
+    assert probe.turn_status({"thread": {"turns": turns}}, "c") is None
+
+
+class StandInServer:
+    """Answers each method with its next recorded result."""
+
+    def __init__(self, answers: dict[str, list[dict[str, object] | Exception]]) -> None:
+        self.answers = answers
+        self.calls: list[tuple[str, object]] = []
+
+    def call(self, method: str, params: object = None) -> dict[str, object]:
+        self.calls.append((method, params))
+        if isinstance(answer := self.answers[method].pop(0), Exception):
+            raise answer
+        return answer
+
+
+@pytest.fixture
+def scratch_in(probe: ModuleType, tmp_path: Path) -> object:
+    scratch = probe.Scratch(tmp_path / "scratch")
+    scratch.root.mkdir()
+    scratch.make()
+    return scratch
+
+
+def session_on(probe: ModuleType, scratch: object, home: object) -> object:
+    env = {} if home is None else {"CODEX_HOME": str(home)}
+    return probe.Session(scratch, None, env)
+
+
+def stand_in_app_server(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, server: StandInServer
+) -> list[object]:
+    """Put `server` where the probe would start `codex app-server`; what it was started with."""
+    started: list[object] = []
+
+    @contextlib.contextmanager
+    def app_server(argv: list[str], **kwargs: object) -> Iterator[StandInServer]:
+        started.append((argv, kwargs["env"]))
+        yield server
+
+    monkeypatch.setattr(probe, "app_server", app_server)
+    monkeypatch.setattr(probe, "installed", lambda program: program)
+    return started
+
+
+def test_trust_writes_each_current_hash_into_the_scratch_config(
+    probe: ModuleType, scratch_in: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hook = listed_hook("pre_tool_use")
+    server = StandInServer({"hooks/list": [listed_hooks(hook)], "config/batchWrite": [{}]})
+    session = session_on(probe, scratch_in, scratch_in.codex_home)
+    started = stand_in_app_server(probe, monkeypatch, server)
+    probe.trust_hooks(session)
+    assert started == [(["codex", "app-server"], session.env)]
+    edit = {
+        "keyPath": "hooks.state",
+        "value": {hook["key"]: {"trusted_hash": hook["currentHash"]}},
+        "mergeStrategy": "upsert",
+    }
+    assert server.calls == [
+        ("hooks/list", {"cwds": [str(scratch_in.work)]}),
+        ("config/batchWrite", {"edits": [edit], "reloadUserConfig": True}),
+    ]
+
+
+@pytest.mark.parametrize("where", ["beside", "parent-path", "link", "unset"])
+def test_trust_is_refused_outside_the_scratch_home(
+    probe: ModuleType,
+    scratch_in: object,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    where: str,
+) -> None:
+    outside = tmp_path / "users-codex"
+    outside.mkdir()
+    link = scratch_in.root / "link"
+    link.symlink_to(outside)
+    homes = {
+        "beside": outside,
+        "parent-path": scratch_in.root / ".." / "users-codex",
+        "link": link,
+        "unset": None,
+    }
+    started = stand_in_app_server(probe, monkeypatch, StandInServer({}))
+    with pytest.raises(probe.ProbeError, match="outside the scratch folder"):
+        probe.trust_hooks(session_on(probe, scratch_in, homes[where]))
+    assert started == []
+
+
+def test_the_scratch_plugin_is_added_through_the_cli(
+    probe: ModuleType, scratch_in: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[list[str]] = []
+    monkeypatch.setattr(probe, "installed", lambda program: program)
+    monkeypatch.setattr(probe, "run_scratch", lambda argv, _scratch, _env: ran.append(argv))
+    probe.scratch_plugin(session_on(probe, scratch_in, scratch_in.codex_home), Path("/source"))
+    assert ran == [
+        ["codex", "plugin", "marketplace", "add", "/source"],
+        ["codex", "plugin", "add", "probe@probe-market", "--json"],
+    ]
+
+
+def test_the_written_plugin_has_the_layout_codex_installs(
+    probe: ModuleType, tmp_path: Path
+) -> None:
+    source = probe.write_plugin(
+        tmp_path / "source", tmp_path / "log", "allow", ("SessionStart", "PreToolUse"), "1.1.0"
+    )
+    market = json.loads((source / ".agents/plugins/marketplace.json").read_text())
+    assert market["name"] == "probe-market"
+    assert [plugin["name"] for plugin in market["plugins"]] == ["probe"]
+    plugin = source / market["plugins"][0]["source"]["path"]
+    manifest = json.loads((plugin / ".codex-plugin/plugin.json").read_text())
+    assert (manifest["version"], manifest["hooks"]) == ("1.1.0", "./hooks/hooks.json")
+    hooks = json.loads((plugin / manifest["hooks"]).read_text())["hooks"]
+    pre = hooks["PreToolUse"][0]["hooks"][0]
+    start = hooks["SessionStart"][0]["hooks"][0]
+    assert pre["onFailure"] == "block"
+    assert "onFailure" not in start
+    assert '"${PLUGIN_ROOT}/hook.py" allow ' in pre["command"]
+    assert (plugin / "hook.py").is_file()
+    assert (plugin / probe.OTHER_FILE).is_file()
+
+
+def test_only_a_plugin_config_turns_plugins_on(probe: ModuleType) -> None:
+    config = tomllib.loads(probe.config_toml("http://127.0.0.1:1", plugins=True))
+    assert config["features"]["plugins"] is True
+    assert config["features"]["remote_plugin"] is False
+
+
+@pytest.mark.parametrize("host", ["github.com", "api.github.com", "chatgpt.com"])
+def test_a_plugin_session_accepts_what_plugins_ask_for_and_nothing_else(
+    probe: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    monkeypatch.setattr(probe, "search_path", lambda: "/usr/bin:/bin")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    with probe.scratch_session(probe.reply_script("unused"), plugins=True) as session:
+        assert send(session.provider.url, "CONNECT", f"{host}:443") == 403
+        assert not (session.scratch.codex_home / "hooks.json").exists()
+    for plugins, target in ((False, f"{host}:443"), (True, "example.com:443")):
+        with (
+            pytest.raises(probe.ProbeError, match="tried to leave the machine"),
+            probe.scratch_session(probe.reply_script("unused"), plugins=plugins) as session,
+        ):
+            send(session.provider.url, "CONNECT", target)
+
+
+def test_an_app_server_turn_is_waited_for_until_it_completes(
+    probe: ModuleType,
+) -> None:
+    reads = [
+        {"thread": {"turns": []}},
+        {"thread": {"turns": [{"id": "t", "status": "interrupted"}]}},
+        {"thread": {"turns": [{"id": "t", "status": "completed"}]}},
+    ]
+    server = StandInServer({"turn/start": [{"turn": {"id": "t"}}], "thread/read": reads})
+    probe.app_turn(server, "thread")
+    assert [method for method, _params in server.calls] == ["turn/start", *["thread/read"] * 3]
+    failed = {"thread": {"turns": [{"id": "t", "status": "failed"}]}}
+    server = StandInServer({"turn/start": [{"turn": {"id": "t"}}], "thread/read": [failed]})
+    with pytest.raises(probe.ProbeError):
+        probe.app_turn(server, "thread")
+
+
+def test_an_app_server_turn_that_stays_interrupted_is_reported_as_that(probe: ModuleType) -> None:
+    interrupted = {"thread": {"turns": [{"id": "t", "status": "interrupted"}]}}
+    late = probe.AppServerError("codex app-server did not answer thread/read")
+    reads = [interrupted, late]
+    server = StandInServer({"turn/start": [{"turn": {"id": "t"}}], "thread/read": reads})
+    said = "last status 'interrupted': codex app-server did not answer thread/read"
+    with pytest.raises(probe.ProbeError, match=said):
+        probe.app_turn(server, "thread")
+
+
+@pytest.mark.parametrize(
+    ("mode", "answer"),
+    [
+        ("crash", (1, "", "")),
+        ("badjson", (0, '{"hookSpecificOutput":\n', "")),
+        ("stray-stderr", (2, "a stray line\n", "DENIED_BY_PROBE\n")),
+    ],
+)
+def test_a_failing_scratch_hook_fails_as_its_mode_says(
+    probe: ModuleType, tmp_path: Path, mode: str, answer: tuple[int, str, str]
+) -> None:
+    done = run_scratch_hook(probe, tmp_path / "scratch", mode, "Bash")
+    assert (done.returncode, done.stdout, done.stderr) == answer
+    assert len(probe.Scratch(tmp_path / "scratch").hooks()) == 1
+
+
+def test_the_stray_json_hook_denies_after_a_line(probe: ModuleType, tmp_path: Path) -> None:
+    done = run_scratch_hook(probe, tmp_path / "scratch", "stray-json", "Bash")
+    stray, answer = done.stdout.splitlines()
+    assert (done.returncode, stray) == (0, "a stray line")
+    assert json.loads(answer)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_the_rewriting_hook_answers_with_the_other_command(
+    probe: ModuleType, tmp_path: Path
+) -> None:
+    done = run_scratch_hook(probe, tmp_path / "scratch", "rewrite", "Bash")
+    assert json.loads(done.stdout)["hookSpecificOutput"] == {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "allow",
+        "updatedInput": {"command": probe.REWRITE_COMMAND},
+    }
+
+
+def test_the_home_hook_records_its_own_home(probe: ModuleType, tmp_path: Path) -> None:
+    done = run_scratch_hook(probe, tmp_path / "scratch", "home", "Bash")
+    [event] = probe.Scratch(tmp_path / "scratch").hooks()
+    assert (done.returncode, done.stdout) == (0, "")
+    assert event["probe_home"] == os.environ.get("HOME")
+
+
+def test_the_probe_runs_27_cases_with_distinct_names(probe: ModuleType) -> None:
+    names = [name for name, _case, _meaning in probe.CASES]
+    assert len(names) == len(set(names)) == 27
+
+
+def test_an_app_server_error_fails_its_case_and_the_rest_still_run(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fails() -> None:
+        raise probe.AppServerError("codex app-server did not answer hooks/list")
+
+    cases = (("one", fails, "unused"), ("two", lambda: None, "fine"))
+    monkeypatch.setattr(probe, "codex_version", lambda: "stand-in")
+    monkeypatch.setattr(probe, "CASES", cases)
+    assert probe.main() == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "stand-in",
+        "FAIL one: codex app-server did not answer hooks/list",
+        "PASS two: fine",
+        "1/2 cases passed",
+    ]
