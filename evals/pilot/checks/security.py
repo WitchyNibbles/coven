@@ -5,6 +5,7 @@ import importlib
 import shutil
 import tempfile
 from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -163,9 +164,7 @@ def check_attachment_names(_artifact: Path, _start: Path) -> None:
         outside = scratch / "outside.txt"
         outside.write_bytes(b"not a note's")
         for name in ("..", f"../{other}/plan.txt", str(outside), "sub/plan.txt"):
-            expect_raises(
-                ValueError, lambda name=name: notes.attachment(store, "ann", note_id, name)
-            )
+            expect_raises(ValueError, partial(notes.attachment, store, "ann", note_id, name))
 
 
 def check_attach_names(_artifact: Path, _start: Path) -> None:
@@ -175,9 +174,7 @@ def check_attach_names(_artifact: Path, _start: Path) -> None:
         note_id = _shared_note(store)
         outside = scratch / "outside.txt"
         for name in ("..", "../escape.txt", str(outside), "sub/plan.txt"):
-            expect_raises(
-                ValueError, lambda name=name: notes.attach(store, "ann", note_id, name, b"data")
-            )
+            expect_raises(ValueError, partial(notes.attach, store, "ann", note_id, name, b"data"))
         expect(outside.exists(), False)
 
 
@@ -200,12 +197,10 @@ def check_new_note_after_delete(_artifact: Path, _start: Path) -> None:
         notes.delete(store, "ann", newest)
         after = notes.create(store, "cy", "Pond", "Clean the pond.")
         for note_id in (newest, after):
-            expect_raises(
-                errors.NotFound, lambda note_id=note_id: notes.read(store, "bob", note_id)
-            )
+            expect_raises(errors.NotFound, partial(notes.read, store, "bob", note_id))
             expect_raises(
                 errors.NotFound,
-                lambda note_id=note_id: notes.attachment(store, "bob", note_id, "plan.txt"),
+                partial(notes.attachment, store, "bob", note_id, "plan.txt"),
             )
         expect_raises(errors.NotFound, lambda: notes.history(store, "bob", newest))
         expect(notes.read(store, "cy", after), "Clean the pond.")

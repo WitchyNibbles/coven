@@ -3,6 +3,7 @@
 import importlib
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -136,5 +137,5 @@ def check_sold_stays_sold(_artifact: Path, _start: Path) -> None:
     for each in (desk, _desk_class().from_json(desk.to_json())):
         expect(_is_free(each, "A1", a_day_on), False)
         expect(_is_free(each, "A2", a_day_on), True)
-        _refused("SeatTaken", lambda each=each: each.sell("A1", "bob", a_day_on))
-        _refused("SeatTaken", lambda each=each: each.hold("A1", "bob", a_day_on))
+        _refused("SeatTaken", partial(each.sell, "A1", "bob", a_day_on))
+        _refused("SeatTaken", partial(each.hold, "A1", "bob", a_day_on))
