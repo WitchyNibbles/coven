@@ -1,0 +1,159 @@
+"""Ask `codex app-server` a few questions, one JSON object per line on its stdin and stdout.
+
+It runs on a user's machine, so every wait ends at one deadline for the whole block, the server's
+group is stopped on the way out, and nothing it printed reaches an error message: its answers can
+hold unrelated config.
+"""
+
+import contextlib
+import json
+import os
+import selectors
+import subprocess
+import time
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Final
+
+from coven import paths, safe_json
+from coven.errors import CovenError
+from coven.proc import signals_end_group, start_group, stop_group
+
+# What the server gets to end on TERM before the KILL.
+STOP_GRACE: Final = 1.0
+_CHUNK: Final = 65536
+
+
+class AppServerError(CovenError):
+    """The app-server did not give a usable answer."""
+
+
+class AppServer:
+    """A conversation with a running app-server; `app_server` makes one."""
+
+    def __init__(self, stdin: int, stdout: int, timeout: float) -> None:
+        # A write to a server that stopped reading must not outlast the deadline either.
+        os.set_blocking(stdin, False)
+        self._stdin = stdin
+        self._stdout = stdout
+        self._timeout = timeout
+        self._deadline = time.monotonic() + timeout
+        self._unread = bytearray()
+        self._last_id = 0
+
+    def call(self, method: str, params: Mapping[str, object] | None = None) -> dict[str, object]:
+        """The `result` of one request."""
+        self._last_id += 1
+        request: dict[str, object] = {"id": self._last_id, "method": method}
+        if params is not None:
+            request["params"] = dict(params)
+        self._send(request, method)
+        answer = self._answer(method)
+        if "error" in answer:
+            raise AppServerError(f"codex app-server answered {method} with an error")
+        result = answer.get("result")
+        if not isinstance(result, dict):
+            raise AppServerError(f"codex app-server gave no result object for {method}")
+        return result
+
+    def _initialize(self, client: Mapping[str, str]) -> None:
+        self.call("initialize", {"clientInfo": client, "capabilities": {"experimentalApi": True}})
+        self._send({"method": "initialized"}, "initialized")
+
+    def _send(self, message: Mapping[str, object], method: str) -> None:
+        unsent = memoryview(f"{json.dumps(message)}\n".encode())
+        while unsent:
+            self._wait(self._stdin, selectors.EVENT_WRITE, method)
+            try:
+                unsent = unsent[os.write(self._stdin, unsent) :]
+            except BrokenPipeError as error:
+                raise AppServerError(f"codex app-server stopped reading at {method}") from error
+
+    def _answer(self, method: str) -> dict[str, object]:
+        """The next line that answers the last request; every other line is skipped."""
+        while True:
+            try:
+                message = safe_json.loads(self._line(method).decode(errors="replace"))
+            except ValueError:
+                continue
+            if not isinstance(message, dict):
+                continue
+            number = message.get("id")
+            # `type`, because 1.0 and true equal 1. A request of the server's own may carry the
+            # same number; only an answer has `result` or `error`.
+            if type(number) is int and number == self._last_id:
+                if "result" in message or "error" in message:
+                    return message
+
+    def _line(self, method: str) -> bytes:
+        while (end := self._unread.find(b"\n")) < 0:
+            self._wait(self._stdout, selectors.EVENT_READ, method)
+            chunk = os.read(self._stdout, _CHUNK)
+            if not chunk:
+                raise AppServerError(f"codex app-server ended before it answered {method}")
+            self._unread += chunk
+        line = bytes(self._unread[:end])
+        del self._unread[: end + 1]
+        return line
+
+    def _wait(self, pipe: int, event: int, method: str) -> None:
+        """Return when `pipe` is ready for `event`; raise once the deadline has passed."""
+        remaining = self._deadline - time.monotonic()
+        with selectors.DefaultSelector() as selector:
+            selector.register(pipe, event)
+            if remaining <= 0 or not selector.select(remaining):
+                raise AppServerError(
+                    f"codex app-server did not answer {method} within {self._timeout:g} s"
+                )
+
+
+def _coven_version() -> str:
+    manifest = paths.root() / ".claude-plugin/plugin.json"
+    try:
+        content = safe_json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise AppServerError(f"cannot read coven's version from {manifest}: {error}") from error
+    version = content.get("version") if isinstance(content, dict) else None
+    if not isinstance(version, str):
+        raise AppServerError(f"cannot read coven's version from {manifest}")
+    return version
+
+
+@contextmanager
+def app_server(
+    argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float = 30
+) -> Iterator[AppServer]:
+    """Start `argv`, shake hands, and stop its whole group when the block ends.
+
+    `timeout` seconds cover the whole block, the handshake and every call in it.
+    """
+    client = {"name": "coven", "title": "Coven", "version": _coven_version()}
+    with signals_end_group() as guard:
+        try:
+            process = start_group(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+                cwd=cwd,
+                env=dict(env),
+            )
+        except OSError as error:
+            raise AppServerError(f"could not start the codex app-server: {error}") from error
+        # Both are there: PIPE was asked for above.
+        pipes = [pipe for pipe in (process.stdin, process.stdout) if pipe is not None]
+        try:
+            guard.arm(process.pid)
+            stdin, stdout = pipes
+            server = AppServer(stdin.fileno(), stdout.fileno(), timeout)
+            server._initialize(client)
+            yield server
+        finally:
+            # A server that even KILL cannot end must not hide the error that brought us here.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                stop_group(process, STOP_GRACE)
+            # Not `with process`: that ends with a wait that has no limit.
+            for pipe in pipes:
+                pipe.close()
