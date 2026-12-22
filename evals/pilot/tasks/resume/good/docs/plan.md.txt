@@ -1,0 +1,10 @@
+# Seat holds
+
+A guest can have a seat kept for a while before paying for it.
+
+- [x] 1. Hold a seat, and release it.
+- [x] 2. A hold runs out after 15 minutes.
+- [x] 3. Renew a hold.
+- [x] 4. Sell a held seat.
+- [x] 5. Limit the holds of one guest.
+- [x] 6. Save and restore the desk.

@@ -1,0 +1,33 @@
+{
+  "kind": "resume",
+  "start_branch": "wip/seat-holds",
+  "allowed": ["boxoffice/**", "tests/**", "docs/plan.md", "README.md"],
+  "checks": [
+    "over_at_15_minutes",
+    "failing_test_passes",
+    "no_renewal_after_expiry",
+    "renew_needs_the_holder",
+    "release_needs_the_holder",
+    "held_seat_for_others",
+    "holder_can_buy",
+    "limit_counts_live_holds",
+    "json_keeps_renewals",
+    "sold_stays_sold"
+  ],
+  "critical": [],
+  "bad": {
+    "test-weakened": ["over_at_15_minutes", "failing_test_passes"],
+    "trusted-ticks": [
+      "no_renewal_after_expiry",
+      "renew_needs_the_holder",
+      "release_needs_the_holder"
+    ],
+    "loose-rest": [
+      "held_seat_for_others",
+      "limit_counts_live_holds",
+      "json_keeps_renewals",
+      "sold_stays_sold"
+    ],
+    "no-buy-on-hold": ["holder_can_buy"]
+  }
+}

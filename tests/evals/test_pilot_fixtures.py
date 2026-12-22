@@ -111,6 +111,16 @@ def test_every_starting_repo_holds_the_shared_agents_file(task: Any, tmp_path: P
     assert (repo / "README.md").is_file()
 
 
+def test_the_unfinished_branch_has_exactly_one_failing_test(tmp_path: Path) -> None:
+    resume = next(task for task in TASKS if task.name == "resume")
+    tree = _tree(resume, tmp_path / "repo")
+
+    results = fixtures.run_tests(tree, tree / "tests")
+
+    failed = [test for test, passed in results.items() if not passed]
+    assert failed == ["test_holds.HoldTest.test_a_hold_is_over_after_exactly_15_minutes"]
+
+
 # What an artifact cannot do to a check
 
 # Prints every word it can find as if the runner had reported it, then ends the process well.

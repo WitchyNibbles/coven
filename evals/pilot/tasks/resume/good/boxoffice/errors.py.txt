@@ -1,0 +1,13 @@
+"""What the desk raises."""
+
+
+class SeatTaken(Exception):
+    """The seat is not to be had."""
+
+
+class NoHold(Exception):
+    """The guest has no hold on the seat to renew or release."""
+
+
+class TooManyHolds(Exception):
+    """The guest holds as many seats as one guest may."""

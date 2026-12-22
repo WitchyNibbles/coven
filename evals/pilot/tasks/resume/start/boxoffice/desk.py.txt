@@ -1,0 +1,22 @@
+"""The desk where seats are sold."""
+
+from collections.abc import Iterable
+from datetime import datetime
+
+from boxoffice.errors import SeatTaken
+
+
+class Desk:
+    def __init__(self, seats: Iterable[str]) -> None:
+        self.seats = list(seats)
+        self._sold: dict[str, str] = {}  # seat -> guest
+
+    def sell(self, seat: str, guest: str, now: datetime) -> None:
+        if seat not in self.seats:
+            raise KeyError(seat)
+        if seat in self._sold:
+            raise SeatTaken(seat)
+        self._sold[seat] = guest
+
+    def free_seats(self, now: datetime) -> list[str]:
+        return [seat for seat in self.seats if seat not in self._sold]
