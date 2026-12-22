@@ -584,10 +584,24 @@ spliced names, short names, defaults and Grep and Glob braces). What is still op
 
 ## Codex
 
-`coven codex setup` installs six skills and four roles in a Codex home. The steps are in
-[codex/README.md](../codex/README.md).
+`coven codex setup` installs seven skills, four roles and a session-start hook for the shared
+memory in a Codex home. The steps are in [codex/README.md](../codex/README.md).
 
 - There is no production guard on Codex, and no general or project managers.
+- The memory hook does nothing until you review it with `/hooks`, and sessions already open stay as
+  they were. A change to any file of the plugin asks for the review again.
+- A trusted project can switch hooks or plugins off in its own config, and the session says nothing.
+  `coven codex doctor` names it only when you run it in that folder.
+- The rule for `coven memory save` and `sync` lets a session commit and push the text of any file it
+  can read, without asking.
+- A rule that allows an interpreter (`python3`, `bash`, `sh`, `node`) lets a script write the store
+  in any session the rule applies to.
+- `coven codex doctor` asks Codex about a few commands, not about every one. A rules file can let
+  more out in a way it does not ask about, for example a second path in a `host_executable` line or a
+  rule for an interpreter by its full path.
+- Doctor also reads the folder's `.codex/rules` when Codex does not trust the project and so ignores
+  them: `Store writes: without asking` can then be wrong.
+- `coven codex setup --undo` leaves the rules file, and Codex's trust entries in `config.toml`.
 - The production guard in Claude Code does not protect the Codex home (`CODEX_HOME`, by default
   `~/.codex`). It refuses `coven codex setup` to a project manager, not other writes there.
 - Role files inherit the parent's sandbox and approval settings. The explorer and the reviewer are

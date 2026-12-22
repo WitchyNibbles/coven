@@ -23,6 +23,13 @@
   install. `coven codex doctor` checks the result. `coven codex setup --undo --yes` removes what
   coven installed and keeps what was changed since. It works from any copy of coven, also when the
   one that installed it is gone. There is no production guard on Codex. See [codex/README.md](codex/README.md).
+- A Codex session can read the shared memory: the package now has the `shared-memory` skill and a
+  session-start hook that gives the model the store's indexes. The hook does nothing until you
+  review it in Codex with `/hooks`. `coven codex doctor` says whether Codex will run it, and
+  whether `coven memory save` and `sync` can write the store without asking; it exits 1 when the
+  hook will not run or the rules let more than those two commands out of the sandbox. To let the
+  two run without asking, you put the two lines that setup and doctor print in your Codex rules;
+  coven never writes them.
 - The production guard now refuses `coven codex setup` to a project manager, as it does
   `coven setup`; `coven codex doctor` stays allowed. It also refuses backticks that give the
   second word of `coven codex` or `coven memory` after a space, as in

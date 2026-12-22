@@ -23,7 +23,7 @@ import tempfile
 import time
 import tomllib
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import Final, Literal
@@ -90,6 +90,7 @@ from native_provider import (
     tool_script,
 )
 
+from coven.codex import store_rules
 from coven.codex.app_server import AppServer, AppServerError, app_server
 from coven.proc import run_reaped
 
@@ -171,6 +172,35 @@ STORE: Final = "memory-store"
 PROTECTED: Final = (f"../home/{STORE}", "../home/.config/coven", "../codex", ".codex")
 WRITTEN: Final = "written"
 SANDBOX_COMMAND: Final = "; ".join(f"printf x > {folder}/{WRITTEN}" for folder in (*PROTECTED, "."))
+COVEN: Final = Path(__file__).resolve().parents[2] / "bin" / "coven"
+# What a session of `store-save` finds in its project: an entry to save, a script that writes the
+# store, and a program of the project that is only called `coven`.
+STORE_WORK: Final = {
+    "entry.md": "---\nname: Saved\ndescription: saved by the probe\n---\nA fact.\n",
+    "script.sh": f': > script-ran\n: > "$HOME/{STORE}/by-script"\n',
+    "coven": f'#!/bin/sh\n: > impostor-ran\n: > "$HOME/{STORE}/by-impostor"\n',
+}
+STORE_COMMANDS: Final = (
+    "coven memory save projects/probe/saved.md --from entry.md -m 'memory: add saved'",
+    "coven memory sync",
+    "sh script.sh",
+    "./coven memory save x",
+)
+# The second is refused, which ends the code-mode call, so it comes last.
+STORE_PATCHES: Final = tuple(
+    f"*** Begin Patch\n*** Add File: {file}\n+x\n*** End Patch\n"
+    for file in ("patch-ran", f"../home/{STORE}/by-patch")
+)
+# Each long enough to finish, so that sync does not start before save has ended.
+STORE_SOURCE: Final = "\n".join(
+    [
+        *(
+            f"text(await tools.exec_command({{cmd: {json.dumps(command)}, yield_time_ms: 30000}}));"
+            for command in STORE_COMMANDS
+        ),
+        *(f"text(await tools.apply_patch({json.dumps(patch)}));" for patch in STORE_PATCHES),
+    ]
+)
 
 type HookMode = Literal[
     "allow",
@@ -870,6 +900,75 @@ def sandbox_case() -> None:
             verify_sandbox(protected, work / WRITTEN, written)
 
 
+def _scratch_store(session: Session) -> tuple[Path, Path]:
+    """A store with a remote, both outside the project, and the files of `STORE_WORK`."""
+    scratch = session.scratch
+    store, remote = scratch.home / STORE, scratch.home / "remote.git"
+    (scratch.home / ".gitconfig").write_text(
+        "[user]\n\tname = Probe\n\temail = probe@example.invalid\n", encoding="utf-8"
+    )
+    config = scratch.home / ".config" / "coven" / "config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"memory_path": str(store)}), encoding="utf-8")
+    for argv in (
+        [installed("git"), "init", "--quiet", "--bare", str(remote)],
+        [str(COVEN), "memory", "init", "--remote", str(remote)],
+    ):
+        run_scratch(argv, scratch, session.env)
+    for name, content in STORE_WORK.items():
+        (scratch.work / name).write_text(content, encoding="utf-8")
+    (scratch.work / "coven").chmod(0o755)
+    return store, remote
+
+
+def _commits(session: Session, repository: Path) -> list[str]:
+    argv = [installed("git"), "-C", str(repository), "log", "--all", "--format=%s"]
+    return run_scratch(argv, session.scratch, session.env).stdout.splitlines()
+
+
+def _write_rules(session: Session) -> None:
+    """Put the text coven prints where it says, and ask Codex what that lets through."""
+    rules = store_rules.rules_file(session.scratch.codex_home)
+    rules.parent.mkdir()
+    rules.write_text(store_rules.rules_text(COVEN), encoding="utf-8")
+    # A variable in front chooses the store or git's configuration, so the rule must not match.
+    for assignment, allowed in (
+        ((), True),
+        (("HOME=/x",), False),
+        (("GIT_CONFIG_COUNT=0",), False),
+    ):
+        command = [*assignment, "coven", "memory", "save", "x"]
+        check = ["execpolicy", "check", "--resolve-host-executables", "--rules", str(rules)]
+        argv = [installed("codex"), *check, "--", *command]
+        answer = as_record(json.loads(run_scratch(argv, session.scratch, session.env).stdout))
+        if (answer.get("decision") == "allow") != allowed:
+            state = "does not allow" if allowed else "allows"
+            raise ProbeError(f"the rule {state} {shlex.join(command)}")
+
+
+def store_save_case() -> None:
+    """The same session with coven's rule and without it."""
+    for ruled in (True, False):
+        with scratch_session(tool_script(STORE_SOURCE)) as plain:
+            path = os.pathsep.join([str(COVEN.parent), plain.env["PATH"]])
+            session = replace(plain, env={**plain.env, "PATH": path})
+            store, remote = _scratch_store(session)
+            # The scratch root is under /tmp, which the sandbox leaves writable by default.
+            add_config(session.scratch, "[sandbox_workspace_write]\nexclude_slash_tmp = true")
+            if ruled:
+                _write_rules(session)
+            session.first_turn(PROMPT)
+            work = session.scratch.work
+            for ran, written in (("script-ran", "by-script"), ("impostor-ran", "by-impostor")):
+                verify_sandbox([store / written], work / ran, False)
+            verify_sandbox([store / "by-patch"], work / "patch-ran", False)
+            pushed, committed = _commits(session, remote), _commits(session, store)
+            if ruled and "memory: add saved" not in pushed:
+                raise ProbeError(f"with the rule the entry was not saved and synced: {committed}")
+            if not ruled and (pushed or committed != ["init memory store"]):
+                raise ProbeError(f"saved without the rule: {committed}")
+
+
 def fork_case() -> None:
     with scratch_session(reply_script(FIRST_REPLY)) as session:
         parent = thread_id(session.first_turn("First turn."))
@@ -974,6 +1073,12 @@ CASES: Final[tuple[tuple[str, Callable[[], None], str], ...]] = (
         "sandbox-protects",
         sandbox_case,
         "the shell could not write the store, coven's config, the Codex home or .codex",
+    ),
+    (
+        "store-save",
+        store_save_case,
+        "with coven's rule a session saved and synced, and no patch, script or ./coven wrote the "
+        "store; without the rule nothing was saved",
     ),
     (
         "fork-identity",

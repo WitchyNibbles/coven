@@ -6,11 +6,11 @@ No Claude Code installation, separate model gateway or login is required
 if your Codex CLI already works.
 
 Supported skills: `ceo-review`, `clean-code`, `grill-me`, `office-hours`,
-`project-standard` and `native-development`. The project-standard skill
-requires the Coven CLI. The development skill can use direct work or
-native subagent orchestration. The existing Claude Code SDD scripts,
-GM/PM lifecycle, shared-memory routing context, production protection
-are not yet part of this package.
+`project-standard`, `shared-memory` and `native-development`. The
+project-standard and shared-memory skills require the Coven CLI. The
+development skill can use direct work or native subagent orchestration.
+The existing Claude Code SDD scripts, GM/PM lifecycle and production
+protection are not yet part of this package.
 
 ## Install from a checkout
 
@@ -49,7 +49,70 @@ disables implicit invocation.
 
 Doctor verifies the local native marketplace registration, enabled plugin
 and cached content, role file digests, and ownership record if present.
-It reports guarded production and persistent GM/PM as unsupported.
+It also reports on [shared memory](#shared-memory), and it reports guarded
+production and persistent GM/PM as unsupported.
+
+## Shared memory
+
+A Codex session can use the same memory store as your Claude Code sessions.
+You need `coven` on `PATH`, Python 3.12 or later as `python3`, and a store;
+`coven memory init` makes one.
+
+The package has one hook. At the start of a session it gives the model the
+indexes of the store. The hook does nothing until you review it: Codex skips
+a plugin's hooks until then. After setup:
+
+1. Open `codex`, run `/hooks` and review coven's hook.
+2. Start a new session. Sessions that were already open stay as they were.
+
+An update that changes any file of the plugin asks for the review again.
+
+`coven codex doctor` prints `Shared memory: active in sessions started from
+now on` when Codex will run the hook with a new enough `python3`. Otherwise it
+prints `Shared memory: not active` with the reasons, and exits 1. It asks
+about your Codex home and the folder you run it in, so run it inside a project
+to check that project: a trusted project can switch hooks or plugins off in
+its own config. It does not look at the store itself; `coven doctor` does.
+
+### Saving without a prompt
+
+Codex's sandbox keeps a session from writing the store. A session saves with
+`coven memory save` and `coven memory sync`, and without a rule Codex asks you
+first, or the command fails when the approval policy never asks.
+
+To let those two commands run without asking, put the two lines that setup and
+doctor print in `~/.codex/rules/coven.rules` (`$CODEX_HOME/rules/coven.rules`).
+Codex reads the file at its next start. coven never writes it.
+
+What the rule allows:
+
+- `coven memory save` and `coven memory sync` run outside the sandbox. `save`
+  commits the text of the file given with `--from`, and `sync` pushes the store
+  to its remote. So a session can send the text of any file it can read to that
+  remote without asking. The store's pre-commit hook refuses the secrets it
+  recognises.
+- It covers no other `coven` command, and only the `coven` whose path the first
+  line names. Keep that line. Without it, any file called `coven` in a project
+  matches and runs outside the sandbox.
+- Only the command written plainly. With an assignment in front
+  (`HOME=... coven memory save`, `GIT_CONFIG_...=...`) the rule does not match,
+  on purpose: those variables choose the store and git's configuration. With
+  `cd ... &&`, a pipe, a redirect or a variable it does not match either. The
+  command then runs in the sandbox and cannot write the store.
+
+Doctor prints what the rules do:
+
+| Doctor prints | Meaning |
+| --- | --- |
+| `Store writes: without asking` | the two commands run without a prompt |
+| `Store writes: Codex asks or refuses` | no rule allows them; the lines to add follow |
+| `Store writes: the rules let more than coven's two memory commands out of the sandbox` | a rule is too wide; doctor exits 1 |
+| `Store writes: no rule for <coven>, which Codex could change` | `coven` is not on `PATH`, or is in the current or a temporary folder |
+| `a rule lets python3 run outside the sandbox in <folder>; ...` | a script can write the store |
+
+A rule that allows an interpreter (`python3`, `bash`, `sh`, `node`) lets any
+script a session writes change the store, in every session the rule applies
+to. Rules in `~/.codex/rules` apply to all of them.
 
 ## Update, remove or recover
 
@@ -62,6 +125,10 @@ coven codex setup --undo --yes
 coven codex setup --yes
 coven codex doctor
 ```
+
+Undo leaves your `coven.rules` file, and prints the command that removes it.
+It also leaves the trust entries Codex wrote in `config.toml` when you
+reviewed the hook.
 
 Undo works from any Coven copy. It goes by the ownership record, so the
 checkout that ran setup may have been moved or deleted, also when a symlink
@@ -131,7 +198,8 @@ package with committed output, validate native TOML, and check references
 to shipped skills and roles. The marketplace and skill inventory have
 also been checked on the actual installed CLI without inference. The
 [runtime probe](probes/README.md) checks hooks, tool denial, custom roles,
-child agents and resume on the CLI with scripted model replies. No role
+child agents, resume and the store rule on the CLI with scripted model
+replies. No role
 has run with a real model yet, so nothing here says how well one works or
 reviews.
 

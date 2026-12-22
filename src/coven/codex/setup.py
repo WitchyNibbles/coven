@@ -7,23 +7,27 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import tomllib
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
 from coven import paths, safe_json, settings
+from coven.codex import hook_state, store_rules
 from coven.codex.content import PACKAGE, ROLES, SKILLS
+from coven.codex.hook_state import PLUGIN
 from coven.content import split_frontmatter
+from coven.doctor import python_version
 from coven.errors import CovenError
 from coven.proc import run_reaped
 
 MARKET: Final = "coven-native"
-PLUGIN: Final = "coven@coven-native"
 MANIFEST: Final = ".codex-plugin/plugin.json"
 ROLE_FILES: Final = frozenset(f"coven-{role}.toml" for role in ROLES)
 OWNERSHIP: Final = "coven-native-ownership.json"
@@ -739,6 +743,40 @@ def _undo_preview(home: Path) -> list[str]:
     ]
 
 
+def _store_writes(home: Path) -> tuple[list[str], bool]:
+    """What the rules let a session here write in the store, and whether doctor fails for it."""
+    try:
+        return store_rules.report(home, Path.cwd(), store_rules.installed_coven())
+    except CovenError as error:
+        return [f"Store writes: unknown; {error}"], True
+
+
+def _hook_problems(home: Path, source: Source) -> list[str]:
+    """Why sessions would not get the shared memory, one line per reason."""
+    python = python_version(datetime.now(UTC))  # the hooks run on the `python3` of PATH
+    found = [python.detail] if python.status == "fail" else []
+    try:
+        expected = hook_state.expected_keys(source.root / PACKAGE)
+        state = hook_state.load(home, (home, Path.cwd()))
+    except CovenError as error:
+        return [*found, f"Codex did not say which hooks it runs: {error}"]
+    return found + hook_state.problems(state, expected)
+
+
+def _after_install(home: Path) -> None:
+    print(
+        "Codex runs coven's hooks only after you review them: open codex, run /hooks and review "
+        "coven's hooks. Sessions already open stay as they are."
+    )
+    print("\n".join(_store_writes(home)[0]))
+
+
+def _after_undo(home: Path) -> None:
+    rules = store_rules.rules_file(home)
+    if rules.exists():
+        print(f"The rules file is yours; to remove it: rm {shlex.quote(str(rules))}")
+
+
 def setup(*, yes: bool, undo: bool) -> int:
     home = _home()
     try:
@@ -752,8 +790,10 @@ def setup(*, yes: bool, undo: bool) -> int:
         with _locked(home):
             if undo:
                 _undo(home)
+                _after_undo(home)
             else:
                 _install(home)
+                _after_install(home)
     except (OSError, UnicodeDecodeError) as error:
         raise CovenError(f"native Codex setup failed: {error}") from error
     return 0
@@ -776,5 +816,11 @@ def doctor() -> int:
     except (OSError, UnicodeDecodeError) as error:
         raise CovenError(f"native Codex doctor failed: {error}") from error
     print("Coven native Codex local development configuration ready")
+    if problems := _hook_problems(home, source):
+        print("\n".join(["Shared memory: not active", *problems]))
+    else:
+        print("Shared memory: active in sessions started from now on")
+    writes, too_wide = _store_writes(home)
+    print("\n".join(writes))
     print("Guarded production and persistent GM/PM: unsupported")
-    return 0
+    return 1 if problems or too_wide else 0

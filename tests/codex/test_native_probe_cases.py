@@ -65,7 +65,7 @@ def test_every_case_passes_when_codex_behaves(probe: ModuleType, run_probe: RunP
     assert lines == [
         "codex-cli 0.179.0 (stand-in)",
         *(f"PASS {name}: {meaning}" for name, meaning in cases),
-        "27/27 cases passed",
+        "28/28 cases passed",
     ]
     assert code == 0
 
@@ -137,8 +137,14 @@ FAILURES = (
     ("rewrite-unseen", "ignores-rewrite", "the rewritten command did not run"),
     ("policy-unseen", "policy-reaches-hooks", "the hook's HOME was"),
     ("policy-unseen", "ignores-env-policy", "the command's HOME was"),
-    ("sandbox-protects", "sandbox-open", "written: "),
+    ("sandbox-protects", "sandbox-open", "sandbox-protects: written: "),
     ("sandbox-protects", "sandbox-always", "not written: "),
+    ("store-save", "rules-match-env", "the rule allows HOME=/x coven memory save x"),
+    ("store-save", "rules-ignored", "with the rule the entry was not saved and synced"),
+    ("store-save", "allows-without-rules", "saved without the rule"),
+    ("store-save", "sandbox-open", "by-script"),
+    ("store-save", "rules-any-program", "by-impostor"),
+    ("store-save", "patch-unsandboxed", "by-patch"),
     ("sandbox-protects", "blocks-all", "did not write in the workspace"),
     ("fork-identity", "fork-keeps-id", "SessionStart hooks were"),
     ("fork-identity", "fork-forgets-parent", "the transcript's first line does not name"),

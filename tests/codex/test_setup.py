@@ -5,17 +5,22 @@ import json
 import os
 import shutil
 import subprocess
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 from support import REPO
 
 from coven import cli
-from coven.codex import setup
+from coven.codex import hook_state, setup, store_rules
+from coven.codex.app_server import AppServerError
 
 MARKET = "coven-native"
 PLUGIN = "coven@coven-native"
+
+
+COVEN = Path("/opt/coven/bin/coven")
 
 
 class FakeCodex:
@@ -37,6 +42,10 @@ class FakeCodex:
         self.failure: list[str] | None = None
         self.malformed: list[str] | None = None
         self.cli_version = "codex-cli 0.179.0"
+        self.trust = "trusted"
+        self.decisions: dict[str, str] = {}
+        self.no_app_server = ""
+        self.hook_folders: list[list[str]] = []
 
     @property
     def source_version(self) -> str:
@@ -112,6 +121,8 @@ class FakeCodex:
         assert argv[0] == "codex"
         args = argv[1:]
         self.calls.append(args)
+        if args[:2] == ["execpolicy", "check"] and args != self.failure:
+            return self.execpolicy(argv)
         if args == self.failure:
             return subprocess.CompletedProcess(argv, 1, "", "fake failure")
         if args == self.malformed:
@@ -125,6 +136,28 @@ class FakeCodex:
         result = self.cli_version if args == ["--version"] else json.dumps(self.response(args))
         return subprocess.CompletedProcess(argv, 0, result, "")
 
+    def execpolicy(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        decision = self.decisions.get(" ".join(argv[argv.index("--") + 1 :]))
+        found = {"matchedRules": []} | ({"decision": decision} if decision else {})
+        return subprocess.CompletedProcess(argv, 0, json.dumps(found), "")
+
+    @contextmanager
+    def app_server(self, *_argv: object, **_kwargs: object) -> Iterator["FakeCodex"]:
+        if self.no_app_server:
+            raise AppServerError(self.no_app_server)
+        yield self
+
+    def call(self, method: str, params: Mapping[str, list[str]]) -> dict[str, object]:
+        assert method == "hooks/list"
+        self.hook_folders.append(params["cwds"])
+        key = f"{PLUGIN}:hooks/hooks.json:session_start:0:0"
+        hooks = [{"key": key, "enabled": True, "trustStatus": self.trust}]
+        data = [
+            {"cwd": folder, "hooks": hooks, "warnings": [], "errors": []}
+            for folder in params["cwds"]
+        ]
+        return {"data": data}
+
 
 @pytest.fixture
 def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCodex:
@@ -136,6 +169,11 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCodex:
     monkeypatch.setenv("CODEX_HOME", str(home))
     monkeypatch.setattr(setup.paths, "root", lambda: source.parent.parent)
     monkeypatch.setattr(setup, "run_reaped", fake.run)
+    monkeypatch.setattr(store_rules, "run_reaped", fake.run)
+    monkeypatch.setattr(store_rules, "installed_coven", lambda: COVEN)
+    monkeypatch.setattr(hook_state, "app_server", fake.app_server)
+    (tmp_path / "work").mkdir()
+    monkeypatch.chdir(tmp_path / "work")
     return fake
 
 
@@ -1296,3 +1334,195 @@ def test_undo_dry_run_without_a_record_says_there_is_nothing_to_undo(
     assert f"Codex config directory: {native.home}" in output
     assert "nothing to undo" in output
     assert not list(native.home.iterdir())
+
+
+ACTIVE = "Shared memory: active in sessions started from now on"
+INACTIVE = "Shared memory: not active"
+UNSUPPORTED = "Guarded production and persistent GM/PM: unsupported"
+
+
+def _doctor(capsys: pytest.CaptureFixture[str]) -> tuple[int, list[str]]:
+    capsys.readouterr()
+    code = cli.main(["codex", "doctor"])
+    return code, capsys.readouterr().out.splitlines()
+
+
+def test_doctor_reports_active_shared_memory(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert ACTIVE in lines
+    assert INACTIVE not in lines
+    assert "Store writes: Codex asks or refuses" in lines
+    assert lines[-1] == UNSUPPORTED
+    assert native.hook_folders == [[str(native.home.resolve()), str(Path.cwd())]]
+
+
+def test_doctor_fails_until_the_hooks_are_reviewed(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.trust = "untrusted"
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert INACTIVE in lines
+    assert ACTIVE not in lines
+    assert (
+        "session_start: not reviewed, so Codex skips it; open codex, run /hooks and review "
+        "coven's hooks"
+    ) in lines
+    assert lines[-1] == UNSUPPORTED
+
+
+def test_doctor_fails_when_codex_does_not_answer(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.no_app_server = "codex app-server answered initialize with nothing (exit status 3)"
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert INACTIVE in lines
+    assert f"Codex did not say which hooks it runs: {native.no_app_server}" in lines
+    assert lines[-1] == UNSUPPORTED
+
+
+def test_doctor_fails_on_an_old_python3(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _setup() == 0
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    (programs / "python3").write_text("#!/bin/sh\necho Python 3.11.2\n")
+    (programs / "python3").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{programs}:{os.environ['PATH']}")
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert INACTIVE in lines
+    assert "python3 is 3.11.2; coven needs 3.12 or later" in lines
+
+
+def _rules(fake: FakeCodex, text: str = "# mine\n") -> Path:
+    path = fake.home / "rules/coven.rules"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def test_doctor_fails_for_rules_that_let_out_more(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _rules(native)
+    native.decisions = {"coven approve x": "allow"}
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert ACTIVE in lines
+    assert (
+        "Store writes: the rules let more than coven's two memory commands out of the sandbox"
+    ) in lines
+    assert lines[-1] == UNSUPPORTED
+
+
+def test_doctor_says_when_the_rules_could_not_be_checked(
+    native: FakeCodex, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _rules(native)
+    monkeypatch.setattr(
+        store_rules,
+        "run_reaped",
+        lambda argv, **_kwargs: subprocess.CompletedProcess(argv, 0, "nonsense", ""),
+    )
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert "Store writes: unknown; codex execpolicy check gave no answer (exit 0)" in lines
+    assert lines[-1] == UNSUPPORTED
+
+
+def test_setup_says_the_hooks_need_a_review(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+
+    output = capsys.readouterr().out
+
+    assert "open codex, run /hooks and review coven's hooks" in output
+    assert "Sessions already open stay as they are" in output
+    assert f"{native.home.resolve()}/rules/coven.rules; Codex reads it at its next start" in output
+    assert store_rules.rules_text(COVEN) in output
+
+
+def test_setup_writes_no_trust(native: FakeCodex) -> None:
+    config = native.home / "config.toml"
+    config.write_text('model = "mine"\n')
+    native.no_app_server = "setup must not talk to the app-server"
+
+    assert _setup() == 0
+
+    assert config.read_text() == 'model = "mine"\n'
+    assert not (native.home / "hooks.json").exists()
+    assert not (native.home / "rules").exists()
+
+
+def test_setup_and_undo_leave_the_rules_folder_alone(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rules = _rules(native)
+    other = rules.with_name("team.rules")
+    other.write_text("# theirs\n")
+
+    assert _setup() == 0
+    assert _setup("--undo") == 0
+
+    assert rules.read_text() == "# mine\n"
+    assert other.read_text() == "# theirs\n"
+    assert sorted(path.name for path in rules.parent.iterdir()) == ["coven.rules", "team.rules"]
+    assert f"rm {native.home.resolve()}/rules/coven.rules" in capsys.readouterr().out
+
+
+def test_undo_names_no_rules_file_that_is_not_there(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    capsys.readouterr()
+
+    assert _setup("--undo") == 0
+
+    assert "coven.rules" not in capsys.readouterr().out
+
+
+def test_a_codex_home_behind_a_symlink_is_named_by_its_real_folder(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    link = tmp_path / "link"
+    link.symlink_to(native.home)
+    monkeypatch.setenv("CODEX_HOME", str(link))
+    monkeypatch.chdir(link)
+    _rules(native)
+
+    assert _setup() == 0
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert ACTIVE in lines
+    assert native.hook_folders == [[str(native.home.resolve())]]

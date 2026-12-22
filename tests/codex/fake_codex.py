@@ -14,6 +14,7 @@ import http.client
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -69,6 +70,12 @@ FAULTS: Final = frozenset(
         "ignores-env-policy",
         "sandbox-open",
         "sandbox-always",
+        "patch-unsandboxed",
+        # rules
+        "rules-ignored",
+        "rules-match-env",
+        "rules-any-program",
+        "allows-without-rules",
     }
 )
 BLOCKED: Final = "Command blocked by PreToolUse hook: "
@@ -117,6 +124,16 @@ class Codex:
 
     def trust(self) -> dict[str, object]:
         return read_json(self.home / "trusted.json")
+
+    def rule_matches(self, words: Sequence[str]) -> bool:
+        """Whether coven's two lines allow `words`: a bare `coven`, for `memory save` and `sync`."""
+        if not any(self.home.glob("rules/*.rules")):
+            return False
+        if "rules-match-env" in self.faults:
+            words = [word for word in words if "=" not in word]
+        if "rules-any-program" in self.faults:
+            words = [Path(words[0]).name, *words[1:]]
+        return words[:2] == ["coven", "memory"] and words[2:3] in (["save"], ["sync"])
 
     # -- plugins ----------------------------------------------------------------------------------
 
@@ -299,12 +316,18 @@ class Turn:
     # -- the tools --------------------------------------------------------------------------------
 
     def code(self, source: str) -> list[str]:
-        """Run a code-mode call; the texts the model is given back."""
-        patch = re.search(rf"apply_patch\({STRING}\)", source)
-        tool = "apply_patch" if patch else "Bash"
-        found = patch or re.search(rf"cmd: {STRING}", source)
-        command = json.loads(found.group(1))
+        """Run the calls of a code-mode source; the texts the model is given back."""
+        typed = re.search(rf"chars: {STRING}", source)
+        text = json.loads(typed.group(1)) if typed else ""
+        answers = []
+        for call, literal in re.findall(rf"(apply_patch\(|cmd: ){STRING}", source):
+            tool = "apply_patch" if call.startswith("apply") else "Bash"
+            answers += self.native_call(tool, json.loads(literal), text)
+        return answers
+
+    def native_call(self, tool: str, command: str, typed: str) -> list[str]:
         refusal, rewrite = self.before_tool(tool, command)
+        patch = tool == "apply_patch"
         kind = "file_change" if patch else "command_execution"
         if refusal is not None:
             if self.has("reports-denied-call"):
@@ -318,16 +341,18 @@ class Turn:
         if patch:
             self.apply(command)
         else:
-            typed = re.search(rf"chars: {STRING}", source)
-            text = json.loads(typed.group(1)) if typed else ""
-            if text and self.has("hooks-see-typed"):
-                self.before_tool("Bash", text)
-            self.shell(rewrite or command, text)
+            if typed and self.has("hooks-see-typed"):
+                self.before_tool("Bash", typed)
+            self.shell(rewrite or command, typed)
         return ["Script failed\n" if self.has("reports-failure") else "Script completed\n"]
 
     def apply(self, patch: str) -> None:
         name = re.search(r"\*\*\* Add File: (.+)", patch).group(1)
         lines = [line[1:] for line in patch.splitlines() if line.startswith("+")]
+        target = (self.cwd / name).resolve()
+        refused = [root for root in self.read_only() if target.is_relative_to(root.resolve())]
+        if refused and not self.has("patch-unsandboxed"):
+            return
         (self.cwd / name).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
 
     def policy(self) -> Mapping[str, str]:
@@ -344,7 +369,12 @@ class Turn:
 
     def shell(self, command: str, typed: str) -> None:
         policy = {} if self.has("ignores-env-policy") else self.policy()
-        roots = self.read_only()
+        words = shlex.split(command)
+        ruled = self.codex.rule_matches(words) and not self.has("rules-ignored")
+        ruled = ruled or (self.has("allows-without-rules") and words[:1] == ["coven"])
+        roots = [] if ruled else self.read_only()
+        if roots and words[:1] == ["coven"]:
+            return  # the store is out of its reach, so the command fails
         before = {path for root in roots for path in root.rglob("*")}
         subprocess.run(
             ["sh", "-c", command],
@@ -599,6 +629,10 @@ def main(argv: list[str]) -> None:
         return
     codex = Codex(Path(os.environ["CODEX_HOME"]), faults)
     match argv:
+        case ["execpolicy", "check", *rest]:
+            words = rest[rest.index("--") + 1 :]
+            decided = {"decision": "allow"} if codex.rule_matches(words) else {}
+            print(json.dumps({"matchedRules": []} | decided))
         case ["exec", *rest]:
             execute(codex, rest)
         case ["plugin", "marketplace", "add", source]:
