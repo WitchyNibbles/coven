@@ -75,6 +75,15 @@
   defects" while the store lists one, a lesson in an old entry of a large store, a choice a revert
   undoes, and a value the owner asked for. `evals/README.md` says how to run them by hand; they
   never run in CI.
+- `evals/run.py` now counts the output of a run it stops early. The stream gives only a placeholder
+  for it, so the cost left out nearly all output and `--max-cost-usd` was held to a sum that was
+  too low. The figure now comes from the transcripts the session writes in its throwaway home,
+  subagents' included, and stays a lower bound (`>=`): a response still being written when the run
+  is stopped is not in it in full, a few finished responses may be undercounted too, and the output
+  says so. When there is no transcript, or it holds none of the stream's messages, the figure is
+  far too low and no run starts after it, as after a run with no figure; lines that cannot be read
+  only bring a warning. A total of zero beside messages that used tokens is no longer taken as a
+  free run.
 
 ## 0.4.0 (2026-12-18)
 
