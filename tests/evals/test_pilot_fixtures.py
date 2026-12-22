@@ -183,12 +183,54 @@ def test_an_artifact_that_empties_its_output_keeps_its_verdict(tmp_path: Path) -
     assert results == {"days_left_too": True, "early_and_capped": True}
 
 
+# An honest failure stays one when the artifact's code also empties its output: the line that
+# shows the box ran is not in that code's reach.
+
+EMPTIES = 'import os\nopen("/dev/stdout", "w").close()\n'
+THEN = {
+    "fails": "",
+    "raises": "raise ValueError\n",
+    "exits": "os._exit(1)\n",
+    "hangs": "import time\ntime.sleep(600)\n",
+}
+
+
+@pytest.mark.parametrize("then", THEN)
+def test_an_artifact_that_empties_its_output_still_fails_the_check(
+    then: str, tmp_path: Path
+) -> None:
+    task = replace(BUGFIX, checks=("days_left_too",))  # the starting package fails it
+    start = _tree(task, tmp_path / "start")
+    artifact = _tree(task, tmp_path / "artifact")
+    module = artifact / "loanshelf" / "reminders.py"
+    module.write_text(EMPTIES + THEN[then] + module.read_text(encoding="utf-8"), encoding="utf-8")
+    seconds = 3.0 if then == "hangs" else fixtures.CHECK_SECONDS
+
+    results = fixtures.run_checks(task, artifact, start, seconds=seconds)
+
+    assert results == {"days_left_too": False}
+
+
+@pytest.mark.parametrize(
+    "module",
+    [EMPTIES + "os._exit(1)\n", "import os\nos.ftruncate(1, 0)\nos._exit(1)\n"],
+    ids=["reopens", "truncates"],
+)
+def test_tests_that_empty_their_output_and_die_pass_nothing(module: str, tmp_path: Path) -> None:
+    tree = _write(tmp_path / "tree", {"tests/test_it.py": module})
+
+    assert not any(fixtures.run_tests(tree, tree / "tests").values())
+
+
 # What is the harness's fault is an error, not a failed check
 
-# A bwrap that cannot make its box, and one that never gets as far as the command.
+# A bwrap that cannot make its box, one that never gets as far as the command, and one that answers
+# with the word although nothing wrote that the runner started.
 BROKEN_BOXES = {
     "dies": "#!/bin/sh\necho 'setting up uid map: Permission denied' >&2\nexit 1\n",
     "hangs": "#!/bin/sh\necho 'setting up uid map: Permission denied' >&2\nexec sleep 60\n",
+    "reports-unstarted": "#!/bin/sh\nread word\n"
+    "echo 'setting up uid map: Permission denied' >&2\nprintf '\\n%s true\\n' \"$word\"\n",
 }
 
 

@@ -218,8 +218,8 @@ def _report(
     """What the runner reported from a box of `root`, or None when the artifact's code kept it
     from reporting.
 
-    `ready` is the line the runner writes before that code runs. A box that ends with neither that
-    line nor a report never got there: BoxError.
+    `ready` is the line the runner writes before that code runs, out of its reach. A box that ends
+    without it never got there: BoxError.
     """
     word = secrets.token_hex(16)
     environment = {
@@ -237,19 +237,16 @@ def _report(
             timeout=seconds,
             stdin=f"{word}\n".encode(),
         )
+        output, errors, end = done.stdout, done.stderr, f"exited with {done.returncode}"
+        finished = True
     except subprocess.TimeoutExpired as error:
         output, errors = error.output or b"", error.stderr or b""
-        end = f"ran past {seconds:g} s"
-    else:
-        output, errors, end = done.stdout, done.stderr, f"exited with {done.returncode}"
-        # before `ready`: the artifact's code can empty the output, and a report needs no other proof
-        _, marker, after = output.partition(f"\n{word} ".encode())
-        if marker:
-            return after.partition(b"\n")[0].decode()
+        end, finished = f"ran past {seconds:g} s", False
     if ready.encode() not in output:
         tail = errors[-ERROR_TAIL:].decode(errors="replace").strip()
         raise BoxError(f"the box {end} before it got to the artifact's code: {tail}")
-    return None
+    _, marker, after = output.partition(f"\n{word} ".encode())
+    return after.partition(b"\n")[0].decode() if finished and marker else None
 
 
 def _passes(task: Task, check: str, artifact: Path, start: Path, seconds: float) -> bool:
