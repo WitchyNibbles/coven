@@ -377,6 +377,13 @@ def _delete_tree(folder: Path) -> None:
     shutil.rmtree(folder)
 
 
+def planned_frozen(state: Path) -> Frozen | None:
+    """The frozen files of the campaign in `state`, checked; None when none is planned."""
+    if not (state / "campaign.json").exists():
+        return None
+    return _read_campaign(state.resolve())[0]
+
+
 def _is_scratch(root: Path) -> bool:
     """Whether `root` is a folder `coven-pilot-*` right in the temp folder, by its real path, so
     that no link and no `..` can lead a deletion elsewhere."""
@@ -457,6 +464,11 @@ class Campaign:
         """What the runs were charged; one without an end counts with its reserve."""
         runs, _ = _read_ledger(self._state)
         return math.fsum(run.reserve if run.charged is None else run.charged for run in runs)
+
+    def ended(self) -> list[tuple[str, float, str]]:
+        """(name, charged, end) of each run that ended, the login checks too, in their order."""
+        runs, _ = _read_ledger(self._state)
+        return [(run.name, run.charged, run.end) for run in runs if run.charged is not None]
 
     def next_cell(self) -> Cell | None:
         """The first cell of the order that was never started; None when all were."""

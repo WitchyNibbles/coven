@@ -35,8 +35,8 @@ uv run python evals/run.py [--suite roles|decisions] [--case GLOB] [--runs 3] [-
 The session gets a throwaway home, a throwaway project folder called `work`, a throwaway memory
 store and a throwaway folder for Claude Code's own temporary files. It never reads your settings,
 your plugins or your login. Its copy of coven leaves out `evals/`, `bench/`, `tests/evals/`,
-`docs/specs/`, `docs/plans/` and `docs/decision-memory-evals.md`, which hold the cases and their
-pass criteria. In a case, the GM cannot write the store, and may say so in its answer. The role
+`docs/specs/`, `docs/plans/`, `docs/research/` and `docs/decision-memory-evals.md`, which hold the
+cases and their pass criteria. In a case, the GM cannot write the store, and may say so in its answer. The role
 under test can read its own transcripts in its throwaway home; grading uses only the stream.
 
 ## Give it a token
@@ -196,3 +196,77 @@ fails, and one test for each structural rule it relies on (what ends a run, what
 prove). Put in the decisive text of a real kept session, trimmed, with its temporary paths replaced.
 Run `python3 .coven/check.py fast tests/evals`. A check must not pass because of words the brief
 puts in every answer.
+
+## The adaptive pilot
+
+Six invented coding tasks, each played once on each of two routes: coven as shipped, and coven with
+the line `Execution strategy: adaptive` in the hand-over. That is twelve runs, and each of them
+spends money. Hidden checks score what a run leaves, and one person reads the twelve diffs without
+knowing which route made which.
+
+### Before you start
+
+- Linux with `bwrap`, `claude` on `PATH` and the superpowers plugin installed.
+- This repo with no uncommitted changes.
+- A token, given as for the role cases: `CLAUDE_CODE_OAUTH_TOKEN` or `--token-file`.
+- `~/.config/coven/pilot.json`, with two numbers above 0 in dollars at list price: `run_cap_usd`,
+  what one run may cost, and `total_cap_usd`, what the whole campaign may cost. There are no
+  defaults, and without the file nothing starts. Keep the file and its numbers out of the repo.
+
+### The commands, in this order
+
+```sh
+uv run python evals/run_pilot.py preflight
+uv run python evals/run_pilot.py plan --seed N
+uv run python evals/run_pilot.py login-check [--token-file FILE] [--again]
+uv run python evals/run_pilot.py run [--cells N] [--token-file FILE]
+uv run python evals/run_pilot.py score
+uv run python evals/run_pilot.py report --out FILE
+```
+
+Only `login-check` and `run` spend money.
+
+- `preflight` needs no login. It checks that the box refuses a vsock socket, then plays a session
+  against a fake API on this machine with a token that logs in nowhere, and prints `pass` or `fail`
+  for each thing it looked at.
+- `plan` freezes the `claude` program, coven and superpowers, runs `preflight` on those copies and
+  prints the order of the twelve runs. After the first run it is refused.
+- `login-check` sends one short message with the real token, on a small share of a run's cap. No run
+  starts until it has passed. A second attempt needs `--again`: give it only when the user says yes.
+- `run` plays the next run, or the next `N` with `--cells N`. It stops after a fault (`crash`,
+  `api-error`, `nothing` or `stopped`). A run that was started is charged and never played again,
+  also when you stop it or it dies.
+- `score` runs the hidden checks on every run so far and writes the blind diffs. It names a run
+  whose starting tests gave no result: score again on a quiet machine before you trust it.
+- `report` writes the public report to a new file. It holds no amounts.
+
+### When `preflight` has to run again
+
+`login-check` and `run` refuse until `preflight` has passed on these files as they are now,
+uncommitted changes included:
+
+- `evals/pilot/box.py`, `forward.py`, `play.py`, `meter.py`, `evidence.py` and `keep.py`
+- `evals/bench_readers.py`, `bench/prices.py` and `bench/usage_transcripts.py`
+
+The money cap, the masking of the token and the kept evidence depend on them. A failed `preflight`
+also removes the record of an earlier pass.
+
+### What a person reads
+
+`blind/A.diff` to `blind/L.diff`, and `blind/sheet.md` to write the verdicts in. Leave
+`blind-cells.json` closed until the sheet is filled in: it says which letter was which run. Score
+after the last run. An existing sheet is never written over, so if you scored earlier, move it away
+and score again.
+
+### Where things are
+
+Everything is in `${XDG_STATE_HOME:-~/.local/state}/coven/pilot/`:
+
+| path | what it is |
+| --- | --- |
+| `ledger.jsonl` | every start and what it was charged. Never edit or delete it |
+| `campaign.json`, `frozen/` | the plan and the copies the runs use. Never write in `frozen/` |
+| `preflight.json` | the harness commit that `preflight` passed on |
+| `runs/<cell>/` | what a run left, with the token masked, and its score |
+| `blind/`, `blind-cells.json` | the diffs, the sheet and the key |
+| `report-amounts.md` | what each run cost and the total. `report` writes it, and it stays here |

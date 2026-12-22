@@ -1,0 +1,590 @@
+"""The pilot's commands, run as a person runs them, on a committed copy of the harness with a fake
+`claude` and a fake `bwrap`. The copy's door leads to a closed port of this machine, and the runs
+get a new environment, so nothing of a test reaches a model or holds a real token."""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+from support import REPO, commit_all, git
+
+EVALS = REPO / "evals"
+FAKE_CLAUDE = Path(__file__).with_name("fake_claude.py")
+FAKE_BWRAP = Path(__file__).with_name("fake_bwrap.py")
+TOKEN = "pilot-test-token-7f3a91c2"
+CAPS = {"run_cap_usd": 1.0, "total_cap_usd": 20.0}  # invented; plainly not the real ones
+TASKS = ("bugfix", "coupled", "maintenance", "parallel", "resume", "security")
+ROUTES = ("default", "adaptive")
+# What the plan's guard covers: the harness files that the money cap, the masking of the token and
+# the kept evidence depend on.
+GUARDED = (
+    "evals/pilot/box.py",
+    "evals/pilot/forward.py",
+    "evals/pilot/play.py",
+    "evals/pilot/meter.py",
+    "evals/pilot/evidence.py",
+    "evals/pilot/keep.py",
+    "evals/bench_readers.py",
+    "bench/prices.py",
+    "bench/usage_transcripts.py",
+)
+MODE_CHECK = "the permission mode is bypassPermissions"
+PLUGIN_CHECK = "both plugins loaded"
+PRICE_CHECK = "every model has a price"
+TOKEN_CHECK = "Bash found the token in no environment and no file"
+TMP_CHECK = "a file in /tmp was there on the second turn"
+COST_CHECK = "the measured cost agrees with Claude's own total"
+
+
+def role_check(role: str) -> str:
+    return f"the {role}'s requests carry its model, effort and output bound"
+
+
+# Gives the probe's script, in the box, something else than the box's filter would.
+GIVES_A_SOCKET = """\
+import socket as real
+made = real.socket
+def socket(family=-1, *rest, **named):
+    return made(real.AF_UNIX) if family == real.AF_VSOCK else made(family, *rest, **named)
+real.socket = socket
+"""
+REFUSES_OTHERWISE = """\
+import socket as real
+def socket(*given, **named):
+    raise PermissionError(1, "not permitted")
+real.socket = socket
+"""
+CHANGED_BWRAP = """\
+#!/usr/bin/python3
+import os, sys
+argv = sys.argv[1:]
+command = argv.index("--")
+if "-c" in argv[command:]:
+    script = argv.index("-c", command) + 1
+    argv[script] = {prelude!r} + argv[script]
+os.execv({real!r}, [{real!r}, *argv])
+"""
+
+
+def alive(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0]
+    except OSError:
+        return False
+    return state != "Z"
+
+
+def wait_until(condition: Callable[[], object], seconds: float = 60) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "the condition never held"
+        time.sleep(0.05)
+
+
+@dataclass
+class Pilot:
+    """A harness of its own: its repo, home, state, temp folder and programs."""
+
+    repo: Path
+    base: Path
+    temp: Path  # the harness's temp folder, where its scratch folders appear
+    env: dict[str, str]
+
+    @property
+    def state(self) -> Path:
+        return self.base / "state" / "coven" / "pilot"
+
+    @property
+    def control_file(self) -> Path:
+        return self.base / "control.json"
+
+    def words(self, *words: str) -> list[str]:
+        return [sys.executable, str(self.repo / "evals" / "run_pilot.py"), *words]
+
+    def command(self, *words: str, **env: str | None) -> subprocess.CompletedProcess[str]:
+        """One command to its end; an `env` value of None takes the variable away."""
+        merged = self.env | env
+        return subprocess.run(
+            self.words(*words),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            env={name: value for name, value in merged.items() if value is not None},
+            timeout=600,
+            check=False,
+        )
+
+    def done(self, *words: str, **env: str | None) -> str:
+        """What a command that must succeed printed."""
+        ran = self.command(*words, **env)
+        assert ran.returncode == 0, f"{words}: {ran.returncode}\n{ran.stdout}\n{ran.stderr}"
+        assert TOKEN not in ran.stdout + ran.stderr
+        return ran.stdout
+
+    def refused(self, *words: str, **env: str | None) -> str:
+        """What a command that must refuse said, without a traceback."""
+        ran = self.command(*words, **env)
+        said = ran.stdout + ran.stderr
+        assert ran.returncode == 2, f"{words}: {ran.returncode}\n{said}"
+        assert "Traceback" not in said
+        assert TOKEN not in said
+        return said
+
+    def start(self, *words: str) -> subprocess.Popen[str]:
+        return subprocess.Popen(
+            self.words(*words),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=self.env,
+            start_new_session=True,
+        )
+
+    def configure(self, caps: Mapping[str, object] = CAPS) -> None:
+        folder = Path(self.env["HOME"]) / ".config" / "coven"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "pilot.json").write_text(json.dumps(caps), encoding="utf-8")
+
+    def install_claude(self, misbehaves: str = "") -> None:
+        text = FAKE_CLAUDE.read_text(encoding="utf-8")
+        for name, value in (("CONTROL", str(self.control_file)), ("MISBEHAVES", misbehaves)):
+            line = f'{name} = ""  #'
+            assert line in text
+            text = text.replace(line, f"{name} = {value!r}  #", 1)
+        claude = Path(self.env["PATH"].split(os.pathsep)[0]) / "claude"
+        claude.write_text(text, encoding="utf-8")
+        claude.chmod(0o755)
+
+    def control(self, **changes: object) -> None:
+        held = json.loads(self.control_file.read_text()) if self.control_file.exists() else {}
+        base = {
+            "records": str(self.base / "sessions.jsonl"),
+            "harness": str(self.repo),
+            "tasks": str(self.repo / "evals" / "pilot" / "tasks"),
+            "pids": str(self.base / "pids.json"),
+            "login": "ok",
+        }
+        self.control_file.write_text(json.dumps(base | held | changes), encoding="utf-8")
+
+    def sessions(self) -> list[dict[str, list[str]]]:
+        """The sessions of the fake CLI that started."""
+        records = self.base / "sessions.jsonl"
+        if not records.exists():
+            return []
+        return [json.loads(line) for line in records.read_text().splitlines()]
+
+    def plan(self) -> list[str]:
+        """Plans the campaign; the names of the cells in their order."""
+        printed = self.done("plan", "--seed", "1")
+        return [line.split()[1] for line in printed.splitlines() if line.split()[0][:-1].isdigit()]
+
+    def ready(self) -> list[str]:
+        """A planned campaign whose login check has passed; the cells in their order."""
+        self.configure()
+        order = self.plan()
+        self.done("login-check")
+        return order
+
+    def ledger(self) -> list[dict[str, object]]:
+        file = self.state / "ledger.jsonl"
+        lines = file.read_text().splitlines() if file.exists() else []
+        return [json.loads(line) for line in lines]
+
+    def ends(self) -> list[tuple[str, str]]:
+        """(name, end) of each ended run, in their order."""
+        return [
+            (str(line["name"]), str(line["end"]))
+            for line in self.ledger()
+            if line["event"] == "end"
+        ]
+
+    def charges(self) -> list[float]:
+        return [float(str(line["charged"])) for line in self.ledger() if line["event"] == "end"]
+
+    def scratch(self) -> list[Path]:
+        return list(self.temp.glob("coven-pilot-*"))
+
+    def worktrees(self) -> str:
+        return git(self.repo, "worktree", "list")
+
+    def head(self) -> str:
+        return git(self.repo, "rev-parse", "HEAD").strip()
+
+    def assert_token_not_kept(self) -> None:
+        for file in self.state.rglob("*"):
+            if file.is_file() and not file.is_symlink():
+                assert TOKEN.encode() not in file.read_bytes(), file
+
+    def waiting_pids(self) -> list[int]:
+        """The pids of a fake session that hangs, once it does."""
+        file = self.base / "pids.json"
+        wait_until(lambda: file.exists() and file.read_text().endswith("]"))
+        pids: list[int] = json.loads(file.read_text())
+        return pids
+
+
+def _copy_harness(target: Path) -> None:
+    """What the commands need of this repo, committed, with a door that leads nowhere."""
+    for name in ("evals", "bench", "agents"):
+        ignore = shutil.ignore_patterns("__pycache__", "results")
+        shutil.copytree(REPO / name, target / name, ignore=ignore)
+    for name in (".gitignore", "hooks/hook_support.py", ".claude-plugin/plugin.json"):
+        (target / name).parent.mkdir(exist_ok=True)
+        shutil.copy(REPO / name, target / name)
+    box = target / "evals" / "pilot" / "box.py"
+    text = box.read_text(encoding="utf-8")
+    assert text.count('"api.anthropic.com:443"') == 1
+    box.write_text(text.replace('"api.anthropic.com:443"', '"127.0.0.1:9"'), encoding="utf-8")
+    git(target, "init", "-q")
+    commit_all(target)
+
+
+@pytest.fixture
+def pilot(tmp_path: Path) -> Iterator[Pilot]:
+    repo, programs, home = tmp_path / "harness", tmp_path / "programs", tmp_path / "pilot-home"
+    _copy_harness(repo)
+    programs.mkdir()
+    home.mkdir()
+    shutil.copy(FAKE_BWRAP, programs / "bwrap")
+    (programs / "bwrap").chmod(0o755)
+    claude = tmp_path / "pilot-claude"
+    plugin = claude / "plugins/cache/claude-plugins-official/superpowers/1.0.0/.claude-plugin"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.json").write_text('{"name": "superpowers", "version": "1.0.0"}')
+    # Short, as a box's socket lies under it, and the system limits the length of its path.
+    temp = Path(tempfile.mkdtemp(prefix="pt-", dir="/tmp"))
+    env = {
+        "PATH": os.pathsep.join((str(programs), "/usr/bin", "/bin")),
+        "HOME": str(home),
+        "TMPDIR": str(temp),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"),
+        "XDG_CONFIG_HOME": str(tmp_path / "xdg-config"),
+        "XDG_DATA_HOME": str(tmp_path / "xdg-data"),
+        "CLAUDE_CONFIG_DIR": str(claude),
+        "CLAUDE_CODE_OAUTH_TOKEN": TOKEN,
+        "LANG": "C.UTF-8",
+        **{name: value for name, value in os.environ.items() if name.startswith("GIT_")},
+    }
+    made = Pilot(repo, tmp_path, temp, env)
+    made.install_claude()
+    made.control()
+    assert shutil.which("claude", path=env["PATH"]) == str(programs / "claude")
+    try:
+        yield made
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
+
+
+def checks_that_failed(printed: str) -> set[str]:
+    return {
+        line.removeprefix("fail: ") for line in printed.splitlines() if line.startswith("fail:")
+    }
+
+
+# preflight
+
+
+def test_preflight_passes_without_a_plan_and_prints_no_figure(pilot: Pilot) -> None:
+    printed = pilot.done("preflight")
+
+    lines = printed.splitlines()
+    assert len(lines) == 11
+    assert all(line.startswith("pass: ") for line in lines), printed
+    assert not any(character.isdigit() for character in printed)
+    record = json.loads((pilot.state / "preflight.json").read_text())
+    assert record == {"harness_commit": pilot.head()}
+    assert not (pilot.state / "frozen").exists()
+    assert pilot.scratch() == []
+
+
+@pytest.mark.parametrize(
+    ("misbehaves", "failed"),
+    [
+        ("ignores-effort", {role_check("PM")}),
+        ("leaks-into-environment", {TOKEN_CHECK}),
+        ("leaks-into-a-file", {TOKEN_CHECK}),
+        ("overstates-total", {COST_CHECK}),
+        ("forgets-tmp", {TMP_CHECK}),
+        ("loads-one-plugin", {PLUGIN_CHECK}),
+        ("asks-permission", {MODE_CHECK}),
+    ],
+)
+def test_preflight_fails_for_a_cli_that_ignores_an_effort_or_leaks_the_token(
+    misbehaves: str, failed: set[str], pilot: Pilot
+) -> None:
+    pilot.state.mkdir(parents=True)
+    (pilot.state / "preflight.json").write_text('{"harness_commit": "of an earlier pass"}')
+    pilot.install_claude(misbehaves)
+
+    ran = pilot.command("preflight")
+
+    assert ran.returncode == 1, ran.stdout + ran.stderr
+    assert checks_that_failed(ran.stdout) == failed, ran.stdout
+    assert not (pilot.state / "preflight.json").exists()
+    assert pilot.scratch() == []
+
+
+def test_preflight_fails_for_a_model_without_a_price(pilot: Pilot) -> None:
+    pilot.install_claude("uses-an-unpriced-model")
+
+    ran = pilot.command("preflight")
+
+    assert ran.returncode == 1, ran.stdout + ran.stderr
+    assert {PRICE_CHECK, role_check("explorer")} <= checks_that_failed(ran.stdout), ran.stdout
+    assert not (pilot.state / "preflight.json").exists()
+
+
+@pytest.mark.parametrize(
+    "prelude", [GIVES_A_SOCKET, REFUSES_OTHERWISE], ids=["gives-one", "other-error"]
+)
+def test_preflight_stops_before_any_session_when_the_box_gives_a_vsock_socket(
+    prelude: str, pilot: Pilot
+) -> None:
+    programs = Path(pilot.env["PATH"].split(os.pathsep)[0])
+    (programs / "bwrap").rename(programs / "fake-bwrap")
+    changed = CHANGED_BWRAP.format(prelude=prelude, real=str(programs / "fake-bwrap"))
+    (programs / "bwrap").write_text(changed)
+    (programs / "bwrap").chmod(0o755)
+
+    ran = pilot.command("preflight")
+
+    assert ran.returncode == 1, ran.stdout + ran.stderr
+    assert ran.stdout.splitlines() == ["fail: the box refuses a vsock socket"]
+    assert pilot.sessions() == []
+    assert not (pilot.state / "preflight.json").exists()
+    assert pilot.scratch() == []
+
+
+# The campaign
+
+
+def test_a_campaign_runs_from_plan_to_report(pilot: Pilot) -> None:
+    pilot.configure()
+    order = pilot.plan()
+    assert sorted(order) == sorted(f"{task}-{route}" for task in TASKS for route in ROUTES)
+    bad = {
+        name: next(
+            iter(json.loads((EVALS / "pilot/tasks" / task / "task.json").read_text())["bad"])
+        )
+        for name, task in ((name, name.rsplit("-", 1)[0]) for name in order)
+        if name.endswith("-adaptive")
+    }
+    # One run leaves a package that ends the process of whoever imports it.
+    spoil = {"bugfix-adaptive": ["loanshelf/fees.py", "import os\nos._exit(0)\n"]}
+    pilot.control(bad=bad, spoil=spoil)
+
+    pilot.done("login-check")
+    pilot.done("run", "--cells", "12")
+    assert pilot.ends() == [("login-check", "passed"), *((name, "done") for name in order)]
+    assert "all" in pilot.done("run")  # none is left, and nothing is started
+
+    first = pilot.done("score")
+    assert "bugfix-adaptive: the starting tests gave no result" in first
+    assert (pilot.state / "blind" / "sheet.md").is_file()
+    assert len(list((pilot.state / "blind").glob("*.diff"))) == 12
+    for name in order:
+        score = json.loads((pilot.state / "runs" / name / "score.json").read_text())
+        assert score["solved"] is name.endswith("-default"), (name, score)
+
+    out = pilot.base / "report.md"
+    printed = pilot.done("report", "--out", str(out))
+    public = out.read_text()
+    assert "| cells solved | 6 of 6 | 0 of 6 |" in public
+    amounts = (pilot.state / "report-amounts.md").read_text()
+    charges = [f"{charged:.4f}" for charged in pilot.charges()]
+    assert all(charged in amounts for charged in charges)
+    assert not any(charged in public + printed for charged in charges)
+    assert "$" not in public
+    assert "usd" not in public.lower()
+    pilot.assert_token_not_kept()
+    assert pilot.scratch() == []
+
+
+def test_run_stops_after_a_fault_and_goes_on_with_the_next_cell_when_called_again(
+    pilot: Pilot,
+) -> None:
+    order = pilot.ready()
+    pilot.control(faults=[order[0]])
+
+    stopped = pilot.command("run", "--cells", "3")
+
+    assert stopped.returncode == 1, stopped.stdout + stopped.stderr
+    assert f"{order[0]}: api-error" in stopped.stdout
+    assert pilot.ends()[1:] == [(order[0], "api-error")]
+
+    pilot.done("run")
+
+    assert pilot.ends()[1:] == [(order[0], "api-error"), (order[1], "done")]
+    out = pilot.base / "report.md"
+    said = pilot.done("report", "--out", str(out))
+    assert "10 of 12 cells never started" in said
+    assert "2 of 2 started cells not scored" in said
+    assert "never started" in out.read_text()
+    assert "report-amounts.md" in said
+    assert str(out) in pilot.refused("report", "--out", str(out))
+
+    pilot.done("score")
+    sheet = pilot.state / "blind" / "sheet.md"
+    sheet.write_text("read by a person")
+    assert "may be filled in" in pilot.done("score")
+    assert sheet.read_text() == "read by a person"
+
+
+def test_run_refuses_without_a_config_a_plan_a_token_or_a_preflight_of_this_code(
+    pilot: Pilot,
+) -> None:
+    assert "pilot.json" in pilot.refused("run")
+    pilot.configure({"run_cap_usd": 1.0})
+    assert "total_cap_usd" in pilot.refused("run")
+    pilot.configure()
+    assert "plan first" in pilot.refused("run")
+    pilot.ready()
+
+    assert "no token" in pilot.refused("run", CLAUDE_CODE_OAUTH_TOKEN=None)
+
+    passed = pilot.state / "preflight.json"
+    record = passed.read_text()
+    passed.unlink()
+    assert "preflight" in pilot.refused("run")
+    passed.write_text(json.dumps({"harness_commit": "0" * 40}))
+    assert "preflight" in pilot.refused("run")
+    passed.write_text(record)
+
+    for name in GUARDED:
+        file = pilot.repo / name
+        text = file.read_text()
+        file.write_text(text + "# changed\n")
+        assert name in pilot.refused("run"), name
+        file.write_text(text)
+    changed = pilot.repo / "evals" / "pilot" / "box.py"
+    changed.write_text(changed.read_text() + "# changed\n")
+    commit_all(pilot.repo)
+    assert "preflight" in pilot.refused("run")
+    assert "preflight" in pilot.refused("login-check", "--again")
+
+    assert [name for name, _ in pilot.ends()] == ["login-check"]
+    assert pilot.scratch() == []
+
+    pilot.done("preflight")
+    token = pilot.base / "token"
+    token.write_text(TOKEN + "\n")
+    token.chmod(0o600)
+    pilot.done("run", "--token-file", str(token), CLAUDE_CODE_OAUTH_TOKEN=None)
+    assert [end for _, end in pilot.ends()] == ["passed", "done"]
+
+
+def test_run_refuses_a_cell_that_the_total_cap_no_longer_covers(pilot: Pilot) -> None:
+    pilot.configure({"run_cap_usd": 1.0, "total_cap_usd": 1.002})
+    pilot.plan()
+    pilot.done("login-check")
+
+    assert "total cap" in pilot.refused("run")
+
+    assert [name for name, _ in pilot.ends()] == ["login-check"]
+    assert pilot.scratch() == []
+
+
+def test_ctrl_c_charges_the_cell_and_leaves_nothing(pilot: Pilot) -> None:
+    order = pilot.ready()
+    pilot.control(hang=True)
+    before = pilot.worktrees()
+    harness = pilot.start("run", "--cells", "2")
+    try:
+        pids = pilot.waiting_pids()
+        harness.send_signal(signal.SIGINT)
+        out, errors = harness.communicate(timeout=60)
+    finally:
+        harness.kill()
+        harness.wait(timeout=30)
+
+    assert harness.returncode == 130, out + errors
+    assert "Traceback" not in errors
+    assert pilot.ends()[1:] == [(order[0], "stopped")]
+    assert pilot.charges()[-1] >= CAPS["run_cap_usd"]
+    wait_until(lambda: not any(alive(pid) for pid in pids), 10)
+    assert pilot.scratch() == []
+    assert pilot.worktrees() == before
+
+
+def test_sigkill_is_charged_by_the_next_call_and_leaves_nothing(pilot: Pilot) -> None:
+    order = pilot.ready()
+    pilot.control(hang=True)
+    before = pilot.worktrees()
+    harness = pilot.start("run")
+    try:
+        pids = pilot.waiting_pids()
+    finally:
+        harness.kill()
+        harness.communicate(timeout=60)
+    wait_until(lambda: not any(alive(pid) for pid in pids), 10)
+    assert [line["event"] for line in pilot.ledger()[-1:]] == ["start"]
+
+    pilot.control(hang=False)
+    pilot.done("run")
+
+    assert pilot.ends()[1:] == [(order[0], "crash"), (order[1], "done")]
+    assert pilot.charges()[-2] >= CAPS["run_cap_usd"]
+    assert pilot.scratch() == []
+    assert pilot.worktrees() == before
+
+
+# login-check
+
+
+@pytest.mark.parametrize(
+    ("login", "why", "charged"),
+    [
+        # A refusal says that it billed nothing; a session that says no total costs its reserve.
+        ("refused", "Invalid bearer token", 0.0),
+        ("silent", "the connection was lost", 0.05 * CAPS["run_cap_usd"]),
+    ],
+)
+def test_the_login_check_counts_and_a_failed_one_blocks_the_campaign_until_again(
+    login: str, why: str, charged: float, pilot: Pilot
+) -> None:
+    pilot.configure()
+    pilot.plan()
+    pilot.control(login=login)
+
+    failed = pilot.command("login-check")
+
+    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert why in failed.stdout
+    [(name, end)] = pilot.ends()
+    assert (name, end != "passed") == ("login-check", True)
+    assert pilot.charges() == [pytest.approx(charged)]
+    assert "login check" in pilot.refused("run")
+    pilot.control(login="ok")
+    assert "--again" in pilot.refused("login-check")
+    assert len(pilot.ends()) == 1
+
+    pilot.done("login-check", "--again")
+
+    assert pilot.ends()[-1] == ("login-check", "passed")
+    pilot.done("run")
+    assert pilot.ends()[-1][1] == "done"
+    pilot.assert_token_not_kept()
+    assert pilot.scratch() == []
+
+
+def test_a_login_check_with_a_reply_passes_although_its_budget_ran_out(pilot: Pilot) -> None:
+    pilot.configure()
+    pilot.plan()
+    pilot.control(login="over-budget")
+
+    pilot.done("login-check")
+
+    assert pilot.ends() == [("login-check", "passed")]
+    assert pilot.charges()[0] >= 0.06
+    assert pilot.scratch() == []

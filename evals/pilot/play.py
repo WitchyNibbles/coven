@@ -338,13 +338,13 @@ def _command(job: Job, run: _Run, message: str) -> list[str]:
     ]
 
 
-def _environment(job: Job, token_fd: int) -> dict[str, str]:
-    """The whole environment of a turn: nothing of the harness's own is in it."""
+def box_environment(home: Path, extra: Mapping[str, str], token_fd: int) -> dict[str, str]:
+    """The whole environment of the CLI in a box: nothing of the harness's own is in it."""
     return {
         "PATH": "/usr/local/bin:/usr/bin:/bin",
         "LANG": "C.UTF-8",
         "TERM": "dumb",
-        "HOME": str(job.home),
+        "HOME": str(home),
         "CLAUDE_CODE_TMPDIR": str(BOX_TMP),
         "COVEN_SESSION_ROLE": "pm",
         "DISABLE_AUTOUPDATER": "1",
@@ -353,13 +353,13 @@ def _environment(job: Job, token_fd: int) -> dict[str, str]:
         "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(OUTPUT_BOUND),
         "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": str(SUBAGENTS),
         "HTTPS_PROXY": "http://127.0.0.1:{port}",  # the forwarder fills in its port
-        **job.extra_env,
+        **extra,
         DESCRIPTOR_VARIABLE: str(token_fd),
     }
 
 
 @contextlib.contextmanager
-def _token_pipe(token: str) -> Iterator[int]:
+def token_pipe(token: str) -> Iterator[int]:
     """The end to read of a new pipe that holds the token, for one process."""
     data = token.encode()
     if len(data) > select.PIPE_BUF:  # the write would wait for a reader that is not there yet
@@ -461,7 +461,7 @@ def _run_cli(
         frozen.superpowers: job.box / "superpowers",
         **forwarder_bind(job.socket),
     }
-    with _token_pipe(job.token) as token_fd:
+    with token_pipe(job.token) as token_fd:
         inner = forwarded(job.socket, _command(job, run, message), fds=(token_fd,))
         with (
             box_argv(job.box, job.work, inner, read_only=places) as boxed,
@@ -469,7 +469,7 @@ def _run_cli(
                 boxed.argv,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                env=_environment(job, token_fd),
+                env=box_environment(job.home, job.extra_env, token_fd),
                 pass_fds=(*boxed.pass_fds, token_fd),
             ) as process,
         ):
@@ -478,7 +478,7 @@ def _run_cli(
 
 
 @dataclass
-class _Heard:
+class Heard:
     """What the stream of one turn said."""
 
     results: list[dict[str, object]] = field(default_factory=list)
@@ -503,8 +503,8 @@ def _failed_calls(line: Mapping[str, object]) -> Iterator[str]:
             yield str(block.get("tool_use_id"))
 
 
-def _listen(stream: bytes) -> _Heard:
-    heard = _Heard()
+def listen(stream: bytes) -> Heard:
+    heard = Heard()
     skills: dict[str, str] = {}  # by call, those that have not failed
     for line in records(stream):
         match line.get("type"):
@@ -532,7 +532,7 @@ def _total(result: Mapping[str, object]) -> float | None:
     return float(value)
 
 
-def _settled(heard: _Heard, measured: float | None) -> float | None:
+def settled(heard: Heard, measured: float | None) -> float | None:
     """The CLI's total of a turn that ended by itself, when it can be taken for one."""
     if not heard.results or heard.trailing:
         return None
@@ -552,7 +552,7 @@ def _spent_up(job: Job, run: _Run, total: float | None, measured: float) -> bool
     return total >= job.limits.stop * cap or round(total - run.total, 9) >= _budget(job, run)
 
 
-def _judge(job: Job, run: _Run, heard: _Heard, code: int) -> tuple[str, str]:
+def _judge(job: Job, run: _Run, heard: Heard, code: int) -> tuple[str, str]:
     """The end a turn that ended by itself brings, and why; "" when the PM's message decides."""
     reading = _read(job, run)
     if fault := _unreadable(reading):
@@ -571,7 +571,7 @@ def _judge(job: Job, run: _Run, heard: _Heard, code: int) -> tuple[str, str]:
     return "", ""
 
 
-def _note(run: _Run, heard: _Heard) -> tuple[str, str] | None:
+def _note(run: _Run, heard: Heard) -> tuple[str, str] | None:
     """Add what a turn said to the run; the PM's message of that turn, its last."""
     run.retries += heard.retries
     run.skills += heard.skills
@@ -597,14 +597,14 @@ def _take_turn(job: Job, run: _Run, message: str) -> tuple[str, str]:
         run.refused += refused
         stream.seek(start)
         errors.seek(error_start)
-        heard = _listen(stream.read())
+        heard = listen(stream.read())
         complaint = errors.read().decode(errors="replace")
     run.turns += 1
     found = _note(run, heard)
     measured = None if _read(job, run).measured is None else run.seen
     end, reason = (killed, "") if killed else _judge(job, run, heard, code)
     if not killed:
-        run.settled = _settled(heard, measured)
+        run.settled = settled(heard, measured)
     total = _total(heard.results[-1]) if heard.results else None
     run.total = run.total if total is None else total
     run.spent = max(run.spent, run.total, run.seen)

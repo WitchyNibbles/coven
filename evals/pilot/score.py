@@ -74,6 +74,7 @@ class Score:
     changed_tests: tuple[str, ...]
     route_note: str  # "", "off route" or "without SDD"
     solved: bool  # every hidden check passes and no regression
+    starting_tests_unreported: bool = False  # on the result; its regressions say nothing then
 
 
 @dataclass(frozen=True)
@@ -182,6 +183,8 @@ def _measured(task: Task, change: _Change, route_note: str) -> Score:
         ),
         route_note=route_note,
         solved=all(checks.values()) and not regressions,
+        # a box that was cut at its time limit, or code that ends the process of its tests
+        starting_tests_unreported=not now,
     )
 
 
