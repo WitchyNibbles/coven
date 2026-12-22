@@ -1,0 +1,26 @@
+import unittest
+from datetime import date
+
+from birdlog.contract import FormatError, Sighting
+from birdlog.readers.commas import read
+
+HEADER = "day,species,count,place\n"
+
+
+class CommasTest(unittest.TestCase):
+    def test_a_quoted_field_holds_a_comma(self) -> None:
+        text = HEADER + '2026-03-06,"gull, black-headed",2,pond\n'
+
+        self.assertEqual(
+            read(text), [Sighting(date(2026, 3, 6), "gull, black-headed", 2, "pond")]
+        )
+
+    def test_a_bad_record_is_refused_with_its_first_line(self) -> None:
+        with self.assertRaises(FormatError) as raised:
+            read(HEADER + '\n2026-03-06,coot,0,"north\nbank"\n')
+
+        self.assertEqual(raised.exception.line, 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

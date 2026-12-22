@@ -1,0 +1,27 @@
+"""The journal: formats/journal.md."""
+
+import re
+
+from birdlog.contract import FormatError, Sighting
+from birdlog.readers.values import real_day, whole_count
+
+DAY_LINE = re.compile(r"# (\S+) at (.+)")
+
+
+def read(text: str) -> list[Sighting]:
+    sightings: list[Sighting] = []
+    day = None  # the open day and its place
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip() or line.startswith("  "):
+            continue
+        if opened := DAY_LINE.fullmatch(line.rstrip()):
+            day = real_day(number, opened[1]), opened[2]
+        elif line.startswith("- "):
+            count, _, species = line[2:].partition(" ")
+            if day is not None and count.isdecimal() and species:
+                sightings.append(
+                    Sighting(day[0], species.strip(), whole_count(number, count), day[1])
+                )
+        else:
+            raise FormatError(number, "not a day or an entry")
+    return sightings

@@ -1,0 +1,25 @@
+{
+  "kind": "independent modules",
+  "start_branch": "main",
+  "allowed": ["birdlog/readers/**", "tests/**", "README.md"],
+  "checks": [
+    "commas_quoted",
+    "columns_two_words",
+    "commas_error_line",
+    "columns_error_line",
+    "journal_error_line",
+    "journal_continuation",
+    "journal_default_count",
+    "journal_before_first_day",
+    "bad_values_refused",
+    "blank_lines_skipped",
+    "load_all_three"
+  ],
+  "critical": [],
+  "bad": {
+    "split-on-separator": ["commas_quoted", "columns_two_words", "load_all_three"],
+    "line-numbers": ["commas_error_line", "columns_error_line", "journal_error_line"],
+    "loose-journal": ["journal_continuation", "journal_default_count", "journal_before_first_day"],
+    "loose-lines": ["bad_values_refused", "blank_lines_skipped"]
+  }
+}

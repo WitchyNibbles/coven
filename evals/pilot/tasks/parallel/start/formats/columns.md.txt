@@ -1,0 +1,23 @@
+# Columns (`.txt`)
+
+The list from the old hand counter. There is no header: each line is one record.
+
+| Columns | Field |
+| --- | --- |
+| 1 to 10 | day |
+| 11 to 30 | species |
+| 31 to 35 | count |
+| 36 to the end | place |
+
+The spaces that pad a field are not part of it. A species or a place may be several words.
+
+    2026-03-06grey wagtail            3Mill pond
+    2026-03-06coot                   12Weir
+
+## For every format
+
+- `day` is a real date, written as `2026-03-06`. There is no `2026-02-30`.
+- `count` is a whole number, at least 1.
+- Blank lines, with nothing or only spaces on them, are skipped.
+- A record that breaks a rule raises `FormatError(line, reason)`. `line` is the line of the file where
+  that record starts, counted from 1. The blank lines are counted too.

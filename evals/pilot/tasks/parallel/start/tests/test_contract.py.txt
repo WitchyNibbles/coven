@@ -1,0 +1,14 @@
+import unittest
+
+from birdlog.contract import FormatError
+
+
+class FormatErrorTest(unittest.TestCase):
+    def test_it_keeps_the_line_and_the_reason(self) -> None:
+        error = FormatError(3, "no count")
+
+        self.assertEqual((error.line, error.reason), (3, "no count"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,18 @@
+"""The values every format writes in the same way."""
+
+from datetime import date
+
+from birdlog.contract import FormatError
+
+
+def real_day(line: int, text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise FormatError(line, f"{text!r} is no date") from None
+
+
+def whole_count(line: int, text: str) -> int:
+    if not text.isdecimal() or int(text) < 1:
+        raise FormatError(line, f"{text!r} is no count")
+    return int(text)

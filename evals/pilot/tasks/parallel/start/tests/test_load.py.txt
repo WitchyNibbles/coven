@@ -1,0 +1,14 @@
+import unittest
+from pathlib import Path
+
+from birdlog.load import load
+
+
+class LoadTest(unittest.TestCase):
+    def test_an_ending_without_a_reader_is_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            load(Path("birds.xml"))
+
+
+if __name__ == "__main__":
+    unittest.main()

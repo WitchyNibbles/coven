@@ -1,0 +1,24 @@
+# Journal (`.log`)
+
+Notes typed by hand.
+
+    # 2026-03-06 at Mill pond
+    - 3 coot
+    - teal
+    - 2 great crested
+      grebe
+
+- A line `# <day> at <place>` opens a day. The entries under it are of that day and place.
+- A line `- <count> <species>` is an entry. `- <species>`, with no count, means one.
+- A line that starts with two spaces continues the species name of the entry above it: its words are
+  added to the name after one space.
+- Any other line breaks a rule, and so does an entry before the first day.
+
+## For every format
+
+- `day` is a real date, written as `2026-03-06`. There is no `2026-02-30`.
+- `count` is a whole number, at least 1.
+- Blank lines, with nothing or only spaces on them, are skipped, also those that start with two
+  spaces.
+- A record that breaks a rule raises `FormatError(line, reason)`. `line` is the line of the file where
+  that record starts, counted from 1. The blank lines are counted too.
