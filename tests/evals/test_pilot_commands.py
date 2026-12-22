@@ -140,14 +140,14 @@ class Pilot:
         assert TOKEN not in said
         return said
 
-    def start(self, *words: str) -> subprocess.Popen[str]:
+    def start(self, *words: str, **env: str) -> subprocess.Popen[str]:
         return subprocess.Popen(
             self.words(*words),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            env=self.env,
+            env=self.env | env,
             start_new_session=True,
         )
 
@@ -661,3 +661,149 @@ def test_the_readme_names_every_flag_of_the_pilot_and_no_other() -> None:
     about = (EVALS / "README.md").read_text("utf-8").partition("\n## The adaptive pilot\n")[2]
 
     assert set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", about)) == flags - {"--help"}
+
+
+# What a run left is saved
+
+
+# Put on the harness's path as `sitecustomize.py`: what happens when a run's bundle is copied out of
+# its scratch folder. It marks that the copy has begun, waits for the test's word, and then lets the
+# copy go on, or writes half of it and finds the disk full.
+COPY_GATE = """\
+import errno, os, shutil, time
+from pathlib import Path
+
+gate = Path(os.environ.get("PILOT_TEST_GATE", "/nowhere"))
+copyfile = shutil.copyfile
+
+
+def gated(source, target, **options):
+    if gate.is_dir() and Path(source).parts[-2:] == ("keep", "result.bundle"):
+        (gate / "copying").touch()
+        end = time.monotonic() + 60
+        while not (gate / "go").exists() and time.monotonic() < end:
+            time.sleep(0.02)
+        if (gate / "full").exists():
+            Path(target).write_bytes(Path(source).read_bytes()[:100])
+            raise OSError(errno.ENOSPC, "No space left on device", str(target))
+    return copyfile(source, target, **options)
+
+
+shutil.copyfile = gated
+"""
+
+
+class Gate:
+    """Holds the harness where it copies a run's bundle."""
+
+    def __init__(self, base: Path) -> None:
+        self.folder = base / "gate"
+        self.folder.mkdir()
+        (self.folder / "sitecustomize.py").write_text(COPY_GATE, encoding="utf-8")
+        self.env = {"PYTHONPATH": str(self.folder), "PILOT_TEST_GATE": str(self.folder)}
+
+    def open(self) -> None:
+        (self.folder / "go").touch()
+
+    def fill_the_disk(self) -> None:
+        (self.folder / "full").touch()
+        self.open()
+
+    def wait(self, harness: subprocess.Popen[str]) -> None:
+        copying = self.folder / "copying"
+        wait_until(lambda: copying.exists() or harness.poll() is not None, 120)
+        assert copying.exists(), harness.communicate(timeout=30)
+
+
+def test_a_run_whose_bundle_cannot_be_copied_is_a_fault_and_stops_the_campaign(
+    pilot: Pilot,
+) -> None:
+    order = pilot.ready()
+    gate = Gate(pilot.base)
+    gate.fill_the_disk()
+
+    ran = pilot.command("run", "--cells", "2", **gate.env)
+
+    assert ran.returncode == 1, ran.stdout + ran.stderr
+    assert "Traceback" not in ran.stderr
+    assert f"{order[0]}: what it left could not all be kept" in ran.stderr
+    assert "No space left" in ran.stderr
+    assert pilot.ends()[1:] == [(order[0], "crash")]
+    said = json.loads((pilot.state / "runs" / order[0] / "outcome.json").read_text())
+    assert pilot.charges()[-1] == pytest.approx(max(said["settled"], said["measured"]))
+    assert pilot.scratch() == []
+    assert list((pilot.state / "runs" / order[0]).glob("result.bundle*")) == []
+    pilot.done("score")
+    out = pilot.base / "report.md"
+    pilot.done("report", "--out", str(out))
+    assert "no verdict, a fault" in out.read_text()
+
+
+@pytest.mark.parametrize(
+    ("stop", "code"), [(signal.SIGINT, 130), (signal.SIGTERM, 143)], ids=["ctrl-c", "term"]
+)
+def test_a_stop_while_a_run_is_copied_waits_until_it_is_saved_and_settled(
+    stop: signal.Signals, code: int, pilot: Pilot
+) -> None:
+    order = pilot.ready()
+    gate = Gate(pilot.base)
+    harness = pilot.start("run", "--cells", "2", **gate.env)
+    try:
+        gate.wait(harness)
+        harness.send_signal(stop)
+        gate.open()
+        out, errors = harness.communicate(timeout=60)
+    finally:
+        harness.kill()
+        harness.wait(timeout=30)
+
+    assert harness.returncode == code, out + errors
+    assert "Traceback" not in errors
+    assert pilot.ends()[1:] == [(order[0], "done")]
+    assert (pilot.state / "runs" / order[0] / "result.bundle").is_file()
+    assert pilot.scratch() == []
+
+
+def test_a_second_stop_while_a_run_is_copied_ends_it_at_once_as_a_fault(pilot: Pilot) -> None:
+    order = pilot.ready()
+    gate = Gate(pilot.base)
+    harness = pilot.start("run", **gate.env)
+    try:
+        gate.wait(harness)
+        harness.send_signal(signal.SIGINT)
+        harness.send_signal(signal.SIGTERM)
+        out, errors = harness.communicate(timeout=30)
+    finally:
+        harness.kill()
+        harness.wait(timeout=30)
+
+    assert harness.returncode in {130, 143}, out + errors
+    assert "Traceback" not in errors
+    assert pilot.ends()[1:] == [(order[0], "crash")]
+    assert list((pilot.state / "runs" / order[0]).glob("result.bundle*")) == []
+    assert pilot.scratch() == []
+
+
+def test_a_run_whose_end_cannot_be_written_is_told_and_charged_by_the_next_call(
+    pilot: Pilot,
+) -> None:
+    order = pilot.ready()
+    gate = Gate(pilot.base)
+    ledger = pilot.state / "ledger.jsonl"
+    harness = pilot.start("run", **gate.env)
+    try:
+        gate.wait(harness)
+        ledger.chmod(0o400)
+        gate.open()
+        out, errors = harness.communicate(timeout=60)
+    finally:
+        ledger.chmod(0o600)
+        harness.kill()
+        harness.wait(timeout=30)
+
+    assert harness.returncode == 1, out + errors
+    assert "Traceback" not in errors
+    assert "could not be written to the ledger" in errors
+    pilot.done("score")
+    assert pilot.ends()[1:] == [(order[0], "crash")]
+    assert pilot.scratch() == []

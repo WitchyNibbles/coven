@@ -7,14 +7,17 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import signal
 import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from types import FrameType
 
-from scratch import SetupError, newest_superpowers, read_token
+from scratch import SetupError, first_line, newest_superpowers, read_token
 
 from coven import paths
+from coven.proc import PARENT_SIGNALS
 from pilot.fixtures import load_tasks
 from pilot.ledger import (
     RECOVERED,
@@ -86,6 +89,53 @@ def recovered(state: Path, caps: Config) -> Iterator[Campaign]:
         yield campaign
 
 
+class NotKept(Exception):
+    """A step's files could not be saved, or its end could not be written: the message says where
+    things stand."""
+
+
+@contextlib.contextmanager
+def _first_stop_held() -> Iterator[None]:
+    """The first Ctrl-C, TERM or HUP while inside acts on the way out; a second one acts at once."""
+    held: list[int] = []
+    stops = (signal.SIGINT, *PARENT_SIGNALS)
+    previous = {signum: signal.getsignal(signum) for signum in stops}
+
+    def restore() -> None:
+        for signum, handler in previous.items():
+            signal.signal(signum, signal.SIG_DFL if handler is None else handler)
+
+    def hold(signum: int, _frame: FrameType | None) -> None:
+        held.append(signum)
+        restore()
+
+    for signum in previous:
+        signal.signal(signum, hold)
+    try:
+        yield
+    finally:
+        restore()
+    if held:
+        signal.raise_signal(held[0])
+
+
+def _copy_whole(source: str, target: str) -> None:
+    """A kept file is whole or not there: `score` cannot read half a bundle."""
+    draft = Path(f"{target}.part")
+    try:
+        shutil.copy2(source, draft)
+        draft.replace(target)
+    finally:
+        draft.unlink(missing_ok=True)
+
+
+def _first_reason(error: OSError) -> str:
+    """`shutil.Error` holds a (source, target, reason) for each file that failed."""
+    if isinstance(error, shutil.Error) and isinstance(error.args[0], list):
+        return str(error.args[0][0][2])
+    return str(error)
+
+
 @dataclass
 class Bill:
     """One started step: its scratch folder, and what its body says it cost."""
@@ -115,14 +165,42 @@ def billed(
         bill.kept.mkdir(parents=True, exist_ok=True)
         yield bill
     finally:
-        try:
-            if (root / "keep").is_dir():
-                shutil.copytree(root / "keep", bill.kept, dirs_exist_ok=True)
-        finally:
-            if not bill.end:
-                bill.end, bill.measured = RECOVERED, measured_cost(root)
-            campaign.settle(name, charge(reserve, bill.settled, bill.measured), bill.end)
-            campaign.recover(measured_cost)
+        with _first_stop_held():
+            _keep_and_settle(campaign, name, reserve, bill)
+
+
+def _keep_and_settle(campaign: Campaign, name: str, reserve: float, bill: Bill) -> None:
+    """Saves what `root/keep` holds, charges `name` and deletes the scratch folder. A copy that
+    does not finish makes the step a fault."""
+    if not bill.end:
+        bill.end, bill.measured = RECOVERED, measured_cost(bill.root)
+    charged = charge(reserve, bill.settled, bill.measured)
+    saved = False
+    try:
+        if (bill.root / "keep").is_dir():
+            shutil.copytree(
+                bill.root / "keep", bill.kept, dirs_exist_ok=True, copy_function=_copy_whole
+            )
+        saved = True
+    except OSError as error:
+        raise NotKept(
+            f"{name}: what it left could not all be kept in {bill.kept}"
+            f" ({first_line(_first_reason(error), '')}). It is settled as a fault ({RECOVERED}) and charged,"
+            " its scratch folder is deleted, and the campaign stops here."
+        ) from error
+    finally:
+        _settle(campaign, name, charged, bill.end if saved else RECOVERED)
+
+
+def _settle(campaign: Campaign, name: str, charged: float, end: str) -> None:
+    try:
+        campaign.settle(name, charged, end)
+        campaign.recover(measured_cost)
+    except OSError as error:
+        raise NotKept(
+            f"{name}: its end could not be written to the ledger ({error}). The next command"
+            " charges it and deletes its scratch folder."
+        ) from error
 
 
 def run_cells(

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from pilot import campaign
 from pilot.box import BoxError
+from pilot.campaign import NotKept
 from pilot.ledger import Refused
 from pilot.login import login_check
 from pilot.play import FAULTS
@@ -123,6 +124,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (Refused, SetupError, UsageError, BoxError) as error:
         print(f"pilot: {error}", file=sys.stderr)
         return REFUSED
+    except NotKept as error:
+        print(f"pilot: {error}", file=sys.stderr)
+        return FAILED
     except KeyboardInterrupt:
         return INTERRUPTED
 
