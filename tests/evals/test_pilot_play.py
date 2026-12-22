@@ -1206,6 +1206,43 @@ def test_what_the_repo_runs_at_the_end_cannot_change_what_was_measured(
     assert not (root / "box/home/.claude").exists()  # it did run
 
 
+LEDGER = {
+    "shell": "folder=.worktrees/result/.superpowers/adaptive && mkdir -p $folder"
+    " && echo 'Strategy: direct' > $folder/task-1.md && echo '*' > $folder/.gitignore"
+}
+
+
+def test_a_ledger_file_that_cannot_be_read_does_not_cost_the_run_its_result(
+    rig: Rig, root: Path
+) -> None:
+    file = ".worktrees/result/.superpowers/adaptive/task-2.md"
+    shut = f"echo more > {file} && chmod 000 {file}"
+
+    outcome = rig.run(root, done(1, 0.1, solve(), LEDGER, {"shell": shut}))
+
+    assert outcome.end == "done"
+    assert "result.bundle" in kept_bytes(root)
+    assert "Strategy: direct" in outcome.strategy
+    assert "task-2.md" in outcome.strategy  # which file was left out
+
+
+@pytest.mark.parametrize(
+    ("script", "bundle_kept"),
+    [("LEFT", True), ("OBJECTS_LISTED", True), ("BUNDLE", False), ("UNBUNDLE", False)],
+)
+def test_a_script_that_fails_costs_only_what_it_reads(
+    rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch, script: str, bundle_kept: bool
+) -> None:
+    monkeypatch.setattr(rig.play, script, "exit 1")
+
+    outcome = rig.run(root, done(1, 0.1, solve(), LEDGER))
+
+    assert outcome.end == "crash"
+    assert ("result.bundle" in kept_bytes(root)) is bundle_kept  # never one not searched
+    assert "Strategy: direct" in outcome.strategy
+    assert (outcome.left == "") == (script == "LEFT")
+
+
 def test_the_repo_the_agent_wrote_is_read_only_in_boxes_that_hold_no_more_than_it(
     rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

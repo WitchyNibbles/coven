@@ -128,7 +128,7 @@ git branch -a -v
 STRATEGY: Final = r"""
 git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r tree; do
     find "$tree/.superpowers/adaptive" -maxdepth 1 -type f -name '*.md' -print0 2>/dev/null |
-        sort -z | xargs -0 -r head -qc 100000 --
+        sort -z | xargs -0 -r head -qc 100000 -- 2>&1 || true  # a file it cannot read is named
 done
 """
 COMMITS: Final = "git rev-list --all --reflog"
@@ -707,19 +707,34 @@ def _in_box(root: Path, cwd: Path, script: str) -> bytes:
     return done.stdout
 
 
-def _evidence(job: _Job) -> _Evidence:
-    def read(script: str) -> bytes:
-        return _in_box(job.box, job.work, script)
+def _evidence(job: _Job, run: _Run) -> _Evidence:
+    """What can be read of the repo. A script that fails ends the run as a crash and costs only
+    what it reads, so that the run can still be scored."""
 
-    commits = frozenset(read(COMMITS).decode(errors="replace").split())
-    left = read(LEFT).decode(errors="replace")
-    strategy = read(STRATEGY).decode(errors="replace")
-    objects, bundle = read(OBJECTS_LISTED), read(BUNDLE)
-    scan = job.root / "scan"
-    scan.mkdir()
-    (scan / "result.bundle").write_bytes(bundle)
-    unpacked = _in_box(scan, scan, UNBUNDLE)  # what the bundle holds, whatever the repo says
-    return _Evidence(commits, left, strategy, objects + unpacked, bundle)
+    def read(script: str, root: Path = job.box, cwd: Path = job.work) -> bytes | None:
+        try:
+            return _in_box(root, cwd, script)
+        except ERRORS as error:
+            run.fail(first_line(str(error), job.token))
+            return None
+
+    def said(script: str) -> str:
+        return (read(script) or b"").decode(errors="replace")
+
+    bundle, unpacked = read(BUNDLE), None  # first: without it there is nothing to score
+    if bundle is not None:
+        scan = job.root / "scan"
+        scan.mkdir()
+        (scan / "result.bundle").write_bytes(bundle)
+        unpacked = read(UNBUNDLE, scan, scan)  # what the bundle holds, whatever the repo says
+    objects = read(OBJECTS_LISTED) or b""
+    return _Evidence(
+        commits=frozenset(said(COMMITS).split()),
+        left=said(LEFT),
+        strategy=said(STRATEGY),
+        objects=objects + (unpacked or b""),
+        bundle=b"" if unpacked is None else bundle or b"",  # what was not searched is not kept
+    )
 
 
 def _holds(token: str, *contents: bytes) -> bool:
@@ -836,7 +851,7 @@ def _close(job: _Job, run: _Run, facts: dict[str, str]) -> Outcome:
     except OSError as error:  # its message can name a file of the agent's
         run.fail(first_line(str(error), job.token))
     try:
-        evidence = _evidence(job)
+        evidence = _evidence(job, run)
     except ERRORS as error:
         evidence = _Evidence()
         run.fail(first_line(str(error), job.token))
