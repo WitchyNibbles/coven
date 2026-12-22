@@ -827,11 +827,31 @@ def test_undo_preserves_a_cache_with_additional_versions(
         native.forget_marketplace()
     native.calls.clear()
     assert _setup("--undo") == 1
-    refusal = f"{native.cache.parent}: plugin cache has additional versions"
+    refusal = f"{native.cache.parent}: plugin cache has additional versions: 0.0.1; preserved"
     assert refusal in capsys.readouterr().err
     assert ["plugin", "remove", PLUGIN, "--json"] not in native.calls
     assert native.cache.is_dir()
     assert other.is_dir()
+
+
+@pytest.mark.parametrize(
+    ("found", "holds"),
+    [(["98.0.0"], "98.0.0"), (["98.0.0", "0.0.1"], "0.0.1, 98.0.0"), ([], "nothing")],
+    ids=["one", "two", "none"],
+)
+def test_undo_names_what_a_cache_without_the_expected_version_holds(
+    native: FakeCodex, found: list[str], holds: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    shutil.rmtree(native.cache)
+    for name in found:
+        (native.cache.parent / name).mkdir()
+    assert _setup("--undo") == 1
+    error = capsys.readouterr().err
+    refusal = f"plugin cache holds {holds}, not the expected {native.version}; preserved"
+    assert f"{native.cache.parent}: {refusal}" in error
+    assert "additional versions" not in error
+    assert sorted(path.name for path in native.cache.parent.iterdir()) == sorted(found)
 
 
 CACHE_FOLDERS = [

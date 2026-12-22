@@ -371,8 +371,15 @@ def _verify_cache(home: Path, source: Source) -> None:
 
 
 def _verify_only_version(cache: Path) -> None:
-    if set(cache.parent.iterdir()) != {cache}:
-        raise CovenError(f"{cache.parent}: plugin cache has additional versions; preserved")
+    found = {path.name for path in cache.parent.iterdir()}
+    if found == {cache.name}:
+        return
+    names = ", ".join(sorted(found - {cache.name})) or "nothing"
+    if cache.name in found:
+        problem = f"has additional versions: {names}"
+    else:
+        problem = f"holds {names}, not the expected {cache.name}"
+    raise CovenError(f"{cache.parent}: plugin cache {problem}; preserved")
 
 
 def _native_conflicts(home: Path, source: Source, state: NativeState, *, owns_plugin: bool) -> None:
