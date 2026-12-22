@@ -8,7 +8,6 @@ it. On the host what it holds is plain files.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import re
 import shlex
@@ -27,7 +26,7 @@ from scratch import git
 from pilot.box import BoxError
 from pilot.evidence import in_box
 from pilot.fixtures import RESULT_BRANCH, Task, build_repo, load_tasks, run_checks, run_tests
-from pilot.ledger import ROUTES, Cell
+from pilot.ledger import ROUTES, Cell, by_digest
 from pilot.play import ADAPTIVE, Outcome
 
 ADAPTIVE_SKILL: Final = "coven:adaptive-development"
@@ -235,11 +234,9 @@ def _sheet(diffs: Mapping[str, str]) -> str:
 
 def _labelled(tasks: Mapping[str, Task], seed: int) -> dict[str, Cell]:
     """Every cell of a campaign under its label: letters in the order that `seed` gives."""
-    cells = sorted(
-        (Cell(task, route) for task in tasks for route in ROUTES),
-        key=lambda cell: hashlib.sha256(f"{seed}:blind:{cell.name}".encode()).digest(),
-    )
-    return dict(zip(string.ascii_uppercase, cells, strict=False))
+    cells = {cell.name: cell for cell in (Cell(task, route) for task in tasks for route in ROUTES)}
+    ordered = [cells[name] for name in by_digest(tuple(cells), f"{seed}:blind")]
+    return dict(zip(string.ascii_uppercase, ordered, strict=False))
 
 
 def write_blind_diffs(state: Path, seed: int) -> None:

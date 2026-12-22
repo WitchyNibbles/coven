@@ -84,18 +84,19 @@ class Cell:
         return f"{self.task}-{self.route}"
 
 
-def _by_digest(tasks: Sequence[str], salt: str) -> list[str]:
-    return sorted(tasks, key=lambda task: hashlib.sha256(f"{salt}:{task}".encode()).digest())
+def by_digest(names: Sequence[str], salt: str) -> list[str]:
+    """`names` in the order of the SHA-256 of `salt` and name: the same for the same salt."""
+    return sorted(names, key=lambda name: hashlib.sha256(f"{salt}:{name}".encode()).digest())
 
 
 def plan_order(tasks: Sequence[str], seed: int) -> tuple[Cell, ...]:
     """The cells in the order `seed` gives: the tasks by the SHA-256 of seed and task, both routes
     of a task back to back, and half of the tasks, picked by a second digest, with `default`
     first."""
-    default_first = set(_by_digest(tasks, f"{seed}:first")[: len(tasks) // 2])
+    default_first = set(by_digest(tasks, f"{seed}:first")[: len(tasks) // 2])
     return tuple(
         Cell(task, route)
-        for task in _by_digest(tasks, str(seed))
+        for task in by_digest(tasks, str(seed))
         for route in (ROUTES if task in default_first else ROUTES[::-1])
     )
 
