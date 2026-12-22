@@ -127,8 +127,9 @@ class Rig:
         task: str = "bugfix",
         route: str = "default",
         limits: Any = None,
+        signals: bool = False,  # this test sends a stop signal itself
     ) -> Any:
-        return self.play.play(
+        outcome = self.play.play(
             self.task(task),
             route,
             root,
@@ -139,6 +140,11 @@ class Rig:
             extra_env=self.scenario(*turns),
             network=self.offline,
         )
+        if outcome.end == "stopped" and not signals:  # `play` only notes it, and pytest goes on
+            pytest.exit(
+                "a stop signal came during a pilot run: the suite ends here", returncode=130
+            )
+        return outcome
 
     def starts(self) -> list[dict[str, Any]]:
         """What each start of the fake saw, in order."""
@@ -197,6 +203,14 @@ def kept_bytes(root: Path) -> dict[str, bytes]:
         for file in sorted(folder.rglob("*"))
         if file.is_file()
     }
+
+
+# The rig itself
+
+
+def test_a_stop_signal_that_no_test_sent_ends_the_suite(rig: Rig, root: Path) -> None:
+    with pytest.raises(pytest.exit.Exception, match="stop signal"):
+        rig.run(root, [{"signal": "SIGINT"}, HANG])
 
 
 # The messages
@@ -703,7 +717,8 @@ def test_a_signal_kills_the_box_and_ends_the_run_as_stopped(
     try:
         ours = signal.getsignal(signum)
         so_far = {"result": "Still at it.", "total": 0.1}  # no total of the killed turn
-        outcome = rig.run(root, [small(), so_far, {"signal": signum.name}, HANG], done())
+        steps = [small(), so_far, {"signal": signum.name}, HANG]
+        outcome = rig.run(root, steps, done(), signals=True)
         after = signal.getsignal(signum)
     finally:
         signal.signal(signum, previous)
