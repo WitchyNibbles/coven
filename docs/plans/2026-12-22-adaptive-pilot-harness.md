@@ -157,9 +157,9 @@ judge, statistics, a resume of an interrupted run, and any command that replays 
 | `evals/pilot/preflight.py`, `fake_api.py` | The free check with the real CLI |
 
 Tests are `tests/evals/test_pilot_<module>.py`. They put `tests/evals/fake_bwrap.py` first on `PATH`: it
-links the read-only sources to their places, runs the command after `--`, and kills every descendant
-when the command ends, TERM comes or its parent dies (a subreaper with a parent-death signal, `prctl`
-through `ctypes`). The ordinary CI job therefore needs no bubblewrap, and the product code has no
+refuses a run without a seccomp filter and puts the run under it, links the read-only sources to
+their places, runs the command after `--`, and kills every descendant when the command ends, TERM comes
+or its parent dies (a subreaper with a parent-death signal, `prctl` through `ctypes`). The ordinary CI job therefore needs no bubblewrap, and the product code has no
 unboxed path. `tests/evals/fake_claude.py` plays a session from a scenario file.
 
 Everything a campaign keeps is in `${XDG_STATE_HOME:-~/.local/state}/coven/pilot/`, outside every
@@ -272,20 +272,33 @@ def test_a_second_harness_is_refused_while_the_first_holds_the_lock(): ...
 
 ```python
 def box_argv(root: Path, cwd: Path, command: Sequence[str], *,
-             read_only: Mapping[Path, Path] | None = None) -> list[str]    # source -> place under root
+             read_only: Mapping[Path, Path] | None = None) -> ContextManager[Boxed]
+    # source -> place right under root. Boxed has argv and pass_fds: start it once, inside the block
 def run_boxed(root: Path, cwd: Path, command: Sequence[str], *, env: Mapping[str, str], timeout: float,
               read_only: Mapping[Path, Path] | None = None) -> subprocess.CompletedProcess[bytes]
+def forwarder_bind(socket_path: Path) -> dict[Path, Path]    # the read_only entry `forwarded` needs
 def forwarded(socket_path: Path, command: Sequence[str], *, fds: Sequence[int] = ()) -> list[str]
 def door(socket_path: Path, allowed: str = "api.anthropic.com:443") -> ContextManager[list[str]]
     # yields the list of refused targets, filled while it is open
 ```
 
-`box_argv` gives `bwrap --unshare-all --die-with-parent --new-session --hostname pilot`; `/usr`,
-`/etc/ssl` and `/etc/alternatives` read-only with the usual `/bin`, `/lib`, `/lib64` and `/sbin`
-links; `/etc/passwd` and `/etc/group` from `root/etc`, with one invented user for this uid; own
-`/proc` and `/dev`; `root` writable at its own path; `root/tmp` as `/tmp`, so files there survive from
-one turn to the next; and the `read_only` sources, bound last. Nothing else of the host is visible: no
-home, no Docker socket.
+`box_argv` gives `bwrap --unshare-all --unshare-user --disable-userns --die-with-parent
+--new-session --hostname pilot --seccomp <fd>`; `/usr`, `/etc/ssl` and `/etc/alternatives` read-only
+with the usual `/bin`, `/lib`, `/lib64` and `/sbin` links; `/etc/passwd` and `/etc/group` from
+`root/etc`, with one invented user for this uid; own `/proc` and `/dev`; `root` writable at its own
+path; `root/tmp` as `/tmp`, so files there survive from one turn to the next; the `read_only` sources;
+and `/` read-only last. Nothing else of the host is visible: no home, no Docker socket.
+
+The seccomp filter is there because namespaces do not cover every socket. `AF_VSOCK` is not part of
+the network namespace, and on WSL2 a box without the filter reached the Windows file server over it.
+The filter allows `socket()` for `AF_UNIX`, `AF_INET`, `AF_INET6` and `AF_NETLINK` only, refuses
+`io_uring_setup` (io_uring makes sockets without that syscall) and x32 numbers, and kills a process of
+another architecture. It is written for x86_64. On another machine `box_argv` raises `BoxError`, and
+nothing ever runs without the filter.
+
+A `read_only` place lies right under `root`, and no folder above it can be moved from inside, so a
+command cannot put its own file where a read-only one stood. The forwarder's script is copied into the
+box, so no path of the harness shows there.
 
 `forward.py` runs inside the box. It listens on a free loopback port, pipes every connection to the
 socket, replaces `{port}` in the values of the environment, starts the command with the given file
@@ -648,9 +661,21 @@ adaptive route. Fixed replies, at most 3 per task text:
 
 How a turn runs:
 
-- `root` holds `box/` (home, work, store, plugins, `tmp`), the only part an agent can see, and
+- `root` holds `box/` (home, work, store, `tmp`), the only part an agent can see, and
   `host/` for the stream and stderr, which the harness writes. The frozen CLI and plugins are bound
-  read-only from the campaign folder.
+  read-only from the campaign folder, each at a place right under `box/`.
+- What the box of Task 2 asks of this module (`box/` is the box's `root`):
+  - Each turn enters `box_argv` anew on the main thread, with `forwarder_bind(socket)` among the
+    `read_only` entries, and starts `boxed.argv` once, inside the block, with
+    `start_new_session` and `pass_fds=(*boxed.pass_fds, token_fd)`. `forwarded(socket, ..., fds=(token_fd,))`
+    hands the token on. bwrap reads and closes its own descriptors, and leaving the block closes the
+    harness's copies.
+  - A `read_only` place is a direct child of `box/`, such as `box/claude`, `box/coven` and
+    `box/superpowers`. A folder that would hold several of them is refused.
+  - A `BoxError` on a later turn is a fault of the run: an earlier turn left something in the way. The
+    run is measured, kept and charged like any other fault.
+  - The processes in the box are killed outright and get no TERM, so a transcript or the stream may
+    end in the middle of a line. Reading them has to take that.
 - One turn is one process: `claude -p --agent coven:project-manager --effort high` with both
   `--plugin-dir`, `--setting-sources project --strict-mcp-config`, the PM's permission mode and
   settings, `--disallowedTools WebFetch WebSearch`, `--output-format stream-json --verbose`,
@@ -809,8 +834,11 @@ def test_failed_and_missing_runs_stay_and_a_fault_is_not_a_failed_solution(): ..
 
 **Interfaces:** consumes everything above. Produces the commands:
 
-- `preflight`: free, needs no login, run by hand. It calls `play` with a dummy token, `fake_api` as the
-  `network` and `ANTHROPIC_BASE_URL=http://127.0.0.1:{port}` in `extra_env`. The fake API makes the PM
+- `preflight`: free, needs no login, run by hand. First it asks, with `run_boxed` in the real box, for a
+  socket of family `AF_VSOCK`, and connects it to nothing. Unless that fails with `EAFNOSUPPORT`, it
+  stops there with exit 1: no session starts and `preflight.json` is not written. Then it calls `play`
+  with a dummy token, `fake_api` as the `network` and `ANTHROPIC_BASE_URL=http://127.0.0.1:{port}` in
+  `extra_env`. The fake API makes the PM
   dispatch an implementer and an explorer, lets both run Bash, then sends `DONE` for the first text and
   for a second one. It fails unless: the permission mode is `bypassPermissions`; both plugins loaded;
   the requests of all three roles carry the model and effort of the role file and the output bound;
@@ -838,6 +866,7 @@ def test_failed_and_missing_runs_stay_and_a_fault_is_not_a_failed_solution(): ..
 def test_a_campaign_runs_from_plan_to_report(): ...      # 12 cells, good and bad; no amount in the report
 def test_run_stops_after_a_fault_and_goes_on_with_the_next_cell_when_called_again(): ...
 def test_preflight_fails_for_a_cli_that_ignores_an_effort_or_leaks_the_token(): ...
+def test_preflight_stops_before_any_session_when_the_box_gives_a_vsock_socket(): ...
 def test_run_refuses_without_a_config_a_plan_a_token_or_a_preflight_of_this_code(): ...
 def test_ctrl_c_charges_the_cell_and_leaves_nothing(): ...
 def test_sigkill_is_charged_by_the_next_call_and_leaves_nothing(): ...
