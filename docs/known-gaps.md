@@ -598,6 +598,8 @@ memory in a Codex home. The steps are in [codex/README.md](../codex/README.md).
   in front of that `bash` can run code outside the sandbox in the next session. With zsh or sh only a
   command that asks for `bash` is reached this way. `coven codex doctor` fails in that state, for the
   `PATH` of the terminal you run it in.
+- For the production guard that is planned: a planted `bash` could also skip a guard hook or answer
+  for it (inferred, not run), so the guard on Codex will hold only while doctor's `bash` check passes.
 - The rule for `coven memory save` and `sync` lets a session commit and push the text of any file it
   can read, without asking.
 - That rule names one command line, with a fixed `PATH` and coven by its absolute path, so a
