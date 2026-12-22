@@ -710,7 +710,7 @@ def _undo_preview(home: Path) -> list[str]:
 def _store_writes(home: Path) -> tuple[list[str], bool]:
     """What the rules let a session here write in the store, and whether doctor fails for it."""
     try:
-        return store_rules.report(home, Path.cwd(), store_rules.installed_coven())
+        return store_rules.report(home, Path.cwd(), store_rules.pinned_coven())
     except CovenError as error:
         return [f"Store writes: unknown; {error}"], True
 

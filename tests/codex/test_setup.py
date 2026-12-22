@@ -169,7 +169,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCodex:
     monkeypatch.setenv("CODEX_HOME", str(home))
     monkeypatch.setattr(setup.paths, "root", lambda: source.parent.parent)
     monkeypatch.setattr(runner, "run_reaped", fake.run)
-    monkeypatch.setattr(store_rules, "installed_coven", lambda: COVEN)
+    monkeypatch.setattr(store_rules, "pinned_coven", lambda: COVEN)
     monkeypatch.setattr(hook_state, "app_server", fake.app_server)
     (tmp_path / "work").mkdir()
     monkeypatch.chdir(tmp_path / "work")

@@ -12,11 +12,11 @@ from coven.codex import store_rules
 from coven.errors import CovenError
 
 COVEN = Path("/opt/coven/bin/coven")
-SAVE = "coven memory save x"
+PIN = "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 WIDE = "Store writes: the rules let more than coven's two memory commands out of the sandbox"
 TEXT = [
-    'host_executable(name = "coven", paths = ["/opt/coven/bin/coven"])',
-    'prefix_rule(pattern = ["coven", "memory", ["save", "sync"]], decision = "allow")',
+    f'prefix_rule(pattern = ["/usr/bin/env", "{PIN}", "{COVEN}", "memory", ["save", "sync"]], '
+    'decision = "allow")'
 ]
 # Records its arguments, and answers `execpolicy check` as the file next to it says.
 CODEX = f"""#!{sys.executable}
@@ -44,6 +44,7 @@ class Codex:
     def __init__(self, root: Path) -> None:
         self.programs = root / "programs"
         self.home = root / "codex-home"
+        self.user_home = root / "user-home"
         self.project = root / "project"
         for folder in (self.programs, self.home / "rules", self.project / ".codex/rules"):
             folder.mkdir(parents=True)
@@ -71,9 +72,18 @@ class Codex:
 def codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Codex:
     fake = Codex(tmp_path)
     monkeypatch.setenv("PATH", str(fake.programs))
+    monkeypatch.setenv("HOME", str(fake.user_home))
     monkeypatch.delenv("TMPDIR", raising=False)
     fake.rules()
     return fake
+
+
+def _pinned(*command: str, coven: Path = COVEN) -> str:
+    """The one command line the rule is for, with `command` as coven's arguments."""
+    return " ".join(("/usr/bin/env", PIN, str(coven), *command))
+
+
+SAVE = _pinned("memory", "save", "x")
 
 
 def _text(home: Path) -> list[str]:
@@ -84,12 +94,12 @@ def _text(home: Path) -> list[str]:
     ]
 
 
-def test_the_rules_text_pins_coven_to_its_path() -> None:
+def test_the_rule_names_one_command_line_with_its_path() -> None:
     assert store_rules.rules_text(COVEN) == "\n".join(TEXT) + "\n"
 
 
 def test_a_path_with_a_quote_stays_one_string() -> None:
-    assert '["/opt/a\\"b/coven"]' in store_rules.rules_text(Path('/opt/a"b/coven'))
+    assert ', "/opt/a\\"b/coven", "memory", ' in store_rules.rules_text(Path('/opt/a"b/coven'))
 
 
 def test_an_allowed_save_needs_no_asking(codex: Codex) -> None:
@@ -108,7 +118,15 @@ def test_a_save_that_is_not_allowed_comes_with_the_text(codex: Codex, decision: 
     assert not failed
 
 
-@pytest.mark.parametrize("command", [f"/nonexistent/{SAVE}", "coven approve x"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "coven memory save x",  # the two lines coven printed before the line was pinned
+        "/nonexistent/coven memory save x",
+        "coven approve x",
+        _pinned("approve", "x"),
+    ],
+)
 def test_rules_wider_than_the_two_commands_fail(codex: Codex, command: str) -> None:
     codex.answers({SAVE: "allow", command: "allow"})
 
@@ -245,10 +263,24 @@ def test_a_codex_that_is_gone_is_an_error(codex: Codex) -> None:
         codex.report()
 
 
-def test_coven_is_the_one_on_path(codex: Codex) -> None:
-    assert store_rules.installed_coven() is None
+def _program(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n")
+    path.chmod(0o755)
+    return path
 
-    (codex.programs / "coven").write_text("#!/bin/sh\n")
-    (codex.programs / "coven").chmod(0o755)
 
-    assert store_rules.installed_coven() == codex.programs / "coven"
+def test_coven_is_the_one_on_path_without_a_shim(codex: Codex) -> None:
+    assert store_rules.pinned_coven() is None
+
+    on_path = _program(codex.programs / "coven")
+
+    assert store_rules.pinned_coven() == on_path
+
+
+def test_the_shim_comes_before_the_coven_on_path(codex: Codex) -> None:
+    _program(codex.programs / "coven")
+
+    shim = _program(codex.user_home / ".local/bin/coven")
+
+    assert store_rules.pinned_coven() == shim
