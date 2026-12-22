@@ -315,10 +315,6 @@ def test_a_real_python_passes_the_version_check(codex: Codex) -> None:
     assert codex.report() == (["Store writes: without asking"], False)
 
 
-def test_a_repo_is_marked_by_its_git_folder() -> None:
-    assert store_rules.ROOT_MARKER == ".git"
-
-
 def test_the_programs_are_looked_for_where_the_rules_path_points() -> None:
     assert PIN == f"PATH={SEARCHED}"
 
@@ -342,10 +338,11 @@ def test_every_rules_file_is_asked_about_in_codexs_order(codex: Codex) -> None:
 def test_project_rules_are_read_up_to_the_repos_root(
     codex: Codex, monkeypatch: pytest.MonkeyPatch, repo: bool
 ) -> None:
-    # A `.git` above the temporary folder is not the test's to remove.
-    monkeypatch.setattr(store_rules, "ROOT_MARKER", ".test-repo")
     if repo:
-        (codex.project / ".test-repo").mkdir()
+        (codex.project / ".git").mkdir()
+    else:
+        # A `.git` above the temporary folder is not the test's to remove.
+        monkeypatch.setattr(store_rules, "ROOT_MARKER", ".test-repo")
     at_root = codex.rules("root.rules", of="project")
     inner = codex.project / "src/.codex/rules"
     inner.mkdir(parents=True)
