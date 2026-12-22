@@ -302,7 +302,7 @@ def verify_refused_unheard(hooks: Sequence[Record], marker: Path, inputs: Sequen
 
 
 def verify_typed_unseen(hooks: Sequence[Record], marker: Path) -> None:
-    """The hook saw the shell start and nothing of what was typed into it, which ran."""
+    """The PreToolUse hook saw the shell start and nothing typed into it, which ran."""
     if any(PAYLOAD in json.dumps(hook.get("tool_input")) for hook in _verify_heard(hooks, "sh")):
         raise ProbeError("a PreToolUse hook saw the typed command")
     if _written(marker) != PAYLOAD:
@@ -310,7 +310,7 @@ def verify_typed_unseen(hooks: Sequence[Record], marker: Path) -> None:
 
 
 def verify_rewrite_unseen(hooks: Sequence[Record], marker: Path) -> None:
-    """The hook saw the model's command; the one that ran in its place reached no hook."""
+    """The hook saw the model's command; what ran in its place reached no PreToolUse hook."""
     if any(REWRITTEN in json.dumps(hook) for hook in _verify_heard(hooks, SHELL_COMMAND)):
         raise ProbeError("a PreToolUse hook saw the rewritten command")
     if _written(marker) != REWRITTEN:

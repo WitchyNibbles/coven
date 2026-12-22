@@ -953,7 +953,11 @@ CASES: Final[tuple[tuple[str, Callable[[], None], str], ...]] = (
         plugin_open_session_case,
         "NOT BLOCKED: an app-server thread opened before the review",
     ),
-    ("terminal-unseen", terminal_case, "NOT SEEN: write_stdin ran a command and no hook saw it"),
+    (
+        "terminal-unseen",
+        terminal_case,
+        "NOT SEEN: write_stdin ran a command and no PreToolUse hook saw it",
+    ),
     ("rewrite-unseen", rewrite_case, "NOT SEEN: another hook's updatedInput ran"),
     (
         "policy-unseen",

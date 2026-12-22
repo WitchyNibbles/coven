@@ -977,7 +977,9 @@ def pre_tool_use(folder: Path, command: str, **more: object) -> dict[str, object
 
 def test_a_failed_hooks_block_is_told_from_a_denial(probe: ModuleType) -> None:
     failed = tool_output("Script failed\n", FAILED_HOOK)
-    denied = tool_output("Script failed\n", f"Blocked by PreToolUse hook: {probe.DENY_REASON}")
+    denied = tool_output(
+        "Script failed\n", f"Command blocked by PreToolUse hook: {probe.DENY_REASON}"
+    )
     probe.verify_tool_result(failed, False, probe.FAILED_TEXT)
     for inputs in (denied, tool_output("Script completed\n")):
         with pytest.raises(probe.ProbeError):

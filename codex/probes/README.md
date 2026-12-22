@@ -2,8 +2,8 @@
 
 Checks what the installed Codex CLI does with hooks, tool denial, custom roles,
 child agents, resume and fork. It also checks what a failed hook does, what a
-plugin's hooks need before they run, which calls no hook sees, and what the
-sandbox protects. Run it from the repo root:
+plugin's hooks need before they run, which calls no `PreToolUse` hook sees, and
+what the sandbox protects. Run it from the repo root:
 
 ```sh
 uv run python codex/probes/native_runtime.py
@@ -19,8 +19,8 @@ One line per case, then a count. It exits 1 if any case fails.
 
 `PASS` means the CLI behaved as recorded. It does not always mean a call was
 stopped. A line that starts with `NOT BLOCKED` passes when the call ran, and one
-with `NOT SEEN` passes when something ran that no hook was shown. These are gaps a
-guard on Codex has to live with or close.
+with `NOT SEEN` passes when something ran that no `PreToolUse` hook was shown.
+These are gaps a guard on Codex has to live with or close.
 
 A `NOTE refused an outbound request` line means the CLI tried to reach a host
 other than the probe. The probe refused it, and the case fails. Check the config in
