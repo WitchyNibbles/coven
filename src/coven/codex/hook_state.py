@@ -95,7 +95,7 @@ def _problem(key: str, folder: Path, hooks: Sequence[ListedHook]) -> str | None:
     if hook is None:
         return (
             f"{event}: Codex does not list this hook in {folder}; "
-            "hooks or plugins are switched off there"
+            "hooks or plugins are switched off there, or Codex could not load it"
         )
     if not hook.enabled:
         return f"{event}: switched off in the Codex config"

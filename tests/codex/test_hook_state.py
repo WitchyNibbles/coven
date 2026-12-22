@@ -37,7 +37,7 @@ def test_a_reviewed_hook_is_no_problem(trust: str) -> None:
 def test_a_hook_codex_does_not_list_is_named_with_the_folder() -> None:
     assert hook_state.problems(_state(), [KEY]) == [
         "session_start: Codex does not list this hook in /scratch/codex; "
-        "hooks or plugins are switched off there"
+        "hooks or plugins are switched off there, or Codex could not load it"
     ]
 
 
