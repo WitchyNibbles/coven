@@ -450,23 +450,30 @@ def _is_staged_role(path: Path, roles: Mapping[str, str]) -> bool:
     return digest == roles.get(path.name)
 
 
-def _is_stage(folder: Path, roles: Mapping[str, str]) -> bool:
-    """Whether a killed `_create_role` left this folder: its name, and at most one recorded role."""
+def _staged_roles(folder: Path, roles: Mapping[str, str]) -> list[Path] | None:
+    """The at most one recorded role in a folder that a killed `_create_role` left, else None."""
     if not STAGE_NAME.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
-        return False
+        return None
     staged = list(folder.iterdir())
-    return len(staged) <= 1 and all(_is_staged_role(path, roles) for path in staged)
+    if len(staged) > 1 or not all(_is_staged_role(path, roles) for path in staged):
+        return None
+    return staged
 
 
 def _remove_stages(home: Path, roles: Mapping[str, str]) -> None:
-    """Remove the staging folders of killed runs; the lock proves that no run uses one now."""
+    """Remove the staging folders of killed runs; the lock proves that no run uses one now.
+
+    Only checked files are deleted: one saved there since makes `rmdir` fail, and stays.
+    """
     for folder in list(home.glob(f"{STAGE}*")):
         # A leftover is harmless, so one that cannot be read or removed must not stop the run.
         with suppress(OSError):
-            if _is_stage(folder, roles):
-                for path in folder.iterdir():
-                    path.unlink()
-                folder.rmdir()
+            staged = _staged_roles(folder, roles)
+            if staged is None:
+                continue
+            for path in staged:
+                path.unlink()
+            folder.rmdir()
 
 
 def _lost(prior: Ownership, state: NativeState, missing: frozenset[str]) -> list[str]:

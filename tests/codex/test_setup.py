@@ -5,7 +5,7 @@ import json
 import os
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -1173,6 +1173,34 @@ def test_a_folder_with_another_name_is_not_a_staging_leftover(native: FakeCodex,
     assert _setup() == 0
     assert _setup("--undo") == 0
     assert (folder / "coven-reviewer.toml").is_file()
+
+
+@pytest.mark.parametrize("extra", [[], ["--undo"]], ids=["setup", "undo"])
+@pytest.mark.parametrize("state", [_leave, _remove_the_file], ids=["role", "empty-folder"])
+def test_a_file_saved_in_a_staging_leftover_after_the_check_stays(
+    native: FakeCodex,
+    monkeypatch: pytest.MonkeyPatch,
+    state: Callable[[Path], None],
+    extra: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    stage = _kill_setup_at("link", native, monkeypatch)
+    state(stage)
+    notes = stage / "notes.txt"
+    iterdir = Path.iterdir
+
+    def save_notes_after_listing(folder: Path) -> Iterator[Path]:
+        listed = list(iterdir(folder))
+        if folder == stage and not notes.exists():
+            notes.write_text("user file")
+        return iter(listed)
+
+    monkeypatch.setattr(Path, "iterdir", save_notes_after_listing)
+    capsys.readouterr()
+    assert _setup(*extra) == 0
+    assert list(iterdir(stage)) == [notes]
+    assert notes.read_text() == "user file"
+    assert not capsys.readouterr().err
 
 
 def test_a_staging_leftover_that_cannot_be_removed_does_not_stop_setup(
