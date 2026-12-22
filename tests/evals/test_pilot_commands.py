@@ -41,6 +41,7 @@ GUARDED = (
     "bench/usage_transcripts.py",
     "evals/scratch.py",
     "src/coven/pm/profile.py",
+    "src/coven/proc.py",
 )
 MODE_CHECK = "the permission mode is bypassPermissions"
 PLUGIN_CHECK = "both plugins loaded"
@@ -250,7 +251,7 @@ def _copy_harness(target: Path) -> None:
         ignore = shutil.ignore_patterns("__pycache__", "results")
         shutil.copytree(REPO / name, target / name, ignore=ignore)
     plain = (".gitignore", "hooks/hook_support.py", ".claude-plugin/plugin.json")
-    for name in (*plain, "src/coven/pm/profile.py"):
+    for name in (*plain, "src/coven/pm/profile.py", "src/coven/proc.py"):
         (target / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / name, target / name)
     box = target / "evals" / "pilot" / "box.py"
