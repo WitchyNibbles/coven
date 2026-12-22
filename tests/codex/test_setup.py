@@ -13,7 +13,7 @@ import pytest
 from support import REPO
 
 from coven import cli
-from coven.codex import hook_state, runner, setup, store_rules
+from coven.codex import hook_state, pinned, runner, setup, store_rules
 from coven.codex.app_server import AppServerError
 
 MARKET = "coven-native"
@@ -169,7 +169,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCodex:
     monkeypatch.setenv("CODEX_HOME", str(home))
     monkeypatch.setattr(setup.paths, "root", lambda: source.parent.parent)
     monkeypatch.setattr(runner, "run_reaped", fake.run)
-    monkeypatch.setattr(store_rules, "pinned_coven", lambda: COVEN)
+    monkeypatch.setattr(pinned, "pinned_coven", lambda: COVEN)
     system = tmp_path / "system"  # stands for the folders of the rule's PATH
     system.mkdir()
     for name in ("python3", "git"):

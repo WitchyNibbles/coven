@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Final
 
 from coven import paths, settings
-from coven.codex import hook_state, runner, store_rules
+from coven.codex import hook_state, pinned, runner, store_rules
 from coven.codex.content import PACKAGE, ROLES, SKILLS
 from coven.codex.hook_state import PLUGIN
 from coven.content import split_frontmatter
@@ -710,7 +710,7 @@ def _undo_preview(home: Path) -> list[str]:
 def _store_writes(home: Path) -> tuple[list[str], bool]:
     """What the rules let a session here write in the store, and whether doctor fails for it."""
     try:
-        return store_rules.report(home, Path.cwd(), store_rules.pinned_coven())
+        return store_rules.report(home, Path.cwd(), pinned.pinned_coven())
     except CovenError as error:
         return [f"Store writes: unknown; {error}"], True
 

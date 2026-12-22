@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from coven.codex import store_rules
+from coven.codex import pinned, store_rules
 from coven.errors import CovenError
 
 COVEN = Path("/opt/coven/bin/coven")
@@ -388,11 +388,11 @@ def test_a_codex_that_is_gone_is_an_error(codex: Codex) -> None:
 
 
 def test_coven_is_the_one_on_path_without_a_shim(codex: Codex) -> None:
-    assert store_rules.pinned_coven() is None
+    assert pinned.pinned_coven() is None
 
     on_path = _program(codex.programs / "coven")
 
-    assert store_rules.pinned_coven() == on_path
+    assert pinned.pinned_coven() == on_path
 
 
 def test_the_shim_comes_before_the_coven_on_path(codex: Codex) -> None:
@@ -400,4 +400,4 @@ def test_the_shim_comes_before_the_coven_on_path(codex: Codex) -> None:
 
     shim = _program(codex.user_home / ".local/bin/coven")
 
-    assert store_rules.pinned_coven() == shim
+    assert pinned.pinned_coven() == shim

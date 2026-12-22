@@ -1,10 +1,7 @@
 """The Codex rule that lets coven's memory save and sync run without asking.
 
 coven only prints it: the user puts it in the rules folder, and Codex reads it at its next start.
-
-The rule names one command line, not `coven`: PATH would pick the program for a bare name, and
-`bin/coven` takes `python3`, `git` and `gh` from PATH too. So the line starts with `/usr/bin/env`,
-a PATH of system folders, and coven by its absolute path.
+The command line it is for, and why it is a whole line, are in `pinned.py`.
 """
 
 from __future__ import annotations
@@ -17,8 +14,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
-from coven import settings
-from coven.codex import runner
+from coven.codex import pinned, runner
 from coven.doctor import PYTHON_MINIMUM
 from coven.errors import CovenError
 from coven.proc import run_reaped
@@ -27,30 +23,13 @@ from coven.proc import run_reaped
 TEMPORARY: tuple[str, ...] = (os.path.join(os.sep, "tmp"),)
 INTERPRETERS: Final = ("python3", "bash", "sh", "node")
 SAVE: Final = ("memory", "save", "x")
-# The same on every machine and in every shell, so that a session and doctor build the same line
-# whatever their own PATH is.
-PINNED_PATH: Final = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 # Where the programs of that line are looked up; tests point it at stand-ins.
-SEARCHED: str = PINNED_PATH
+SEARCHED: str = pinned.PINNED_PATH
 ROOT_MARKER: str = ".git"  # what makes a folder the root of its project
 
 
-def pinned_coven() -> Path | None:
-    """The `coven` the rule names: the shim of `coven setup`, else the one on PATH."""
-    shim = settings.shim_file()
-    if shim.is_file():
-        return shim.absolute()
-    found = shutil.which("coven")
-    return None if found is None else Path(found).absolute()
-
-
-def command_start(coven: Path) -> tuple[str, str, str]:
-    """What runs `coven` outside the sandbox when the rule is there; its arguments follow."""
-    return ("/usr/bin/env", f"PATH={PINNED_PATH}", str(coven))
-
-
 def rules_text(coven: Path) -> str:
-    pattern = [*command_start(coven), "memory", ["save", "sync"]]
+    pattern = [*pinned.command_start(coven), "memory", ["save", "sync"]]
     return f'prefix_rule(pattern = {json.dumps(pattern, ensure_ascii=False)}, decision = "allow")\n'
 
 
@@ -58,7 +37,7 @@ def _too_wide(coven: Path | None) -> list[tuple[str, ...]]:
     """What the rule must not let out: a program found by its name, another command of coven."""
     commands = [("coven", *SAVE), ("/nonexistent/coven", *SAVE), ("coven", "approve", "x")]
     if coven is not None:
-        commands.append((*command_start(coven), "approve", "x"))
+        commands.append((*pinned.command_start(coven), "approve", "x"))
     return commands
 
 
@@ -104,7 +83,7 @@ def _store_writes(
         return [*lines, line], wide
     if wide:
         lines += _text(home, coven)
-    elif allowed(*command_start(coven), *SAVE):
+    elif allowed(*pinned.command_start(coven), *SAVE):
         lines.append("Store writes: without asking")
     else:
         lines += ["Store writes: Codex asks or refuses", *_text(home, coven)]
@@ -115,7 +94,7 @@ def _without_rule(
     coven: Path | None, folder: Path, allowed: Callable[..., bool]
 ) -> tuple[str, bool]:
     """What to say of a `coven` that gets no rule, and whether a rule lets it out all the same."""
-    if coven is not None and allowed(*command_start(coven), *SAVE):
+    if coven is not None and allowed(*pinned.command_start(coven), *SAVE):
         return (
             "Store writes: a rule lets a program that Codex can change run outside the sandbox: "
             f"{coven}"
