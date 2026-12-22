@@ -184,22 +184,28 @@ def _undone_on_failure(undo: Callable[[], None], unfinished: str) -> Iterator[No
 
 
 @contextlib.contextmanager
-def _restored_on_failure(root: Path, entry: str, data: bytes | None) -> Iterator[None]:
+def _restored_on_failure(
+    root: Path, entry: str, data: bytes | None, before: Mapping[str, str]
+) -> Iterator[None]:
     """Put the entry and each INDEX.md back, without the folders made for them, when the block
-    fails. A file that no longer holds what this save or the hook wrote there is left alone."""
+    fails. A file that no longer holds what this save or the hook wrote there is left alone.
+    `before` is what git's index held."""
     target = root / entry
     kept = {path: _kept(path) for path in [target, *_index_files(root, target)]}
     new_folders = [folder for path in kept for folder in path.parents if not folder.exists()]
 
     def restore() -> None:
-        for path, before in kept.items():
+        for path, old in kept.items():
             now = _kept(path)
-            if now == before:
+            if now == old:
                 continue
             name = path.relative_to(root).as_posix()
-            written = {data} if name == entry else _written_by_hook(root, name, entry, data)
+            if name == entry:
+                written = frozenset({data})
+            else:
+                written = _written_by_hook(root, name, entry, data, had_index=name in before)
             if (None if now is None else now[0]) in written:
-                _put_back(path, before)
+                _put_back(path, old)
         for folder in new_folders:  # the deepest of a path first
             with contextlib.suppress(OSError):  # gone, or another process put a file in it
                 folder.rmdir()
@@ -280,10 +286,11 @@ def _rebuilt_index(
 
 
 def _written_by_hook(
-    path: Path, index: str, entry: str, data: bytes | None
+    path: Path, index: str, entry: str, data: bytes | None, *, had_index: bool = False
 ) -> frozenset[bytes | None]:
     """What the store's hook writes to the INDEX.md `index` once `entry` holds `data`: one item,
-    None when it removes the file; empty when it does not touch it."""
+    None when it removes the file; empty when it does not touch it. `had_index` says that git had
+    the file before the commit, when the hook may have removed it since."""
     mode = _mode(path / index)
     if mode is not None and stat.S_ISLNK(mode):
         return frozenset()  # the hook never writes through a link
@@ -293,7 +300,7 @@ def _written_by_hook(
         for name in store.git(path, "ls-files", "-z").stdout.split("\0")
         if name.rpartition("/")[0] == folder
     ]
-    if not tracked and entry.rpartition("/")[0] != folder:
+    if not had_index and not tracked and entry.rpartition("/")[0] != folder:
         return frozenset()  # the hook builds no index for a folder git has no file of
     rebuilt = _rebuilt_index(path, folder, tracked, entry, data)
     return frozenset({None if rebuilt is None else rebuilt.encode("utf-8")})
@@ -368,7 +375,7 @@ def _unstage(
         if name == entry:
             ours = now.get(name) == staged.get(name)
         else:
-            written = _written_by_hook(path, name, entry, data)
+            written = _written_by_hook(path, name, entry, data, had_index=name in before)
             ours = _staged_contents(path, name) in written
         if not ours:
             continue
@@ -405,9 +412,9 @@ def _write_and_commit(path: Path, entry: str, data: bytes | None, message: str) 
     in_head = store.git(path, "cat-file", "-e", f"HEAD:{entry}", check=False).returncode == 0
     if data is None and _mode(target) is None and not in_head:
         raise CovenError(f"there is no {entry} to delete")
-    with _restored_on_failure(path, entry, data):
+    before = _staged_by_save(path, entry)
+    with _restored_on_failure(path, entry, data, before):
         _write(target, data)
-        before = _staged_by_save(path, entry)
         _stage(path, entry, data)
         staged = _staged_by_save(path, entry)
         unstage = functools.partial(_unstage, path, entry, data, before, staged)

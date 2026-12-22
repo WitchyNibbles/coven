@@ -322,6 +322,19 @@ def test_a_commit_refused_after_the_hook_ran_restores_the_indexes(
     assert memory.state() == before
 
 
+def test_a_refused_commit_puts_back_an_index_the_hook_removed(memory: Memory) -> None:
+    """A folder with an index and no entry: the hook removes it, for any entry that is saved."""
+    memory.put("projects/shop/INDEX.md", "# an index whose entries are gone\n")
+    memory.lab.git(memory.store, "add", "--", "projects/shop/INDEX.md")
+    memory.lab.git(memory.store, "commit", "-q", "--no-verify", "-m", "a stale index")
+    before = memory.state()
+
+    with pytest.raises(CovenError, match="empty commit message"):
+        memory.save(message="")
+
+    assert memory.state() == before
+
+
 def test_saving_the_committed_text_again_is_an_error(memory: Memory) -> None:
     memory.save()
     before = memory.state()
