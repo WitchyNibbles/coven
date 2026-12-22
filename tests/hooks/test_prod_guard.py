@@ -9129,6 +9129,8 @@ def test_decide_is_the_message_of_explain_for_the_restricted_rules(
 STORE_WRITERS = frozenset({"approve", "setup", "memory adopt", "memory init", "memory sync"})
 NON_WRITERS = frozenset(
     {
+        "codex doctor",  # reads the Codex home and asks codex for its version and plugin list
+        "codex setup",  # writes the Codex home (CODEX_HOME) only, never the store or the config
         "doctor",  # read-only
         "guard check",  # reads the file it is given
         "guard explain",  # runs the guard's decision on a command, writes nothing
@@ -9189,6 +9191,12 @@ def test_a_pm_running_opencode_setup_is_not_read_as_the_coven_setup_command(stor
     """`coven opencode setup` writes only the profile folder, so the store rule does not apply
     when the working directory is outside the store."""
     assert decide(bash("coven opencode setup", cwd="/tmp"), store, "pm") is None
+
+
+def test_a_pm_running_codex_setup_is_not_read_as_the_coven_setup_command(store: Path) -> None:
+    """`coven codex setup` writes only the Codex home, so the store rule does not apply when the
+    working directory is outside the store."""
+    assert decide(bash("coven codex setup", cwd="/tmp"), store, "pm") is None
 
 
 # --- explain gives the verdict the hook gives, in every state of the store ---

@@ -1,0 +1,959 @@
+"""Codex setup uses the native CLI and owns only resources it creates."""
+
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from support import REPO
+
+from coven import cli
+from coven.codex import setup
+
+MARKET = "coven-native"
+PLUGIN = "coven@coven-native"
+
+
+class FakeCodex:
+    """Codex 0.179.0 as seen in a scratch home: `plugin add` replaces the whole cache with the
+    source's version, `plugin list` reports the cached one, and both lists fail on a marketplace
+    whose root is gone while both removals still work."""
+
+    def __init__(self, home: Path, source: Path) -> None:
+        self.home = home
+        self.source = source
+        self.market: Path | None = None
+        self.installed = False
+        self.enabled = True
+        self.other_plugin = False
+        self.keeps_cache = False
+        self.package = "plugins/coven"
+        self.version = self.source_version
+        self.calls: list[list[str]] = []
+        self.failure: list[str] | None = None
+        self.malformed: list[str] | None = None
+        self.cli_version = "codex-cli 0.179.0"
+
+    @property
+    def source_version(self) -> str:
+        manifest = self.source / "plugins/coven/.codex-plugin/plugin.json"
+        return str(json.loads(manifest.read_text())["version"])
+
+    @property
+    def cache(self) -> Path:
+        return self.home / "plugins/cache/coven-native/coven" / self.version
+
+    def write_cache(self) -> None:
+        self.version = self.source_version
+        shutil.rmtree(self.cache.parent, ignore_errors=True)
+        shutil.copytree(self.source / "plugins/coven", self.cache)
+
+    def install(self) -> None:
+        self.write_cache()
+        self.installed = True
+
+    def forget_marketplace(self) -> None:
+        """`marketplace remove` by hand: Codex lists nothing and keeps the plugin cache."""
+        self.market = None
+        self.installed = False
+
+    def response(self, args: list[str]) -> object:
+        if args == ["plugin", "marketplace", "list", "--json"]:
+            if self.market is None:
+                return {"marketplaces": []}
+            return {
+                "marketplaces": [
+                    {
+                        "name": MARKET,
+                        "root": str(self.market),
+                        "marketplaceSource": {"sourceType": "local", "source": str(self.market)},
+                    }
+                ]
+            }
+        if args == ["plugin", "list", "--marketplace", MARKET, "--json"]:
+            installed = (
+                [
+                    {
+                        "pluginId": PLUGIN,
+                        "version": self.version,
+                        "installed": True,
+                        "enabled": self.enabled,
+                        "source": {"source": "local", "path": str(self.market / self.package)},
+                        "marketplaceSource": {"sourceType": "local", "source": str(self.market)},
+                    }
+                ]
+                if self.installed and self.market is not None
+                else []
+            )
+            if self.other_plugin:
+                installed.append({"pluginId": "other@coven-native"})
+            return {"installed": installed, "available": []}
+        if args == ["plugin", "marketplace", "add", str(self.source)]:
+            self.market = self.source
+            return {}
+        if args == ["plugin", "add", PLUGIN, "--json"]:
+            self.install()
+            return {"pluginId": PLUGIN, "version": self.version, "installedPath": str(self.cache)}
+        if args == ["plugin", "remove", PLUGIN, "--json"]:
+            self.installed = False
+            if not self.keeps_cache:
+                shutil.rmtree(self.cache.parent, ignore_errors=True)
+            return {"pluginId": PLUGIN}
+        if args == ["plugin", "marketplace", "remove", MARKET, "--json"]:
+            self.market = None
+            return {"marketplaceName": MARKET, "installedRoot": None}
+        pytest.fail(f"unexpected Codex invocation: {args}")
+
+    def run(self, argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert argv[0] == "codex"
+        args = argv[1:]
+        self.calls.append(args)
+        if args == self.failure:
+            return subprocess.CompletedProcess(argv, 1, "", "fake failure")
+        if args == self.malformed:
+            return subprocess.CompletedProcess(argv, 0, "malformed", "")
+        if "list" in args and self.market is not None and not self.market.is_dir():
+            gone = "marketplace root does not contain a supported manifest"
+            stderr = (
+                f"Error: failed to load marketplace(s):\n- `{MARKET}` at {self.market}: {gone}\n"
+            )
+            return subprocess.CompletedProcess(argv, 1, "", stderr)
+        result = self.cli_version if args == ["--version"] else json.dumps(self.response(args))
+        return subprocess.CompletedProcess(argv, 0, result, "")
+
+
+@pytest.fixture
+def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCodex:
+    source = tmp_path / "source/codex/content"
+    shutil.copytree(REPO / "codex/content", source)
+    home = tmp_path / "config"
+    home.mkdir()
+    fake = FakeCodex(home, source)
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setattr(setup.paths, "root", lambda: source.parent.parent)
+    monkeypatch.setattr(setup, "run_reaped", fake.run)
+    return fake
+
+
+def _setup(*extra: str) -> int:
+    return cli.main(["codex", "setup", "--yes", *extra])
+
+
+def _role(fake: FakeCodex, name: str = "coven-reviewer.toml") -> Path:
+    return fake.home / "agents" / name
+
+
+def _change_source(fake: FakeCodex) -> None:
+    """A change to the package that stays valid, so only the ownership record can refuse it."""
+    skill = fake.source / "plugins/coven/skills/native-development/SKILL.md"
+    skill.write_text(skill.read_text() + "\nOne more rule.\n")
+
+
+def _record_path(fake: FakeCodex) -> Path:
+    return fake.home / "coven-native-ownership.json"
+
+
+def _owned(fake: FakeCodex) -> tuple[bool, bool, list[str]]:
+    record = json.loads(_record_path(fake).read_text())
+    return record["market"], record["plugin"], record["roles"]
+
+
+def _existing_role(fake: FakeCodex) -> Path:
+    path = _role(fake)
+    path.parent.mkdir(exist_ok=True)
+    shutil.copy2(fake.source / "agents" / path.name, path)
+    return path
+
+
+def _existing_marketplace(fake: FakeCodex) -> None:
+    fake.market = fake.source
+
+
+def _existing_plugin(fake: FakeCodex) -> None:
+    fake.install()
+
+
+def test_dry_runs_do_not_call_native_or_write(native: FakeCodex) -> None:
+    assert cli.main(["codex", "setup"]) == 0
+    assert cli.main(["codex", "setup", "--undo"]) == 0
+    assert not native.calls
+    assert not list(native.home.iterdir())
+
+
+def test_install_repeat_doctor_undo(native: FakeCodex, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _setup() == 0
+    assert _role(native).is_file()
+    assert native.installed
+    assert _setup() == 0
+    assert native.calls.count(["plugin", "add", PLUGIN, "--json"]) == 1
+    assert cli.main(["codex", "doctor"]) == 0
+    output = capsys.readouterr().out
+    assert "local development" in output
+    assert "unsupported" in output
+    assert _setup("--undo") == 0
+    assert not native.installed
+    assert native.market is None
+    assert not _role(native).exists()
+    assert _setup("--undo") == 0
+
+
+def test_preexisting_identical_resources_preserved(native: FakeCodex) -> None:
+    role = _existing_role(native)
+    native.market = native.source
+    native.install()
+    assert _setup() == 0
+    assert _setup("--undo") == 0
+    assert role.exists()
+    assert native.installed
+    assert native.market == native.source
+    assert not _role(native, "coven-explorer.toml").exists()
+
+
+@pytest.mark.parametrize(
+    ("kind", "refusal"),
+    [
+        ("different", "role collision; preserve the existing file"),
+        ("symlink", "expected a regular file, no symlinks"),
+        ("marketplace", "marketplace name is registered to another root"),
+    ],
+)
+def test_conflicts_before_native_mutation(
+    native: FakeCodex, kind: str, refusal: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if kind == "marketplace":
+        native.market = native.source.parent
+    else:
+        path = _role(native)
+        path.parent.mkdir()
+        if kind == "symlink":
+            path.symlink_to(native.source / "agents" / path.name)
+        else:
+            path.write_text("custom")
+    assert _setup() == 1
+    assert refusal in capsys.readouterr().err
+    assert not native.installed
+    assert ["plugin", "marketplace", "add", str(native.source)] not in native.calls
+    assert not _role(native, "coven-explorer.toml").exists()
+
+
+def test_interrupted_native_install_is_recoverable(native: FakeCodex) -> None:
+    native.failure = ["plugin", "add", PLUGIN, "--json"]
+    assert _setup() == 1
+    assert native.market == native.source
+    native.failure = None
+    assert _setup() == 0
+    assert _setup("--undo") == 0
+    assert native.market is None
+
+
+def test_undo_preserves_changed_role_and_cache(native: FakeCodex) -> None:
+    assert _setup() == 0
+    _role(native).write_text("user change")
+    (native.cache / "extra").write_text("user change")
+    assert _setup("--undo") == 1
+    assert _role(native).read_text() == "user change"
+    assert native.installed
+    assert native.market == native.source
+
+
+@pytest.mark.parametrize("case", ["disabled", "stale", "version", "malformed"])
+def test_doctor_refuses_bad_native_state(native: FakeCodex, case: str) -> None:
+    assert _setup() == 0
+    if case == "disabled":
+        native.enabled = False
+    elif case == "version":
+        native.version = "0.1.0"
+    elif case == "stale":
+        (native.cache / "extra").write_text("changed")
+    else:
+        native.malformed = ["plugin", "marketplace", "list", "--json"]
+    assert cli.main(["codex", "doctor"]) == 1
+
+
+def test_older_cli_refused(native: FakeCodex) -> None:
+    native.cli_version = "codex-cli 0.178.0"
+    assert _setup() == 1
+    assert not native.installed
+
+
+def test_source_changed_requires_undo_then_setup(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _change_source(native)
+    assert _setup() == 1
+    assert "native package changed; run coven codex setup --undo" in capsys.readouterr().err
+    assert _setup("--undo") == 0
+    assert not native.installed
+
+
+def _bump_source(fake: FakeCodex) -> None:
+    manifest = fake.source / "plugins/coven/.codex-plugin/plugin.json"
+    manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "version": "99.0.0"}))
+
+
+@pytest.mark.parametrize("change", [_change_source, _bump_source])
+def test_undo_removes_a_cache_codex_refreshed_from_the_recorded_root(
+    native: FakeCodex, change: Callable[[FakeCodex], None]
+) -> None:
+    assert _setup() == 0
+    change(native)
+    native.install()
+    assert _setup("--undo") == 0
+    assert not native.cache.exists()
+    assert native.market is None
+    assert not _record_path(native).exists()
+
+
+def _edit_cache(fake: FakeCodex) -> None:
+    (fake.cache / "extra").write_text("user change")
+
+
+def _relabel_cache(fake: FakeCodex) -> None:
+    fake.cache.rename(fake.cache.with_name("98.0.0"))
+    fake.version = "98.0.0"
+
+
+def _break_source(fake: FakeCodex) -> None:
+    shutil.rmtree(fake.source / "plugins/coven")
+
+
+@pytest.mark.parametrize("spoil", [_edit_cache, _relabel_cache, _break_source, _change_source])
+def test_undo_preserves_a_refreshed_cache_that_matches_neither_record_nor_package(
+    native: FakeCodex, spoil: Callable[[FakeCodex], None], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _bump_source(native)
+    native.install()
+    spoil(native)
+    native.calls.clear()
+    assert _setup("--undo") == 1
+    error = capsys.readouterr().err
+    assert str(native.cache.parent) in error
+    assert "run codex plugin remove coven@coven-native, then undo again" in error
+    assert native.cache.is_dir()
+    assert not [call for call in native.calls if "remove" in call]
+    assert _owned(native) == (True, True, [])
+
+
+def test_undo_preserves_a_plugin_from_another_source_in_the_marketplace(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.package = "plugins/fork"
+    assert _setup("--undo") == 1
+    error = capsys.readouterr().err
+    assert f"comes from {native.source / 'plugins/fork'}" in error
+    assert "run codex plugin remove coven@coven-native, then undo again" in error
+    assert native.installed
+    assert native.cache.is_dir()
+
+
+def test_undo_finishes_after_the_plugin_is_removed_by_hand(native: FakeCodex) -> None:
+    assert _setup() == 0
+    _edit_cache(native)
+    assert _setup("--undo") == 1
+    native.response(["plugin", "remove", PLUGIN, "--json"])
+    assert _setup("--undo") == 0
+    assert native.market is None
+    assert not _record_path(native).exists()
+
+
+def test_corrupt_record_fails_without_mutation(native: FakeCodex) -> None:
+    record = native.home / "coven-native-ownership.json"
+    record.write_text('{"bad": true}')
+    assert _setup() == 1
+    assert _setup("--undo") == 1
+    assert record.read_text() == '{"bad": true}'
+    assert not native.installed
+
+
+def test_undo_preserves_marketplace_with_unrelated_plugin(native: FakeCodex) -> None:
+    assert _setup() == 0
+    native.other_plugin = True
+    assert _setup("--undo") == 1
+    assert native.market == native.source
+
+
+def test_undo_preserves_orphan_cache(native: FakeCodex) -> None:
+    assert _setup() == 0
+    native.installed = False
+    (native.cache / "extra").write_text("changed")
+    assert _setup("--undo") == 1
+    assert native.market == native.source
+    assert (native.cache / "extra").exists()
+
+
+def test_doctor_refuses_corrupt_record(native: FakeCodex) -> None:
+    assert _setup() == 0
+    (native.home / "coven-native-ownership.json").write_text("{}")
+    assert cli.main(["codex", "doctor"]) == 1
+
+
+def test_invalid_source_role_fails_before_native_mutation(native: FakeCodex) -> None:
+    (native.source / "agents/coven-reviewer.toml").write_text('name = "wrong"\n')
+    assert _setup() == 1
+    assert not native.calls
+
+
+def test_missing_source_skill_fails_before_native_mutation(native: FakeCodex) -> None:
+    (native.source / "plugins/coven/skills/native-development/SKILL.md").unlink()
+    assert _setup() == 1
+    assert not native.calls
+
+
+def test_timeout_leaves_recoverable_record(
+    native: FakeCodex,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = native.run
+
+    def timeout(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if argv[1:3] == ["plugin", "add"]:
+            raise subprocess.TimeoutExpired(argv, 30)
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(setup, "run_reaped", timeout)
+    assert _setup() == 1
+    assert native.market == native.source
+    monkeypatch.setattr(setup, "run_reaped", original)
+    assert _setup("--undo") == 0
+    assert native.market is None
+
+
+def _interrupted_add(fake: FakeCodex) -> None:
+    """`plugin add` wrote the cache and died before Codex recorded the plugin."""
+    fake.failure = ["plugin", "add", PLUGIN, "--json"]
+    assert _setup() == 1
+    fake.failure = None
+    fake.write_cache()
+
+
+def _removed_marketplace(fake: FakeCodex) -> None:
+    assert _setup() == 0
+    fake.forget_marketplace()
+
+
+ORPHANS = [_interrupted_add, _removed_marketplace]
+
+
+@pytest.mark.parametrize("orphan", ORPHANS)
+def test_setup_reinstalls_over_owned_orphan_cache(
+    native: FakeCodex, orphan: Callable[[FakeCodex], None]
+) -> None:
+    orphan(native)
+    native.calls.clear()
+    assert _setup() == 0
+    assert ["plugin", "add", PLUGIN, "--json"] in native.calls
+    assert native.installed
+    assert _setup("--undo") == 0
+    assert not native.cache.exists()
+
+
+@pytest.mark.parametrize("orphan", ORPHANS)
+def test_undo_removes_owned_orphan_cache(
+    native: FakeCodex, orphan: Callable[[FakeCodex], None]
+) -> None:
+    orphan(native)
+    assert _setup("--undo") == 0
+    assert not native.cache.exists()
+    assert native.market is None
+    assert not _record_path(native).exists()
+
+
+@pytest.mark.parametrize("orphan", ORPHANS)
+def test_doctor_asks_for_setup_over_owned_orphan_cache(
+    native: FakeCodex,
+    orphan: Callable[[FakeCodex], None],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    orphan(native)
+    capsys.readouterr()
+    assert cli.main(["codex", "doctor"]) == 1
+    assert "run setup" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", [["setup", "--yes"], ["setup", "--yes", "--undo"], ["doctor"]])
+def test_changed_orphan_cache_is_preserved_and_named(
+    native: FakeCodex, command: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _removed_marketplace(native)
+    (native.cache / "extra").write_text("user change")
+    native.calls.clear()
+    capsys.readouterr()
+    assert cli.main(["codex", *command]) == 1
+    assert str(native.cache) in capsys.readouterr().err
+    assert (native.cache / "extra").read_text() == "user change"
+    assert ["plugin", "add", PLUGIN, "--json"] not in native.calls
+    assert ["plugin", "remove", PLUGIN, "--json"] not in native.calls
+
+
+@pytest.mark.parametrize("command", [["setup", "--yes"], ["doctor"]])
+def test_unowned_orphan_cache_is_refused_and_named(
+    native: FakeCodex, command: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    native.write_cache()
+    assert cli.main(["codex", *command]) == 1
+    assert f"{native.cache.parent}: Coven plugin has an unowned cache" in capsys.readouterr().err
+    assert native.cache.is_dir()
+
+
+def test_undo_reports_orphan_cache_that_codex_left(native: FakeCodex) -> None:
+    _removed_marketplace(native)
+    native.keeps_cache = True
+    assert _setup("--undo") == 1
+    assert _record_path(native).exists()
+
+
+def test_later_undo_keeps_what_the_user_installed_after_a_partial_undo(
+    native: FakeCodex,
+) -> None:
+    assert _setup() == 0
+    _role(native).write_text("user change")
+    assert _setup("--undo") == 1
+    assert _owned(native) == (False, False, ["coven-reviewer.toml"])
+    native.market = native.source
+    native.install()
+    shutil.copy2(native.source / "agents/coven-explorer.toml", _role(native).parent)
+    native.calls.clear()
+    assert _setup("--undo") == 1
+    assert native.installed
+    assert native.market == native.source
+    assert _role(native, "coven-explorer.toml").is_file()
+    assert not [call for call in native.calls if "remove" in call]
+
+
+def test_undo_releases_resources_that_are_already_gone(native: FakeCodex) -> None:
+    assert _setup() == 0
+    _role(native).write_text("user change")
+    _role(native, "coven-explorer.toml").unlink()
+    native.forget_marketplace()
+    shutil.rmtree(native.cache)
+    assert _setup("--undo") == 1
+    assert _owned(native) == (False, False, ["coven-reviewer.toml"])
+
+
+def test_undo_stopped_between_roles_records_each_removal(
+    native: FakeCodex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _setup() == 0
+    unlink = Path.unlink
+
+    def stop_at_implementer(path: Path, missing_ok: bool = False) -> None:
+        if path.name == "coven-implementer.toml":
+            raise OSError("stopped")
+        unlink(path, missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", stop_at_implementer)
+    assert _setup("--undo") == 1
+    assert _owned(native) == (True, True, ["coven-implementer.toml", "coven-reviewer.toml"])
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert _setup("--undo") == 0
+    assert not _record_path(native).exists()
+
+
+def test_undo_stopped_at_marketplace_removal_records_the_plugin_removal(
+    native: FakeCodex,
+) -> None:
+    assert _setup() == 0
+    native.failure = ["plugin", "marketplace", "remove", MARKET, "--json"]
+    assert _setup("--undo") == 1
+    assert _owned(native) == (True, False, [])
+    native.failure = None
+    assert _setup("--undo") == 0
+    assert native.market is None
+    assert not _record_path(native).exists()
+
+
+def test_doctor_refuses_a_source_that_differs_from_the_record(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _change_source(native)
+    assert cli.main(["codex", "doctor"]) == 1
+    assert "native package changed; undo before setup" in capsys.readouterr().err
+
+
+def _run_from(checkout: Path, fake: FakeCodex, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Run coven from a new copy, as after a plugin update; its content root."""
+    content = checkout / "codex/content"
+    shutil.copytree(fake.source, content)
+    monkeypatch.setattr(setup.paths, "root", lambda: checkout)
+    return content
+
+
+def _keep_root(_fake: FakeCodex) -> None:
+    pass
+
+
+def _delete_root(fake: FakeCodex) -> None:
+    shutil.rmtree(fake.source.parent.parent)
+
+
+def _link_root_to_the_new_checkout(fake: FakeCodex) -> None:
+    old = fake.source.parent.parent
+    shutil.rmtree(old)
+    old.symlink_to(setup.paths.root())
+
+
+@pytest.mark.parametrize("leave", [_keep_root, _delete_root, _link_root_to_the_new_checkout])
+def test_undo_from_another_checkout_then_setup_there(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    leave: Callable[[FakeCodex], None],
+) -> None:
+    assert _setup() == 0
+    content = _run_from(tmp_path / "other-checkout", native, monkeypatch)
+    leave(native)
+    assert _setup("--undo") == 0
+    assert native.market is None
+    assert not native.cache.exists()
+    assert not list((native.home / "agents").iterdir())
+    assert not _record_path(native).exists()
+    native.source = content
+    assert _setup() == 0
+    assert native.market == content
+
+
+@pytest.mark.parametrize("command", [["setup", "--yes"], ["doctor"]])
+def test_another_checkout_is_told_the_recorded_root(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _setup() == 0
+    _run_from(tmp_path / "other-checkout", native, monkeypatch)
+    native.calls.clear()
+    assert cli.main(["codex", *command]) == 1
+    error = capsys.readouterr().err
+    assert str(native.source) in error
+    assert "coven codex setup --undo --yes" in error
+    assert not native.calls
+
+
+def test_undo_with_a_deleted_root_preserves_a_changed_cache(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    (native.cache / "extra").write_text("user change")
+    _delete_root(native)
+    assert _setup("--undo") == 1
+    error = capsys.readouterr().err
+    assert str(native.cache) in error
+    assert "codex plugin remove coven@coven-native" in error
+    assert (native.cache / "extra").read_text() == "user change"
+    assert native.market == native.source
+
+
+@pytest.mark.parametrize("name", ["other", "coven"])
+def test_undo_with_a_deleted_root_keeps_a_marketplace_with_a_plugin_coven_does_not_own(
+    native: FakeCodex, name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if name == "coven":
+        assert _setup() == 0
+        native.failure = ["plugin", "marketplace", "remove", MARKET, "--json"]
+        assert _setup("--undo") == 1
+        native.failure = None
+        native.install()
+    else:
+        assert _setup() == 0
+        (native.cache.parent.parent / name / "1.0.0").mkdir(parents=True)
+    _delete_root(native)
+    capsys.readouterr()
+    assert _setup("--undo") == 1
+    assert "marketplace contains unrelated plugins; preserved" in capsys.readouterr().err
+    assert native.market == native.source
+    assert (native.cache.parent.parent / name).is_dir()
+
+
+def test_undo_says_how_to_see_why_codex_cannot_list_marketplaces(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.failure = ["plugin", "marketplace", "list", "--json"]
+    assert _setup("--undo") == 1
+    error = capsys.readouterr().err
+    assert "run codex plugin marketplace list to see why" in error
+    assert "fake failure" not in error
+    assert native.installed
+    assert native.market == native.source
+
+
+def test_undo_preserves_a_marketplace_moved_to_another_root(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.forget_marketplace()
+    native.market = native.source.parent
+    assert _setup("--undo") == 1
+    error = capsys.readouterr().err
+    assert "changed marketplace preserved" in error
+    assert f"registered at {native.source.parent}, not at the recorded {native.source}" in error
+    assert native.market == native.source.parent
+    assert native.cache.is_dir()
+
+
+def test_undo_preserves_a_broken_marketplace_at_another_root(native: FakeCodex) -> None:
+    assert _setup() == 0
+    native.market = native.source.with_name("gone")
+    assert _setup("--undo") == 1
+    assert native.market == native.source.with_name("gone")
+    assert native.cache.is_dir()
+    assert _owned(native) == (True, True, [])
+
+
+def test_undo_ignores_a_marketplace_the_record_no_longer_owns(native: FakeCodex) -> None:
+    assert _setup() == 0
+    _role(native).write_text("user change")
+    assert _setup("--undo") == 1
+    native.market = native.source.parent
+    _role(native).unlink()
+    assert _setup("--undo") == 0
+    assert native.market == native.source.parent
+    assert not _record_path(native).exists()
+
+
+def _lose_role(fake: FakeCodex) -> None:
+    _role(fake).unlink()
+
+
+def _lose_marketplace(fake: FakeCodex) -> None:
+    fake.forget_marketplace()
+
+
+def _lose_plugin(fake: FakeCodex) -> None:
+    fake.installed = False
+    shutil.rmtree(fake.cache)
+
+
+@pytest.mark.parametrize(
+    ("existing", "lose", "name"),
+    [
+        ([_existing_role], _lose_role, "role file coven-reviewer.toml"),
+        ([_existing_marketplace], _lose_marketplace, "marketplace coven-native"),
+        ([_existing_marketplace, _existing_plugin], _lose_plugin, "plugin coven@coven-native"),
+    ],
+    ids=["role", "marketplace", "plugin"],
+)
+def test_setup_does_not_recreate_a_preexisting_resource_that_disappeared(
+    native: FakeCodex,
+    existing: list[Callable[[FakeCodex], object]],
+    lose: Callable[[FakeCodex], None],
+    name: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for create in existing:
+        create(native)
+    assert _setup() == 0
+    lose(native)
+    native.calls.clear()
+    assert _setup() == 1
+    error = capsys.readouterr().err
+    assert "a pre-existing resource disappeared" in error
+    assert name in error
+    assert "coven codex setup --undo --yes" in error
+    assert not [call for call in native.calls if "add" in call]
+
+
+def test_setup_after_a_partial_undo_says_to_finish_the_undo(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.failure = ["plugin", "marketplace", "remove", MARKET, "--json"]
+    assert _setup("--undo") == 1
+    native.failure = None
+    capsys.readouterr()
+    assert _setup() == 1
+    error = capsys.readouterr().err
+    assert "or an unfinished undo removed it" in error
+    for name in sorted(setup.ROLE_FILES):
+        assert f"role file {name}" in error
+    assert f"plugin {PLUGIN}" in error
+    assert f"marketplace {MARKET}" not in error
+    assert _setup("--undo") == 0
+    assert _setup() == 0
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["installed", "orphan"])
+def test_undo_preserves_a_cache_with_additional_versions(
+    native: FakeCodex, listed: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    other = native.cache.parent / "0.0.1"
+    other.mkdir()
+    if not listed:
+        native.forget_marketplace()
+    native.calls.clear()
+    assert _setup("--undo") == 1
+    refusal = f"{native.cache.parent}: plugin cache has additional versions"
+    assert refusal in capsys.readouterr().err
+    assert ["plugin", "remove", PLUGIN, "--json"] not in native.calls
+    assert native.cache.is_dir()
+    assert other.is_dir()
+
+
+def test_a_role_that_appears_during_setup_is_not_overwritten(
+    native: FakeCodex, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = native.run
+
+    def add_role_meanwhile(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if argv[1:3] == ["plugin", "add"]:
+            _role(native).parent.mkdir()
+            _role(native).write_text("written meanwhile")
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(setup, "run_reaped", add_role_meanwhile)
+    assert _setup() == 1
+    assert "role appeared during setup" in capsys.readouterr().err
+    assert _role(native).read_text() == "written meanwhile"
+
+
+@pytest.mark.parametrize("extra", [[], ["--undo"]], ids=["setup", "undo"])
+def test_a_second_run_is_refused_while_one_holds_the_lock(
+    native: FakeCodex, extra: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    holder = os.open(native.home, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        assert _setup(*extra) == 1
+    finally:
+        os.close(holder)
+    assert "another Coven Codex setup is running" in capsys.readouterr().err
+    assert not native.calls
+    assert not list(native.home.iterdir())
+
+
+def test_setup_refuses_a_symlinked_agents_directory(
+    native: FakeCodex, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (native.home / "agents").symlink_to(elsewhere)
+    assert _setup() == 1
+    assert "expected an agent directory, no symlinks" in capsys.readouterr().err
+    assert not list(elsewhere.iterdir())
+    assert not native.calls
+
+
+def test_undo_refuses_a_symlinked_agents_directory(
+    native: FakeCodex, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    moved = tmp_path / "moved"
+    (native.home / "agents").rename(moved)
+    (native.home / "agents").symlink_to(moved)
+    assert _setup("--undo") == 1
+    assert "expected an agent directory, no symlinks" in capsys.readouterr().err
+    assert {path.name for path in moved.iterdir()} == setup.ROLE_FILES
+    assert native.installed
+
+
+@pytest.mark.parametrize("extra", [[], ["--undo"]], ids=["setup", "undo"])
+def test_setup_interrupted_between_role_files_is_recoverable(
+    native: FakeCodex, monkeypatch: pytest.MonkeyPatch, extra: list[str]
+) -> None:
+    link = os.link
+    published: list[str] = []
+
+    def stop_after_first(source: Path, target: Path) -> None:
+        if published:
+            raise OSError("stopped")
+        published.append(target.name)
+        link(source, target)
+
+    monkeypatch.setattr(os, "link", stop_after_first)
+    assert _setup() == 1
+    assert [path.name for path in (native.home / "agents").iterdir()] == published
+    assert _owned(native) == (True, True, sorted(setup.ROLE_FILES))
+    monkeypatch.setattr(os, "link", link)
+    assert _setup(*extra) == 0
+    roles = {path.name for path in (native.home / "agents").iterdir()}
+    assert roles == (set() if extra else setup.ROLE_FILES)
+
+
+def test_setup_dry_run_lists_the_directory_and_intended_resources(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["codex", "setup"]) == 0
+    lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    assert f"Codex config directory: {native.home}" in lines
+    assert f"marketplace {MARKET} from {native.source}" in lines
+    assert f"plugin {PLUGIN}" in lines
+    for name in setup.ROLE_FILES:
+        assert f"role file {_role(native, name)}" in lines
+    assert f"ownership record {_record_path(native)}" in lines
+    assert not native.calls
+    assert not list(native.home.iterdir())
+
+
+def test_undo_dry_run_lists_only_what_the_record_owns(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    existing = _existing_role(native)
+    _existing_marketplace(native)
+    assert _setup() == 0
+    record = _record_path(native).read_bytes()
+    native.calls.clear()
+    capsys.readouterr()
+    assert cli.main(["codex", "setup", "--undo"]) == 0
+    output = capsys.readouterr().out
+    lines = [line.strip() for line in output.splitlines()]
+    assert f"Codex config directory: {native.home}" in lines
+    assert f"plugin {PLUGIN}" in lines
+    assert f"role file {_role(native, 'coven-explorer.toml')}" in lines
+    assert f"role file {existing}" not in lines
+    assert f"marketplace {MARKET}" not in output
+    assert not native.calls
+    assert _record_path(native).read_bytes() == record
+    assert native.installed
+    assert _role(native, "coven-explorer.toml").is_file()
+
+
+def test_undo_without_a_codex_home_does_not_create_it(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    native.home.rmdir()
+    assert _setup("--undo") == 0
+    assert "nothing to undo" in capsys.readouterr().out
+    assert not native.home.exists()
+    assert not native.calls
+
+
+def test_a_kill_while_a_role_is_staged_leaves_nothing_in_the_agents_folder(
+    native: FakeCodex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link = os.link
+    seen: list[set[str]] = []
+
+    def look_then_link(source: Path, target: Path) -> None:
+        assert source.is_file()
+        seen.append({path.name for path in target.parent.iterdir()})
+        link(source, target)
+
+    monkeypatch.setattr(os, "link", look_then_link)
+    assert _setup() == 0
+    names = sorted(setup.ROLE_FILES)
+    assert seen == [set(names[:count]) for count in range(len(names))]
+    assert {path.name for path in native.home.iterdir()} == {
+        "agents",
+        "plugins",
+        _record_path(native).name,
+    }
+
+
+def test_undo_dry_run_without_a_record_says_there_is_nothing_to_undo(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["codex", "setup", "--undo"]) == 0
+    output = capsys.readouterr().out
+    assert f"Codex config directory: {native.home}" in output
+    assert "nothing to undo" in output
+    assert not list(native.home.iterdir())

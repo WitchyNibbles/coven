@@ -1,6 +1,6 @@
 # Coven for native Codex (development)
 
-This is the M1a development package for Codex CLI 0.179.0 on Linux.
+This is the native development package for Codex CLI 0.179.0 on Linux.
 It uses Codex's own plugin installation, skills and custom agent files.
 No Claude Code installation, separate model gateway or login is required
 if your Codex CLI already works.
@@ -10,44 +10,26 @@ Supported skills: `ceo-review`, `clean-code`, `grill-me`, `office-hours`,
 requires the Coven CLI. The development skill can use direct work or
 native subagent orchestration. The existing Claude Code SDD scripts,
 GM/PM lifecycle, shared-memory routing context, production protection
-and automated setup/doctor are not yet part of this package.
+are not yet part of this package.
 
 ## Install from a checkout
 
-Run these commands from the Coven repo root.
+Run these commands from the Coven repo root with its Python CLI available.
 
 ```sh
-codex plugin marketplace add "$(pwd)/codex/content"
-codex plugin add coven@coven-native
+coven codex setup
+coven codex setup --yes
+coven codex doctor
 ```
 
-Codex copies the plugin to its plugin cache. Install the separate native custom
-agent files with the following shell snippet. It rejects a collision before
-copying any agent file. It leaves identical existing files and all unrelated
-files in place.
-
-```sh
-(
-  set -eu
-  role_dir="${CODEX_HOME:-$HOME/.codex}/agents"
-  mkdir -p "$role_dir"
-  for source in codex/content/agents/*.toml; do
-    target="$role_dir/${source##*/}"
-    if [ -e "$target" ] || [ -L "$target" ]; then
-      if [ -L "$target" ] || ! cmp -s "$source" "$target"; then
-        printf 'Role collision: %s\n' "$target" >&2
-        exit 1
-      fi
-    fi
-  done
-  for source in codex/content/agents/*.toml; do
-    target="$role_dir/${source##*/}"
-    if [ ! -e "$target" ]; then
-      (set -C; cat "$source" > "$target")
-    fi
-  done
-)
-```
+Setup without `--yes` makes no changes. It lists the Codex configuration
+directory and the resources it intends to install; with `--undo` it lists the
+resources the ownership record says Coven owns.
+Setup uses the native plugin marketplace and install commands. It installs
+the separate namespaced role files in `$CODEX_HOME/agents` (default
+`~/.codex/agents`). A collision with a different role file or marketplace
+source stops setup before installing anything. Existing identical resources
+are preserved and excluded from the ownership record.
 
 Open a new Codex session and select `$coven:native-development` for an
 assigned development task. For delegated work, the native roles are
@@ -62,37 +44,72 @@ session. The package does not provide production guard enforcement.
 Only the user should invoke `$coven:grill-me`. Its Codex skill metadata
 disables implicit invocation.
 
-## Update or remove
+Doctor verifies the local native marketplace registration, enabled plugin
+and cached content, role file digests, and ownership record if present.
+It reports guarded production and persistent GM/PM as unsupported.
 
-Before updating, retain the previous checkout or the previously installed role
-files for the comparison below. Remove and reinstall the plugin to refresh
-local cached content.
+## Update, remove or recover
+
+A Coven update changes the version, the content and often the folder Coven
+runs from. Setup and doctor then refuse and name the folder that the
+installation came from. Undo the old installation, then install again:
+
+```sh
+coven codex setup --undo --yes
+coven codex setup --yes
+coven codex doctor
+```
+
+Undo works from any Coven copy. It goes by the ownership record, so the
+checkout that ran setup may have been moved or deleted. Codex 0.179.0 cannot
+list a marketplace whose folder is gone; undo then checks the folder named in
+Codex's error and the content of the plugin cache.
+
+A completed setup creates `coven-native-ownership.json` in the selected
+Codex configuration directory. The record lists owned marketplace,
+plugin and roles, plus expected content digests. It is written before
+installation actions, so a failed setup can be rerun from the same checkout
+or undone from any. Setup does not overwrite differing roles, and it refuses
+changed source content until undo. Undo removes a role only when it matches
+its recorded digest, and the plugin only when its cache matches the record or
+was refreshed as described below. Pre-existing resources remain installed.
+
+If `plugin add` was interrupted, or you removed the marketplace by hand,
+Codex can keep the plugin cache without listing the plugin. When the record
+owns the plugin and the cache matches its digest, rerunning setup installs it
+again and undo removes it. A changed or unowned cache is preserved and named.
+
+`codex plugin add coven@coven-native` copies the current content of the
+recorded checkout into the plugin cache, also after that checkout changed.
+Undo removes such a refreshed cache when Codex lists the plugin from that
+checkout and the whole cache matches the package there now. It preserves a
+cache that matches neither the record nor that package, for example because
+you edited it, or because it was refreshed and the checkout is gone. To
+discard that cache and finish:
 
 ```sh
 codex plugin remove coven@coven-native
-codex plugin add coven@coven-native
+coven codex setup --undo --yes
 ```
 
-This first milestone does not maintain an ownership ledger. To uninstall the
-roles, compare the installed files to the exact generated role files used for
-installation. If they match and you installed those files yourself, remove
-them. For an update, copy the new roles only after making that same comparison.
-Leave independently edited or pre-existing files in place. The automated,
-ownership-aware setup and undo are later work.
+If you registered `coven-native` from another folder, undo preserves that
+registration and names both folders. Run
+`codex plugin marketplace remove coven-native` before you undo again.
 
-To remove the development plugin and marketplace registration when you no
-longer need them:
-
-```sh
-codex plugin remove coven@coven-native
-codex plugin marketplace remove coven-native
-```
+When undo encounters a modified role or plugin, it preserves that resource
+and the ownership record and reports the remaining conflict. The record drops
+each resource as undo removes it, so a later undo leaves alone anything you
+install afterwards. Finish the undo before running setup again. Inspect the
+specific reported resource and restore the expected content if appropriate,
+then retry undo. A corrupt record requires inspection before setup or undo.
+Keep the same Codex configuration directory for setup and undo. Do not edit
+the ownership record to make an unrelated resource appear owned.
 
 ## Generate and verify
 
 ```sh
 uv run python -m coven.codex.content
-python3 .coven/check.py fast tests/codex tests/test_content_frontmatter.py tests/oc/test_oc_content.py tests/test_privacy.py
+python3 .coven/check.py fast tests/codex tests/test_cli.py tests/test_privacy.py
 ```
 
 Generated files live in `codex/content/`. The tests compare the rendered
