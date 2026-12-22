@@ -25,7 +25,9 @@
   one that installed it is gone. There is no production guard on Codex. See [codex/README.md](codex/README.md).
 - A Codex session can read the shared memory: the package now has the `shared-memory` skill and a
   session-start hook that gives the model the store's indexes. The hook does nothing until you
-  review it in Codex with `/hooks`. `coven codex doctor` says whether Codex will run it, and
+  review it in Codex with `/hooks`. The hook takes the programs it runs from system folders, so the
+  first `python3` in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `/bin` has to be 3.12 or
+  later. `coven codex doctor` says whether Codex will run it, and
   whether `coven memory save` and `sync` can write the store without asking; it exits 1 when the
   hook will not run, when the rules let too much out of the sandbox, or when a session could choose
   the `bash` that Codex starts hooks and allowed commands with. In Codex's sandbox the two

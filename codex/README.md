@@ -56,7 +56,9 @@ production and persistent GM/PM as unsupported.
 
 A Codex session can use the same memory store as your Claude Code sessions.
 You need `coven` on `PATH`, Python 3.12 or later as `python3`, and a store;
-`coven memory init` makes one.
+`coven memory init` makes one. The hook looks for `python3` and `git` only in
+`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`, so the first
+`python3` in those folders has to be 3.12 or later.
 
 The package has one hook. At the start of a session it gives the model the
 indexes of the store. The hook does nothing until you review it: Codex skips
@@ -76,23 +78,34 @@ its own config. It does not look at the store itself; `coven doctor` does.
 
 ### What runs outside the sandbox
 
-Codex runs two things outside its sandbox without asking you: every hook you
-reviewed, coven's included, and every command a rule allows, such as the one
-the rule below names. When your login shell is bash, Codex starts them with
-that shell. When it is something other
-than bash, zsh or sh, fish for example, Codex takes the first `bash` on the
-`PATH` it was started with. A session that can write to a `PATH`
-folder in front of that `bash`, such as a project's `.venv/bin`, can therefore
-run code outside the sandbox in the next session. Any program planted in such a
-folder also runs when you type its name. With zsh or sh as login shell the
-hooks start with that shell, so only a command that asks for `bash`, the rule's
-line included, is reached this way.
+Codex runs every hook you reviewed, coven's included, and every command a rule
+allows, such as the one the rule below names, outside its sandbox without asking
+you.
+
+coven's hook and that line start their programs with a fixed `PATH`,
+`/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`, so a `sh`, `python3` or `git`
+planted on Codex's `PATH` does not run in them. What comes before that is the
+shell Codex starts the command with. When your login shell is bash, zsh or sh,
+Codex takes it. With any other one, fish for example, it takes the first `bash`
+on the `PATH` it was started with. A session that can write to a `PATH` folder in
+front of that `bash`, such as a project's `.venv/bin`, can therefore run code
+outside the sandbox in the next session. A program planted in such a folder also
+runs when you type its name.
 
 In that state `coven codex doctor` prints a line that starts with
 `Outside the sandbox:` and exits 1, with or without the rule. It sees only the
 `PATH` it was given, so run it in the terminal you start Codex from. To close
-the gap, start Codex from a terminal whose `PATH` does not have that folder in
-front, or use a bash login shell.
+that way, start Codex from a terminal whose `PATH` does not have that folder in
+front, or use a bash, zsh or sh login shell.
+
+Doctor does not check two other ways:
+
+- A shell reads its startup files before the command. The rule's line is by
+  default run by a login shell, which reads your profile files, and zsh reads
+  `~/.zshenv` for every command. A program that such a file names without a path
+  is taken from Codex's `PATH`, so a planted one runs outside the sandbox.
+- Your other reviewed hooks run with Codex's `PATH`. A program that one of them
+  names without a path is taken from there.
 
 ### Saving without a prompt
 
@@ -138,7 +151,7 @@ What the rule allows:
 
 What the rule still trusts:
 
-- The `bash` that starts the line (see above).
+- The shell that starts the line, and the startup files it reads (see above).
 - The other variables of the environment Codex was started with: `HOME` chooses
   the store and coven's config, and `GIT_...` variables configure git.
 - What the line runs. The shim starts the installed plugin; a shim written from a
@@ -157,8 +170,8 @@ folder and its parents up to the repo's root. It prints what they do:
 | `Store writes: without asking` | the line runs without a prompt |
 | `Store writes: Codex asks or refuses` | no rule allows it; the line to add follows |
 | `Store writes: the rules let more than coven's two memory commands out of the sandbox` | a rule is too wide, for example one for a bare `coven`; doctor exits 1 |
-| `Store writes: a rule lets a program that Codex can change run outside the sandbox: <coven>` | `coven` is in the current or a temporary folder; doctor exits 1 |
-| `Store writes: no rule for <coven>, which Codex could change` | `coven` is missing, or in the current or a temporary folder; from your home folder, run it in a project instead |
+| `Store writes: a rule lets a program that Codex can change run outside the sandbox: <coven>` | `coven` is in the current or a temporary folder, or the clone it starts is within reach of a session here, and the line says `the clone ... that <coven> starts`; doctor exits 1 |
+| `Store writes: no rule for <coven>, which Codex could change` | `coven` is missing, or in the current or a temporary folder, or the clone it starts is within reach, and the line names that clone; from your home folder, run it in a project instead |
 | `Store writes: no python3 3.12 or later in ..., so the rule would not run coven` | that folder list has no new enough `python3`, or no `git`; no rule is printed |
 | `Store writes: unknown, Codex cannot read <file>: ...` | a rules file does not parse; doctor exits 1 |
 | `Store writes: unknown; <reason>` | the rules could not be checked; doctor exits 1 |

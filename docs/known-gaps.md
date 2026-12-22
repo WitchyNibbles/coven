@@ -593,18 +593,25 @@ memory in a Codex home. The steps are in [codex/README.md](../codex/README.md).
 - A trusted project can switch hooks or plugins off in its own config, and the session says nothing.
   `coven codex doctor` names it only when you run it in that folder.
 - Codex runs outside its sandbox, without asking, the hooks you reviewed, coven's included, and the
-  commands a rule allows. With a login shell other than bash, zsh or sh (fish, say) it starts them
-  with the first `bash` on the `PATH` it was started with, so a session that can write a `PATH` folder
-  in front of that `bash` can run code outside the sandbox in the next session. With zsh or sh only a
-  command that asks for `bash` is reached this way. `coven codex doctor` fails in that state, for the
-  `PATH` of the terminal you run it in.
+  commands a rule allows. coven's hook and the line of its rule take their programs from fixed
+  system folders. What starts them does not: with a login shell other than bash, zsh or sh (fish,
+  say) Codex takes the first `bash` on the `PATH` it was started with, so a session that can write a
+  `PATH` folder in front of that `bash` can run code outside the sandbox in the next session. A
+  program planted in such a folder also runs when you type its name. `coven codex doctor` fails in
+  that state, for the `PATH` of the terminal you run it in.
+- A shell reads its startup files before the command: the rule's line is by default run by a login
+  shell, which reads your profile files, and zsh reads `~/.zshenv` for every command. A program one
+  of those files names without a path is taken from Codex's `PATH`, so a planted one runs outside the
+  sandbox. Your other reviewed hooks take the programs they name without a path from there too.
+  Doctor checks neither.
 - For the production guard that is planned: a planted `bash` could also skip a guard hook or answer
-  for it (inferred, not run), so the guard on Codex will hold only while doctor's `bash` check passes.
+  for it (inferred, not run). The guard on Codex will need its hooks started with the fixed `PATH`,
+  and doctor's `bash` check passing.
 - The rule for `coven memory save` and `sync` lets a session commit and push the text of any file it
   can read, without asking.
 - That rule names one command line, with a fixed `PATH` and coven by its absolute path, so a
   `coven`, `python3` or `git` planted on the session's `PATH` stays in the sandbox (a planted `bash`
-  is the case above). It still trusts the other variables of the environment Codex was started with (`HOME`, `GIT_*`).
+  and the startup files are the cases above). It still trusts the other variables of the environment Codex was started with (`HOME`, `GIT_*`).
 - A session that can write what the line runs can change what runs outside the sandbox: one started
   in your home folder can rewrite the shim in `~/.local/bin`. Doctor looks at the path of the shim
   or `coven` it names and at the clone a shim was written from, not at the installed plugin the
