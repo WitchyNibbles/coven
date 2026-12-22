@@ -61,9 +61,9 @@ def bash_problem(folder: Path) -> str | None:
         # An empty or relative entry stands for the current folder, which a session writes.
         if not place.is_absolute() or _changeable(place, folder):
             return _chosen_through(entry)
-        bash = place / "bash"
-        if bash.is_file() and os.access(bash, os.X_OK):
-            return _chosen_through(entry) if _changeable(bash, folder) else None
+        # Not `is_file`, which raises on a folder that cannot be read; Codex passes such a one over.
+        if bash := shutil.which("bash", path=entry):
+            return _chosen_through(entry) if _changeable(Path(bash), folder) else None
     return None
 
 

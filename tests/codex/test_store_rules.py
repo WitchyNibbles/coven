@@ -512,6 +512,21 @@ def test_a_file_that_cannot_run_is_not_the_first_bash(
     assert _problem(fish) == _chosen(fish.project / "bin")
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+def test_a_path_folder_that_cannot_be_read_is_passed_over(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed = fish.system.parent / "closed"
+    closed.mkdir()
+    _program(fish.system / "bash")
+    _search(monkeypatch, fish, closed, fish.system)
+    closed.chmod(0)
+    try:
+        assert _problem(fish) is None
+    finally:
+        closed.chmod(0o755)
+
+
 def test_without_a_bash_and_without_a_changeable_folder_there_is_no_problem(
     fish: Codex, monkeypatch: pytest.MonkeyPatch
 ) -> None:
