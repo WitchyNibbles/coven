@@ -27,9 +27,10 @@
   session-start hook that gives the model the store's indexes. The hook does nothing until you
   review it in Codex with `/hooks`. `coven codex doctor` says whether Codex will run it, and
   whether `coven memory save` and `sync` can write the store without asking; it exits 1 when the
-  hook will not run or the rules let more than those two commands out of the sandbox. To let the
-  two run without asking, you put the two lines that setup and doctor print in your Codex rules;
-  coven never writes them.
+  hook will not run or the rules let too much out of the sandbox. In Codex's sandbox the two
+  commands change nothing and print the one command line to run instead. To let that line run
+  without asking, you put the rule that setup and doctor print in your Codex rules; coven never
+  writes it.
 - The production guard now refuses `coven codex setup` to a project manager, as it does
   `coven setup`; `coven codex doctor` stays allowed. It also refuses backticks that give the
   second word of `coven codex` or `coven memory` after a space, as in

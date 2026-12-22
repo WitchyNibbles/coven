@@ -49,6 +49,10 @@ bypass it. They install a plugin into the scratch home and trust its hooks there
 by asking `codex app-server` to write the scratch `config.toml`. The probe refuses
 to do that for a `CODEX_HOME` outside its scratch directory.
 
+`store-save` runs this repo's `bin/coven` against a scratch store and remote, so it
+also needs `git`, and Python 3.12 or later as `/usr/bin/python3` or earlier in
+the rule's `PATH`.
+
 `sandbox-protects` runs its command a second time with `danger-full-access`, to
 show that the command works when nothing stops it. It writes only inside the
 scratch directory.

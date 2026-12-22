@@ -76,38 +76,68 @@ its own config. It does not look at the store itself; `coven doctor` does.
 
 ### Saving without a prompt
 
-Codex's sandbox keeps a session from writing the store. A session saves with
-`coven memory save` and `coven memory sync`, and without a rule Codex asks you
-first, or the command fails when the approval policy never asks.
+Codex's sandbox keeps a session from writing the store. There `coven memory
+save` and `coven memory sync` change nothing, exit 1 and print the start of the
+command to run instead:
 
-To let those two commands run without asking, put the two lines that setup and
-doctor print in `~/.codex/rules/coven.rules` (`$CODEX_HOME/rules/coven.rules`).
-Codex reads the file at its next start. coven never writes it.
+```text
+/usr/bin/env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin <coven> memory save
+```
+
+The skill tells the session to run it with the same arguments. Without a rule
+that line stays in the sandbox too, and the session has to ask you to approve it
+outside, which it cannot when the approval policy never asks.
+
+To let it run without asking, put the line that setup and doctor print in
+`~/.codex/rules/coven.rules` (`$CODEX_HOME/rules/coven.rules`). Codex reads the
+file at its next start. coven never writes it.
+
+```python
+prefix_rule(pattern = ["/usr/bin/env", "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "<coven>", "memory", ["save", "sync"]], decision = "allow")
+```
+
+`<coven>` is an absolute path: the shim `coven setup` writes,
+`~/.local/bin/coven`, or without one the `coven` on your `PATH`.
+
+The rule names one command line, not `coven`. For a bare `coven` the session's
+`PATH` would pick the program, and coven takes `python3`, `git` and `gh` from
+`PATH` too, so a session could plant any of them and have it run outside the
+sandbox. The line therefore sets `PATH` to system folders. `python3` 3.12 or
+later and `git` must be in them.
 
 What the rule allows:
 
-- `coven memory save` and `coven memory sync` run outside the sandbox. `save`
-  commits the text of the file given with `--from`, and `sync` pushes the store
-  to its remote. So a session can send the text of any file it can read to that
-  remote without asking. The store's pre-commit hook refuses the secrets it
-  recognises.
-- It covers no other `coven` command, and only the `coven` whose path the first
-  line names. Keep that line. Without it, any file called `coven` in a project
-  matches and runs outside the sandbox.
-- Only the command written plainly. With an assignment in front
-  (`HOME=... coven memory save`, `GIT_CONFIG_...=...`) the rule does not match,
-  on purpose: those variables choose the store and git's configuration. With
-  `cd ... &&`, a pipe, a redirect or a variable it does not match either. The
-  command then runs in the sandbox and cannot write the store.
+- `memory save` and `memory sync` run outside the sandbox. `save` commits the
+  text of the file given with `--from`, and `sync` pushes the store to its
+  remote. So a session can send the text of any file it can read to that remote
+  without asking. The store's pre-commit hook refuses the secrets it recognises.
+- Nothing else, and only when the line is written exactly and plainly. Another
+  `coven` command, another `PATH`, `env` without `/usr/bin/`, a word in front
+  (`HOME=... /usr/bin/env ...`), `cd ... &&`, a pipe, a redirect or a variable
+  does not match, and the command runs in the sandbox.
 
-Doctor prints what the rules do:
+What the rule still trusts:
+
+- The other variables of the environment Codex was started with: `HOME` chooses
+  the store and coven's config, and `GIT_...` variables configure git.
+- What the line runs. The shim starts the installed plugin; a shim written from a
+  clone starts that clone when no plugin is installed. A session that can write
+  the shim or what it starts can change what runs outside the sandbox. A session
+  started in your home folder can, so start Codex in a project folder.
+
+Doctor reads the rules of your Codex home and of `.codex/rules` in the current
+folder and its parents up to the repo's root. It prints what they do:
 
 | Doctor prints | Meaning |
 | --- | --- |
-| `Store writes: without asking` | the two commands run without a prompt |
-| `Store writes: Codex asks or refuses` | no rule allows them; the lines to add follow |
-| `Store writes: the rules let more than coven's two memory commands out of the sandbox` | a rule is too wide; doctor exits 1 |
-| `Store writes: no rule for <coven>, which Codex could change` | `coven` is not on `PATH`, or is in the current or a temporary folder |
+| `Store writes: without asking` | the line runs without a prompt |
+| `Store writes: Codex asks or refuses` | no rule allows it; the line to add follows |
+| `Store writes: the rules let more than coven's two memory commands out of the sandbox` | a rule is too wide, for example one for a bare `coven`; doctor exits 1 |
+| `Store writes: a rule lets a program that Codex can change run outside the sandbox: <coven>` | `coven` is in the current or a temporary folder; doctor exits 1 |
+| `Store writes: no rule for <coven>, which Codex could change` | `coven` is missing, or in the current or a temporary folder; from your home folder, run it in a project instead |
+| `Store writes: no python3 3.12 or later in ..., so the rule would not run coven` | that folder list has no new enough `python3`, or no `git`; no rule is printed |
+| `Store writes: unknown, Codex cannot read <file>: ...` | a rules file does not parse; doctor exits 1 |
+| `Store writes: unknown; <reason>` | the rules could not be checked; doctor exits 1 |
 | `a rule lets python3 run outside the sandbox in <folder>; ...` | a script can write the store |
 
 A rule that allows an interpreter (`python3`, `bash`, `sh`, `node`) lets any

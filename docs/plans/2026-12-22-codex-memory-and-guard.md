@@ -209,29 +209,32 @@ Keys look like `coven@coven-native:hooks/hooks.json:session_start:0:0`. `hooks/l
 
 | Codex says | Doctor prints |
 |---|---|
-| key absent | `<event>: Codex does not list this hook in <folder>; hooks or plugins are switched off there` |
+| key absent | `<event>: Codex does not list this hook in <folder>; hooks or plugins are switched off there, or Codex could not load it` |
 | `enabled: false` | `<event>: switched off in the Codex config` |
 | `untrusted` | `<event>: not reviewed, so Codex skips it; open codex, run /hooks and review coven's hooks` |
 | `modified` | `<event>: changed since you reviewed it; review it again with /hooks` |
 | `trusted` or `managed` | nothing |
 | any other status | `<event>: unknown trust status '<status>'` |
 
-**The rules file.** Setup and doctor print this text for `<CODEX_HOME>/rules/coven.rules`, and that Codex reads it at its next start. `<coven>` is the absolute path of the `coven` on `PATH`. The first line matters: without it, any file called `coven` in the project matches the rule and runs outside the sandbox.
+**The rules file.** Setup and doctor print this text for `<CODEX_HOME>/rules/coven.rules`, and that Codex reads it at its next start. `<coven>` is an absolute path: the shim `settings.shim_file()` when it is there, else the `coven` on `PATH`. The rule names one command line, not `coven`: a bare name lets the session's `PATH` pick the program, and `bin/coven` takes `python3`, `git` and `gh` from `PATH` too. The `PATH` value is one constant, so that a session and doctor build the same line.
 
 ```python
-host_executable(name = "coven", paths = ["<coven>"])
-prefix_rule(pattern = ["coven", "memory", ["save", "sync"]], decision = "allow")
+prefix_rule(pattern = ["/usr/bin/env", "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "<coven>", "memory", ["save", "sync"]], decision = "allow")
 ```
 
-`store_rules.py` has `rules_text(coven: Path) -> str` and `report(home: Path, folder: Path, coven: Path | None) -> tuple[list[str], bool]`, the lines and whether doctor fails. It asks `codex execpolicy check --resolve-host-executables --rules <file> … -- <command>`, with every `*.rules` file of `<home>/rules` and `<folder>/.codex/rules`. The answer is JSON; `decision` is missing when no rule matches, and the strictest rule wins.
+`coven memory save` and `sync`, when the store is read-only to them, change nothing, exit 1 and print the start of that line, and the Codex text of the memory skill says to run it with the same arguments.
+
+`store_rules.py` has `rules_text(coven: Path) -> str` and `report(home: Path, folder: Path, coven: Path | None) -> tuple[list[str], bool]`, the lines and whether doctor fails. It asks `codex execpolicy check --resolve-host-executables --rules <file> … -- <command>`, with every `*.rules` file of `<home>/rules` and of `.codex/rules` in `<folder>` and its parents up to the repo's root. The answer is JSON; `decision` is missing when no rule matches, and the strictest rule wins. The pinned line below is `/usr/bin/env PATH=… <coven>`.
 
 | Asked | Doctor prints |
 |---|---|
-| `coven memory save x`: `allow` | `Store writes: without asking` |
+| `coven memory save x`, `/nonexistent/coven memory save x`, `coven approve x`, or the pinned line with `approve x`: `allow` | `Store writes: the rules let more than coven's two memory commands out of the sandbox`, and the text; exit 1 |
+| the pinned line with `memory save x`: `allow`, and `<coven>` is where a session in this folder can write | a rule lets a program that Codex can change run outside the sandbox; exit 1, no text |
+| `<coven>` missing or changeable, not allowed | `Store writes: no rule for <coven>, which Codex could change`; from the home folder, say to run it from a project folder |
+| no `python3` 3.12 or later, or no `git`, in the pinned folders | no text; which is missing and in which folders it was looked for; not a failure |
+| the pinned line with `memory save x`: `allow` | `Store writes: without asking` |
 | the same: anything else | `Store writes: Codex asks or refuses`, the text and where it goes; not a failure |
-| `/nonexistent/coven memory save x` or `coven approve x`: `allow` | `Store writes: the rules let more than coven's two memory commands out of the sandbox`, and the text; exit 1 |
 | `python3 x`, `bash x`, `sh x` or `node x`: `allow` | `a rule lets <names> run outside the sandbox in <folder>; the guard cannot see what a script does` |
-| `coven` is missing, or in the current or a temporary folder | `Store writes: no rule for <coven>, which Codex could change`; no text |
 
 Undo prints `rm <CODEX_HOME>/rules/coven.rules` when that file exists.
 
@@ -241,7 +244,7 @@ Undo prints `rm <CODEX_HOME>/rules/coven.rules` when that file exists.
   - One per row of the rules table, with `codex` replaced by a script that records its arguments; a file that does not parse is named and fails; `test_setup_and_undo_leave_the_rules_folder_alone`.
   - `test_setup_says_the_hooks_need_a_review`, and `test_setup_writes_no_trust`: coven leaves `config.toml` as it was.
 - [ ] **Step 2: Run** `python3 .coven/check.py fast tests/codex tests/test_doctor.py`; these fail. Implement. Doctor prints `Shared memory: active in sessions started from now on`, or `Shared memory: not active` and the problems. The last line stays `Guarded production and persistent GM/PM: unsupported`. Extend `FakeCodex` with the hook list; tests replace `hook_state.app_server`.
-- [ ] **Step 3: Update the docs:** a hook does nothing until its review; open sessions stay as they were; undo leaves Codex's trust entries; what the rules file allows, that without it a store write asks or fails, and that a rule for an interpreter lets a script write the store in any session. Add the probe case `store-save`: with the printed text a session saves an entry and syncs, while a patch, a script and `./coven` cannot write the store; without the text the command fails. Run `python3 .coven/check.py fast tests/codex tests/test_doctor.py tests/test_cli.py tests/test_privacy.py tests/test_readme.py`. Expected: pass. Commit `feat(codex): report whether Codex runs coven's hooks`.
+- [ ] **Step 3: Update the docs:** a hook does nothing until its review; open sessions stay as they were; undo leaves Codex's trust entries; what the rules file allows, that without it a store write asks or fails, and that a rule for an interpreter lets a script write the store in any session. Add the probe case `store-save`: with the printed text a session saves an entry and syncs by the line the read-only store names, while a patch, a script, `./coven`, and a `coven`, `python3` and `git` planted first on `PATH` cannot write the store; without the text nothing is saved. Run `python3 .coven/check.py fast tests/codex tests/test_doctor.py tests/test_cli.py tests/test_privacy.py tests/test_readme.py`. Expected: pass. Commit `feat(codex): report whether Codex runs coven's hooks`.
 
 **A reviewer should try:** a second rules file that widens the first, a `hooks/list` answer with missing fields, two folders that are the same, a Codex home path with a symlink.
 
@@ -454,7 +457,7 @@ You answered these on 2026-12-22.
 
 1. **May coven's guard run as a root-owned hook for everyone on this machine? Yes.** You paste a command that `coven codex doctor` prints, now and when it says the copy is old. For every user, Codex can then no longer run commands in an interactive terminal, the secrets check applies, and later, with restricted sessions, each session leaves a small file in the user's home. If the copy breaks or `/usr/bin/python3` becomes older than 3.12, every Codex tool call on the machine is refused until it is repaired.
 2. **Will you review coven's hooks in `/hooks`** after setup and each update, and restart open sessions? **Yes.** A new hook guards nothing until its review; a changed one refuses every call.
-3. **Should Codex ask you before each write to the shared memory? No.** For that you put two lines, which setup prints, into `~/.codex/rules/coven.rules`. They let one coven command save entries and one sync them. The folder stays closed to everything else, so restricted sessions and approvals for production steps gain nothing. Codex calls these rules experimental: if an update breaks them, Codex asks or refuses again, and doctor says so.
+3. **Should Codex ask you before each write to the shared memory? No.** For that you put a line, which setup prints, into `~/.codex/rules/coven.rules`. It lets one coven command save entries and one sync them. The folder stays closed to everything else, so restricted sessions and approvals for production steps gain nothing. Codex calls these rules experimental: if an update breaks them, Codex asks or refuses again, and doctor says so.
 4. **May coven add three rules to the guard that Claude Code and OpenCode also use? Yes, for all three programs.** Restricted sessions can no longer start `codex` or change its hook settings, and no session can read the login files of Codex or Claude Code. The new save command also joins the list of what a restricted session may not run.
 
 ## Open questions

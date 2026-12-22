@@ -594,13 +594,19 @@ memory in a Codex home. The steps are in [codex/README.md](../codex/README.md).
   `coven codex doctor` names it only when you run it in that folder.
 - The rule for `coven memory save` and `sync` lets a session commit and push the text of any file it
   can read, without asking.
+- That rule names one command line, with a fixed `PATH` and coven by its absolute path, so a
+  `coven`, `python3` or `git` planted on the session's `PATH` stays in the sandbox. It still trusts
+  the other variables of the environment Codex was started with (`HOME`, `GIT_*`).
+- A session that can write what the line runs can change what runs outside the sandbox: one started
+  in your home folder can rewrite the shim in `~/.local/bin`. Doctor looks at the path of the shim
+  or `coven` it names, not at the plugin or clone the shim starts.
 - A rule that allows an interpreter (`python3`, `bash`, `sh`, `node`) lets a script write the store
   in any session the rule applies to.
 - `coven codex doctor` asks Codex about a few commands, not about every one. A rules file can let
-  more out in a way it does not ask about, for example a second path in a `host_executable` line or a
-  rule for an interpreter by its full path.
-- Doctor also reads the folder's `.codex/rules` when Codex does not trust the project and so ignores
-  them: `Store writes: without asking` can then be wrong.
+  more out in a way it does not ask about, for example a rule for another program's full path or for
+  an interpreter by its full path.
+- Doctor also reads the `.codex/rules` of the folder and its parents up to the repo's root when Codex
+  does not trust the project and so ignores them: `Store writes: without asking` can then be wrong.
 - `coven codex setup --undo` leaves the rules file, and Codex's trust entries in `config.toml`.
 - The production guard in Claude Code does not protect the Codex home (`CODEX_HOME`, by default
   `~/.codex`). It refuses `coven codex setup` to a project manager, not other writes there.

@@ -145,7 +145,8 @@ def _changeable(coven: Path, folder: Path) -> bool:
 
 
 def _rule_files(home: Path, folder: Path) -> tuple[Path, ...]:
-    """Home before project, by name: Codex's order, where a later `host_executable` wins."""
+    """Home, then the project from its root down, by name: Codex's order, where a later
+    `host_executable` wins."""
     layers = [home / "rules", *(place / ".codex/rules" for place in _project_folders(folder))]
     found = (path.resolve() for rules in layers for path in sorted(rules.glob("*.rules")))
     return tuple(dict.fromkeys(found))
