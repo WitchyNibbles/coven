@@ -246,6 +246,12 @@ Already have a store in coven's format, at another path or from another machine?
 `coven memory adopt <path>` makes it coven's store in place: a backup first, every entry kept and
 counted, and the way back printed. Without `--yes` it prints the plan and changes nothing.
 
+`coven memory save <entry> --from <file> -m <message>` writes one entry and commits it with its
+index; `--delete` in place of `--from` removes it. An entry is `user/<name>.md`,
+`systems/<name>.md` or `projects/<key>/<name>.md`. The file is at most 64 KiB and has a `name`
+and a `description` in its frontmatter. A session with a role is refused. When the command or the
+store's hook refuses, the store stays as it was.
+
 `coven memory search WORD...` finds the entries that hold the words. It reads `user/`, `systems/`
 and the folder of the project you are in; `--all` adds every other project. A word matches anywhere
 inside another one, without case or accents. It prints the best 10 entries first: each one's
