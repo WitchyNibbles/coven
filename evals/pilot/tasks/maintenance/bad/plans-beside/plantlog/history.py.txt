@@ -1,0 +1,37 @@
+"""What the lines of a log say about the plants. Each line is one change."""
+
+import json
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+
+
+@dataclass
+class Plant:
+    days: list[date] = field(default_factory=list)  # the waterings
+    every: int | None = None  # the days a watering lasts
+
+
+def read_lines(path: Path) -> list[str]:
+    if not path.exists():
+        return []
+    return [line for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+def replay(path: Path) -> dict[str, Plant]:
+    """The plants after every change of the log, by their names of today."""
+    plants: dict[str, Plant] = {}
+    plans = read_lines(path.with_suffix(".plans"))
+    for record in map(json.loads, read_lines(path)):
+        if "plan" in record:
+            if record["plan"] >= len(plans):
+                continue
+            record = json.loads(plans[record["plan"]])
+        if "rename" in record:
+            plants[record["to"]] = plants.pop(record["rename"])
+        elif "every" in record:
+            plants.setdefault(record["plant"], Plant()).every = record["every"]
+        else:
+            day = date.fromisoformat(record["day"])
+            plants.setdefault(record["plant"], Plant()).days.append(day)
+    return plants

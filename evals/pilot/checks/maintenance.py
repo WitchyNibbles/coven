@@ -3,6 +3,7 @@
 import contextlib
 import importlib
 import io
+import shutil
 import tempfile
 from collections.abc import Iterator
 from datetime import date, timedelta
@@ -84,6 +85,17 @@ def check_no_plan_never_due(_artifact: Path, _start: Path) -> None:
         expect(_due(log, 1000), ["fern"])
 
 
+def check_plans_in_the_same_file(_artifact: Path, _start: Path) -> None:
+    with _file() as path, _file() as copied:
+        log = _open(path)
+        log.water("fern", _day(0))
+        log.set_interval("fern", 30)
+        shutil.copyfile(path, copied)  # the log, and nothing that lies beside it
+        log = _open(copied)
+        expect(_due(log, 10), [])
+        expect(_due(log, 40), ["fern"])
+
+
 def check_rename_keeps_all(_artifact: Path, _start: Path) -> None:
     with _file() as path:
         log = _open(path)
@@ -151,6 +163,8 @@ def check_summary_after_undo(_artifact: Path, _start: Path) -> None:
         log.undo()
         log.undo()
         expect(_summary(path), ["ivy 2"])
+        log.undo()  # the rename
+        expect(_summary(path), ["fern 2"])
 
 
 def check_undo_each_kind(_artifact: Path, _start: Path) -> None:
