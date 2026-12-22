@@ -40,7 +40,9 @@ Each case gets new scratch directories under the system temporary directory, wit
 their own `HOME`, `CODEX_HOME`, project and hook, and removes them afterwards. The
 CLI gets only the variables the probe sets, a fake key and a provider on
 `127.0.0.1`. Your `~/.codex`, login and settings are not used, and a running Codex
-daemon is not contacted.
+daemon is not contacted. The machine's `/etc/codex` is still read, since a scratch
+`HOME` and `CODEX_HOME` do not hide it: a `requirements.toml` there changes the
+results.
 
 Hook trust is bypassed for the scratch hooks alone. The `plugin-*` cases do not
 bypass it. They install a plugin into the scratch home and trust its hooks there,
@@ -55,8 +57,8 @@ After each `codex exec` and `codex plugin` process, and before it removes a
 directory, the probe looks in `/proc` for anything still using it. It kills what
 it finds, looks again until it finds nothing, names each one on a `NOTE` line and
 fails the case. It does the same when the run ends on a timeout, Ctrl-C,
-`SIGTERM` or `SIGHUP`, and removes the scratch directory. If it cannot remove it, it names the directory on a `NOTE` line and
-fails the case.
+`SIGTERM` or `SIGHUP`, and removes the scratch directory. If it cannot remove it,
+it names the directory on a `NOTE` line and fails the case.
 
 A signal that arrives during this cleanup waits until it is done, which takes a few
 seconds at most, and then ends the probe. `SIGKILL` and `SIGQUIT` (Ctrl-\) end the
