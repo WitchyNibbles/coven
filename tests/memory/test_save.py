@@ -612,6 +612,54 @@ def test_a_refused_commit_keeps_an_index_another_process_staged(memory: Memory) 
     assert not (memory.store / ENTRY).exists()
 
 
+THEIR_ENTRY = "user/theirs.md"
+THEIR_TEXT = "---\nname: Theirs\ndescription: saved by another process\n---\n"
+
+
+@pytest.mark.parametrize(
+    ("entry", "text"),
+    [(ENTRY, NEW_TEXT), (ENTRY, None), ("user/new.md", NEW_TEXT)],
+    ids=["write", "delete", "new"],
+)
+def test_an_index_is_put_back_when_another_process_stages_an_entry_after_the_hook(
+    memory: Memory, entry: str, text: str | None
+) -> None:
+    memory.save()
+    before = memory.state()
+    refusing_commit_hook(
+        memory, f"printf '%s' '{THEIR_TEXT}' > {THEIR_ENTRY}", f"git add -- {THEIR_ENTRY}"
+    )
+
+    with pytest.raises(CovenError, match="refused by the test"):
+        memory.save(entry, text)
+
+    assert memory.staged() == [THEIR_ENTRY]
+    assert memory.lab.git(memory.store, "show", f":{THEIR_ENTRY}") == THEIR_TEXT
+    assert memory.state().tree == {**before.tree, THEIR_ENTRY: THEIR_TEXT.encode()}
+
+
+def test_an_index_is_put_back_when_another_process_stages_an_entry_before_the_hook(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    memory.save()
+    before = memory.state()
+    refusing_commit_hook(memory)
+    commit = store.commit
+
+    def staged_by_another_first(path: Path, message: str) -> None:
+        memory.put(THEIR_ENTRY, THEIR_TEXT)
+        memory.lab.git(memory.store, "add", "--", THEIR_ENTRY)
+        commit(path, message)
+
+    monkeypatch.setattr(store, "commit", staged_by_another_first)
+
+    with pytest.raises(CovenError, match="refused by the test"):
+        memory.save(text=NEW_TEXT)
+
+    assert memory.staged() == [THEIR_ENTRY]
+    assert memory.state().tree == {**before.tree, THEIR_ENTRY: THEIR_TEXT.encode()}
+
+
 def test_a_refused_commit_keeps_a_new_folder_another_process_wrote_in(memory: Memory) -> None:
     refusing_commit_hook(memory, "echo theirs > projects/shop/theirs.md")
 

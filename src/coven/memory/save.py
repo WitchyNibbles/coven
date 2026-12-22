@@ -19,7 +19,7 @@ import stat
 import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 from coven.config import ROLE_VAR
 from coven.errors import CovenError
@@ -42,6 +42,14 @@ IN_PROGRESS: Final = (
     "rebase-merge",
     "rebase-apply",
 )
+
+
+class _Change(NamedTuple):
+    """What one save makes of the store at `root`: `entry` holds `data`, or is deleted (None)."""
+
+    root: Path
+    entry: str
+    data: bytes | None
 
 
 def _is_name(name: str) -> bool:
@@ -185,11 +193,13 @@ def _undone_on_failure(undo: Callable[[], None], unfinished: str) -> Iterator[No
 
 @contextlib.contextmanager
 def _restored_on_failure(
-    root: Path, entry: str, data: bytes | None, before: Mapping[str, str]
-) -> Iterator[None]:
+    change: _Change, before: Mapping[str, str]
+) -> Iterator[list[Mapping[str, str]]]:
     """Put the entry and each INDEX.md back, without the folders made for them, when the block
     fails. A file that no longer holds what this save or the hook wrote there is left alone.
-    `before` is what git's index held."""
+    `before` is what git's index held. The block adds what it holds once the entry is staged."""
+    staged: list[Mapping[str, str]] = []
+    root, entry, data = change
     target = root / entry
     kept = {path: _kept(path) for path in [target, *_index_files(root, target)]}
     new_folders = [folder for path in kept for folder in path.parents if not folder.exists()]
@@ -203,7 +213,7 @@ def _restored_on_failure(
             if name == entry:
                 written = frozenset({data})
             else:
-                written = _written_by_hook(root, name, entry, data, had_index=name in before)
+                written = _written_by_commit(change, name, staged, had_index=name in before)
             if (None if now is None else now[0]) in written:
                 _put_back(path, old)
         for folder in new_folders:  # the deepest of a path first
@@ -211,7 +221,7 @@ def _restored_on_failure(
                 folder.rmdir()
 
     with _undone_on_failure(restore, "and could not put the files back"):
-        yield
+        yield staged
 
 
 @contextlib.contextmanager
@@ -262,12 +272,22 @@ def _is_scope_index(name: str) -> bool:
             return False
 
 
-def _rebuilt_index(
-    path: Path, folder: str, tracked: Sequence[str], entry: str, data: bytes | None
-) -> str | None:
-    """What the store's hook makes of the INDEX.md of `folder`, with its `tracked` files, once
-    `entry` holds `data`; None when it removes it. The `origin:` line is HEAD's: one that is not
+def _git_index(path: Path) -> dict[str, str]:
+    """`<mode>,<object>` of every file in git's index."""
+    found: dict[str, str] = {}
+    for item in store.git(path, "ls-files", "--stage", "-z").stdout.split("\0"):
+        if item:
+            info, _, name = item.partition("\t")
+            mode, blob, _stage_number = info.split(" ")
+            found[name] = f"{mode},{blob}"
+    return found
+
+
+def _rebuilt_index(change: _Change, folder: str, tracked: Mapping[str, str]) -> str | None:
+    """What the store's hook makes of the INDEX.md of `folder`, with its `tracked` files as
+    `_git_index` gives them, once the change is made; None when it removes it. The `origin:` line is HEAD's: one that is not
     committed is the manager's."""
+    path, entry, data = change
     listed = {
         name
         for name in tracked
@@ -275,7 +295,8 @@ def _rebuilt_index(
         and name.rpartition("/")[2] not in entries.NOT_ENTRIES
     }
     texts = {
-        name: store.git(path, "cat-file", "blob", f":{name}").stdout for name in listed - {entry}
+        name: store.git(path, "cat-file", "blob", tracked[name].partition(",")[2]).stdout
+        for name in listed - {entry}
     }
     if data is not None and entry.rpartition("/")[0] == folder:
         texts[entry] = data.decode("utf-8")
@@ -286,24 +307,36 @@ def _rebuilt_index(
 
 
 def _written_by_hook(
-    path: Path, index: str, entry: str, data: bytes | None, *, had_index: bool = False
+    change: _Change, index: str, files: Mapping[str, str], *, had_index: bool = False
 ) -> frozenset[bytes | None]:
-    """What the store's hook writes to the INDEX.md `index` once `entry` holds `data`: one item,
-    None when it removes the file; empty when it does not touch it. `had_index` says that git had
-    the file before the commit, when the hook may have removed it since."""
+    """What the store's hook writes to the INDEX.md `index` once the change is made and git's
+    index holds `files`: one item, None when it removes the file; empty when it does not touch it.
+    `had_index` says that git had the file before the commit, when the hook may have removed it
+    since."""
+    path, entry, _ = change
     mode = _mode(path / index)
     if mode is not None and stat.S_ISLNK(mode):
         return frozenset()  # the hook never writes through a link
     folder = index.rpartition("/")[0]
-    tracked = [
-        name
-        for name in store.git(path, "ls-files", "-z").stdout.split("\0")
-        if name.rpartition("/")[0] == folder
-    ]
+    tracked = {name: info for name, info in files.items() if name.rpartition("/")[0] == folder}
     if not had_index and not tracked and entry.rpartition("/")[0] != folder:
         return frozenset()  # the hook builds no index for a folder git has no file of
-    rebuilt = _rebuilt_index(path, folder, tracked, entry, data)
+    rebuilt = _rebuilt_index(change, folder, tracked)
     return frozenset({None if rebuilt is None else rebuilt.encode("utf-8")})
+
+
+def _written_by_commit(
+    change: _Change, index: str, staged: Sequence[Mapping[str, str]], *, had_index: bool
+) -> frozenset[bytes | None]:
+    """What the hook of this save's commit may have written to the INDEX.md `index`. Another
+    process may stage a file of its folder before the hook reads git's index or after it, so
+    this takes that index as it was once the entry was staged (`staged`, empty before that) and
+    as it is now."""
+    written = (
+        _written_by_hook(change, index, files, had_index=had_index)
+        for files in (*staged, _git_index(change.root))
+    )
+    return frozenset().union(*written)
 
 
 def _staged_contents(path: Path, name: str) -> bytes | None:
@@ -312,10 +345,11 @@ def _staged_contents(path: Path, name: str) -> bytes | None:
     return shown.stdout.encode("utf-8") if shown.returncode == 0 else None
 
 
-def _hook_loses_nothing(path: Path, index: str, entry: str, data: bytes | None) -> bool:
+def _hook_loses_nothing(change: _Change, index: str) -> bool:
     """Whether the commit keeps what the uncommitted INDEX.md `index` holds: the hook leaves the
     file alone, or the file already holds what the hook writes."""
-    written = _written_by_hook(path, index, entry, data)
+    path = change.root
+    written = _written_by_hook(change, index, _git_index(path))
     if not written:
         return True
     (rebuilt,) = written
@@ -337,7 +371,7 @@ def _check_nothing_is_lost(path: Path, entry: str, data: bytes | None) -> None:
             staged_apart = codes[0] not in " ?" and codes[1] != " "
             safe = _contents(path / entry) == data and not staged_apart
         elif _is_scope_index(name):
-            safe = _hook_loses_nothing(path, name, entry, data)
+            safe = _hook_loses_nothing(_Change(path, entry, data), name)
         else:
             continue
         if not safe:
@@ -348,26 +382,16 @@ def _check_nothing_is_lost(path: Path, entry: str, data: bytes | None) -> None:
 
 
 def _staged_by_save(path: Path, entry: str) -> dict[str, str]:
-    """`<mode>,<object>` in git's index of `entry` and of each INDEX.md: all a save can stage."""
-    found: dict[str, str] = {}
-    for item in store.git(path, "ls-files", "--stage", "-z").stdout.split("\0"):
-        info, _, name = item.partition("\t")
-        if name == entry or _is_scope_index(name):
-            mode, blob, _stage = info.split(" ")
-            found[name] = f"{mode},{blob}"
-    return found
+    """What git's index holds of `entry` and of each INDEX.md: all a save can stage."""
+    files = _git_index(path)
+    return {name: info for name, info in files.items() if name == entry or _is_scope_index(name)}
 
 
-def _unstage(
-    path: Path,
-    entry: str,
-    data: bytes | None,
-    before: Mapping[str, str],
-    staged: Mapping[str, str],
-) -> None:
+def _unstage(change: _Change, before: Mapping[str, str], staged: Mapping[str, str]) -> None:
     """Give git's index back what it held `before`, where it holds what this save staged (`staged`,
-    taken once the entry was) or what its commit's hook did. What another process staged
-    meanwhile stays."""
+    all of git's index once the entry was) or what its commit's hook did. What another process
+    staged meanwhile stays."""
+    path, entry, _ = change
     now = _staged_by_save(path, entry)
     for name in sorted(before.keys() | now.keys()):
         if before.get(name) == now.get(name):
@@ -375,7 +399,7 @@ def _unstage(
         if name == entry:
             ours = now.get(name) == staged.get(name)
         else:
-            written = _written_by_hook(path, name, entry, data, had_index=name in before)
+            written = _written_by_commit(change, name, [staged], had_index=name in before)
             ours = _staged_contents(path, name) in written
         if not ours:
             continue
@@ -413,11 +437,13 @@ def _write_and_commit(path: Path, entry: str, data: bytes | None, message: str) 
     if data is None and _mode(target) is None and not in_head:
         raise CovenError(f"there is no {entry} to delete")
     before = _staged_by_save(path, entry)
-    with _restored_on_failure(path, entry, data, before):
+    change = _Change(path, entry, data)
+    with _restored_on_failure(change, before) as staged_for_commit:
         _write(target, data)
         _stage(path, entry, data)
-        staged = _staged_by_save(path, entry)
-        unstage = functools.partial(_unstage, path, entry, data, before, staged)
+        staged = _git_index(path)
+        staged_for_commit.append(staged)
+        unstage = functools.partial(_unstage, change, before, staged)
         with _undone_on_failure(unstage, "and the save is still staged, as unstaging it failed"):
             _commit_staged(path, entry, message)
 
