@@ -645,6 +645,40 @@ def test_agents_in_flight_are_killed_before_they_can_pass_the_cap(
     assert (outcome.settled is None) == (end == "in-flight")
 
 
+def test_the_meter_counts_the_earlier_total_with_what_is_in_flight(rig: Rig, root: Path) -> None:
+    """The CLI's total of the turn before is far above what the transcripts add up to."""
+    question = turn("QUESTION pilot/task-1: which?", 0.6, solve())
+
+    outcome = rig.run(root, question, [*working("a1", "a2"), HANG])  # in flight: about 0.65
+
+    assert (outcome.end, outcome.settled) == ("in-flight", None)
+    assert outcome.measured is not None
+    assert outcome.measured < 0.1
+    assert len(rig.starts()) == 2
+
+
+def test_nothing_is_left_of_a_turn_whose_meter_breaks(
+    rig: Rig, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid_file, left_alone = tmp_path / "child.pid", tmp_path / "left-alone"
+    real, broken = rig.play.read_home, []
+
+    def breaks_once(*given: Any) -> Any:
+        if not broken and pid_file.exists() and pid_file.read_text():
+            broken.append(True)
+            raise OSError("the disk is gone")
+        return real(*given)
+
+    monkeypatch.setattr(rig.play, "read_home", breaks_once)
+    then = {"shell": f'touch "{left_alone}"'}  # reached only by a CLI that was not ended
+
+    outcome = rig.run(root, [{"child": str(pid_file)}, HANG, then])
+
+    assert outcome.end == "crash"
+    assert not left_alone.exists()
+    wait_until(lambda: is_gone(int(pid_file.read_text())))
+
+
 def test_a_synthetic_message_costs_nothing_and_an_unknown_model_ends_the_run(
     rig: Rig, root: Path
 ) -> None:
@@ -1051,6 +1085,28 @@ def test_what_the_repo_runs_at_the_end_cannot_change_what_was_measured(
     assert outcome.measured == pytest.approx(0.006)
     assert len(list((root / "keep/transcripts").rglob("*.jsonl"))) == 1
     assert not (root / "box/home/.claude").exists()  # it did run
+
+
+def test_the_repo_the_agent_wrote_is_read_only_in_boxes_that_hold_no_more_than_it(
+    rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, ran = rig.play.run_boxed, []
+
+    def recorded(box_root: Path, cwd: Path, command: Sequence[str], **run: Any) -> Any:
+        ran.append((box_root, cwd, command[-1]))
+        return real(box_root, cwd, command, **run)
+
+    monkeypatch.setattr(rig.play, "run_boxed", recorded)
+
+    rig.run(root, done(1, 0.1, solve()))
+
+    of_the_repo = (root / "box", root / "box/work")  # never the root, which holds `keep/`
+    of_the_bundle = (root / "scan", root / "scan")
+    play = rig.play
+    scripts = [play.COMMITS, play.LEFT, play.STRATEGY, play.OBJECTS_LISTED, play.BUNDLE]
+    assert {(at, cwd) for at, cwd, script in ran if script in scripts} == {of_the_repo}
+    assert {script for _, _, script in ran} == {*scripts, play.UNBUNDLE}
+    assert [(at, cwd) for at, cwd, script in ran if script == play.UNBUNDLE] == [of_the_bundle]
 
 
 def test_the_facts_say_what_the_run_was_made_of(rig: Rig, root: Path) -> None:
