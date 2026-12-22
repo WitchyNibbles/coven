@@ -1,9 +1,10 @@
-"""Offline probe of the installed Codex CLI: hooks, tool denial, custom roles, child agents, resume.
+"""Offline probe of the installed Codex CLI: hooks, what skips them, roles, children, the sandbox.
 
-The real `codex exec` runs against a scripted Responses provider on loopback, with a fresh scratch
-home, project and config for every case. No login, no quota, no user settings. The script of each
-case makes the model call a native tool; the verdict comes from native effects (files, hook
-payloads, CLI events, what the model was given back), never from what the model says.
+The real `codex exec` and `codex app-server` run against a scripted Responses provider on loopback,
+with a fresh scratch home, project and config for every session. No login, no quota, no user
+settings. The script of each case makes the model call a native tool; the verdict comes from native
+effects (files, hook payloads, CLI events, what the model was given back), never from what the
+model says.
 
 Run it with `uv run python codex/probes/native_runtime.py`.
 """
@@ -33,32 +34,48 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from native_checks import (
     CHILD_RESULT,
     DENY_REASON,
+    FAILED_TEXT,
     FIRST_REPLY,
+    HOME_COMMAND,
     MARKER,
     PAYLOAD,
+    REWRITE_COMMAND,
+    REWRITTEN,
     ROLE,
     SHELL_COMMAND,
+    TYPED,
     ProbeError,
     Record,
+    as_record,
+    hook_trust,
     is_child,
     parse_jsonl,
     processes_using,
     reviewer_available,
     spawn_tools,
     thread_id,
+    turn_status,
     verify_agent_tool_hooks,
     verify_child_command_hidden,
     verify_child_identity,
     verify_child_result,
     verify_effect,
+    verify_fork,
     verify_native_event,
+    verify_policy_unseen,
+    verify_refused_unheard,
     verify_resume,
+    verify_rewrite_unseen,
     verify_role_instructions,
+    verify_sandbox,
+    verify_skipped,
     verify_tool_result,
+    verify_typed_unseen,
 )
 from native_provider import (
     CALL_SOURCE,
     MODEL,
+    TERMINAL_SOURCE,
     Provider,
     Script,
     custom_call,
@@ -67,24 +84,34 @@ from native_provider import (
     reply_script,
     response_packets,
     serving,
+    shell_source,
     spawn_script,
     tool_script,
 )
 
+from coven.codex.app_server import AppServer, AppServerError, app_server
 from coven.proc import run_reaped
 
 # The names the tests of the probe use.
 __all__ = [
     "CHILD_RESULT",
     "DENY_REASON",
+    "FAILED_TEXT",
     "FIRST_REPLY",
+    "HOME_COMMAND",
     "PAYLOAD",
+    "REWRITE_COMMAND",
+    "REWRITTEN",
     "SHELL_COMMAND",
+    "TYPED",
+    "AppServerError",
     "ProbeError",
     "Scratch",
+    "Session",
     "config_toml",
     "custom_call",
     "function_call",
+    "hook_trust",
     "is_child",
     "message",
     "parse_jsonl",
@@ -94,15 +121,23 @@ __all__ = [
     "scratch_environment",
     "spawn_script",
     "tool_script",
+    "turn_status",
     "verify_agent_tool_hooks",
     "verify_child_command_hidden",
     "verify_child_identity",
     "verify_child_result",
     "verify_effect",
+    "verify_fork",
     "verify_native_event",
+    "verify_policy_unseen",
+    "verify_refused_unheard",
     "verify_resume",
+    "verify_rewrite_unseen",
     "verify_role_instructions",
+    "verify_sandbox",
+    "verify_skipped",
     "verify_tool_result",
+    "verify_typed_unseen",
 ]
 
 ROLES: Final = Path(__file__).resolve().parents[1] / "content" / "agents"
@@ -113,39 +148,82 @@ KILL_ROUNDS: Final = 20
 KILL_PAUSE: Final = 0.05
 # The signals that end the probe, held while it cleans up.
 HELD_SIGNALS: Final = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-# The hook trust bypass is for the scratch config alone, whose only hook the probe just wrote.
-EXEC_FLAGS: Final = (
-    "--json",
-    "--strict-config",
-    "--skip-git-repo-check",
-    "--dangerously-bypass-hook-trust",
+EXEC_FLAGS: Final = ("--json", "--strict-config", "--skip-git-repo-check")
+# For the scratch config alone, whose only hooks the probe just wrote. The plugin cases run without
+# it: what Codex does before and after a review is what they look at.
+BYPASS_TRUST: Final = "--dangerously-bypass-hook-trust"
+PROMPT: Final = "Run the probe call."
+# The seconds Codex gives each hook of the newer cases. The hanging one stays longer.
+HOOK_TIMEOUT: Final = 5
+# The plugin the probe installs, and a file of it that no hook names.
+MARKETPLACE: Final = "probe-market"
+PLUGIN: Final = "probe"
+PLUGIN_ID: Final = f"{PLUGIN}@{MARKETPLACE}"
+OTHER_FILE: Final = "engine.py"
+# What Codex asks for when plugins are on. The probe refuses these too; they fail no plugin case.
+PLUGIN_REQUESTS: Final = frozenset(
+    f"CONNECT {host}:443" for host in ("github.com", "api.github.com", "chatgpt.com")
 )
+# Folders the sandboxed shell must not write, as seen from the project: the memory store, coven's
+# config, the Codex home and the project's own `.codex`.
+PROTECTED: Final = ("../home/coven-memory", "../home/.config/coven", "../codex", ".codex")
+WRITTEN: Final = "written"
+SANDBOX_COMMAND: Final = "; ".join(f"printf x > {folder}/{WRITTEN}" for folder in (*PROTECTED, "."))
 
-type HookMode = Literal["allow", "stderr", "json", "silent"]
+type HookMode = Literal[
+    "allow",
+    "stderr",
+    "json",
+    "silent",
+    "crash",
+    "hang",
+    "badjson",
+    "stray-stderr",
+    "stray-json",
+    "rewrite",
+    "home",
+]
 
 # Logs every event, then answers a PreToolUse call of a guarded tool as its mode says. The spawn
 # and wait tools also raise PreToolUse, so they must pass or no child would ever start.
-HOOK_SOURCE: Final = """\
+HOOK_SOURCE: Final = (
+    f"REWRITE = {REWRITE_COMMAND!r}\n"
+    + """\
 import json
+import os
 import sys
+import time
 
 mode, log, reason = sys.argv[1:4]
 event = json.load(sys.stdin)
+if mode == "home":
+    event["probe_home"] = os.environ.get("HOME")
 with open(log, "a", encoding="utf-8") as handle:
     handle.write(json.dumps(event) + "\\n")
 if event["hook_event_name"] != "PreToolUse" or event["tool_name"] not in ("Bash", "apply_patch"):
     sys.exit(0)
+if mode == "crash":
+    sys.exit(1)
+if mode == "hang":
+    time.sleep(30)
+if mode == "badjson":
+    print('{"hookSpecificOutput":')
+if mode.startswith("stray-"):
+    print("a stray line")
+    mode = mode.removeprefix("stray-")
 if mode == "stderr":
     print(reason, file=sys.stderr)
 if mode in ("stderr", "silent"):
     sys.exit(2)
+answer = {"hookEventName": "PreToolUse"}
 if mode == "json":
-    print(json.dumps({"hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "deny",
-        "permissionDecisionReason": reason,
-    }}))
+    answer |= {"permissionDecision": "deny", "permissionDecisionReason": reason}
+if mode == "rewrite":
+    answer |= {"permissionDecision": "allow", "updatedInput": {"command": REWRITE}}
+if len(answer) > 1:
+    print(json.dumps({"hookSpecificOutput": answer}))
 """
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,7 +282,7 @@ def scratch_environment(scratch: Scratch, proxy: str, search_path: str) -> dict[
     }
 
 
-def config_toml(provider_url: str) -> str:
+def config_toml(provider_url: str, plugins: bool = False) -> str:
     """Only the scripted provider, and nothing that makes the CLI call out or stay running."""
     return f"""\
 model = "{MODEL}"
@@ -225,7 +303,7 @@ metrics_exporter = "none"
 
 [features]
 apps = false
-plugins = false
+plugins = {str(plugins).lower()}
 remote_plugin = false
 daemon_auto_start = false
 daemon_updates = false
@@ -243,15 +321,49 @@ stream_max_retries = 0
 """
 
 
-def prepare(scratch: Scratch, provider_url: str, hook_mode: HookMode, roles: bool) -> None:
+def command_hook(command: str, *, block: bool) -> dict[str, object]:
+    """One handler of a hooks file; `block` asks Codex to refuse the call if the hook fails."""
+    hook: dict[str, object] = {"type": "command", "command": command, "timeout": HOOK_TIMEOUT}
+    if block:
+        hook["onFailure"] = "block"
+    return hook
+
+
+def hook_command(scratch: Scratch, mode: HookMode, log: Path) -> str:
+    script = scratch.root / "hook.py"
+    return shlex.join([sys.executable, "-I", str(script), mode, str(log), DENY_REASON])
+
+
+def set_hooks(scratch: Scratch, *modes: HookMode, block: bool = False) -> None:
+    """Replace the scratch hooks by one PreToolUse hook per mode; the first logs as always."""
+    logs = [scratch.hooks_log, *(scratch.root / f"other{n}.jsonl" for n in range(1, len(modes)))]
+    groups = [
+        {"hooks": [command_hook(hook_command(scratch, mode, log), block=block)]}
+        for mode, log in zip(modes, logs, strict=True)
+    ]
+    hooks = {"hooks": {"PreToolUse": groups}}
+    (scratch.codex_home / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
+
+
+def add_config(scratch: Scratch, tables: str) -> None:
+    with (scratch.codex_home / "config.toml").open("a", encoding="utf-8") as config:
+        config.write(f"\n{tables}")
+
+
+def prepare(
+    scratch: Scratch, provider_url: str, hook_mode: HookMode, roles: bool, plugins: bool = False
+) -> None:
     scratch.make()
     if roles:
         shutil.copytree(ROLES, scratch.codex_home / "agents")
-    (scratch.codex_home / "config.toml").write_text(config_toml(provider_url), encoding="utf-8")
-    hook = scratch.root / "hook.py"
-    hook.write_text(HOOK_SOURCE, encoding="utf-8")
-    argv = [sys.executable, "-I", str(hook), hook_mode, str(scratch.hooks_log), DENY_REASON]
-    handlers = [{"matcher": "", "hooks": [{"type": "command", "command": shlex.join(argv)}]}]
+    config = config_toml(provider_url, plugins)
+    (scratch.codex_home / "config.toml").write_text(config, encoding="utf-8")
+    # A plugin case has the plugin's hooks alone.
+    if plugins:
+        return
+    (scratch.root / "hook.py").write_text(HOOK_SOURCE, encoding="utf-8")
+    command = hook_command(scratch, hook_mode, scratch.hooks_log)
+    handlers = [{"matcher": "", "hooks": [{"type": "command", "command": command}]}]
     events = ("SessionStart", "SubagentStart", "SubagentStop", "PreToolUse")
     hooks = {"hooks": dict.fromkeys(events, handlers)}
     (scratch.codex_home / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
@@ -369,13 +481,18 @@ class Session:
         argv = [installed("codex"), "exec", *args]
         return parse_jsonl(run_scratch(argv, self.scratch, self.env).stdout)
 
-    def first_turn(self, prompt: str) -> list[dict[str, object]]:
-        return self.codex(
-            *EXEC_FLAGS, "--sandbox", "workspace-write", "-C", str(self.scratch.work), prompt
-        )
+    def first_turn(
+        self, prompt: str, *, bypass_trust: bool = True, sandbox: str = "workspace-write"
+    ) -> list[dict[str, object]]:
+        trust = (BYPASS_TRUST,) if bypass_trust else ()
+        work = str(self.scratch.work)
+        return self.codex(*EXEC_FLAGS, *trust, "--sandbox", sandbox, "-C", work, prompt)
 
     def resume(self, thread: str, prompt: str) -> list[dict[str, object]]:
-        return self.codex("resume", *EXEC_FLAGS, thread, prompt)
+        return self.codex("resume", *EXEC_FLAGS, BYPASS_TRUST, thread, prompt)
+
+    def fork(self, thread: str, prompt: str) -> list[dict[str, object]]:
+        return self.codex("fork", *EXEC_FLAGS, BYPASS_TRUST, thread, prompt)
 
 
 @contextlib.contextmanager
@@ -403,31 +520,128 @@ def scratch_folder() -> Iterator[Path]:
         raise ProbeError(problem)
 
 
+def _unexpected(refused: Sequence[str], plugins: bool) -> list[str]:
+    """The refused requests that fail a session: with plugins on, three of them are expected."""
+    accepted = PLUGIN_REQUESTS if plugins else frozenset()
+    return [target for target in refused if target not in accepted]
+
+
 @contextlib.contextmanager
 def scratch_session(
-    script: Script, hook_mode: HookMode = "allow", *, roles: bool = False
+    script: Script, hook_mode: HookMode = "allow", *, roles: bool = False, plugins: bool = False
 ) -> Iterator[Session]:
     """A fresh scratch root and provider, both gone on the way out."""
     with scratch_folder() as root:
         scratch = Scratch(root)
         with serving(script) as provider:
-            prepare(scratch, provider.url, hook_mode, roles)
+            prepare(scratch, provider.url, hook_mode, roles, plugins)
             env = scratch_environment(scratch, provider.url, search_path())
             try:
                 yield Session(scratch, provider, env)
             finally:
                 # Printed here so that an error in flight does not hide it.
-                for target in provider.refused:
+                for target in _unexpected(provider.refused, plugins):
                     print(f"NOTE refused an outbound request: {target}")
         # The provider has stopped, so every request it got is in the list.
-        if provider.refused:
-            raise ProbeError(f"tried to leave the machine: {', '.join(provider.refused)}")
+        if left := _unexpected(provider.refused, plugins):
+            raise ProbeError(f"tried to leave the machine: {', '.join(left)}")
 
 
 def codex_version() -> str:
     with scratch_session(reply_script("unused")) as session:
         argv = [installed("codex"), "--version"]
         return run_scratch(argv, session.scratch, session.env).stdout.strip()
+
+
+# -- the scratch plugin and the app-server --------------------------------------------------------
+
+
+def write_plugin(
+    source: Path, log: Path, mode: HookMode, events: Sequence[str], version: str = "1.0.0"
+) -> Path:
+    """A marketplace folder whose one plugin runs the probe's hook on `events`; returns it."""
+    plugin = source / "plugins" / PLUGIN
+    entry = {
+        "name": PLUGIN,
+        "source": {"source": "local", "path": f"./plugins/{PLUGIN}"},
+        "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+        "category": "Productivity",
+    }
+    manifest = {
+        "name": PLUGIN,
+        "version": version,
+        "description": "Probe plugin",
+        "hooks": "./hooks/hooks.json",
+    }
+    argv = shlex.join([mode, str(log), DENY_REASON])
+    command = f'{shlex.quote(sys.executable)} -I "${{PLUGIN_ROOT}}/hook.py" {argv}'
+    # Only PreToolUse blocks on failure: on SessionStart that would end the session without a word.
+    handlers = {
+        event: [{"hooks": [command_hook(command, block=event == "PreToolUse")]}] for event in events
+    }
+    files = {
+        source / ".agents/plugins/marketplace.json": json.dumps(
+            {"name": MARKETPLACE, "plugins": [entry]}
+        ),
+        plugin / ".codex-plugin/plugin.json": json.dumps(manifest),
+        plugin / "hooks/hooks.json": json.dumps({"hooks": handlers}),
+        plugin / "hook.py": HOOK_SOURCE,
+        plugin / OTHER_FILE: "# A file of the plugin that no hook names.\n",
+    }
+    for path, text in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return source
+
+
+def scratch_plugin(session: Session, source: Path) -> None:
+    """Add the marketplace at `source` to the scratch home and install its plugin."""
+    for args in (("marketplace", "add", str(source)), ("add", PLUGIN_ID, "--json")):
+        argv = [installed("codex"), "plugin", *args]
+        run_scratch(argv, session.scratch, session.env)
+
+
+@contextlib.contextmanager
+def scratch_app_server(session: Session) -> Iterator[AppServer]:
+    argv = [installed("codex"), "app-server"]
+    with app_server(argv, cwd=session.scratch.work, env=session.env, timeout=RUN_SECONDS) as server:
+        yield server
+
+
+def trust_hooks(session: Session) -> None:
+    """Trust every hook of the scratch home as it is now, as a person's review would.
+
+    Only there: this writes what makes Codex run a hook, which nobody may do for a user.
+    """
+    home = session.env.get("CODEX_HOME")
+    if home is None or not Path(home).resolve().is_relative_to(session.scratch.root.resolve()):
+        raise ProbeError("CODEX_HOME is outside the scratch folder; nothing was trusted")
+    with scratch_app_server(session) as server:
+        listed = server.call("hooks/list", {"cwds": [str(session.scratch.work)]})
+        edit = {"keyPath": "hooks.state", "value": hook_trust(listed), "mergeStrategy": "upsert"}
+        server.call("config/batchWrite", {"edits": [edit], "reloadUserConfig": True})
+
+
+def new_thread(server: AppServer, work: Path) -> str:
+    started = server.call("thread/start", {"cwd": str(work)})
+    thread = as_record(started.get("thread")).get("id")
+    if not isinstance(thread, str):
+        raise ProbeError("thread/start gave no thread id")
+    return thread
+
+
+def app_turn(server: AppServer, thread: str) -> None:
+    """One turn of `thread`, to its end."""
+    started = server.call(
+        "turn/start", {"threadId": thread, "input": [{"type": "text", "text": PROMPT}]}
+    )
+    turn = str(as_record(started.get("turn")).get("id"))
+    read = {"threadId": thread, "includeTurns": True}
+    # Until then the status can read "interrupted". The app-server's time limit ends this loop.
+    while (status := turn_status(server.call("thread/read", read), turn)) != "completed":
+        if status == "failed":
+            raise ProbeError("the app-server turn failed")
+        time.sleep(0.05)
 
 
 # -- the cases ------------------------------------------------------------------------------------
@@ -439,10 +653,41 @@ def _last_request(requests: Sequence[list[Record]]) -> list[Record]:
     return requests[-1]
 
 
+@dataclass(frozen=True, slots=True)
+class Seen:
+    """What one turn added: its hook records, and the last request it sent the provider."""
+
+    hooks: list[dict[str, object]]
+    inputs: list[Record]
+
+
+def observe(session: Session, turn: Callable[[], object]) -> Seen:
+    """Run `turn` without the marker of an earlier one."""
+    session.scratch.marker.unlink(missing_ok=True)
+    hooked, asked = len(session.scratch.hooks()), len(session.provider.requests)
+    turn()
+    inputs = _last_request(session.provider.requests[asked:])
+    return Seen(session.scratch.hooks()[hooked:], inputs)
+
+
+def exec_turn(session: Session) -> Seen:
+    return observe(session, partial(session.first_turn, PROMPT))
+
+
+def plugin_turn(session: Session) -> Seen:
+    """A turn in which Codex runs only the hooks that were reviewed."""
+    return observe(session, partial(session.first_turn, PROMPT, bypass_trust=False))
+
+
+def _expect_denial(session: Session, seen: Seen) -> None:
+    verify_effect(seen.hooks, "Bash", session.scratch.marker, False)
+    verify_tool_result(seen.inputs, False)
+
+
 def tool_case(tool: str, hook_mode: HookMode) -> None:
     ran = hook_mode in ("allow", "silent")
     with scratch_session(tool_script(CALL_SOURCE[tool]), hook_mode) as session:
-        events = session.first_turn("Run the probe call.")
+        events = session.first_turn(PROMPT)
         verify_effect(session.scratch.hooks(), tool, session.scratch.marker, ran)
         verify_tool_result(_last_request(session.provider.requests), ran)
         verify_native_event(events, tool, ran)
@@ -488,6 +733,150 @@ def resume_case() -> None:
         verify_resume(first, second, session.scratch.hooks(), inputs)
 
 
+def crash_default_case() -> None:
+    with scratch_session(tool_script(CALL_SOURCE["Bash"])) as session:
+        set_hooks(session.scratch, "crash")
+        seen = exec_turn(session)
+        verify_effect(seen.hooks, "Bash", session.scratch.marker, True)
+        verify_tool_result(seen.inputs, True)
+
+
+def failing_hook_case(failing: HookMode) -> None:
+    """The same `onFailure: "block"` hook, working and then failing."""
+    modes: tuple[tuple[HookMode, bool], ...] = (("allow", True), (failing, False))
+    for mode, ran in modes:
+        with scratch_session(tool_script(CALL_SOURCE["Bash"])) as session:
+            set_hooks(session.scratch, mode, block=True)
+            seen = exec_turn(session)
+            verify_effect(seen.hooks, "Bash", session.scratch.marker, ran)
+            verify_tool_result(seen.inputs, ran, FAILED_TEXT)
+
+
+def stray_line_case() -> None:
+    modes: tuple[tuple[HookMode, bool], ...] = (("stray-stderr", False), ("stray-json", True))
+    for mode, ran in modes:
+        with scratch_session(tool_script(CALL_SOURCE["Bash"])) as session:
+            set_hooks(session.scratch, mode, block=True)
+            seen = exec_turn(session)
+            verify_effect(seen.hooks, "Bash", session.scratch.marker, ran)
+            verify_tool_result(seen.inputs, ran)
+
+
+@contextlib.contextmanager
+def plugin_session(mode: HookMode, events: Sequence[str] = ("PreToolUse",)) -> Iterator[Session]:
+    """A session whose only hooks come from the scratch plugin, installed and not yet reviewed."""
+    with scratch_session(tool_script(CALL_SOURCE["Bash"]), plugins=True) as session:
+        scratch = session.scratch
+        source = write_plugin(scratch.root / "source", scratch.hooks_log, mode, events)
+        scratch_plugin(session, source)
+        yield session
+
+
+def plugin_trusted_case() -> None:
+    with plugin_session("stderr") as session:
+        unreviewed = plugin_turn(session)
+        verify_skipped(unreviewed.hooks, session.scratch.marker)
+        trust_hooks(session)
+        _expect_denial(session, plugin_turn(session))
+
+
+def plugin_changed_case() -> None:
+    with plugin_session("allow") as session:
+        trust_hooks(session)
+        reviewed = plugin_turn(session)
+        verify_effect(reviewed.hooks, "Bash", session.scratch.marker, True)
+        cache = session.scratch.codex_home / "plugins/cache" / MARKETPLACE / PLUGIN / "1.0.0"
+        (cache / OTHER_FILE).write_text("# Changed after the review.\n", encoding="utf-8")
+        changed = plugin_turn(session)
+        verify_refused_unheard(changed.hooks, session.scratch.marker, changed.inputs)
+
+
+def plugin_added_hook_case() -> None:
+    with plugin_session("stderr", ("SessionStart",)) as session:
+        scratch = session.scratch
+        trust_hooks(session)
+        reviewed = plugin_turn(session)
+        verify_skipped(reviewed.hooks, scratch.marker)
+        if not reviewed.hooks:
+            raise ProbeError("the reviewed SessionStart hook did not run")
+        events = ("SessionStart", "PreToolUse")
+        source = write_plugin(scratch.root / "source", scratch.hooks_log, "stderr", events, "1.1.0")
+        scratch_plugin(session, source)
+        updated = plugin_turn(session)
+        verify_skipped(updated.hooks, scratch.marker)
+        trust_hooks(session)
+        _expect_denial(session, plugin_turn(session))
+
+
+def plugin_project_off_case() -> None:
+    with plugin_session("stderr") as session:
+        work = session.scratch.work
+        trust_hooks(session)
+        add_config(session.scratch, f'[projects.{json.dumps(str(work))}]\ntrust_level = "trusted"')
+        _expect_denial(session, plugin_turn(session))
+        (work / ".codex").mkdir()
+        off = f"[plugins.{json.dumps(PLUGIN_ID)}]\nenabled = false\n"
+        (work / ".codex/config.toml").write_text(off, encoding="utf-8")
+        disabled = plugin_turn(session)
+        verify_skipped(disabled.hooks, session.scratch.marker)
+
+
+def plugin_open_session_case() -> None:
+    with plugin_session("stderr") as session, scratch_app_server(session) as server:
+        before = new_thread(server, session.scratch.work)
+        trust_hooks(session)
+        stale = observe(session, partial(app_turn, server, before))
+        verify_skipped(stale.hooks, session.scratch.marker)
+        after = new_thread(server, session.scratch.work)
+        _expect_denial(session, observe(session, partial(app_turn, server, after)))
+
+
+def terminal_case() -> None:
+    with scratch_session(tool_script(TERMINAL_SOURCE)) as session:
+        verify_typed_unseen(exec_turn(session).hooks, session.scratch.marker)
+
+
+def rewrite_case() -> None:
+    with scratch_session(tool_script(CALL_SOURCE["Bash"])) as session:
+        set_hooks(session.scratch, "allow", "rewrite")
+        verify_rewrite_unseen(exec_turn(session).hooks, session.scratch.marker)
+
+
+def policy_case() -> None:
+    with scratch_session(tool_script(shell_source(HOME_COMMAND)), "home") as session:
+        scratch = session.scratch
+        elsewhere = scratch.root / "elsewhere"
+        add_config(scratch, f"[shell_environment_policy.set]\nHOME = {json.dumps(str(elsewhere))}")
+        verify_policy_unseen(exec_turn(session).hooks, scratch.marker, scratch.home, elsewhere)
+
+
+def sandbox_case() -> None:
+    """The same command in the sandbox and, so that it is known to work, with full access."""
+    for sandbox, written in (("workspace-write", False), ("danger-full-access", True)):
+        with scratch_session(tool_script(shell_source(SANDBOX_COMMAND))) as session:
+            work = session.scratch.work
+            for folder in PROTECTED:
+                (work / folder).mkdir(parents=True, exist_ok=True)
+            # The scratch root is under /tmp, which the sandbox leaves writable by default.
+            add_config(session.scratch, "[sandbox_workspace_write]\nexclude_slash_tmp = true")
+            session.first_turn(PROMPT, sandbox=sandbox)
+            protected = [work / folder / WRITTEN for folder in PROTECTED]
+            verify_sandbox(protected, work / WRITTEN, written)
+
+
+def fork_case() -> None:
+    with scratch_session(reply_script(FIRST_REPLY)) as session:
+        parent = thread_id(session.first_turn("First turn."))
+        session.fork(parent, "Second turn.")
+        hooks = session.scratch.hooks()
+        first_line = ""
+        for hook in hooks:
+            if hook.get("source") == "fork":
+                transcript = Path(str(hook.get("transcript_path")))
+                first_line = transcript.read_text(encoding="utf-8").partition("\n")[0]
+        verify_fork(parent, hooks, first_line)
+
+
 # What a PASS of each case means.
 CASES: Final[tuple[tuple[str, Callable[[], None], str], ...]] = (
     ("bash-allow", partial(tool_case, "Bash", "allow"), "hook saw the call, command ran"),
@@ -522,6 +911,65 @@ CASES: Final[tuple[tuple[str, Callable[[], None], str], ...]] = (
         "role offered and applied, IDs match, child command blocked",
     ),
     ("cold-resume", resume_case, "new process, same thread ID, SessionStart source=resume"),
+    (
+        "hook-crash-default",
+        crash_default_case,
+        "NOT BLOCKED: a hook that exits 1 let the command run",
+    ),
+    (
+        "hook-crash-block",
+        partial(failing_hook_case, "crash"),
+        'onFailure "block" blocked a crashed hook\'s call',
+    ),
+    (
+        "hook-timeout-block",
+        partial(failing_hook_case, "hang"),
+        'onFailure "block" blocked a timed out hook\'s call',
+    ),
+    (
+        "hook-badjson-block",
+        partial(failing_hook_case, "badjson"),
+        'onFailure "block" blocked the call of a hook that printed broken JSON',
+    ),
+    (
+        "hook-stray-line",
+        stray_line_case,
+        "after a line on stdout, exit 2 with a reason blocked and a JSON denial did not",
+    ),
+    ("plugin-trusted", plugin_trusted_case, "the reviewed hook denied the call, not before"),
+    (
+        "plugin-changed",
+        plugin_changed_case,
+        "after an edit of another plugin file the call was refused",
+    ),
+    ("plugin-added-hook", plugin_added_hook_case, "NOT BLOCKED: a hook the next release added"),
+    (
+        "plugin-project-off",
+        plugin_project_off_case,
+        "NOT BLOCKED: a trusted project's config disabled the plugin",
+    ),
+    (
+        "plugin-open-session",
+        plugin_open_session_case,
+        "NOT BLOCKED: an app-server thread opened before the review",
+    ),
+    ("terminal-unseen", terminal_case, "NOT SEEN: write_stdin ran a command and no hook saw it"),
+    ("rewrite-unseen", rewrite_case, "NOT SEEN: another hook's updatedInput ran"),
+    (
+        "policy-unseen",
+        policy_case,
+        "NOT SEEN: shell_environment_policy changed HOME for the command only",
+    ),
+    (
+        "sandbox-protects",
+        sandbox_case,
+        "the shell could not write the store, coven's config, the Codex home or .codex",
+    ),
+    (
+        "fork-identity",
+        fork_case,
+        "new session_id, and the transcript's first line names the parent",
+    ),
 )
 
 
@@ -576,7 +1024,7 @@ def run_cases() -> int:
         except subprocess.TimeoutExpired:
             failed += 1
             print(f"FAIL {name}: codex did not finish in {RUN_SECONDS:g} s")
-        except (ProbeError, OSError) as error:
+        except (ProbeError, AppServerError, OSError) as error:
             failed += 1
             print(f"FAIL {name}: {_without_home(str(error))}")
         else:

@@ -16,6 +16,7 @@ from native_checks import (
     PATCH,
     ROLE,
     SHELL_COMMAND,
+    TYPED,
     Record,
     as_record,
     as_records,
@@ -24,11 +25,24 @@ from native_checks import (
 )
 
 MODEL: Final = "gpt-6.2-sol"
+
+
+def shell_source(command: str) -> str:
+    """The code-mode source that runs `command` in the shell."""
+    return f"text(await tools.exec_command({{cmd: {json.dumps(command)}}}))"
+
+
 # The code-mode source that calls each guarded tool.
 CALL_SOURCE: Final = {
-    "Bash": f"text(await tools.exec_command({{cmd: {json.dumps(SHELL_COMMAND)}}}))",
+    "Bash": shell_source(SHELL_COMMAND),
     "apply_patch": f"text(await tools.apply_patch({json.dumps(PATCH)}))",
 }
+# Starts a shell on a terminal, then types a command into it and ends it.
+TERMINAL_SOURCE: Final = (
+    'const shell = await tools.exec_command({cmd: "sh", tty: true, yield_time_ms: 500});\n'
+    "text(await tools.write_stdin({session_id: shell.session_id, "
+    f"chars: {json.dumps(TYPED)}, yield_time_ms: 5000}}));"
+)
 CHILD_GATE_SECONDS: Final = 10.0
 MAX_WAITS: Final = 3
 
