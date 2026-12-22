@@ -623,6 +623,7 @@ def test_this_repos_copy_holds_its_tracked_files_without_dependencies(scene: Sce
         "tests/evals/",
         "docs/specs/",
         "docs/plans/",
+        "docs/research/",
         "docs/decision-memory-evals.md",
     )
     assert "docs/decision-memory-evals.md" in tracked
@@ -1589,6 +1590,7 @@ def test_signal_ends_the_session(scene: Scene, signum: signal.Signals, status: i
     for name in (
         "evals/run.py",
         "evals/eval_cases.py",
+        "evals/scratch.py",
         "bench/prices.py",
         "bench/usage_transcripts.py",
         "hooks/hook_support.py",

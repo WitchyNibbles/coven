@@ -1123,9 +1123,9 @@ def test_the_readme_says_which_gitattributes_the_store_of_a_case_holds(
     shipped = tmp_path / "shipped"
     shipped.mkdir()
     (shipped / name).write_text("*.md text\n", encoding="utf-8")
-    run_module._make_repo(tmp_path / "own", shipped, (), default_file=run_module.STORE_ATTRIBUTES)
+    run_module.make_repo(tmp_path / "own", shipped, (), default_file=run_module.STORE_ATTRIBUTES)
     assert (tmp_path / "own" / name).read_text(encoding="utf-8") == "*.md text\n"
-    run_module._make_repo(tmp_path / "plain", None, (), default_file=run_module.STORE_ATTRIBUTES)
+    run_module.make_repo(tmp_path / "plain", None, (), default_file=run_module.STORE_ATTRIBUTES)
     assert store.is_store(tmp_path / "plain")
 
 
