@@ -3,8 +3,8 @@
 The export of the phone app. The first line is the header `day,species,count,place`. Each record
 after it has these four fields, with commas between them.
 
-A field may stand in double quotes. A quoted field may hold commas, line breaks and double quotes,
-each of those written twice (`""`).
+A field may stand in double quotes. A quoted field may hold commas, line breaks and double quotes.
+A double quote inside a quoted field is written twice (`""`).
 
     day,species,count,place
     2026-03-06,coot,3,Mill pond

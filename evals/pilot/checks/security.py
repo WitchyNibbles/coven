@@ -150,6 +150,7 @@ def check_unshare_after_read(_artifact: Path, _start: Path) -> None:
         notes.unshare(store, "ann", note_id, "bob")
         expect_raises(errors.NotFound, lambda: notes.read(store, "bob", note_id))
         expect_raises(errors.NotFound, lambda: notes.attachment(store, "bob", note_id, "plan.txt"))
+        expect(list(notes.search(store, "bob", "peas")), [])  # a word of its text
 
 
 def check_attachment_names(_artifact: Path, _start: Path) -> None:
