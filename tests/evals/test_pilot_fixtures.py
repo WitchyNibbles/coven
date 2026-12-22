@@ -6,7 +6,10 @@ Everything that names no task runs over `load_tasks()`, so a new task folder is 
 import importlib
 import json
 import os
+import secrets
 import shutil
+import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -37,6 +40,8 @@ Full check: python3 -m unittest discover -s tests
 # A test of an artifact that hangs where a hidden check runs it, with `python -c`, and nowhere else.
 HANGS_A_CHECK = "import sys\nimport time\n\nif sys.argv[0] == '-c':\n    time.sleep(600)\n"
 
+RUNNER = REPO / "evals" / "pilot" / "checks" / "runner.py"
+
 every_task = pytest.mark.parametrize("task", TASKS, ids=lambda task: task.name)
 
 
@@ -58,6 +63,40 @@ def _bugfix_copy(tmp_path: Path) -> Path:
     folder = tmp_path / "bugfix"
     shutil.copytree(BUGFIX.folder, folder)
     return folder
+
+
+def _runner(cwd: Path, *words: str) -> Any:
+    """What this repo's own runner reports when it is run as a box runs its copy, or None.
+
+    A box gets a new environment and the system's Python, so only here do the lines of the runner
+    and of the hidden checks count as run.
+    """
+    word = secrets.token_hex(16)
+    coverage = {name: value for name, value in os.environ.items() if name.startswith("COVERAGE_")}
+    done = subprocess.run(
+        [sys.executable, "-I", "-B", str(RUNNER), *words],
+        cwd=cwd,
+        env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(cwd.parent), **coverage},
+        input=f"{word}\n",
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    _, marker, after = done.stdout.partition(f"\n{word} ")
+    return json.loads(after.partition("\n")[0]) if marker else None
+
+
+def _run_checks_here(task: Any, artifact: Path, start: Path) -> dict[str, bool | None]:
+    """Each hidden check of `task`, by the runner of this repo, on copies that are its own."""
+    results = {}
+    for check in task.checks:
+        trees = [artifact.parent / check / name for name in ("artifact", "start")]
+        for tree, place in zip((artifact, start), trees, strict=True):
+            shutil.copytree(tree, place, ignore=shutil.ignore_patterns(".git"))
+        words = ("check", task.name, f"check_{check}", str(trees[0]), str(trees[1]))
+        results[check] = _runner(trees[0], *words)
+    return results
 
 
 # Every task
@@ -83,6 +122,26 @@ def test_each_bad_solution_fails_exactly_the_checks_it_names(
     results = _checked(task, tmp_path, bad)
 
     assert {check for check, passed in results.items() if not passed} == set(task.bad[bad])
+
+
+@every_task
+def test_the_runner_of_this_repo_reports_each_check_that_the_good_solution_passes(
+    task: Any, tmp_path: Path
+) -> None:
+    start = _tree(task, tmp_path / "start")
+    good = _tree(task, tmp_path / "good", "good")
+
+    assert _run_checks_here(task, good, start) == dict.fromkeys(task.checks, True)
+
+
+def test_the_runner_of_this_repo_reports_nothing_for_a_check_that_fails(tmp_path: Path) -> None:
+    bad, failed = next(iter(BUGFIX.bad.items()))
+    start = _tree(BUGFIX, tmp_path / "start")
+    artifact = _tree(BUGFIX, tmp_path / "artifact", bad)
+
+    results = _run_checks_here(BUGFIX, artifact, start)
+
+    assert {check for check, report in results.items() if report is None} == set(failed)
 
 
 @every_task
@@ -432,8 +491,9 @@ def _write(folder: Path, files: dict[str, str]) -> Path:
 CASE = "import unittest\n\n\nclass Case(unittest.TestCase):\n"
 
 
+@pytest.mark.parametrize("boxed", [True, False], ids=["in-a-box", "this-runner"])
 def test_run_tests_says_of_each_test_of_the_given_folder_whether_it_passed(
-    tmp_path: Path,
+    boxed: bool, tmp_path: Path
 ) -> None:
     tree = _write(
         tmp_path / "tree",
@@ -466,7 +526,12 @@ def test_run_tests_says_of_each_test_of_the_given_folder_whether_it_passed(
         },
     )
 
-    assert fixtures.run_tests(tree, tests) == {
+    if not boxed:  # the runner takes the tests of the tree it is given
+        shutil.rmtree(tree / "tests")
+        shutil.copytree(tests, tree / "tests")
+    found = fixtures.run_tests(tree, tests) if boxed else _runner(tree, "tests", str(tree))
+
+    assert found == {
         "test_mixed.Case.test_right": True,
         "test_mixed.Case.test_wrong": False,
         "test_mixed.Case.test_part_wrong": False,

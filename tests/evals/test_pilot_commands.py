@@ -1,6 +1,7 @@
-"""The pilot's commands, run as a person runs them, on a committed copy of the harness with a fake
-`claude` and a fake `bwrap`. The copy's door leads to a closed port of this machine, and the runs
-get a new environment, so nothing of a test reaches a model or holds a real token."""
+"""The pilot's commands, each in a process of its own, on a committed copy of the harness with a fake
+`claude` and a fake `bwrap`. `pilot_child.py` runs them from the real `evals/`, with the door to the
+API on a closed port of this machine, and they get a new environment, so nothing of a test reaches a
+model or holds a real token."""
 
 import importlib
 import json
@@ -23,6 +24,7 @@ from support import REPO, commit_all, git
 EVALS = REPO / "evals"
 FAKE_CLAUDE = Path(__file__).with_name("fake_claude.py")
 FAKE_BWRAP = Path(__file__).with_name("fake_bwrap.py")
+CHILD = Path(__file__).with_name("pilot_child.py")
 TOKEN = "pilot-test-token-7f3a91c2"
 CAPS = {"run_cap_usd": 1.0, "total_cap_usd": 20.0}  # invented; plainly not the real ones
 TASKS = ("bugfix", "coupled", "maintenance", "parallel", "resume", "security")
@@ -114,7 +116,7 @@ class Pilot:
         return self.base / "control.json"
 
     def words(self, *words: str) -> list[str]:
-        return [sys.executable, str(self.repo / "evals" / "run_pilot.py"), *words]
+        return [sys.executable, str(CHILD), str(self.repo), *words]
 
     def command(self, *words: str, **env: str | None) -> subprocess.CompletedProcess[str]:
         """One command to its end; an `env` value of None takes the variable away."""
@@ -155,6 +157,10 @@ class Pilot:
             env=self.env | env,
             start_new_session=True,
         )
+
+    def setup(self, text: str) -> None:
+        """Changes how the harness behaves in the commands that follow."""
+        (self.repo / "pilot_setup.py").write_text(text, encoding="utf-8")
 
     def configure(self, caps: Mapping[str, object] = CAPS) -> None:
         folder = Path(self.env["HOME"]) / ".config" / "coven"
@@ -239,14 +245,8 @@ class Pilot:
         return pids
 
 
-def _rewrite(file: Path, old: str, new: str) -> None:
-    text = file.read_text(encoding="utf-8")
-    assert text.count(old) == 1, old
-    file.write_text(text.replace(old, new), encoding="utf-8")
-
-
 def _copy_harness(target: Path) -> None:
-    """What the commands need of this repo, committed, with a door that leads nowhere."""
+    """What the commands look at of this repo, committed."""
     for name in ("evals", "bench", "agents"):
         ignore = shutil.ignore_patterns("__pycache__", "results")
         shutil.copytree(REPO / name, target / name, ignore=ignore)
@@ -254,10 +254,6 @@ def _copy_harness(target: Path) -> None:
     for name in (*plain, "src/coven/pm/profile.py", "src/coven/proc.py"):
         (target / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / name, target / name)
-    box = target / "evals" / "pilot" / "box.py"
-    text = box.read_text(encoding="utf-8")
-    assert text.count('"api.anthropic.com:443"') == 1
-    box.write_text(text.replace('"api.anthropic.com:443"', '"127.0.0.1:9"'), encoding="utf-8")
     git(target, "init", "-q")
     commit_all(target)
 
@@ -287,7 +283,12 @@ def pilot(tmp_path: Path) -> Iterator[Pilot]:
         "CLAUDE_CONFIG_DIR": str(claude),
         "CLAUDE_CODE_OAUTH_TOKEN": TOKEN,
         "LANG": "C.UTF-8",
-        **{name: value for name, value in os.environ.items() if name.startswith("GIT_")},
+        # git's, and coverage's: with them the commands' lines are measured
+        **{
+            name: value
+            for name, value in os.environ.items()
+            if name.startswith(("GIT_", "COVERAGE_"))
+        },
     }
     made = Pilot(repo, tmp_path, temp, env)
     made.install_claude()
@@ -453,6 +454,39 @@ def test_preflight_stops_before_any_session_when_the_box_gives_a_vsock_socket(
     assert pilot.sessions() == []
     assert not (pilot.state / "preflight.json").exists()
     assert pilot.scratch() == []
+
+
+# The child process that the commands run in
+
+
+@pytest.mark.parametrize(
+    "reopens",
+    [
+        'box.door.__wrapped__.__defaults__ = ("api.anthropic.com:443",)',
+        'box.API = "api.anthropic.com:443"',
+    ],
+    ids=["the-default", "the-address"],
+)
+def test_no_command_runs_while_the_door_to_the_api_is_open(reopens: str, pilot: Pilot) -> None:
+    pilot.setup(f"from pilot import box\n\n{reopens}\n")
+
+    ran = pilot.command("preflight")
+
+    assert ran.returncode != 0, ran.stdout
+    assert "the door to the API is open" in ran.stderr
+    assert ran.stdout == ""
+    assert pilot.sessions() == []
+
+
+def test_a_command_reaches_nothing_beyond_this_machine(pilot: Pilot) -> None:
+    # an address kept for documentation: nothing answers it
+    pilot.setup('import socket\n\nsocket.create_connection(("192.0.2.1", 9), timeout=1)\n')
+
+    ran = pilot.command("preflight")
+
+    assert ran.returncode != 0, ran.stdout
+    assert "192.0.2.1 is not this machine" in ran.stderr
+    assert pilot.sessions() == []
 
 
 # The campaign
@@ -999,12 +1033,11 @@ def test_score_names_a_run_that_cannot_be_read_and_scores_the_others(
         bundle.write_bytes(b"not a bundle")
     else:
         bundle.write_bytes(bundle.read_bytes() + b"PILOT-SLOW")
-        hangs = "! grep -q -a PILOT-SLOW result.bundle || sleep 600"
-        _rewrite(
-            pilot.repo / "evals/pilot/score.py", "set -e\ngit clone", f"{hangs}\nset -e\ngit clone"
-        )
-        _rewrite(
-            pilot.repo / "evals/pilot/evidence.py", "SECONDS: Final = 60.0", "SECONDS: Final = 20.0"
+        hangs = "! grep -q -a PILOT-SLOW result.bundle || sleep 600\n"
+        pilot.setup(
+            "from pilot import evidence, score\n\n"
+            "evidence.EVIDENCE_SECONDS = 20.0\n"
+            f"score.OPEN = {hangs!r} + score.OPEN\n"
         )
 
     printed = pilot.done("score")
@@ -1025,7 +1058,9 @@ def test_score_names_a_hidden_check_cut_at_its_time_limit(pilot: Pilot) -> None:
         file.write(
             f"\n\ndef check_{check}(_artifact, _start):\n    __import__('time').sleep(600)\n"
         )
-    _rewrite(harness / "fixtures.py", "SECONDS: Final = 60.0", "SECONDS: Final = 20.0")
+    pilot.setup(
+        'from pilot import fixtures\n\nfixtures.run_checks.__kwdefaults__["seconds"] = 20.0\n'
+    )
 
     printed = pilot.done("score")
 
