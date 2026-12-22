@@ -11,6 +11,7 @@ from coven.opencode import content, profile, superpowers
 from coven.opencode.rewrite import COVEN_SKILLS, rewrite_text
 
 SKILL_NAMES = (
+    "adaptive-development",
     "ceo-review",
     "clean-code",
     "manager",

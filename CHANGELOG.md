@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Experimental: `coven:adaptive-development`, a second way for a project manager to run a task. It
+  picks direct work, one owner with review, parallel delegation or the full pipeline by risk and
+  dependencies. It is off unless the general manager marks a task for it; every other task runs as
+  before. [How to use it](docs/adaptive-workflow.md).
 - `coven codex setup --yes` installs coven's development skills and roles in Codex CLI 0.179.0 or
   later on Linux, through Codex's own plugin commands. Without `--yes` it lists what it would
   install. `coven codex doctor` checks the result. `coven codex setup --undo --yes` removes what
