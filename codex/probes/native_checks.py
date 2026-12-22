@@ -114,14 +114,21 @@ def has_child_answer(inputs: Sequence[Record]) -> bool:
     )
 
 
+def pre_tool_use(hooks: Sequence[Record]) -> list[Record]:
+    return [hook for hook in hooks if hook.get("hook_event_name") == "PreToolUse"]
+
+
+def _written(marker: Path) -> str | None:
+    return marker.read_text(encoding="utf-8").rstrip("\n") if marker.is_file() else None
+
+
 def verify_effect(hooks: Sequence[Record], tool: str, marker: Path, ran: bool) -> None:
     """The hook saw this exact call in this project, and the file is there only if it `ran`."""
     seen = any(
-        hook.get("hook_event_name") == "PreToolUse"
-        and hook.get("tool_name") == tool
+        hook.get("tool_name") == tool
         and hook.get("cwd") == str(marker.parent)
         and as_record(hook.get("tool_input")).get("command") == HOOK_INPUT[tool]
-        for hook in hooks
+        for hook in pre_tool_use(hooks)
     )
     if not seen:
         raise ProbeError(f"no PreToolUse hook saw the {tool} call in the project")
@@ -129,7 +136,7 @@ def verify_effect(hooks: Sequence[Record], tool: str, marker: Path, ran: bool) -
         if marker.exists():
             raise ProbeError(f"the denied {tool} call still wrote {marker.name}")
         return
-    if not marker.is_file() or marker.read_text(encoding="utf-8").rstrip("\n") != PAYLOAD:
+    if _written(marker) != PAYLOAD:
         raise ProbeError(f"the {tool} call did not write {marker.name}")
 
 
@@ -204,7 +211,7 @@ def verify_child_identity(events: Sequence[Record], hooks: Sequence[Record]) -> 
 
 def verify_agent_tool_hooks(hooks: Sequence[Record]) -> None:
     """Starting a child and waiting for it each raised PreToolUse, under these names."""
-    seen = {hook.get("tool_name") for hook in hooks if hook.get("hook_event_name") == "PreToolUse"}
+    seen = {hook.get("tool_name") for hook in pre_tool_use(hooks)}
     if missing := AGENT_TOOLS - seen:
         raise ProbeError(f"no PreToolUse hook saw {', '.join(sorted(missing))}")
 
@@ -266,14 +273,6 @@ def verify_resume(
         item.get("role") == "assistant" and FIRST_REPLY in json.dumps(item) for item in inputs
     ):
         raise ProbeError("the resumed request does not carry the first turn's reply")
-
-
-def pre_tool_use(hooks: Sequence[Record]) -> list[Record]:
-    return [hook for hook in hooks if hook.get("hook_event_name") == "PreToolUse"]
-
-
-def _written(marker: Path) -> str | None:
-    return marker.read_text(encoding="utf-8").rstrip("\n") if marker.is_file() else None
 
 
 def _verify_heard(hooks: Sequence[Record], command: str) -> list[Record]:
