@@ -15,6 +15,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
+from coven import settings
 from coven.codex import pinned, runner
 from coven.doctor import PYTHON_MINIMUM
 from coven.errors import CovenError
@@ -79,8 +80,9 @@ def _store_writes(
     if chosen:
         lines.append(chosen)
     failed = wide or chosen is not None
-    if coven is None or _changeable(coven, folder):
-        line, unsafe = _without_rule(coven, folder, released)
+    open_part = None if coven is None else _changeable_part(coven, folder)
+    if coven is None or open_part:
+        line, unsafe = _without_rule(open_part, folder, released)
         return [*lines, line], failed or unsafe
     if missing := _missing_programs():
         *first, last = SEARCHED.split(os.pathsep)
@@ -142,18 +144,36 @@ def _chosen_through(entry: str) -> str:
     )
 
 
-def _without_rule(coven: Path | None, folder: Path, released: bool) -> tuple[str, bool]:
-    """What to say of a `coven` that gets no rule, and whether a rule lets it out all the same."""
+def _without_rule(part: str | None, folder: Path, released: bool) -> tuple[str, bool]:
+    """What to say of a `coven` that gets no rule, and whether a rule lets it out all the same.
+    `part` is what a session could change; None when there is no `coven` at all."""
     if released:
         return (
             "Store writes: a rule lets a program that Codex can change run outside the sandbox: "
-            f"{coven}"
+            f"{part}"
         ), True
-    line = f"Store writes: no rule for {coven or 'coven'}, which Codex could change"
+    line = f"Store writes: no rule for {part or 'coven'}, which Codex could change"
     # `coven setup` puts its shim under the home folder, so a project folder has a rule for it.
-    if coven is not None and folder.resolve() == Path.home().resolve():
+    if part is not None and folder.resolve() == Path.home().resolve():
         line += "; run this from a project folder"
     return line, False
+
+
+def _changeable_part(coven: Path, folder: Path) -> str | None:
+    """What a session in `folder` could change of what runs as `coven`, in words; None for nothing:
+    the program itself, or the clone its shim starts when no plugin is installed."""
+    if _changeable(coven, folder):
+        return str(coven)
+    try:
+        clone = settings.checkout_in_shim(coven.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None  # no shim: a program that is not there or is no text names no clone
+    if clone is None:
+        return None
+    # Also a session in a folder of the clone: it can write the code that runs from there.
+    if _changeable(clone, folder) or folder.resolve().is_relative_to(clone.resolve()):
+        return f"the clone {clone} that {coven} starts"
+    return None
 
 
 def _missing_programs() -> str:
@@ -185,12 +205,12 @@ def _text(home: Path, coven: Path) -> list[str]:
     ]
 
 
-def _changeable(coven: Path, folder: Path) -> bool:
-    """Whether a session in `folder` could write the program, or what the link leads to."""
+def _changeable(path: Path, folder: Path) -> bool:
+    """Whether a session in `folder` could write `path`, or what the link leads to."""
     temporary = [*TEMPORARY, *filter(None, [os.environ.get("TMPDIR")])]
     writable = [root.resolve() for root in (folder, *map(Path, temporary))]
     # The link itself: its folder resolved, its name kept.
-    places = (coven.parent.resolve() / coven.name, coven.resolve())
+    places = (path.parent.resolve() / path.name, path.resolve())
     return any(place.is_relative_to(root) for place in places for root in writable)
 
 

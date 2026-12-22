@@ -368,18 +368,24 @@ def _shim_checkout() -> Path | None:
     return root
 
 
+def checkout_in_shim(text: str) -> Path | None:
+    """The clone the shim `text` runs when no plugin is installed; None when it names none."""
+    found = _SHIM_CHECKOUT_LINE.search(text)
+    if found is None:
+        return None
+    try:
+        (checkout,) = shlex.split(found.group(1))
+    except ValueError:
+        return None
+    return Path(checkout)
+
+
 def _is_coven_shim(text: str) -> bool:
     """Whether `text` is today's plugin-only shim or one this code wrote for some clone."""
     if text == SHIM_TEXT:
         return True
-    found = _SHIM_CHECKOUT_LINE.search(text)
-    if found is None:
-        return False
-    try:
-        (checkout,) = shlex.split(found.group(1))
-    except ValueError:
-        return False
-    return text == shim_text(Path(checkout))
+    checkout = checkout_in_shim(text)
+    return checkout is not None and text == shim_text(checkout)
 
 
 def _plan_shim() -> list[Change]:

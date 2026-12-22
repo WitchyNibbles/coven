@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from coven import settings
 from coven.codex import pinned, store_rules
 from coven.errors import CovenError
 
@@ -583,3 +584,73 @@ def test_a_chosen_bash_fails_also_when_the_rule_would_not_run_coven(
         f"Store writes: no git in {fish.system}, so the rule would not run coven",
     ]
     assert failed
+
+
+# A shim written by `coven setup` in a clone starts that clone when no plugin is installed.
+
+
+def _shim_of(codex: Codex, clone: Path) -> Path:
+    """The shim `coven setup` run in `clone` writes, in the user's home."""
+    shim = codex.user_home / ".local/bin/coven"
+    shim.parent.mkdir(parents=True, exist_ok=True)
+    shim.write_text(settings.shim_text(clone))
+    return shim
+
+
+@pytest.mark.parametrize(
+    ("clone", "folder"),
+    [
+        ("project", "project"),  # the session is in the clone
+        ("project", "project/src"),  # or in a folder of it
+        ("project/vendor/coven", "project"),  # or the clone is in the session's folder
+    ],
+)
+def test_a_clone_that_a_session_can_change_gets_no_rule(
+    codex: Codex, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, clone: str, folder: str
+) -> None:
+    monkeypatch.setattr(store_rules, "TEMPORARY", ())  # tmp_path is inside one of them
+    shim = _shim_of(codex, tmp_path / clone)
+    (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+
+    lines, failed = store_rules.report(codex.home, tmp_path / folder, shim)
+
+    what = f"the clone {tmp_path / clone} that {shim} starts"
+    assert lines == [f"Store writes: no rule for {what}, which Codex could change"]
+    assert not failed
+
+
+def test_a_rule_that_lets_a_changeable_clone_run_fails(
+    codex: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store_rules, "TEMPORARY", ())
+    shim = _shim_of(codex, codex.project)
+    codex.answers({_pinned("memory", "save", "x", coven=shim): "allow"})
+
+    assert codex.report(shim) == (
+        [
+            "Store writes: a rule lets a program that Codex can change run outside the sandbox: "
+            f"the clone {codex.project} that {shim} starts"
+        ],
+        True,
+    )
+
+
+def test_a_clone_out_of_reach_keeps_the_rule(
+    codex: Codex, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(store_rules, "TEMPORARY", ())
+    shim = _shim_of(codex, tmp_path / "elsewhere/coven")
+    codex.answers({_pinned("memory", "save", "x", coven=shim): "allow"})
+
+    assert codex.report(shim) == (["Store writes: without asking"], False)
+
+
+def test_a_coven_that_is_no_text_names_no_clone(
+    codex: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store_rules, "TEMPORARY", ())
+    coven = codex.programs / "coven"
+    coven.write_bytes(b"\x7fELF\x80")
+    codex.answers({_pinned("memory", "save", "x", coven=coven): "allow"})
+
+    assert codex.report(coven) == (["Store writes: without asking"], False)
