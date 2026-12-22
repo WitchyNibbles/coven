@@ -92,9 +92,13 @@ def read_evidence(
 
     bundle, unpacked = read(BUNDLE), None  # first: without it there is nothing to score
     if bundle is not None:
-        scan.mkdir()
-        (scan / "result.bundle").write_bytes(bundle)
-        unpacked = read(UNBUNDLE, scan, scan)  # what the bundle holds, whatever the repo says
+        try:
+            scan.mkdir()
+            (scan / "result.bundle").write_bytes(bundle)
+        except OSError as error:  # the repo's own objects are still searched for the token
+            failed(error)
+        else:
+            unpacked = read(UNBUNDLE, scan, scan)  # what the bundle holds, whatever the repo says
     objects = read(OBJECTS_LISTED) or b""
     return Evidence(
         commits=frozenset(said(COMMITS).split()),

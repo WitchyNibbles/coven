@@ -9,7 +9,7 @@ import tempfile
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final, cast
+from typing import Final, overload
 
 from scratch import first_line, mask
 
@@ -30,16 +30,19 @@ def write_masked(file: Path, data: bytes, token: str) -> None:
     file.write_bytes(text.encode(errors="surrogateescape"))
 
 
-def _masked[T](value: T, token: str) -> T:
+@overload
+def _masked(value: str, token: str) -> str: ...
+@overload
+def _masked[T](value: T, token: str) -> T: ...
+def _masked(value: object, token: str) -> object:
     """`value` without the token in any of its texts."""
     match value:  # each arm gives back the type it matched
         case str():
-            return cast(T, mask(value, token))
+            return mask(value, token)
         case tuple():
-            return cast(T, tuple(_masked(item, token) for item in value))
+            return tuple(_masked(item, token) for item in value)
         case dict():
-            clean = {_masked(key, token): _masked(item, token) for key, item in value.items()}
-            return cast(T, clean)
+            return {_masked(key, token): _masked(item, token) for key, item in value.items()}
         case _:
             return value
 

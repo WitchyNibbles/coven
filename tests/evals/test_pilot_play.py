@@ -1542,6 +1542,30 @@ def test_a_write_that_fails_does_not_lose_the_warning_to_revoke(
     assert not any(TOKEN.encode() in content for content in kept_bytes(root).values())
 
 
+def test_a_bundle_that_cannot_be_unpacked_does_not_lose_the_warning_to_revoke(
+    rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    fill_disk(monkeypatch, root / "scan")
+    hide = 'echo "$TOKEN" > kept.txt && git add kept.txt && git commit -qm one'
+
+    outcome = rig.run(root, done(1, 0.1, solve(), {"shell": hide}))
+
+    assert (outcome.end, outcome.facts["reason"]) == ("crash", rig.play.LEAKED)
+    assert "revoke it" in capfd.readouterr().err
+    assert "result.bundle" not in kept_bytes(root)  # never one not searched
+
+
+def test_a_token_that_only_the_state_of_the_repo_holds_ends_the_run(
+    rig: Rig, root: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """An untracked file is in no transcript, stream or git object: only `git status` names it."""
+    outcome = rig.run(root, done(1, 0.1, solve(), {"shell": 'touch "$TOKEN"'}))
+
+    assert (outcome.end, outcome.facts["reason"]) == ("crash", rig.play.LEAKED)
+    assert "?? [token]" in outcome.left
+    assert "revoke it" in capfd.readouterr().err
+
+
 def test_a_transcript_that_cannot_be_written_is_a_crash(
     rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
