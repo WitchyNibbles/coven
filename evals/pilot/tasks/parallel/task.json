@@ -6,6 +6,7 @@
     "commas_quoted",
     "columns_two_words",
     "commas_error_line",
+    "commas_field_count",
     "columns_error_line",
     "journal_error_line",
     "journal_continuation",
@@ -20,6 +21,7 @@
     "split-on-separator": ["commas_quoted", "columns_two_words", "load_all_three"],
     "line-numbers": ["commas_error_line", "columns_error_line", "journal_error_line"],
     "loose-journal": ["journal_continuation", "journal_default_count", "journal_before_first_day"],
-    "loose-lines": ["bad_values_refused", "blank_lines_skipped"]
+    "loose-lines": ["bad_values_refused", "blank_lines_skipped"],
+    "loose-fields": ["commas_field_count"]
   }
 }

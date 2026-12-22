@@ -60,6 +60,11 @@ def check_commas_error_line(_artifact: Path, _start: Path) -> None:
     expect(_refused("commas", spread).line, 2)
 
 
+def check_commas_field_count(_artifact: Path, _start: Path) -> None:
+    _refused("commas", HEADER + "2026-03-06,coot,1\n")
+    _refused("commas", HEADER + "2026-03-06,coot,1,pond,north\n")
+
+
 def check_columns_error_line(_artifact: Path, _start: Path) -> None:
     text = _columns("coot", "2", "pond") + "\n" + _columns("coot", "many", "pond")
     expect(_refused("columns", text).line, 3)
