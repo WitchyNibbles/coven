@@ -147,7 +147,7 @@ def git(path: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
     return done
 
 
-def _commit(path: Path, message: str) -> None:
+def commit(path: Path, message: str) -> None:
     done = git(path, "commit", "-q", "-m", message, check=False)
     if done.returncode != 0:
         detail = (done.stderr or done.stdout).strip() or "no output"
@@ -244,7 +244,7 @@ def init_store(path: Path, remote: str | None) -> None:
         _create_layout(path)
     if git(path, "rev-parse", "--verify", "--quiet", "HEAD", check=False).returncode != 0:
         git(path, "add", "-A")
-        _commit(path, "init memory store")
+        commit(path, "init memory store")
     install_hook(path)
     pin_hooks_path(path)
     if remote:
@@ -311,7 +311,7 @@ def _rebuild_indexes(path: Path) -> list[str]:
         return []
     try:
         git(path, "add", "-A", "--", *changed)
-        _commit(path, "rebuild memory indexes")
+        commit(path, "rebuild memory indexes")
     except CovenError:
         git(path, "reset", "-q", "--hard", check=False)
         git(path, "clean", "-fdq", "--", *changed, check=False)
