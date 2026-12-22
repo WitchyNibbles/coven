@@ -13,7 +13,8 @@
   one that installed it is gone. There is no production guard on Codex. See [codex/README.md](codex/README.md).
 - The production guard now refuses `coven codex setup` to a project manager, as it does
   `coven setup`; `coven codex doctor` stays allowed. It also refuses backticks that give the
-  second word after a space, as in `` coven memory `printf sync` ``, which it let pass before.
+  second word of `coven codex` or `coven memory` after a space, as in
+  `` coven memory `printf sync` ``, which it let pass before.
 - `coven memory search WORD... [--all]` finds the entries of the memory store that hold the words
   and prints each one's path, its description and the matching lines with their numbers. A word
   matches anywhere inside another one, without case or accents. It searches `user/`, `systems/` and

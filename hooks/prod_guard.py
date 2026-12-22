@@ -150,9 +150,9 @@ default, since the command may run under others.
 Known limits of the restricted rules: a path built in code (`python3 -c "...'~/cov'+'en-memory'"`)
 is not read; in the user folder's zone a written `${...}`, `$X` or `$(...)` that may lead there
 fails closed (`_writes_unpinned`), as do a loop and an `xargs` over it, but a plain `$D/x` stays
-allowed (`D=$(echo ~/.cla)ude; rm -rf $D/skills` gets through). A backtick glued to `coven memory`
-or `coven codex` is not read as giving the second word (`` coven codex`echo ' setup'` `` gets
-through).
+allowed (`D=$(echo ~/.cla)ude; rm -rf $D/skills` gets through). Backticks glued to `coven memory` or
+`coven codex` hide the second word, whether they give it (`` coven codex`echo ' setup'` ``) or print
+nothing before it (`` coven memory`true` sync ``): both get through.
 
 Limits. The whole check has a deadline of DEADLINE seconds and each git call a timeout; past either,
 the call is refused. The guard is best effort against a session that follows its role: its rules are
