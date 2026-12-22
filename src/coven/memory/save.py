@@ -204,21 +204,30 @@ def _restored_on_failure(
     kept = {path: _kept(path) for path in [target, *_index_files(root, target)]}
     new_folders = [folder for path in kept for folder in path.parents if not folder.exists()]
 
+    def restore_file(path: Path, old: tuple[bytes, int] | None) -> None:
+        now = _kept(path)
+        if now == old:
+            return
+        name = path.relative_to(root).as_posix()
+        if name == entry:
+            written = frozenset({data})
+        else:
+            written = _written_by_commit(change, name, staged, had_index=name in before)
+        if (None if now is None else now[0]) in written:
+            _put_back(path, old)
+
     def restore() -> None:
+        failed: list[str] = []
         for path, old in kept.items():
-            now = _kept(path)
-            if now == old:
-                continue
-            name = path.relative_to(root).as_posix()
-            if name == entry:
-                written = frozenset({data})
-            else:
-                written = _written_by_commit(change, name, staged, had_index=name in before)
-            if (None if now is None else now[0]) in written:
-                _put_back(path, old)
+            try:
+                restore_file(path, old)
+            except (CovenError, OSError) as error:  # the other files are still to be put back
+                failed.append(f"{path.relative_to(root).as_posix()}: {error}")
         for folder in new_folders:  # the deepest of a path first
             with contextlib.suppress(OSError):  # gone, or another process put a file in it
                 folder.rmdir()
+        if failed:
+            raise CovenError("; ".join(failed))
 
     with _undone_on_failure(restore, "and could not put the files back"):
         yield staged

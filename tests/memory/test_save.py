@@ -703,6 +703,30 @@ def test_a_failed_restore_does_not_hide_why_the_commit_failed(memory: Memory) ->
     assert memory.staged() == []
 
 
+def test_a_file_that_cannot_be_put_back_does_not_leave_the_others_as_they_are(
+    memory: Memory,
+) -> None:
+    """The entry is put back first; the index of another folder comes after it."""
+    index = "projects/shop/INDEX.md"
+    memory.put(index, "# an index whose entries are gone\n")
+    memory.lab.git(memory.store, "add", "--", index)
+    memory.lab.git(memory.store, "commit", "-q", "--no-verify", "-m", "a stale index")
+    refusing_commit_hook(memory, "chmod a-w user")
+
+    try:
+        with pytest.raises(CovenError, match="refused by the test") as refused:
+            memory.save()
+    finally:
+        (memory.store / "user").chmod(0o755)
+
+    assert (memory.store / index).read_text(
+        encoding="utf-8"
+    ) == "# an index whose entries are gone\n"
+    failed = str(refused.value).partition("could not put the files back")[2]
+    assert ENTRY in failed
+    assert "user/INDEX.md" in failed
+
+
 def test_a_token_in_the_message_is_refused(memory: Memory) -> None:
     before = memory.state()
 
