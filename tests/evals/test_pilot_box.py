@@ -9,6 +9,7 @@ import fcntl
 import importlib
 import os
 import select
+import shlex
 import signal
 import socket
 import socketserver
@@ -114,12 +115,16 @@ def _unread(client: socket.socket) -> int:
     return int.from_bytes(fcntl.ioctl(client, termios.TIOCOUTQ, bytes(4)), sys.byteorder)
 
 
-def _gone(pid: int) -> bool:
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except (FileNotFoundError, ProcessLookupError):
-        return True
-    return stat.rpartition(")")[2].split()[0] == "Z"
+def _running(mark: str) -> bool:
+    """Whether a process has `mark` as one of its arguments; a zombie has no arguments.
+
+    The mark and not a pid: a pid that a boxed process reads is one of the box's own numbering.
+    """
+    for file in Path("/proc").glob("[0-9]*/cmdline"):
+        with contextlib.suppress(OSError):
+            if mark.encode() in file.read_bytes().split(b"\0"):
+                return True
+    return False
 
 
 def _wait_until(done: Callable[[], bool], what: str) -> None:
@@ -129,13 +134,25 @@ def _wait_until(done: Callable[[], bool], what: str) -> None:
         time.sleep(0.01)
 
 
-# A command that leaves a child in a session of its own, which ignores TERM, then does `then`.
-def _detacher(pid_file: Path, then: str) -> list[str]:
+# A command that leaves a child in a session of its own, which ignores TERM, then does `then`. The
+# child makes `_ready(root)` once it ignores TERM, and `_mark(root)` is its last argument.
+def _ready(root: Path) -> Path:
+    return root / "child-ready"
+
+
+def _mark(root: Path) -> str:
+    return f"detached-child-of-{root.name}"
+
+
+def _detacher(root: Path, then: str) -> list[str]:
+    ready = _ready(root)
     child = (
-        f"trap '' TERM; echo \\$\\$ > {pid_file}.new; mv {pid_file}.new {pid_file}; exec sleep 60"
+        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        f"open({str(ready)!r}, 'w').close(); time.sleep(60)"
     )
-    wait = f"while [ ! -e {pid_file} ]; do sleep 0.01; done"
-    return ["sh", "-c", f'setsid sh -c "{child}" & {wait}; {then}']
+    wait = f"while [ ! -e {ready} ]; do sleep 0.01; done"
+    start = f"setsid {PYTHON} -c {shlex.quote(child)} {_mark(root)}"
+    return ["sh", "-c", f"{start} & {wait}; {then}"]
 
 
 ENV = {"PATH": "/usr/bin:/bin"}
@@ -527,36 +544,33 @@ def test_more_stdin_than_a_pipe_takes_at_once_is_refused(box: ModuleType, root: 
 def test_a_boxed_command_past_its_time_is_gone_with_its_detached_child(
     box: ModuleType, root: Path
 ) -> None:
-    pid_file = root / "child"
-
     with pytest.raises(subprocess.TimeoutExpired) as raised:
         box.run_boxed(
-            root, root, _detacher(pid_file, "echo started; exec sleep 60"), env=ENV, timeout=3
+            root, root, _detacher(root, "echo started; exec sleep 60"), env=ENV, timeout=3
         )
 
     assert raised.value.output == b"started\n"
-    assert _gone(int(pid_file.read_text()))
+    assert _ready(root).exists()
+    _wait_until(lambda: not _running(_mark(root)), "the detached child to end")
 
 
 def test_a_detached_child_does_not_outlive_a_command_that_ended(
     box: ModuleType, root: Path
 ) -> None:
-    pid_file = root / "child"
-
-    done = box.run_boxed(root, root, _detacher(pid_file, "exit 0"), env=ENV, timeout=WAIT)
+    done = box.run_boxed(root, root, _detacher(root, "exit 0"), env=ENV, timeout=WAIT)
 
     assert done.returncode == 0
-    assert _gone(int(pid_file.read_text()))
+    assert _ready(root).exists()
+    _wait_until(lambda: not _running(_mark(root)), "the detached child to end")
 
 
 def test_a_box_whose_harness_is_killed_is_gone_with_its_detached_child(root: Path) -> None:
-    pid_file = root / "child"
     harness = (
         "import sys; from pathlib import Path\n"
         f"sys.path.insert(0, {str(EVALS)!r})\n"
         "from pilot.box import run_boxed\n"
         f"run_boxed(Path({str(root)!r}), Path({str(root)!r}), "
-        f"{_detacher(pid_file, 'exec sleep 60')!r}, env={ENV!r}, timeout=60)\n"
+        f"{_detacher(root, 'exec sleep 60')!r}, env={ENV!r}, timeout=60)\n"
     )
     process = subprocess.Popen(
         [sys.executable, "-B", "-c", harness],
@@ -564,13 +578,13 @@ def test_a_box_whose_harness_is_killed_is_gone_with_its_detached_child(root: Pat
         start_new_session=True,
     )
     try:
-        _wait_until(pid_file.exists, "the boxed child")
+        _wait_until(_ready(root).exists, "the boxed child")
+        assert _running(_mark(root))  # or the wait below would prove nothing
     finally:
         os.kill(process.pid, signal.SIGKILL)
         process.wait(WAIT)
 
-    pid = int(pid_file.read_text())
-    _wait_until(lambda: _gone(pid), "the detached child to end")
+    _wait_until(lambda: not _running(_mark(root)), "the detached child to end")
 
 
 # The door
