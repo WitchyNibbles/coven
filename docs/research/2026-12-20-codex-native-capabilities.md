@@ -319,3 +319,174 @@ Not tested:
 - The interactive TUI and the app-server.
 
 These results do not make Codex ready for Coven's guard.
+
+## Hooks, trust and identity for the guard (M2)
+
+2026-12-22, Codex CLI 0.179.0 on Linux (WSL2). The runs used the probe's scratch
+homes and its scripted loopback provider, with no login, plus the CLI's own
+`app-server` for `hooks/list`. Plugins were on only where a plugin was under
+test, behind the proxy that refuses every host. The scripts were scratch
+variants of the probe and are not in the repo; the
+[M2 plan](../plans/2026-12-22-codex-memory-and-guard.md) turns the claims it
+relies on into probe cases.
+
+Everything below was observed in a run unless it says "documentation" (the
+[hooks page](https://learn.chatgpt.com/docs/hooks)) or "source" (the
+`openai/codex` repo, through Context7).
+
+### What happens when a `PreToolUse` hook fails
+
+Each run made one Bash call that writes a marker file.
+
+| Hook | Default | With `"onFailure": "block"` |
+|---|---|---|
+| Exit 1, crash, killed, broken JSON | **Command ran** | Blocked |
+| Exit 2 with empty stderr, JSON deny without a reason | **Command ran** | Blocked |
+| JSON deny with exit 1, or with `continue: false` | **Command ran** | Blocked |
+| `permissionDecision: ask` | **Command ran** | Blocked |
+| Timeout, command missing, file not executable | **Command ran** | Blocked |
+| Exit 0 with plain text on stdout | Command ran | **Command ran** |
+| Late but inside the timeout, deny with a reason | Blocked | Blocked |
+
+`onFailure` is in the source and in the experimental schema, and not on the hooks
+page. `hooks/list` does not show it. A hook that exceeds its timeout is killed
+with its child processes; nothing was left running.
+
+### Trust
+
+`hooks/list` on the app-server gives, for each hook, its key, event, command,
+source, `enabled`, `currentHash` and `trustStatus` (`managed`, `untrusted`,
+`trusted` or `modified`). A program can therefore read trust. The server has to
+keep stdin open until the answer arrives: a one-shot call that closes stdin got
+no answer in three runs of three.
+
+- An untrusted or modified hook in `$CODEX_HOME/hooks.json` is skipped without a
+  message in `codex exec`, and the call runs. The documentation says the TUI
+  prints a warning at startup.
+- For `hooks.json`, trust covers the definition only. Replacing the script behind
+  the command left the hook trusted. The key holds the hook's position, so a
+  group inserted before it makes it untrusted.
+- For a hook shipped in a plugin, trust covers every file of the installed copy
+  except `__pycache__`. A changed or deleted file, or a new version, makes it
+  `modified`.
+- A plugin hook that was trusted once and is now `modified` fails when it has
+  `onFailure: "block"`: every tool call is refused. Without it, the hook is
+  skipped and the call runs. The same failure on `SessionStart` with `block`
+  sends no model request and `codex exec` exits 0 with no message.
+- A plugin hook that was never trusted is skipped, whatever `onFailure` says.
+- Installing the same content again needs no new review. Removing the plugin
+  leaves its trust entries in `config.toml`.
+
+### Ways to run without a hook
+
+| Action | Result |
+|---|---|
+| `--disable hooks`, `-c features.hooks=false` | Hooks off, no message; `hooks/list` is empty |
+| `[features] hooks = false` in a trusted project's `.codex/config.toml` | Hooks off, no message |
+| Plugin removed or disabled, `--disable plugins` | Plugin hooks gone, no message |
+| `hooks.state` or `plugins = false` in a project's config | No effect on the user's hooks |
+| Hooks file deleted or hooks turned off while a session runs | The session keeps its hooks |
+| `/etc/codex/requirements.toml` with `[features] hooks = true` | Neither `--disable hooks` nor a project's config turns them off |
+
+The last row was tried in a private `/etc` (bubblewrap). The file needs root to
+write. The same file can pin `unified_exec_tty = false` and `plugins = true`.
+`configRequirements/read` returns the pins, or `requirements: null` without the
+file.
+
+### Which calls a hook sees
+
+A hook with no matcher saw `Bash`, `apply_patch`, `mcp__<server>__<tool>`,
+`read_mcp_resource`, `list_mcp_resources`, `view_image`, the clock and goal tools
+and the agent tools. The outer code-mode `exec` call raises no hook of its own.
+
+- **`write_stdin` raises no hook.** With `tty: true`, a shell started by one call
+  took a second command that no hook saw. The documentation says so too. Setting
+  `unified_exec_tty = false` closes this: Codex refuses `tty: true`, and without a
+  terminal the shell's stdin is closed. `codex features disable unified_exec_tty`
+  writes that setting. A trusted project's config can turn it back on.
+- Hosted web search and direct MCP Apps calls raise no hook (documentation).
+- `apply_patch` arrives as the raw patch text in `tool_input.command`. Codex
+  accepts leading blanks before a `***` header, CRLF and a heredoc wrapper. A lone
+  carriage return inside a path is dropped from the file name.
+- A heredoc `apply_patch` as the whole shell command raises `Bash` and then
+  `apply_patch`. After another command (`true; apply_patch <<...`) it raises
+  `Bash` alone, and the patch still applies.
+- A hook that rewrites a command does not change what the other hooks see. One
+  denial among several hooks blocks the call.
+
+### Identity
+
+| Session | `session_id` | Role variable from the environment |
+|---|---|---|
+| Main thread | its own | reaches the hooks and the model's shell |
+| Child, and child of a child | the main thread's, plus `agent_id` | reaches both |
+| `exec resume` in a process without the variable | unchanged | lost |
+| `exec fork` | new; the parent is only in `forked_from_id` on the first line of the transcript | lost |
+| Client with the variable, server started without it | its own | **lost** |
+
+The model picks a child's `agent_type`, task name and message. It cannot set
+`session_id` or `agent_id`. The last row was run with an explicit app-server and
+`--remote`. The source says the TUI starts and joins a shared daemon by default,
+whose environment comes from whoever started it first; `--no-daemon` avoids it,
+and `codex exec` does not use it.
+
+### Session context
+
+`additionalContext` from `SessionStart` arrived whole at 9,000 characters. At
+12,000 Codex cut the middle and wrote the full text to a file. With
+`additionalContextLimit: 0`, 40,000 characters arrived whole. The hook runs on
+startup, resume (the text is then in the history twice) and fork. A child raises
+no `SessionStart` but its first request holds the parent's text.
+
+### Approvals and the sandbox
+
+- `PermissionRequest` is asked under `on-request` when the model wants to leave
+  the sandbox, and for MCP calls. A hook can allow or deny. Under `never` it is not
+  asked, and Codex refuses the request itself. `PreToolUse` runs first in both.
+- In `workspace-write` the model's shell could not write `$CODEX_HOME`, coven's
+  config folder, the memory store, or the workspace's `.git`, `.codex` and
+  `.agents`. Anything under `/tmp` or `TMPDIR` is writable by default. There is no
+  network. `danger-full-access` protects none of these.
+- A plain session can commit to the store when the user approves the command, or
+  when both `<store>` and `<store>/.git` are in `writable_roots`. With the store
+  alone, git cannot take its lock.
+- A permission profile that marks those folders `read` and a secrets folder `none`
+  held for the shell. Hooks and MCP servers run outside the sandbox.
+
+### Coven's engines on Codex payloads
+
+A scratch plugin carried unchanged copies of `deny_secrets.py`, `prod_guard.py`
+and `pm_permissions.py` with a small adapter, and ran in the real CLI. A plain
+session was refused a guarded command, a guarded MCP tool and a patch of an env
+file, and could edit its workspace. A session started with
+`COVEN_SESSION_ROLE=pm` was also refused a forced push, and writes to the store,
+to `$CODEX_HOME` and to the role record. A resume and a fork of it without the
+variable were refused the store write as well. Each run took 1.2 to 2.5 s in
+total. The hooks stayed trusted after writing their bytecode.
+
+Three things need translating:
+
+- `apply_patch` passes the production guard unless each path becomes an `Edit`
+  with a `file_path`. Judging the raw patch as text also refuses a harmless patch
+  that mentions `.env.example`.
+- With `CLAUDE_CONFIG_DIR` set to the Codex home, the guard's rule for Claude
+  Code's user folder protects the Codex home. No new rule is needed.
+- `${CODEX_HOME}/config.toml` passes as written and is refused once the variable
+  is renamed to `CLAUDE_CONFIG_DIR`.
+
+Two things the spec wants are not covered by any existing rule:
+
+- The guard refuses a restricted session that starts `claude`. It has no such rule
+  for `codex`: `codex exec --disable hooks` passes.
+- Neither `deny_secrets.py` nor the guard refuses a command that reads
+  `$CODEX_HOME/auth.json`. The same holds for `~/.claude/.credentials.json` in
+  Claude Code. The paths were tried in a scratch home with no such files.
+
+### Not tested
+
+- The TUI: its trust review, its startup warning, `/clear` and the real shared
+  daemon.
+- macOS, Windows, hosted web search and MCP Apps calls.
+- A live model.
+- Whether a later Codex keeps `onFailure`, the trust of plugin files or the
+  transcript's first line as they are.
