@@ -394,6 +394,28 @@ def test_the_filter_the_box_gets_judges_each_syscall(
     assert _judge(program.read_bytes(), *syscall) == verdict
 
 
+def test_the_fake_applies_the_filter_to_the_command_and_its_children(
+    box: ModuleType, root: Path
+) -> None:
+    """So that a test of a later task, or `preflight` under the fake, meets the filter itself."""
+    probe = (
+        "import socket, sys\n"
+        "for family, kind in ((socket.AF_VSOCK, 1), (socket.AF_PACKET, 3), (socket.AF_UNIX, 1)):\n"
+        "    try:\n"
+        "        socket.socket(family, kind).close()\n"
+        "        print(0)\n"
+        "    except OSError as error:\n"
+        "        print(error.errno)\n"
+    )
+
+    done = box.run_boxed(
+        root, root, ["sh", "-c", f'{PYTHON} -c "$PROBE"'], env={**ENV, "PROBE": probe}, timeout=WAIT
+    )
+
+    refused = str(errno.EAFNOSUPPORT).encode()
+    assert done.stdout.split() == [refused, refused, b"0"]
+
+
 def test_the_fake_runs_nothing_without_a_filter(root: Path, tmp_path: Path) -> None:
     done = subprocess.run(
         [tmp_path / "bin/bwrap", "--unshare-all", "--", "touch", root / "ran"],
