@@ -309,6 +309,19 @@ def test_known_gaps_lists_what_adopt_does_not_cover() -> None:
         assert needle in body, needle
 
 
+def test_changelog_says_how_to_go_back_before_base_merges() -> None:
+    text = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
+    entry = section(text, "Unreleased")
+    for needle in ("0.4.0", "pm_base_merge", "coven setup --undo", "remove"):
+        assert needle in entry
+
+
+def test_known_gaps_explains_the_limits_of_the_merge_list() -> None:
+    text = known_gaps()
+    for needle in ("pm_base_merge", "git pull", "git rebase", "git reset --hard"):
+        assert needle in text
+
+
 def test_the_changelog_lists_the_guard_work_in_0_2_0() -> None:
     text = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
     entry = text.split("## 0.2.0 ")[1].split("\n## ")[0]
@@ -491,7 +504,7 @@ def test_the_hierarchy_section_says_what_the_production_guard_does_without_targe
         "`guard.json` with no targets counts nothing as a production target",
         "a PM tree still meets the restricted rules",
         "a change of the session role variable",
-        "`coven setup`, `coven approve` and `coven memory`",
+        "`coven setup`, `coven codex setup`, `coven approve` and `coven memory`",
         "ssh, psql, curl and the like whose host is not written out",
         "`guard.json` that is in the store's working tree but not committed",
         "refuse every Bash and MCP call of a PM",

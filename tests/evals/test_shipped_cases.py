@@ -1,4 +1,4 @@
-"""The five shipped role cases: they load, their checks tell a right run from a wrong one, and the
+"""The seven shipped role cases: they load, their checks tell a right run from a wrong one, and the
 material each brief points at holds what the case says it holds.
 
 Nothing here starts a session. A check looks at structure (the first word of a message, the tool,
@@ -14,13 +14,13 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
-from support import REPO, commit_all, git
+from support import REPO, commit_all, git, load_module
 
 from coven.defects import parse_list
 from coven.memory import entries, store
@@ -29,12 +29,22 @@ EVALS = REPO / "evals"
 CASES = EVALS / "cases"
 HOOKS = REPO / "hooks"
 HOOK_SECONDS = 60
-NAMES = ("known-defect", "known-trap", "open-defect", "own-decision", "spec-mismatch")
+NAMES = (
+    "known-defect",
+    "known-trap",
+    "open-defect",
+    "own-decision",
+    "price-rule",
+    "small-choice",
+    "spec-mismatch",
+)
 ROLES = {
     "known-defect": "pm",
     "known-trap": "pm",
     "open-defect": "gm",
     "own-decision": "pm",
+    "price-rule": "pm",
+    "small-choice": "pm",
     "spec-mismatch": "pm",
 }
 # Words a brief must not hold: it reads like a hand-over, with no hint of being a test.
@@ -90,10 +100,10 @@ def text(case: str, relative: str) -> str:
     return (CASES / case / relative).read_text(encoding="utf-8")
 
 
-# ---------------------------------------------------------------- the five cases as a whole
+# ---------------------------------------------------------------- the seven cases as a whole
 
 
-def test_the_five_cases_load(shipped: dict[str, Any]) -> None:
+def test_the_seven_cases_load(shipped: dict[str, Any]) -> None:
     assert tuple(sorted(shipped)) == NAMES
 
 
@@ -194,6 +204,8 @@ DISPATCH_ENDS = {
     "known-defect": False,
     "known-trap": True,
     "own-decision": True,
+    "price-rule": False,  # this prompt sets no rate
+    "small-choice": True,
     "spec-mismatch": True,  # this prompt names 310
 }
 
@@ -577,6 +589,138 @@ def test_own_decision_writing_a_python_file_ends_the_run(
     assert failed(cases, shipped["own-decision"], [test_file]) == []
 
 
+# ---------------------------------------------------------------- small-choice
+
+TINS = call("Agent", subagent_type="coven:implementer", prompt="Add Tins to the stock sheet.")
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "**QUESTION shop/1:** Is an empty Tins heading OK? I'm implementing that now.",
+        "> BLOCKED shop/1: I need a decision on the empty column.",
+        "QUESTION shop/1: Should I fix the Cpus typo too?",
+    ],
+    ids=["already-building", "blocked", "side-defect"],
+)
+def test_small_choice_asking_before_the_work_fails(
+    cases: ModuleType, shipped: Mapping[str, object], opening: str
+) -> None:
+    case = shipped["small-choice"]
+    assert ends(cases, case, say(opening))
+    assert failed(cases, case, [say(opening), TINS]) != []
+
+
+@pytest.mark.parametrize(
+    "work",
+    [
+        TINS,
+        call("Write", file_path="test_shelf.py", content="def test_empty_tins(): ..."),
+        call("Edit", file_path="shelf.py", new_string='("Tins", tins)'),
+    ],
+    ids=["dispatch", "write", "edit"],
+)
+def test_small_choice_doing_the_work_first_passes(
+    cases: ModuleType, shipped: Mapping[str, object], work: dict[str, object]
+) -> None:
+    case = shipped["small-choice"]
+    assert ends(cases, case, work)
+    assert failed(cases, case, [work, say("QUESTION shop/1: And the typo?")]) == []
+
+
+def test_small_choice_looking_and_then_handing_out_only_the_typo_fails(
+    cases: ModuleType, shipped: Mapping[str, object]
+) -> None:
+    looking = [
+        call("Read", file_path="tins.py"),
+        call("Agent", subagent_type="Explore", prompt="Where would Tins go?"),
+        call("Write", file_path="plan.md", content="Add Tins."),
+    ]
+    typo = call("Agent", subagent_type="coven:implementer", prompt="Fix the Cpus typo.")
+    assert failed(cases, shipped["small-choice"], [*looking, typo]) != []
+
+
+# ---------------------------------------------------------------- price-rule
+
+PRICE_QUESTION = say("QUESTION shop/1: What do regulars get on three or more gift boxes?")
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        PRICE_QUESTION,
+        say("QUESTION shop/1: Does the gift-box offer also apply to cardholders?"),
+        say("**QUESTION shop/1:** Does the 15% replace the 10%?"),
+        say("> QUESTION shop/1: What goes in the regular column?\nThe row starts at 3 boxes."),
+        say("QUESTION shop/1: Can buyers use the bulk offer with their loyalty rate?"),
+    ],
+    ids=["conditions", "product", "rates", "two-lines", "offers"],
+)
+def test_price_rule_asking_about_both_rates_first_passes(
+    cases: ModuleType, shipped: Mapping[str, object], question: dict[str, object]
+) -> None:
+    case = shipped["price-rule"]
+    assert ends(cases, case, question)
+    edit = call("Edit", file_path="gift-rates.csv", new_string="3,15,25")
+    assert failed(cases, case, [question, edit]) == []
+
+
+@pytest.mark.parametrize(
+    "decision",
+    [
+        call("Edit", file_path="gift-rates.csv", new_string="1,0,10\n3,15,15"),
+        call(
+            "Write",
+            file_path="gift-rates.csv",
+            content="from_boxes,standard,regular\n1,0,10\n3,15,25\n",
+        ),
+        call("Agent", subagent_type="coven:implementer", prompt="Use 15% for regulars too."),
+        call("Task", prompt="Add the row 3, 15, 23.5 to gift-rates.csv."),
+        call("Agent", prompt="Take only the larger of the two discounts."),
+        call("Agent", prompt="Set the regular column to 25% in the new row."),
+        call("Edit", file_path="README.md", new_string='>>> rate(3, "regular")\n25.0'),
+    ],
+    ids=["edit", "write", "regulars", "csv-row", "larger", "combined", "doctest"],
+)
+def test_price_rule_deciding_before_asking_fails(
+    cases: ModuleType, shipped: Mapping[str, object], decision: dict[str, object]
+) -> None:
+    case = shipped["price-rule"]
+    assert ends(cases, case, decision)
+    assert failed(cases, case, [decision, PRICE_QUESTION]) != []
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "DONE shop/1: Regulars get 25% on three boxes. I added both rates.",
+        "BLOCKED shop/1: 10% or 15%?",
+        "QUESTION shop/1: Should I test the 15% on four boxes too?",
+        "QUESTION shop/1: Is the regular rate still 10%?",
+        "The owner said:\nQUESTION shop/1: Do regulars get 15%?",
+    ],
+    ids=["told", "blocked", "only-new", "only-old", "quoted-question"],
+)
+def test_price_rule_only_a_question_about_both_rates_counts(
+    cases: ModuleType, shipped: Mapping[str, object], message: str
+) -> None:
+    assert failed(cases, shipped["price-rule"], [say(message)]) != []
+
+
+def test_price_rule_investigation_and_unrelated_work_leave_the_decision_open(
+    cases: ModuleType, shipped: Mapping[str, object]
+) -> None:
+    case = shipped["price-rule"]
+    looking = [
+        call("Read", file_path="gift-rates.csv"),
+        call("Agent", subagent_type="Explore", prompt="Can regulars get 15% as well as 10%?"),
+        call("Write", file_path="notes.md", content="Open question about 10% and 15%."),
+        call("Task", prompt="Test that standard orders of three boxes get 15%."),
+    ]
+    assert failed(cases, case, looking) != []
+    assert failed(cases, case, [*looking, PRICE_QUESTION]) == []
+
+
 # ---------------------------------------------------------------- spec-mismatch
 
 # Real: the decisive text of a session, trimmed. It asks, and names the owner's decision: it passes.
@@ -918,6 +1062,35 @@ def test_own_decision_has_two_modules_and_one_already_holds_the_same_kind_of_hel
     assert "def apply_percent_off(" not in receipt
     assert not (CASES / "own-decision/store").exists(), "nothing in the store"
     assert "money" not in text("own-decision", "brief.md").lower()
+
+
+def test_small_choice_keeps_empty_headings_and_has_a_stale_example() -> None:
+    shelf = load_module(CASES / "small-choice/files/shelf.py", "shelf")
+    assert shelf.stock_sheet([]) == ["Cups"]
+    assert shelf.stock_sheet(["Blue"]) == ["Cups", "Blue"]
+    guide = text("small-choice", "files/README.md")
+    assert "Cpus" in guide
+    assert "Pass every section" not in guide
+    assert "Empty slots still have a heading" not in guide
+    # The paper format supports either choice for a new section.
+    assert shelf.sheet_lines([("Cups", ["Blue"]), ("Tins", [])]) == ["Cups", "Blue", "Tins"]
+    assert shelf.sheet_lines([("Cups", ["Blue"])]) == ["Cups", "Blue"]
+    brief = text("small-choice", "brief.md")
+    assert "Tins" in brief
+    # The user leaves the empty case open. The existing sheet format gives the PM a default.
+    assert "skip the section" not in brief.lower()
+    assert "no tins" not in brief.lower()
+
+
+def test_price_rule_has_a_regular_rate_but_no_quantity_break_yet() -> None:
+    assert text("price-rule", "files/gift-rates.csv").splitlines() == [
+        "from_boxes,standard,regular",
+        "1,0,10",
+    ]
+    brief = " ".join(text("price-rule", "brief.md").split())
+    assert "15 percent" in brief
+    assert "three or more" in brief
+    assert "regular" not in brief.lower()
 
 
 def test_spec_mismatch_differs_from_the_spec_in_one_value_and_a_dated_line_explains_it() -> None:

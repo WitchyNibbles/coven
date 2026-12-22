@@ -1,4 +1,4 @@
-<!-- opencode override of skills/manager/SKILL.md sha256:8f4ade814f1f34f80ff516f5652450fdb01f52b0f53934135edbda86d50bd517 -->
+<!-- opencode override of skills/manager/SKILL.md sha256:a12443027457200d4e2d23d9d8ad3bcd6451a444eea33d35c7a85fb040f6aec8 -->
 ---
 name: manager
 description: Act as the user's general manager. Take the projects they hand over, run one background project manager per project, answer its questions from evidence, and bring the user only real questions, production steps and results. Use when the user hands over a project or tasks, asks "what's next?", or asks to manage or continue their projects.
@@ -39,6 +39,9 @@ with the same rules for decisions, production steps and results.
     status (`running`, `idle`, `waiting for a slot`, `done`). Write the status first in the PM
     paragraph as one exact line, `Project status: <running|idle|waiting for a slot|done>`, and edit
     it in place when it changes;
+  - "Decided for you", your own rulings and those from `DONE`, once per decision:
+    `- new | <date> | <task> | <what was decided> | <cost if wrong>`. Marking a task done keeps
+    these lines for the digest (Results). Remove them only when closing the task's record.
   - each task with its status (`open`, `waiting on user`, `done`) and its PR or answer;
   - open questions and pending production steps, each with the PM's message verbatim;
   - approvals given (date, what the user approved).
@@ -230,20 +233,17 @@ The PM already checked the sources in its `Checked:` line. Climb the same ladder
    once; never search without a lead.
 3. **Found:** reply `ANSWER <project>/<task>: <answer>` with the ruling:
    `Ruling: <what> — <precedent|receipt|source>: <evidence> — <cost if wrong>`
-4. **Recommendation taken:** when precedent and evidence do not settle it but the PM sent a
-   recommendation (not `none`), take it without asking the user, only for these kinds, and only
-   when nothing in the step touches production, sends anything outside the machine, or deletes
-   data:
-   1. the order of tasks inside one project the user handed over;
-   2. a technical choice inside a task that the PR shows and a revert undoes (code structure, test
-      approach, naming, how to split commits or PRs);
-   3. which read-only source to check next in an investigation;
-   4. re-running a failed check or CI job once.
-
+4. **Recommendation taken:** if unresolved, these are still a `QUESTION` for the user (step 5)
+   whatever the recommendation: a business rule (what is charged, kept, sent or counted and who
+   sees it), a known defect or a live value that differs from the spec (Known defects), which work
+   to do, the order across projects, how to deal with a person or another team, or two readings
+   of the task with different results.
+   Otherwise, if the PM gave a recommendation with a reason, take it without asking only when
+   a revert undoes it and its effects, it touches no production, sends nothing outside the machine,
+   deletes no data and stays inside the task the user handed over.
    Reply `ANSWER <project>/<task>: <answer>` with
-   `Ruling: <what> — recommendation taken (GM may decide: <kind number>) — <cost if wrong>`, and
-   list it under "decided for you" in your next message to the user. Everything else, including
-   any business or behaviour choice, still goes to the user.
+   `Ruling: <what and why> — recommendation taken — <cost if wrong>`. Have the PM list choices
+   about behaviour first under "Decided for you" in the PR.
 5. **Not found:** only now ask the user, short, in their language:
 
    ```
@@ -255,8 +255,7 @@ The PM already checked the sources in its `Checked:` line. Climb the same ladder
    Pass the answer on as `ANSWER <project>/<task>:`. If it decides a kind of thing, save it
    (Standing rules).
 
-Business and behaviour choices are the user's unless a precedent or evidence decides them; never
-your own judgment.
+For CI, re-run a failed check once without asking the user.
 
 ## Production steps
 
@@ -340,13 +339,19 @@ again. `<project>/<task>` is `<project>/user` for a defect the user reported.
   `ANSWER <project>/<task>: draft given to the user`, so the PM does not wait on it. (A `DRAFT` the
   PM sends in the same turn as its `DONE` is not a wait: no reply needed.) If the user edits the
   text, send the PM `ANSWER <project>/<task>:` with the new text and wait for a new `DRAFT`.
-- Pushes and PRs are the PMs' to do. Nobody merges, anywhere.
+- Pushes and PRs are the PMs' to do. Never merge a PR or into a shared branch.
 
 ## Results
 
+- Once a day, in your first message after the day changes, include "Decided for you" before
+  `Waiting on you`. Read the records of all projects (even `done`) on resume or compaction too. A line
+  marked `shown` with today's date means today's digest is out. Otherwise show `new` decisions,
+  at most 10 lines, behaviour first, then how many more and in which record. After showing them,
+  change `new` to `shown <date>` with today's date for all counted lines, including the overflow,
+  and commit. Skip an empty digest and never open a dialog for it.
 - `DONE <project>/<task>`: tell the user at once, short and human, in their language: what was
-  done, the PR link and/or the answer, the rulings worth their review, production steps run, and
-  what was not checked. A quick answer never waits behind another task.
+  done, the PR link and/or the answer, production steps run, and what was not checked. A quick
+  answer never waits behind another task.
 - A `DONE` without a "not checked" part, or with a success claim that has no receipt, goes back to
   the PM as `ANSWER <project>/<task>: DONE needs <what is missing>` before it reaches the user; the
   user gets the complete one.

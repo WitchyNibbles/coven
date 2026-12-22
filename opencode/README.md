@@ -288,9 +288,9 @@ role, and none is a sandbox.
   A `guard.json` with no targets counts nothing as a production target, so the guard has no
   targets to refuse; a PM tree still meets the restricted rules of the guard, which no approval
   lifts. They refuse a PM's writes to the memory store, coven's config and Claude Code's user
-  folder, a change of the session role variable (reading it is allowed), `coven setup`, `coven approve` and
-  `coven memory`, and a remote command (ssh, psql, curl and the like whose host is not written
-  out).
+  folder, a change of the session role variable (reading it is allowed), `coven setup`,
+  `coven codex setup`, `coven approve` and `coven memory`, and a remote command (ssh, psql, curl and
+  the like whose host is not written out).
   A `guard.json` that is in the store's working tree but not committed makes the guard refuse
   every Bash and MCP call of a PM until it is committed. Name your live systems first (see
   [Production guard](../README.md#production-guard)).

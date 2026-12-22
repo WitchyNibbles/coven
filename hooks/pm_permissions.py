@@ -11,9 +11,10 @@ This hook answers instead:
   exit 0 with no output, so its normal prompt shows. Only a PM session is ever decided for.
 - In a PM session the hook always exits 0 and prints exactly one decision, and logs it with
   `hooklog.log_event` (the module next to this script). It approves a Bash command made only of
-  `cd <dir>`, plain `git push` of a feature branch, plain `git fetch`, read-only git, `gh pr create`,
-  `gh pr view` and `gh pr checks`, and the PATCH of a pull request body with `gh api`; it refuses
-  everything else, with a message that sends the step to the GM (the user's main session).
+  `cd <dir>`, plain `git push` of a feature branch, plain `git fetch`, read-only git, the merge of
+  the base into the PM's own branch where the user allowed it (and its `--abort`), `gh pr create`,
+  `gh pr view` and `gh pr checks`, the PATCH of a pull request body with `gh api`, and `gh run view`
+  and `gh run list`; it refuses everything else, with a message that sends the step to the GM (the user's main session).
 
 Claude Code ignores exit 2 on this event and lets any other failure through to the prompt, so the
 only way to fail closed is a deny decision on stdout: a bad payload, an internal error and a check
@@ -26,8 +27,9 @@ expands `~-`, `~+`, `~N`). The one redirect accepted is the word `2>&1` (stderr 
 off by spaces or tabs) as the last word of a git or gh segment; the one pipe accepted is the last
 segment, `tail` or `head` with no option, `-n <N>` or `-<N>`, fed by a git or gh segment. The rest
 is tokenised like a shell would, split on `&&`, `||`, `;`, `|` and parentheses, and every segment
-must be `cd` with one directory, `gh pr create|view|checks ...` (options as below), the one
-`gh api` call below, or `git [-C dir] [--no-pager] <push|fetch|read-only command> ...`.
+must be `cd` with one directory, `gh pr create|view|checks ...` or `gh run view|list ...` (options
+as below), the one `gh api` call below, or
+`git [-C dir] [--no-pager] <push|fetch|merge|read-only command> ...`.
 
 Quotes are refused everywhere but one place: the tokenizer cannot tell a quoted word from an
 injection, so `gh pr create --body "..."` is denied, and the message tells the PM to write the body
@@ -59,6 +61,16 @@ or above it is ignored; `tempfile` is not asked) and that, when the hook decides
 and not a symlink, with one hard link, owned by the user running the hook, not writable by its
 group or others, and not blocked by `target_hit`.
 
+Two `gh run` commands are approved, to read CI: `gh run view <id>` with any of `--log`,
+`--log-failed`, `--json <fields>` and `--job <id>`, and `gh run list` with any of `--branch <name>`,
+`--limit <N>` and `--json <fields>`. An id and a limit are digits, the fields are letters and commas,
+each option is spelled out with its value as the next word, and `--repo` follows the rule of `gh pr`.
+GH_REPO, GH_HOST or GH_CONFIG_DIR in the hook's environment refuses either command, because gh
+may read a different repository. Each must be its own command, after any `cd` and before a final
+`tail` or `head`. Every other option
+(`--web`, `--jq`, `--template`...) and command (`rerun`, `cancel`, `delete`, `download`, `watch`) is
+refused; the GM re-runs a failed check once.
+
 The read-only commands are merge-base, merge-tree, diff, log, show, status, rev-parse, rev-list,
 ls-files, cat-file and branch (listing forms only). Each has an allow-list of options
 (READ_ONLY_OPTIONS and the branch parser), never a deny-list: git accepts abbreviated long options
@@ -88,6 +100,30 @@ Both the push and the fetch also need every `remote.<name>.url` and `pushurl` of
 an `https://`, `ssh://` or `git://` URL with a plain host, or scp-like `[user@]host:path` with a plain host or ssh alias (REMOTE_URL).
 Any other form is refused: `ext::` and `fd::` (any `<transport>::`) run a program, and `file://` or
 a path reads the disk. A remote group named like the remote refuses a push as well.
+
+Two merges are approved, each exactly as written here and as its own command (after any `cd`, with no
+pipe): `git merge --no-edit <remote>/<base>` and `git merge --abort`. Every directory the command may
+run in (resolved like a push) must pass these checks:
+
+- `~/.config/coven/config.json`, read as the production guard reads it (guard_config.py), holds
+  `"guard": "required"` and lists `<owner>/<repo>:<base>` in `pm_base_merge`, which only the user
+  fills (`coven setup --pm-base-merge`); the repository is the one the URL of `<remote>` names on
+  GitHub, case aside. A config that is missing, cannot be read or is not valid refuses.
+- `<remote>` passes the checks a fetch makes of its remote: its URLs, group, variables, fetch
+  refspecs and URL rewrites.
+- It is a worktree with no merge in progress. Its current branch is local, is not a protected name,
+  is not any listed base of this GitHub repository and is not the recorded default of any remote
+  (`refs/remotes/*/HEAD`).
+- Git itself reads `<remote>/<base>` as `refs/remotes/<remote>/<base>` and nothing else: a tag, a
+  local branch, `refs/<remote>/<base>` or a file of that name in `.git` comes first in git's order.
+  A fetch may bring such a tag, so it must be a command of its own.
+- No `branch.<current>.mergeOptions`, `pull.twohead`, `merge.default`, `merge.<driver>.driver` or
+  `core.worktree` is set: each changes what the merge does, or where.
+
+`--abort` names no remote, so it needs the guard, one remote that is a listed repository and a branch
+that is not protected nor one of its listed bases, and may run during a merge. A PM finishes a solved
+merge with a plain `git commit`, which needs no approval. The GIT_* variables that refuse a push
+refuse both.
 
 One `gh api` call is approved, to rewrite a pull request's body: gh api -X PATCH
 repos/<owner>/<repo>/pulls/<number> -F body=@<file> (`--method` for `-X`, `--field` for `-F`, the
@@ -133,8 +169,12 @@ that shadow `git`, `gh` or `cd`, PATH, CDPATH, variables a CLAUDE_ENV_FILE adds 
 git hooks a push runs, or config that a push triggers beyond what is checked here. A read-only
 command is not checked against the repo's config (core.fsmonitor, diff drivers, a pager, a gpg
 program): writing that config needs no prompt, so approving the command adds no power the session
-lacks. A word with a `~` anywhere but its start stays refused, so `HEAD~1` goes to
-the GM. A push is approved by branch name in every repo, whatever the remote's own protections.
+lacks. For the same reason a merge is not checked for the git hooks it runs (core.hooksPath), a
+filter, `commit.gpgSign`, `merge.verifySignatures` (gpg), `merge.autoStash` (git puts the changes
+back) or `merge.ff` (a merge commit more or less, or a refusal), nor for what
+`refs/remotes/<remote>/<base>` points at, which is what the last fetch, or the session, wrote there.
+A merge does not update the submodules' folders, whatever submodule.recurse says. A word with a `~`
+anywhere but its start stays refused, so `HEAD~1` goes to the GM. A push is approved by branch name in every repo, whatever the remote's own protections.
 Safety-check prompts skip hooks in Claude Code, so they still wait for the user.
 
 The PreToolUse guard (`pm_permissions.py --pre-tool-use`, Bash only, PM sessions only): the ask
@@ -146,11 +186,11 @@ or `>` is a word and only unquoted text is an operator; a redirect and its targe
 descriptor only when written against the operator, `2>f`); comments are skipped; and
 `$(...)`, backticks, `<(...)`, `>(...)` (not inside single quotes) and `$((...))` are read too.
 It runs decide() when a simple command, in the command or in any substitution, is a `gh` command
-or a git `push`, `merge` or `send-pack` (after git's global options, assignments, `function NAME`
+or a git `push`, `merge`, `pull` or `send-pack` (after git's global options, assignments, `function NAME`
 and `coproc`), under any wrappers it can follow (env, nice, nohup, time, timeout, command, exec,
 builtin, sudo, xargs, with their options; xargs before git with no subcommand counts); a wrapper
 it cannot follow, a shell, eval, trap, make or an exec wrapper (setsid, stdbuf...) whose words
-hold `push`, `merge`, `send-pack` or `gh`; a find whose `-exec` command is one of these; a
+hold `push`, `merge`, `send-pack`, `gh` or a git pull; a find whose `-exec` command is one of these; a
 command name that expands (`$g`, `$(...)`) next to such a word or a git word; or a `$((...))`
 that mentions one. A heredoc or here-string body is data, but for its unquoted-delimiter
 substitutions, unless it feeds a command that reads commands (a shell, `source`, `.`, `eval`, a
@@ -163,9 +203,14 @@ input redirect guards a text that mentions git, gh or a push. Text the scanner c
 unbalanced quote or substitution, an unended heredoc, `$'..'`, nesting past MAX_NESTING) guards
 it when it mentions one; "mentions" is read with quotes and backslashes removed. A word in a
 commit message, a search pattern, a quoted string, a file name or a heredoc fed to cat does not
-count. A refusal blocks the call (exit 2, the message on stderr, which holds in
+count. When a refused line mixes guarded and other simple commands, the refusal names up to three
+of each, keeping an earlier `cd` with them. It checks guarded commands alone before suggesting
+them, including a plain `git fetch` that triggers the ask rule. No such advice across lines,
+with a `cd` outside an unbroken `&&` chain, a wrapper, substitution, heredoc or unknown word.
+Nothing on the line runs. A refusal blocks the call (exit 2, the message on stderr, which holds in
 bypassPermissions). Anything decide() approves, and every other command, prints nothing, so the
-plain forms still reach the ask rule and this hook's PermissionRequest answer. A bad payload, an
+plain forms still reach the ask rule and this hook's PermissionRequest answer. No form of `git pull`
+is approved. To bring in the base, fetch and merge in separate commands, where listed. A bad payload, an
 internal error or a check past DEADLINE blocks too. It is best effort against an agent that
 follows its role: GitHub branch protection on the default branch is the real wall.
 """
@@ -220,6 +265,7 @@ except Exception as exc:
         # followed, and every receiver is read as running its stdin.
         option_words=lambda *_: None,
         unwrapped=lambda *_: None,
+        Tail=lambda words, start: words[start:],
         runs_stdin_as_commands=lambda *_: True,
         READER_SYNTAX={},
     )
@@ -244,7 +290,7 @@ PROTECTED_LABEL = ", ".join(PROTECTED) + ", or the remote's default branch"
 DENIED = "a PM may not run this. Send it to the GM as a QUESTION or a PROD-STEP and carry on."
 ESCALATE = f"{PREFIX} {DENIED} Why: {{reason}}."
 SPLIT = (
-    f"{PREFIX} {DENIED} Why: {{reason}}. Only plain pushes of feature branches and read-only git"
+    "Only plain pushes of feature branches and read-only git"
     " are approved automatically: run the push as its own command, for example git push -u origin"
     " <branch>, with no other commands, quotes, $ or redirects (only 2>&1 and a final | tail or"
     " | head are accepted). A push in another directory is approved as git -C <worktree> push -u"
@@ -252,7 +298,7 @@ SPLIT = (
     " `||` or a pipe, or in a command with parentheses, is also checked in the current directory)."
 )
 GH_HINT = (
-    f"{PREFIX} {DENIED} Why: {{reason}}. gh pr create, gh pr view and gh pr checks are approved"
+    "gh pr create, gh pr view and gh pr checks are approved"
     " automatically when run on their own or after a cd, with no $, backtick or redirect (only"
     " 2>&1 and a final | tail or | head are accepted). A quote is approved only around the whole"
     " value of --title (or -t) of gh pr create, which must be a double- or single-quoted --title of"
@@ -278,6 +324,9 @@ BASH = "Bash"
 HOLDS_PUSH = re.compile(r"\bgit\b.*\bpush\b", re.DOTALL)
 # The same for the gh commands that are approved.
 HOLDS_GH_PR = re.compile(r"\bgh\s+pr\s+(?:create|view|checks)\b")
+HOLDS_GH_RUN = re.compile(r"\bgh\s+run\b")
+# A git merge (not merge-base, merge-tree or mergetool), for the refusal that names the two forms.
+HOLDS_MERGE = re.compile(r"\bgit\s[^;&|\n]*?(?<![\w/-])merge(?![\w/-])")
 # What the PreToolUse guard looks for in the words of a command it cannot unwrap: a push, merge or
 # send-pack word, or a gh word.
 HOLDS_GUARDED = re.compile(r"\b(?:push|merge|send-pack)\b|(?<![\w.-])gh(?![\w.-])")
@@ -285,7 +334,7 @@ HOLDS_GUARDED = re.compile(r"\b(?:push|merge|send-pack)\b|(?<![\w.-])gh(?![\w.-]
 HOLDS_GIT_OR_GH = re.compile(r"(?<![\w.-])(?:git|gh)(?![\w.-])")
 # The git subcommands the guard runs decide() for, and the characters that make a word something
 # the shell expands into an unknown one (a subcommand, or a command name). `[` and `[[` are tests.
-GUARDED_SUBCOMMANDS = frozenset({"push", "merge", "send-pack"})
+GUARDED_SUBCOMMANDS = frozenset({"push", "merge", "pull", "send-pack"})
 EXPANDING = re.compile(r"[$`{*?\[~]")
 TEST_COMMANDS = frozenset({"[", "[["})
 # git's global options that take the next word as their value.
@@ -330,6 +379,25 @@ COPROC = frozenset({"coproc"})
 QUOTE_CHARS = re.compile(r"['\"\\]")
 GH_PR_COMMANDS = frozenset({"create", "view", "checks"})
 PIPE_SOURCES = frozenset({"git", "gh"})
+# The two `gh run` commands that are approved: the options that take no value, and those whose value
+# is the next word, with what that word may be. `--repo` is read on its own, as for gh pr.
+RUN_ID = re.compile(r"[0-9]+")
+RUN_FIELDS = re.compile(r"[A-Za-z]+(?:,[A-Za-z]+)*")
+RUN_FLAGS = {"view": frozenset({"--log", "--log-failed"}), "list": frozenset[str]()}
+RUN_VALUED = {
+    "view": {"--json": RUN_FIELDS, "--job": RUN_ID},
+    "list": {
+        "--json": RUN_FIELDS,
+        "--limit": RUN_ID,
+        "--branch": re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*"),
+    },
+}
+RUN_FORMS = (
+    "approved are gh run view <id> (with --log, --log-failed, --json <fields> or --job <id>) and gh"
+    " run list (with --branch <name>, --limit <N> or --json <fields>), each as its own command, after"
+    " a cd <dir> && or before a final | tail or | head if need be"
+)
+RERUN_REASON = "gh run rerun is the GM's: the GM re-runs a failed check once, so report the run id and the check"
 # The one `gh api` call that is approved: the owner/repo of the endpoint is read from group 1.
 API_SHAPE = "gh api -X PATCH repos/<owner>/<repo>/pulls/<number> -F body=@<file>"
 API_ENDPOINT = re.compile(r"repos/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/pulls/[0-9]+")
@@ -337,8 +405,19 @@ API_METHOD_OPTIONS = frozenset({"-X", "--method"})
 # Only -F and --field read `@<file>` (the raw-field options send the text as it is).
 API_FIELD_OPTIONS = frozenset({"-F", "--field"})
 API_ENVIRONMENT = ("GH_HOST", "GH_CONFIG_DIR")
-REPO_REASON = "gh pr with --repo or -R would act on another repository"
+REPO_REASON = "gh with --repo or -R would act on another repository"
 TITLE_REASON = "a quote is approved only around the whole value of --title (or -t) of gh pr create"
+PULL_REASON = (
+    "a PM does not run git pull. To bring in the base, run git fetch <remote> <base> and then"
+    " git merge --no-edit <remote>/<base>, each as its own command. Merge only where the repo"
+    " and base are listed in pm_base_merge"
+)
+MERGE_FORMS = (
+    "approved are git merge --no-edit <remote>/<base> and git merge --abort, each as its own command,"
+    " with no pipe, on your own feature branch (in another folder: git -C <worktree> merge ... or cd"
+    " <worktree> && git merge ...), in a repo listed with coven setup --pm-base-merge"
+    " <owner>/<repo>:<base>; only the user may add one, and it needs the production guard"
+)
 INTERACTIVE_REASON = (
     "gh pr with --web, -w, --editor or -e opens a browser or an editor, which would hang a"
     " background session"
@@ -493,6 +572,14 @@ WIDENING_BOOLEANS = ("push.followTags", "submodule.recurse")
 # The recurseSubmodules settings of a push and a fetch are a boolean or a word such as check or
 # on-demand; only these values are off.
 SUBMODULE_RECURSE_OFF = frozenset({"no", "false", "off", "0"})
+# Settings that change what `git merge --no-edit <remote>/<base>` does: options nobody typed
+# (--squash, -X theirs), another strategy (`ours` drops the base's changes), a merge driver (a
+# program that decides the content of a file) and a worktree in another folder. Lowercase, as in
+# REDIRECTING_CONFIG.
+MERGE_CONFIG = (
+    r"^(branch\..*\.mergeoptions|merge\..*\.driver|merge\.default|pull\.twohead|core\.worktree)$"
+)
+REMOTE_URL_KEYS = r"^remote\..*\.url$"
 # The remote a push or a fetch uses when no setting names another.
 DEFAULT_REMOTE = "origin"
 # `git fetch` takes -q and --quiet and no other option. A branch to fetch is a plain name: this
@@ -577,7 +664,7 @@ READ_ONLY_OPTIONS = {
     ),
     "cat-file": _allowed(flags="-t -s -e -p"),
 }
-APPROVED_SUBCOMMANDS = frozenset({"push", "fetch", "branch", *READ_ONLY_OPTIONS})
+APPROVED_SUBCOMMANDS = frozenset({"push", "fetch", "merge", "branch", *READ_ONLY_OPTIONS})
 FORMAT_OPTIONS = ("--format=", "--pretty=")
 SIGNATURE_PLACEHOLDER = "%G"  # git runs gpg to fill %G?, %GS, %GK...
 BRANCH_FLAGS = re.compile(r"-[arv]+|--list|--all|--remotes|--verbose|--show-current")
@@ -932,14 +1019,14 @@ def _github_slug(url: str) -> str | None:
     return f"{found[1]}/{name}".casefold()
 
 
-def _origin_slug(directory: str) -> str | None:
-    """The GitHub repository the `origin` remote of `directory` names, or None when there is no
-    origin or it is not a plain GitHub URL. Both the configured URL and the one git uses (after a
+def _remote_slug(directory: str, remote: str) -> str | None:
+    """The GitHub repository the remote `remote` of `directory` names, or None when there is no
+    such remote or it is not a plain GitHub URL. Both the configured URL and the one git uses (after a
     URL rewrite, `insteadOf`) must name the same repository, and there must be one URL."""
-    configured = _git(directory, "config", "--get-all", "remote.origin.url")
+    configured = _git(directory, "config", "--get-all", f"remote.{remote}.url")
     if not configured or len(configured.splitlines()) != 1:
         return None
-    in_use = _git(directory, "remote", "get-url", "origin")
+    in_use = _git(directory, "remote", "get-url", remote)
     slug = _github_slug(configured)
     return slug if slug is not None and slug == _github_slug(in_use or "") else None
 
@@ -952,7 +1039,7 @@ def _names_origin(value: str, directories: Sequence[str]) -> bool:
         return False
     _refuse_git_environment()
     named = value.casefold()
-    return all(_origin_slug(directory) == named for directory in directories)
+    return all(_remote_slug(directory, DEFAULT_REMOTE) == named for directory in directories)
 
 
 def _check_repo(value: str, directories: Sequence[str]) -> None:
@@ -1078,9 +1165,54 @@ def _check_gh_api(arguments: Sequence[str], cwd: str, directories: Sequence[str]
     _check_api_field(call.fields[0], cwd, directories)
 
 
+def _refuse_run(reason: str) -> NoReturn:
+    raise Escalate(f"{reason}; {RUN_FORMS}")
+
+
+def _run_operands(command: str, arguments: Sequence[str], directories: Sequence[str]) -> list[str]:
+    """The words of `gh run view` or `gh run list` that are neither an option nor its value, once
+    every option is one of RUN_FLAGS or RUN_VALUED, spelled out in full with its value as the next
+    word, or a `--repo` that passes the rule of gh pr."""
+    operands: list[str] = []
+    pending = list(arguments)
+    while pending:
+        word = pending.pop(0)
+        name, equals, value = word.partition("=")
+        if word == "-R" or name == "--repo":
+            _check_repo(value if equals else (pending.pop(0) if pending else ""), directories)
+        elif word in RUN_VALUED[command]:
+            value = pending.pop(0) if pending else ""
+            if not RUN_VALUED[command][word].fullmatch(value):
+                _refuse_run(f"gh run {command} {word} {value!r} is not a plain value")
+        elif not word.startswith("-"):
+            operands.append(word)
+        elif word not in RUN_FLAGS[command]:
+            _refuse_run(f"gh run {command} option {word} is not approved automatically")
+    return operands
+
+
+def _check_gh_run(arguments: Sequence[str], directories: Sequence[str]) -> None:
+    """A `gh run` segment (the words after `gh run`): only `view <id>` and `list`, which read."""
+    if any(TITLE_WORD in word for word in arguments):
+        raise Unsupported(TITLE_REASON)
+    command = arguments[0] if arguments else ""
+    if command == "rerun":
+        raise Escalate(RERUN_REASON)
+    if command not in RUN_FLAGS:
+        _refuse_run(f"gh run {command}".rstrip() + " is not approved automatically")
+    for name in ("GH_REPO", *API_ENVIRONMENT):
+        if name in os.environ:
+            _refuse_run(f"{name} is set in the environment, so gh may read another repository")
+    operands = _run_operands(command, arguments[1:], directories)
+    if command == "view" and not (len(operands) == 1 and RUN_ID.fullmatch(operands[0])):
+        _refuse_run("gh run view needs one run id, in digits")
+    if command == "list" and operands:
+        _refuse_run(f"gh run list takes no {operands[0]!r}")
+
+
 def _check_gh(arguments: Sequence[str], cwd: str, directories: Sequence[str]) -> None:
-    """A `gh` segment (the words after `gh`): only `pr create`, `pr view` and `pr checks`, and the
-    PATCH of a pull request body (`_check_gh_api`). The
+    """A `gh` segment (the words after `gh`): only `pr create`, `pr view` and `pr checks`, the
+    PATCH of a pull request body (`_check_gh_api`), and reading a CI run (`_check_gh_run`). The
     shell metacharacters were refused with the whole text, but for a quoted title, which arrives
     here as TITLE_WORD: it must be the value of `--title` or `-t` of `pr create`, and nowhere
     else. Options are free but for `--repo`/`-R` (only this directory's origin), a browser or
@@ -1088,6 +1220,9 @@ def _check_gh(arguments: Sequence[str], cwd: str, directories: Sequence[str]) ->
     `--recover`, `-F`, `-T`), which read a file the PM can post."""
     if arguments[:1] == ["api"]:
         _check_gh_api(arguments[1:], cwd, directories)
+        return
+    if arguments[:1] == ["run"]:
+        _check_gh_run(arguments[1:], directories)
         return
     if len(arguments) < 2 or arguments[0] != "pr" or arguments[1] not in GH_PR_COMMANDS:
         name = " ".join(["gh", *arguments[:2]])
@@ -1121,6 +1256,24 @@ def _chain_after(
     if separator in ("", ";"):
         return possible
     return None if separator in TAINTING else chained
+
+
+def _is_merge(words: Sequence[str]) -> bool:
+    return words[0] == "git" and _git_subcommand(words[1:]) == "merge"
+
+
+def _refuse_company(segments: Sequence[Segment]) -> None:
+    """A `gh run` command and a git merge are approved only as their own command, after any `cd`: a
+    fetch before a merge may bring a tag that git then reads for `<remote>/<base>`, after the hook
+    has looked. A final `tail` or `head` may follow a gh run, but not a merge, which a closed pipe
+    could stop halfway."""
+    commands = [segment.words for segment in segments if segment.words[0] != "cd"]
+    if len(commands) > 1 and any(_is_merge(words) for words in commands):
+        raise Escalate(f"git merge next to another command or a pipe is refused; {MERGE_FORMS}")
+    if commands and segments[-1].piped:
+        commands.pop()
+    if len(commands) > 1 and any(words[:2] == ["gh", "run"] for words in commands):
+        _refuse_run("gh run next to another command is not approved automatically")
 
 
 def _plan(command: str, cwd: str) -> list[GitStep]:
@@ -1160,6 +1313,7 @@ def _plan(command: str, cwd: str) -> list[GitStep]:
             raise Unsupported(f"the command runs {words[0]}, not only git, gh pr and cd")
     if not segments:
         raise Unsupported("the command has no command")
+    _refuse_company(segments)
     return steps
 
 
@@ -1198,11 +1352,13 @@ def _refuse_option(option: str) -> None:
     raise Escalate(f"git push option {option} is not approved automatically")
 
 
-def _refuse_protected(branches: Iterable[str], remote_default: str | None = None) -> None:
+def _refuse_protected(
+    branches: Iterable[str], remote_default: str | None = None, action: str = "pushing to"
+) -> None:
     protected = PROTECTED if remote_default is None else (*PROTECTED, remote_default.casefold())
     for branch in branches:
         if branch.casefold() in protected:
-            raise Escalate(f"pushing to {branch} (protected: {PROTECTED_LABEL})")
+            raise Escalate(f"{action} {branch} (protected: {PROTECTED_LABEL})")
 
 
 def _parse_push(arguments: Sequence[str]) -> Push:
@@ -1245,7 +1401,7 @@ def _git(directory: str, *args: str) -> str | None:
 def _current_branch(directory: str) -> str:
     branch = _git(directory, "symbolic-ref", "--quiet", "--short", "HEAD")
     if not branch:
-        raise Unsupported("HEAD is detached, so the branch to push cannot be resolved")
+        raise Unsupported("HEAD is detached, so the current branch cannot be resolved")
     return _branch_name(branch)
 
 
@@ -1443,13 +1599,18 @@ def _has_gitmodules(directory: str) -> bool:
     return bool(top) and os.path.isfile(os.path.join(top or "", ".gitmodules"))
 
 
-def _check_fetch_configuration(directory: str, remote: str) -> None:
+def _check_fetch_remote(directory: str, remote: str) -> None:
+    """The remote's own config: nothing that changes what a fetch of it does or where it writes."""
     settings = _remote_settings(directory, remote)
     changing = sorted(FETCH_REMOTE_VARIABLES & settings.keys())
     if changing:
         raise Escalate(f"remote.{remote}.{changing[0]} is set, which changes what a fetch does")
     _check_fetch_refspecs(remote, settings.get("fetch", []))
     _check_url_rewrites(directory, remote)
+
+
+def _check_fetch_configuration(directory: str, remote: str) -> None:
+    _check_fetch_remote(directory, remote)
     for key in FETCH_WIDENING_BOOLEANS:
         if _git(directory, "config", "--type=bool", "--get", key) == "true":
             raise Escalate(f"{key} is on, which fetches more than the command says")
@@ -1477,6 +1638,145 @@ def _check_fetch(step: GitStep) -> None:
     for directory in step.directories:
         name = fetch.remote if fetch.remote is not None else _fetch_remote(directory)
         _check_fetch_configuration(directory, _configured_remote(directory, name))
+
+
+def _parse_merge(arguments: Sequence[str]) -> tuple[str, str] | None:
+    """The remote and the base of `--no-edit <remote>/<base>`, or None for `--abort`; any other
+    arguments are refused."""
+    words = list(arguments)
+    if words == ["--abort"]:
+        return None
+    if len(words) == 2 and words[0] == "--no-edit" and not words[1].startswith("-"):
+        remote, _, base = words[1].partition("/")
+        if remote and base:
+            return remote, base
+    given = " ".join(words) or "no argument"
+    raise Escalate(f"git merge is not approved automatically with {given}")
+
+
+def _listed_base_merges() -> frozenset[tuple[str, str]]:
+    """The (repository in lower case, base) pairs the user listed in coven's config; Escalate when
+    the config cannot be used or has no guard."""
+    config = hook_support.sibling("guard_config")
+    try:
+        entries, latch = config.read_base_merges()
+    except (config.ConfigError, RuntimeError) as exc:  # RuntimeError: no home folder
+        raise Escalate(f"coven's config cannot be used ({exc})") from None
+    if not latch:
+        raise Escalate('coven\'s config has no "guard": "required"')
+    pairs = (entry.partition(":") for entry in entries)
+    return frozenset((slug.casefold(), base) for slug, _, base in pairs)
+
+
+def _merge_in_progress(directory: str) -> bool:
+    """Whether a merge waits for its commit in the worktree `directory` is in; Escalate when it is
+    in none (a bare repository, a `.git` folder)."""
+    found = _git(directory, "rev-parse", "--is-inside-work-tree", "--git-path", "MERGE_HEAD") or ""
+    inside, _, marker = found.partition("\n")
+    if inside != "true":
+        raise Escalate(f"{directory} is not a worktree")
+    return os.path.lexists(os.path.join(directory, marker))
+
+
+def _remote_defaults(directory: str) -> Iterable[str]:
+    """Read all recorded defaults together. Git omits dangling symbolic refs from for-each-ref,
+    so ask symbolic-ref about configured remotes missing from the result."""
+    heads = _git(directory, "for-each-ref", "--format=%(refname) %(symref)", "refs/remotes/**/HEAD")
+    remotes = _git(directory, "remote")
+    if heads is None or remotes is None:
+        raise Unsupported("git cannot read the remote default branches")
+    missing = set(remotes.splitlines())
+    for line in heads.splitlines():
+        ref, _, target = line.partition(" ")
+        prefix = ref.removesuffix("HEAD")
+        if target.startswith(prefix):
+            missing.discard(prefix.removeprefix("refs/remotes/").removesuffix("/"))
+            yield target.removeprefix(prefix)
+    for remote in sorted(missing):
+        default = _remote_default(directory, remote)
+        if default is not None:
+            yield default
+
+
+def _own_branch(directory: str, bases: Collection[str]) -> str:
+    """The local branch, unless protected, a listed base or any remote's recorded default."""
+    branch = _current_branch(directory)
+    _require_local_branch(directory, branch)
+    _refuse_protected([branch], action="merging into")
+    for default in _remote_defaults(directory):
+        _refuse_protected([branch], default, action="merging into")
+    if branch.casefold() in (base.casefold() for base in bases):
+        raise Escalate(f"the current branch {branch} is the base itself")
+    return branch
+
+
+def _check_merge_configuration(directory: str, branch: str) -> None:
+    keys = _git(directory, "config", "--name-only", "--get-regexp", MERGE_CONFIG) or ""
+    for key in keys.splitlines():
+        if not key.startswith("branch.") or key == f"branch.{branch}.mergeoptions":
+            raise Escalate(f"{key} is set, which changes what a merge does")
+
+
+def _check_merged_name(directory: str, remote: str, base: str) -> None:
+    """`<remote>/<base>` must be the remote's branch to git and nothing else. Git itself is asked:
+    it prints the one ref it reads the name as (a symbolic ref's target), and nothing when several
+    match (a tag, a local branch, `refs/<remote>/<base>` or a file of that name in .git, all of
+    which it would pick first)."""
+    name = f"{remote}/{base}"
+    ref = _git(directory, "rev-parse", "--verify", "--quiet", "--symbolic-full-name", name)
+    if ref is None:
+        raise Escalate(f"{name} is not known here: run git fetch {remote} {base} first, on its own")
+    if ref != f"refs/remotes/{name}":
+        raise Escalate(
+            f"git reads {name} as another ref ({ref or 'several have that name'}), not only as the"
+            " remote's branch"
+        )
+
+
+def _check_base_merge(
+    directory: str, remote: str, base: str, listed: Collection[tuple[str, str]]
+) -> None:
+    if _merge_in_progress(directory):
+        raise Escalate(
+            "a merge is already in progress: solve it and finish with a plain git commit, or back"
+            " out with git merge --abort"
+        )
+    _check_fetch_remote(directory, _configured_remote(directory, remote))
+    slug = _remote_slug(directory, remote)
+    if slug is None:
+        raise Escalate(f"the URL of remote {remote} is not one GitHub repository")
+    if (slug, base) not in listed:
+        raise Escalate(f"{slug}:{base} is not listed in pm_base_merge of coven's config")
+    bases = {name for repo, name in listed if repo == slug}
+    _check_merge_configuration(directory, _own_branch(directory, bases))
+    _check_merged_name(directory, remote, base)
+
+
+def _check_merge_abort(directory: str, listed: Collection[tuple[str, str]]) -> None:
+    """`--abort` names no remote: one of the repository's remotes must be a listed repo."""
+    _merge_in_progress(directory)  # for its worktree check: with no merge, git says so itself
+    bases: set[str] = set()
+    for line in (_git(directory, "config", "--get-regexp", REMOTE_URL_KEYS) or "").splitlines():
+        slug = _github_slug(line.partition(" ")[2])
+        bases.update(base for repo, base in listed if repo == slug)
+    if not bases:
+        raise Escalate("no remote of this repository is listed in pm_base_merge of coven's config")
+    _own_branch(directory, bases)
+
+
+def _check_merge(step: GitStep) -> None:
+    """Any refusal names the two approved forms."""
+    try:
+        _refuse_git_environment()
+        source = _parse_merge(step.arguments)
+        listed = _listed_base_merges()
+        for directory in step.directories:
+            if source is None:
+                _check_merge_abort(directory, listed)
+            else:
+                _check_base_merge(directory, *source, listed)
+    except (Escalate, Unsupported) as exc:
+        raise Escalate(f"{exc}; {MERGE_FORMS}") from None
 
 
 def _options_before_paths(arguments: Sequence[str]) -> Iterable[str]:
@@ -1523,6 +1823,9 @@ def _check_read_only(step: GitStep) -> None:
 
 
 def _check_step(step: GitStep) -> None:
+    if step.subcommand == "merge":
+        _check_merge(step)
+        return
     _refuse_git_environment()
     if step.subcommand == "push":
         _check_push(step)
@@ -1530,6 +1833,62 @@ def _check_step(step: GitStep) -> None:
         _check_fetch(step)
     else:
         _check_read_only(step)
+
+
+def _approved_forms(command: str) -> str:
+    if HOLDS_PUSH.search(command):
+        return SPLIT
+    if HOLDS_GH_PR.search(command):
+        return GH_HINT
+    if HOLDS_GH_RUN.search(command):
+        return RUN_FORMS + "."
+    if HOLDS_MERGE.search(command):
+        return MERGE_FORMS + "."
+    return ""
+
+
+def _unsupported(command: str, reason: Unsupported) -> str:
+    """The refusal of a command the hook cannot read or check, with the forms it does approve."""
+    if _mentions_pull(command):
+        return ESCALATE.format(reason=PULL_REASON)
+    return f"{ESCALATE.format(reason=reason)} {_approved_forms(command)}".rstrip()
+
+
+def _preview(command: str) -> str:
+    """Name a command without copying a long argument or letting a cd hide the command."""
+    directory, _, part = command.rpartition(" && ")
+    if len(directory) > 24:
+        command = f"{directory[:21]}... && {part}"
+    return f"`{command if len(command) <= 60 else command[:57] + '...'}`"
+
+
+def _mixed_refusal(command: str, cwd: str) -> str | None:
+    """Only for a readable mix. Recheck each guarded command in its directory, with its exact
+    quotes and redirects. A lone command with its cd prefix cannot itself be a mix."""
+    try:
+        plain, guarded = _separate_commands(_scan(command))
+    except Unsupported:
+        return None
+    if not plain or not guarded:
+        return None
+    names = ", ".join(_preview(part) for part in plain)
+    messages = [
+        f"{PREFIX} Nothing on this line ran. These need no approval from this guard. You may run"
+        f" each on its own without the others: {names}. Keep the original conditions and input."
+    ]
+    for part in guarded:
+        answer = decide(Call(BASH, part, cwd))
+        if answer is None:
+            messages.append(
+                f"You may run {_preview(part)} on its own. {_approved_forms(part)}".rstrip()
+            )
+        else:
+            reason = answer.removeprefix(f"{PREFIX} {DENIED} Why: ")
+            messages.append(
+                f"Refused {_preview(part)}. {reason} Do not try another form. If you need this"
+                " command, send it to the GM as a QUESTION or a PROD-STEP."
+            )
+    return " ".join(messages)
 
 
 def decide(call: Call) -> str | None:
@@ -1540,14 +1899,12 @@ def decide(call: Call) -> str | None:
         for step in _plan(call.command, call.cwd):
             _check_step(step)
     except Escalate as exc:
-        return ESCALATE.format(reason=exc)
+        refusal = ESCALATE.format(reason=exc)
     except Unsupported as exc:
-        if HOLDS_PUSH.search(call.command):
-            return SPLIT.format(reason=exc)
-        if HOLDS_GH_PR.search(call.command):
-            return GH_HINT.format(reason=exc)
-        return ESCALATE.format(reason=exc)
-    return None
+        refusal = _unsupported(call.command, exc)
+    else:
+        return None
+    return _mixed_refusal(call.command, call.cwd) or refusal
 
 
 def _git_subcommand(arguments: Sequence[str]) -> str:
@@ -1590,6 +1947,7 @@ class Token:
     text: str
     heredoc: Heredoc | None = None
     quoted: bool = False  # any part of the word was quoted
+    offset: int = 0  # start of a separator in Scanned.source, to recheck the original command
 
     def is_reserved(self, words: Collection[str]) -> bool:
         """Whether the token is an unquoted word among `words`."""
@@ -1693,7 +2051,7 @@ class _Scanner:
         return self.text[self.pos] in "<>" and self.text.startswith("(", self.pos + 1)
 
     def _newline(self) -> None:
-        self.tokens.append(Token(TokenKind.SEPARATOR, "\n"))
+        self.tokens.append(Token(TokenKind.SEPARATOR, "\n", offset=self.pos - self.start))
         self.pos += 1
         for heredoc in self.pending:
             self._read_body(heredoc)
@@ -1707,7 +2065,9 @@ class _Scanner:
         elif operator == ")" and self.parens:
             self.parens -= 1
         if operator not in REDIRECTS:
-            self.tokens.append(Token(TokenKind.SEPARATOR, operator))
+            self.tokens.append(
+                Token(TokenKind.SEPARATOR, operator, offset=self.pos - self.start - len(operator))
+            )
             return
         heredoc = self._heredoc(strip_tabs=operator == "<<-") if operator in HEREDOCS else None
         self.tokens.append(Token(TokenKind.REDIRECT, operator, heredoc=heredoc))
@@ -2113,6 +2473,50 @@ def _simple_commands(tokens: Sequence[Token]) -> list[SimpleCommand]:
     return _CommandList().read(tokens)
 
 
+def _plain_part(tokens: Sequence[Token]) -> list[str]:
+    """The words of one simple command, when no wrapper or expansion hides what it runs."""
+    commands = _simple_commands(tokens)
+    if len(commands) != 1 or commands[0].heredocs or not commands[0].words:
+        raise Unsupported("not one simple command")
+    words = commands[0].words
+    name = os.path.basename(words[0])
+    if name in WRAPPERS | COMMAND_READERS | RESERVED_OPENERS | {"find", "pushd", "popd"}:
+        raise Unsupported("a wrapper or compound command")
+    if _unwrapped(words).command != words or any(EXPANDING.search(token.text) for token in tokens):
+        raise Unsupported("a word or command of unknown value")
+    return words
+
+
+def _separate_commands(scanned: Scanned) -> tuple[list[str], list[str]]:
+    """Up to three original commands of each kind. Read the rest too, or give no advice."""
+    if scanned.substitutions or scanned.arithmetic or "\n" in scanned.source:
+        raise Unsupported("the line contains a substitution or newline")
+    chained = all(t.text == "&&" for t in scanned.tokens if t.kind is TokenKind.SEPARATOR)
+    plain: list[str] = []
+    guarded: list[str] = []
+    directories: list[str] = []
+    start = first = 0
+    end = Token(TokenKind.SEPARATOR, "", offset=len(scanned.source))
+    for index, token in enumerate([*scanned.tokens, end]):
+        if token.kind is not TokenKind.SEPARATOR:
+            continue
+        if token.text and token.text not in SEPARATORS:
+            raise Unsupported("not a simple list")
+        words = _plain_part(scanned.tokens[first:index])
+        source = scanned.source[start : token.offset].strip(" \t")
+        if words[0] == "cd":
+            if not chained or len(words) != 2 or words[1].startswith("-"):
+                raise Unsupported("cannot tell where the next command runs")
+            directories.append(source)
+        else:
+            needs_check = words[:2] == ["git", "fetch"] or _segment_is_guarded(words)
+            group = guarded if needs_check else plain
+            if len(group) < 3:
+                group.append(" && ".join([*directories, source]))
+        first, start = index + 1, token.offset + len(token.text)
+    return plain, guarded
+
+
 # The wrappers whose options the guard follows to the command they run are wrapper_commands.WALKED
 # (their tables list every option; the walk is wrapper_commands.unwrapped). An option not listed
 # (`env -S`, `sudo -s`, `sudo -h`) is not followed, and the wrapper's words are checked for a push,
@@ -2134,9 +2538,39 @@ def _expands(name: str) -> bool:
     return name not in TEST_COMMANDS and bool(EXPANDING.search(name))
 
 
+def _pull_in_words(words: Sequence[str]) -> bool:
+    """A wrapper can put its own arguments before git. Check the git subcommand in place."""
+    return any(
+        os.path.basename(word) == "git"
+        and _git_subcommand(wrapper_commands.Tail(words, index + 1)) == "pull"
+        for index, word in enumerate(words)
+    )
+
+
+def _mentions_pull(text: str, depth: int = 0) -> bool:
+    """Read command strings too. A bare pull could be docker's, or the branch in `git log pull`."""
+    plain = QUOTE_CHARS.sub("", text)
+    if "pull" not in plain or "git" not in plain:
+        return False
+    try:
+        scanned = _scan(text, depth)
+    except Unsupported:
+        return True
+    if scanned.substitutions or scanned.arithmetic:
+        return True
+    for command in _simple_commands(scanned.tokens):
+        if command.heredocs or _pull_in_words(command.words):
+            return True
+        for word in command.words:
+            if word != text and _mentions_pull(word, depth + 1):
+                return True
+    return False
+
+
 def _holds_a_guarded_word(command: Sequence[str]) -> bool:
     # The quotes inside a word (`bash -c "git pu''sh"`) are the inner shell's to resolve.
-    return bool(HOLDS_GUARDED.search(QUOTE_CHARS.sub("", " ".join(command))))
+    text = " ".join(command)
+    return bool(HOLDS_GUARDED.search(QUOTE_CHARS.sub("", text))) or _mentions_pull(text)
 
 
 def _mentions_a_guarded_word(text: str) -> bool:
@@ -2166,7 +2600,7 @@ def _find_actions(words: Sequence[str]) -> list[list[str]]:
 
 
 def _segment_is_guarded(words: Sequence[str], depth: int = 0) -> bool:
-    """A command that runs gh, or a git push, merge or send-pack, under any wrappers; a wrapper
+    """A command that runs gh, or a git push, merge, pull or send-pack, under any wrappers; a wrapper
     the guard cannot unwrap, or a shell, eval or make, whose words hold such a word; a command
     name that expands, next to such a word or a git word; xargs running git with no subcommand;
     a find whose exec action is such a command."""
@@ -2354,7 +2788,7 @@ def _text_is_guarded(text: str, depth: int) -> bool:
 
 
 def _is_guarded(command: str) -> bool:
-    """Whether the guard must run decide() on a command: a simple command that is a push, merge,
+    """Whether the guard must run decide() on a command: a simple command that is a push, merge, pull,
     send-pack or gh command (see `_segment_is_guarded`), in the command, in any substitution in
     it, or in a heredoc fed to a shell (see `_runs_its_input`); a `$((...))` with a git or gh
     word; or text the scanner cannot follow that holds a git or gh word. A word in a message, a

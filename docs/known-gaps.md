@@ -57,10 +57,13 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
   says, and the hook cannot see what a script or an alias does. It guards against a PM's mistakes,
   not against a determined one. A PM runs with your user's rights, so only hand it projects and
   credentials you are happy for an automated session to use.
+- `pm_base_merge` controls which base a project manager may merge into a feature branch.
+  The hook refuses `git pull`, but the list does not cover `git rebase` or `git reset --hard`.
+  Both can change the branch without a merge. Use branch protection for shared branches.
 - The `ask` and `deny` rules on `git push`, `git merge`, `git fetch` and `gh` match a command by
   its start, so `git -C . push --force` or `command git push` matches none of them. A PreToolUse guard in
   the same hook script catches those forms: it reads the command as bash splits it (a quoted `;`
-  is a word, not a separator) and runs the same check on a `gh` command or a git `push`, `merge` or
+  is a word, not a separator) and runs the same check on a `gh` command or a git `push`, `merge`, `pull` or
   `send-pack`, also inside `$(...)`, backticks and `<(...)`, behind wrappers such as `env`, `nice`,
   `timeout` or `sudo`, inside a `bash -c` or `make` that names one, and in a heredoc fed to a
   shell; and on any text it cannot read that mentions `git`, `gh` or a push. Words in a commit
@@ -75,7 +78,7 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
   a `for` loop over `$(git ls-files)` instead. What still gets through:
   - a `git fetch` behind a git option or a wrapper (`git -C . fetch --all`, `command git fetch`,
     `env git fetch -p`, `bash -c 'git fetch --all'`): the `Bash(git fetch:*)` ask rule matches
-    only a command that starts with `git fetch`, and the guard watches `push`, `merge` and
+    only a command that starts with `git fetch`, and the guard watches `push`, `merge`, `pull` and
     `send-pack`, not `fetch`, so these run with no prompt and no check;
   - git aliases (`git config alias.p push`, or `-c alias.p=push`, then `git p`), and any shell
     function or script that pushes;
@@ -586,12 +589,14 @@ spliced names, short names, defaults and Grep and Glob braces). What is still op
 
 - There is no production guard on Codex, and no general or project managers.
 - The production guard in Claude Code does not protect the Codex home (`CODEX_HOME`, by default
-  `~/.codex`). It lets a project manager run `coven codex setup`, which writes there.
+  `~/.codex`). It refuses `coven codex setup` to a project manager, not other writes there.
 - Role files inherit the parent's sandbox and approval settings. The explorer and the reviewer are
   told not to edit; nothing enforces it.
 - While any other marketplace in the Codex configuration is broken, `codex plugin marketplace list`
   fails, and so do setup, doctor and undo. Undo then points to that command.
-- No test runs the roles with a model.
+- No test runs the roles with a model. One manual run on 2026-12-22 (Codex CLI 0.179.0) made a direct
+  change and one delegated to the implementer and the reviewer. The explorer, the final reviewer and
+  a review that finds something were not tried.
 
 ## OpenCode
 
@@ -610,9 +615,9 @@ What `coven opencode` does not do, or does not know. The install steps are in
   `systems/guard.json`. The GM session has no production guard. With no `guard.json` in the store
   the guard is off, and with one that has no targets it has no targets, so either way a PM's own
   text is the only barrier to a production step. A PM tree still meets the guard's restricted
-  rules (no writes to the store or coven's config, no `coven setup` or `coven approve`, no remote
-  command whose host is not written out), and a `guard.json` that is not committed makes the guard
-  refuse every Bash and MCP call of a PM.
+  rules (no writes to the store or coven's config, no `coven setup`, `coven codex setup` or
+  `coven approve`, no remote command whose host is not written out), and a `guard.json` that is not
+  committed makes the guard refuse every Bash and MCP call of a PM.
 - Approvals and the guard-on flow are not on OpenCode; they are planned for M3. Until then the
   manager follows the No guard flow: every `PROD-STEP` goes to the user, and the GM runs it after
   the user's yes.

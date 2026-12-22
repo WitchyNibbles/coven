@@ -39,6 +39,7 @@ def _choices(args: argparse.Namespace) -> Choices:
         memory_path=memory_path,
         memory_remote=args.memory_remote,
         guard=GUARD_REQUIRED if store.is_guarded(memory_path) else None,
+        pm_base_merge=tuple(args.pm_base_merge),
     )
 
 
@@ -63,6 +64,7 @@ def _run_undo(args: argparse.Namespace) -> int:
             ("--pm-cap", args.pm_cap is not None),
             ("--memory-path", args.memory_path),
             ("--memory-remote", args.memory_remote),
+            ("--pm-base-merge", args.pm_base_merge),
         )
         if given
     ]
@@ -139,4 +141,12 @@ def register(subparsers: Any) -> None:
     )
     parser.add_argument("--memory-path", help="the memory store's folder")
     parser.add_argument("--memory-remote", help="a private git remote for the store")
+    parser.add_argument(
+        "--pm-base-merge",
+        action="append",
+        default=[],
+        metavar="OWNER/REPO:BASE",
+        help="let a project manager merge this base into its own feature branch in this GitHub "
+        "repo, with no prompt (repeatable; needs the production guard)",
+    )
     parser.set_defaults(handler=run)

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Managers can take a reasoned recommendation within the task when a revert undoes its effects
+  and it touches no production, sends nothing outside the machine and deletes no data. Business
+  rules, known defects and conflicting readings of the task still come to you. The general
+  manager includes a digest of decisions in the first message of the next day.
+- With the production guard on, the general manager checks your private
+  [autonomy policy](docs/autonomy-policy.md) before applying a standing answer to a production step.
+- A project manager can read CI with `gh run view` and `gh run list`. When the hook refuses a line
+  with several commands, it can now say which ones the manager may run separately.
+- With the guard on, `coven setup --pm-base-merge <owner>/<repo>:<base>` lets a project manager
+  merge that base into its own feature branch. The hook refuses `git pull`. Fetch and merge in
+  separate commands. **Before going back to 0.4.0**, remove `pm_base_merge` from the config or
+  run `coven setup --undo` with the newer version. Version 0.4.0 stops on an unknown key.
 - Experimental: `coven:adaptive-development`, a second way for a project manager to run a task. It
   picks direct work, one owner with review, parallel delegation or the full pipeline by risk and
   dependencies. It is off unless the general manager marks a task for it; every other task runs as
@@ -11,6 +23,10 @@
   install. `coven codex doctor` checks the result. `coven codex setup --undo --yes` removes what
   coven installed and keeps what was changed since. It works from any copy of coven, also when the
   one that installed it is gone. There is no production guard on Codex. See [codex/README.md](codex/README.md).
+- The production guard now refuses `coven codex setup` to a project manager, as it does
+  `coven setup`; `coven codex doctor` stays allowed. It also refuses backticks that give the
+  second word of `coven codex` or `coven memory` after a space, as in
+  `` coven memory `printf sync` ``, which it let pass before.
 - `coven memory search WORD... [--all]` finds the entries of the memory store that hold the words
   and prints each one's path, its description and the matching lines with their numbers. A word
   matches anywhere inside another one, without case or accents. It searches `user/`, `systems/` and
@@ -70,11 +86,11 @@
   lookups. It prints numbers and role names only, never transcript text. `--no-amounts` leaves out
   all money (the USD column and the cost per finished task), for output that goes into a public
   file: the shares stay, as shares of cost at list prices.
-- Five invented role cases under `evals/cases/` play a project manager or the general manager
+- Seven invented role cases under `evals/cases/` play a project manager or the general manager
   through a small shop's hand-over: a known defect before a go-live, a step that says "no known
   defects" while the store lists one, a lesson in an old entry of a large store, a choice a revert
-  undoes, and a value the owner asked for. `evals/README.md` says how to run them by hand; they
-  never run in CI.
+  undoes, a value the owner asked for, an empty section on a stock sheet and two discounts on the
+  same order. See `evals/README.md` to run them by hand. CI checks the examples offline.
 - `evals/run.py` now counts the output of a run it stops early. The stream gives only a placeholder
   for it, so the cost left out nearly all output and `--max-cost-usd` was held to a sum that was
   too low. The figure now comes from the transcripts the session writes in its throwaway home,
