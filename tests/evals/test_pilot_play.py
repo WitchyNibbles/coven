@@ -618,6 +618,43 @@ def test_transcripts_that_are_deleted_do_not_lower_what_was_measured(
     assert (outcome.end, outcome.measured) == ("done", pytest.approx(0.4))
 
 
+def test_no_turn_starts_after_the_time_limit(
+    rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, offline, late = rig.play.monotonic, rig.offline, []
+    monkeypatch.setattr(rig.play, "monotonic", lambda: real() + (86_400 if late else 0))
+
+    @contextlib.contextmanager
+    def late_after_the_turn(socket_path: Path) -> Iterator[Any]:
+        with offline(socket_path) as refused:
+            yield refused
+        late.append(True)
+
+    monkeypatch.setattr(rig, "offline", late_after_the_turn)
+
+    outcome = rig.run(root, turn("QUESTION pilot/task-1: which?", 0.1, solve()), done())
+
+    assert (outcome.end, outcome.settled, len(rig.starts())) == ("time", 0.1, 1)
+
+
+def test_a_turn_that_ends_past_the_kill_line_before_the_meter_looked_ends_as_budget(
+    rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rig.play, "METER_SECONDS", 3600.0)
+    dear = {"say": "working", "usage": {"input_tokens": 1000, "output_tokens": 80_000}}  # 0.8
+
+    outcome = rig.run(root, done(1, 0.1, solve(), dear))
+
+    assert (outcome.end, outcome.settled) == ("budget", 0.1)
+
+
+def test_a_turn_is_never_given_more_budget_than_is_left(rig: Rig, root: Path) -> None:
+    rig.run(root, turn("QUESTION pilot/task-1: which?", 0.12344, solve()), done())
+
+    second = rig.starts()[1]["argv"]
+    assert second[second.index("--max-budget-usd") + 1] == "0.5765"  # of 0.57656
+
+
 def test_a_turn_that_used_up_its_own_budget_ends_as_budget(rig: Rig, root: Path) -> None:
     """The meter read 0.4 where the CLI said 0.1: the second turn had 0.3, and cost 0.35."""
     dear = {"say": "working", "usage": {"input_tokens": 1000, "output_tokens": 39_500}}
