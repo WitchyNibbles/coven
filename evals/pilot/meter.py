@@ -26,6 +26,7 @@ from typing import Final
 from bench_readers import Message, Session, context_tokens, message_cost, read_sessions
 
 from coven import safe_json
+from pilot.ledger import ROOT_PREFIX
 
 SYNTHETIC: Final = "<synthetic>"  # a message Claude Code writes itself: no model, no cost
 OUTPUT_BOUND: Final = 32_000  # the most tokens one response may have, as the box is told
@@ -388,14 +389,13 @@ def _reading(folder: Path, *, clean: bool) -> Reading:
 
 
 def read_home(home: Path) -> Reading:
-    """The transcripts under `home`. `home` may also be a run's root, whose home is at
-    `box/home`: then both places are read, and an agent that makes a `box` in its home can only
-    add to the figures."""
+    """The transcripts of the home at `home`, or of the run whose root `home` is: a scratch folder
+    by its name, with the home at `box/home`. Only a root is looked below: what an agent makes in
+    its home must not stand for the run, since of one message id the oldest copy counts."""
+    below = ("box", "home") if home.name.startswith(ROOT_PREFIX) else ()
     with tempfile.TemporaryDirectory(prefix="coven-pilot-meter-") as folder:
         mirror = Path(folder)
-        clean = copy_transcripts(home, mirror / "home")
-        clean = copy_transcripts(home, mirror / "below", below=("box", "home")) and clean
-        return _reading(mirror, clean=clean)
+        return _reading(mirror, clean=copy_transcripts(home, mirror / "home", below=below))
 
 
 def measured_cost(home: Path) -> float | None:

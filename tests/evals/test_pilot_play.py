@@ -947,10 +947,24 @@ def test_measured_cost_reads_a_home_or_a_run_root_and_counts_each_message_once(
     rig: Rig, tmp_path: Path
 ) -> None:
     once = reply("2026-01-01", "m1", context=1000)
-    session_home(tmp_path / "root/box/home", [once, once], a1=[once])
+    root = tmp_path / "coven-pilot-dead"
+    session_home(root / "box/home", [once, once], a1=[once])
 
-    assert rig.play.measured_cost(tmp_path / "root") == pytest.approx(0.003)
-    assert rig.play.measured_cost(tmp_path / "root/box/home") == pytest.approx(0.003)
+    assert rig.play.measured_cost(root) == pytest.approx(0.003)
+    assert rig.play.measured_cost(root / "box/home") == pytest.approx(0.003)
+
+
+def test_a_box_that_an_agent_makes_in_its_home_takes_nothing_from_the_figures(
+    rig: Rig, meter: ModuleType, tmp_path: Path
+) -> None:
+    root = tmp_path / "coven-pilot-dead"
+    home = session_home(root / "box/home", [reply("2026-01-02", "m1", context=1000)])
+    # The same message, said to be older and free: a message id is counted once.
+    session_home(home / "box/home", [reply("2026-01-01", "m1", context=0, output=0)])
+
+    found = [meter.read_home(home).measured, rig.play.measured_cost(home)]
+
+    assert [*found, rig.play.measured_cost(root)] == [pytest.approx(0.003)] * 3
 
 
 @pytest.mark.parametrize(
@@ -972,7 +986,8 @@ def test_measured_cost_reads_a_home_or_a_run_root_and_counts_each_message_once(
 def test_measured_cost_never_raises_on_what_a_dead_run_left(
     rig: Rig, tmp_path: Path, left: str, cost: float | None
 ) -> None:
-    home = tmp_path / "root/box/home"
+    root = tmp_path / "coven-pilot-dead"
+    home = root / "box/home"
     if left == "a-torn-line":
         session_home(home, [reply("2026-01-01", "m1", context=1000)])
         with (home / ".claude/projects/work/s1.jsonl").open("a") as file:
@@ -1002,7 +1017,7 @@ def test_measured_cost_never_raises_on_what_a_dead_run_left(
         home.parent.mkdir(parents=True)
         home.symlink_to(tmp_path / "other")
 
-    measured = rig.play.measured_cost(tmp_path / "root")
+    measured = rig.play.measured_cost(root)
 
     assert measured == (None if cost is None else pytest.approx(cost))
     assert rig.play.in_flight(home) >= 0
