@@ -7,7 +7,8 @@ what matters about a refusal is that the store, its index and its history stay a
 import fcntl
 import json
 import os
-from collections.abc import Mapping
+import subprocess
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -29,7 +30,7 @@ SIZE_LIMIT = 64 * 1024
 
 class State(NamedTuple):
     head: str
-    index: bytes
+    index: str
     tree: dict[str, bytes]
 
 
@@ -56,7 +57,7 @@ class Memory(NamedTuple):
         save.save(self.store, entry, source, message, environ or {})
 
     def state(self) -> State:
-        """HEAD, the index's bytes and every file and folder of the work tree."""
+        """HEAD, what the index holds and every file and folder of the work tree."""
         tree: dict[str, bytes] = {}
         for path in sorted(self.store.rglob("*")):
             relative = path.relative_to(self.store)
@@ -69,10 +70,20 @@ class Memory(NamedTuple):
             else:
                 tree[relative.as_posix()] = path.read_bytes()
         head = self.lab.git(self.store, "rev-parse", "HEAD")
-        return State(head, (self.store / ".git" / "index").read_bytes(), tree)
+        return State(head, self.lab.git(self.store, "ls-files", "--stage"), tree)
 
     def status(self) -> str:
         return self.lab.git(self.store, "status", "--porcelain", "--untracked-files=all")
+
+    def staged(self) -> list[str]:
+        return self.lab.git(self.store, "diff", "--cached", "--name-only", "--no-renames").split()
+
+    def put(self, relative: str, text: str) -> Path:
+        """A file of the store, written by hand."""
+        path = self.store / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
 
     def committed(self) -> list[str]:
         """The files of the last commit."""
@@ -91,7 +102,18 @@ def memory(lab: Lab, tmp_path: Path) -> Memory:
 
 
 @pytest.mark.parametrize(
-    "entry", [ENTRY, "systems/shop.md", "projects/web-shop/build.md"], ids=lambda e: e
+    "entry",
+    [
+        ENTRY,
+        "projects/web-shop/build.md",
+        # Near the names that decide approvals, and not among them.
+        "user/production.md",
+        "user/prod.md",
+        "user/a-state.md",
+        "projects/shop/state.md",
+        "projects/shop/prod-notes.md",
+    ],
+    ids=lambda e: e,
 )
 def test_save_commits_the_entry_and_its_index(memory: Memory, entry: str) -> None:
     folder, name = entry.rsplit("/", 1)
@@ -171,6 +193,14 @@ def test_a_message_that_starts_with_a_dash_is_a_message(memory: Memory, message:
         "user/[ab].md",
         "projects/*/x.md",
         "",
+        # These decide production approvals: the general manager writes them.
+        "systems/shop.md",
+        "systems/defects.md",
+        "user/prod-deploy.md",
+        "user/PROD-deploy.md",
+        "user/Prod-deploy.md",
+        "projects/shop/shop-state.md",
+        "projects/shop/Shop-STATE.md",
     ],
     ids=ascii,
 )
@@ -179,6 +209,20 @@ def test_only_entries_are_written(memory: Memory, entry: str) -> None:
 
     with pytest.raises(CovenError, match="not an entry"):
         memory.save(entry)
+
+    assert memory.state() == before
+
+
+@pytest.mark.parametrize(
+    "entry", ["systems/defects.md", "user/prod-deploy.md", "projects/shop/shop-state.md"]
+)
+def test_what_decides_approvals_is_not_deleted_either(memory: Memory, entry: str) -> None:
+    memory.put(entry, OLD_TEXT)
+    memory.lab.commit(memory.store)
+    before = memory.state()
+
+    with pytest.raises(CovenError, match="general manager writes"):
+        memory.save(entry, None)
 
     assert memory.state() == before
 
@@ -301,7 +345,7 @@ def test_deleting_an_entry_git_does_not_have_keeps_the_file(memory: Memory) -> N
     (memory.store / ENTRY).write_text(OLD_TEXT, encoding="utf-8")
     before = memory.state()
 
-    with pytest.raises(CovenError, match="git add failed"):
+    with pytest.raises(CovenError, match="uncommitted changes"):
         memory.save(text=None)
 
     assert memory.state() == before
@@ -322,16 +366,16 @@ def test_other_staged_changes_are_refused(memory: Memory) -> None:
 
 def test_other_unstaged_changes_stay_out_of_the_commit(memory: Memory) -> None:
     memory.save("user/theirs.md")
-    memory.save("systems/shop.md")
+    memory.save("projects/shop/build.md")
     dirty = {
         "user/theirs.md": NEW_TEXT,
         "user/untracked.md": NEW_TEXT,
-        "systems/INDEX.md": "their draft\n",
+        # The hook leaves the index of a folder whose entries do not change.
+        "projects/shop/INDEX.md": "their draft\n",
         "approvals/a.json": "{}\n",
     }
-    (memory.store / "approvals").mkdir()
     for path, text in dirty.items():
-        (memory.store / path).write_text(text, encoding="utf-8")
+        memory.put(path, text)
 
     memory.save()
 
@@ -343,15 +387,203 @@ def test_other_unstaged_changes_stay_out_of_the_commit(memory: Memory) -> None:
     assert "untracked.md" not in index
 
 
-def test_a_merge_in_progress_is_refused(memory: Memory) -> None:
+@pytest.mark.parametrize(
+    "marker", ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"]
+)
+def test_an_unfinished_git_operation_is_refused(memory: Memory, marker: str) -> None:
     head = memory.lab.git(memory.store, "rev-parse", "HEAD")
-    (memory.store / ".git" / "MERGE_HEAD").write_text(head, encoding="utf-8")
+    (memory.store / ".git" / marker).write_text(head, encoding="utf-8")
     before = memory.state()
 
-    with pytest.raises(CovenError, match="merge or rebase"):
+    with pytest.raises(CovenError, match="in the middle of"):
         memory.save()
 
     assert memory.state() == before
+
+
+@pytest.mark.parametrize("text", [NEW_TEXT, None], ids=["write", "delete"])
+def test_an_unstaged_edit_of_the_entry_is_not_lost(memory: Memory, text: str | None) -> None:
+    memory.save()
+    memory.put(ENTRY, OLD_TEXT + "their line\n")
+    before = memory.state()
+
+    with pytest.raises(CovenError, match=f"{ENTRY} has uncommitted changes"):
+        memory.save(text=text)
+
+    assert memory.state() == before
+
+
+def test_an_untracked_entry_is_not_written_over(memory: Memory) -> None:
+    memory.put(ENTRY, OLD_TEXT + "their line\n")
+    before = memory.state()
+
+    with pytest.raises(CovenError, match=f"{ENTRY} has uncommitted changes"):
+        memory.save(text=NEW_TEXT)
+
+    assert memory.state() == before
+
+
+@pytest.mark.parametrize("committed_first", [True, False], ids=["changed", "new"])
+def test_a_staged_entry_is_not_written_over(memory: Memory, committed_first: bool) -> None:
+    if committed_first:
+        memory.save()
+    memory.put(ENTRY, OLD_TEXT + "their line\n")
+    memory.lab.git(memory.store, "add", "--", ENTRY)
+    before = memory.state()
+
+    with pytest.raises(CovenError, match=f"{ENTRY} has uncommitted changes"):
+        memory.save(text=NEW_TEXT)
+
+    assert memory.state() == before
+
+
+def test_a_staged_version_the_file_no_longer_holds_is_not_lost(memory: Memory) -> None:
+    memory.save()
+    memory.put(ENTRY, OLD_TEXT + "their line\n")
+    memory.lab.git(memory.store, "add", "--", ENTRY)
+    memory.put(ENTRY, NEW_TEXT)
+    before = memory.state()
+
+    with pytest.raises(CovenError, match=f"{ENTRY} has uncommitted changes"):
+        memory.save(text=NEW_TEXT)
+
+    assert memory.state() == before
+
+
+def killed_save(memory: Memory, text: str | None, point: str) -> None:
+    """Leave the store as a save of `text` leaves it when it is killed at `point`."""
+    if text is None:
+        (memory.store / ENTRY).unlink()
+    else:
+        memory.put(ENTRY, text)
+    if point == "written":
+        return
+    memory.lab.git(memory.store, "add", "-A", "--", ENTRY)
+    if point == "staged":
+        return
+    # git refuses an empty message after the hook has rebuilt and staged the indexes.
+    refused = subprocess.run(
+        ["git", "-C", str(memory.store), "commit", "-q", "-m", ""], check=False, capture_output=True
+    )
+    assert refused.returncode != 0
+
+
+@pytest.mark.parametrize("point", ["written", "staged", "hooked"])
+@pytest.mark.parametrize(
+    ("committed_first", "text"),
+    [(False, NEW_TEXT), (True, NEW_TEXT), (True, None)],
+    ids=["new", "changed", "deleted"],
+)
+def test_a_killed_save_can_be_run_again(
+    memory: Memory, committed_first: bool, text: str | None, point: str
+) -> None:
+    if committed_first:
+        memory.save()
+    killed_save(memory, text, point)
+
+    memory.save(text=text, message="again")
+
+    assert memory.committed() == ["user/INDEX.md", ENTRY]
+    assert memory.subject() == "again"
+    assert memory.status() == ""
+
+
+def with_origin(memory: Memory, index: str) -> str:
+    """Add an `origin:` line by hand, as the manager does, under the header of `index`."""
+    header, rest = (memory.store / index).read_text(encoding="utf-8").split("\n", 1)
+    text = f"{header}\norigin: git@example.com:acme/shop.git\n{rest}"
+    memory.put(index, text)
+    return text
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
+def test_a_hand_added_origin_line_is_not_lost(memory: Memory, staged: bool) -> None:
+    memory.save()
+    with_origin(memory, "user/INDEX.md")
+    if staged:
+        memory.lab.git(memory.store, "add", "--", "user/INDEX.md")
+    before = memory.state()
+
+    with pytest.raises(CovenError, match=r"user/INDEX\.md has uncommitted changes"):
+        memory.save("user/coffee.md")
+
+    assert memory.state() == before
+
+
+def test_an_untracked_index_of_a_new_folder_is_not_written_over(memory: Memory) -> None:
+    memory.put("projects/shop/INDEX.md", "origin: git@example.com:acme/shop.git\n")
+    before = memory.state()
+
+    with pytest.raises(CovenError, match=r"projects/shop/INDEX\.md has uncommitted changes"):
+        memory.save("projects/shop/build.md")
+
+    assert memory.state() == before
+
+
+def test_an_index_the_hook_does_not_build_does_not_stop_a_save(memory: Memory) -> None:
+    # A folder git has no file of: the commit leaves what is in it.
+    memory.put("projects/shop/INDEX.md", "origin: git@example.com:acme/shop.git\n")
+
+    memory.save()
+
+    assert memory.committed() == ["user/INDEX.md", ENTRY]
+    kept = (memory.store / "projects" / "shop" / "INDEX.md").read_text(encoding="utf-8")
+    assert kept == "origin: git@example.com:acme/shop.git\n"
+
+
+def test_an_origin_line_the_commit_does_not_rewrite_stays(memory: Memory) -> None:
+    memory.save()
+    index = with_origin(memory, "user/INDEX.md")
+
+    # The same name and description: the hook has no line to change.
+    memory.save(text=OLD_TEXT + "more\n")
+
+    assert (memory.store / "user" / "INDEX.md").read_text(encoding="utf-8") == index
+    assert memory.committed() == [ENTRY]
+
+
+def test_a_refused_commit_keeps_what_another_process_staged(memory: Memory) -> None:
+    memory.put("approvals/a.json", "{}\n")
+    hook = memory.put(".git/hooks/commit-msg", "#!/bin/sh\ngit add -- approvals/a.json\nexit 1\n")
+    hook.chmod(0o755)
+    head = memory.lab.git(memory.store, "rev-parse", "HEAD")
+
+    with pytest.raises(CovenError, match="git commit failed"):
+        memory.save()
+
+    assert memory.lab.git(memory.store, "rev-parse", "HEAD") == head
+    assert memory.staged() == ["approvals/a.json"]
+    assert not (memory.store / ENTRY).exists()
+    assert not (memory.store / "user" / "INDEX.md").exists()
+
+
+def test_a_token_in_the_message_is_refused(memory: Memory) -> None:
+    before = memory.state()
+
+    with pytest.raises(CovenError, match="commit message looks like a GitHub token") as refused:
+        memory.save(message=f"rotate {TOKEN}")
+
+    assert TOKEN not in str(refused.value)
+    assert memory.state() == before
+
+
+def test_the_hooks_reason_comes_first(memory: Memory) -> None:
+    with pytest.raises(CovenError) as refused:
+        memory.save(text=OLD_TEXT + f"see {TOKEN}\n")
+
+    message = str(refused.value)
+    assert message.index("looks like a GitHub token") < message.index("user.name")
+
+
+def test_the_help_says_how_to_give_a_message_that_starts_with_a_dash(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["memory", "save", "--help"]) == 0
+
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "-m=<text>" in shown
+    assert "projects/<key>/<name>.md" in shown
+    assert "systems/<name>.md" not in shown
 
 
 def test_a_held_index_lock_is_an_error(memory: Memory) -> None:
@@ -417,7 +649,9 @@ def test_a_folder_that_is_not_a_store_is_refused(memory: Memory, tmp_path: Path)
         "no frontmatter",
     ],
 )
-def test_the_source_is_a_small_text_file(memory: Memory, make, reason: str) -> None:
+def test_the_source_is_a_small_text_file(
+    memory: Memory, make: Callable[[Path], object], reason: str
+) -> None:
     source = memory.inbox / "bad.md"
     make(source)
     before = memory.state()

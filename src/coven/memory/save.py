@@ -2,8 +2,9 @@
 
 A sandboxed Codex session runs this command outside its sandbox and without a prompt, with
 arguments from a model that may have read hostile text. So it takes one entry name and nothing
-that moves it elsewhere, the commit holds that entry and the INDEX.md files the store's pre-commit
-hook rebuilds, and a commit that is refused leaves the store and its index as they were.
+that moves it elsewhere, and no entry that decides production approvals. The commit holds that
+entry and the INDEX.md files the store's pre-commit hook rebuilds. Nothing uncommitted is written
+over, and a commit that is refused leaves the store as it was, with what others staged still staged.
 """
 
 from __future__ import annotations
@@ -18,10 +19,11 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
+from coven.config import ROLE_VAR
 from coven.errors import CovenError
-from coven.memory import entries, folders, store
+from coven.memory import adopt, entries, folders, store
+from coven.memory.hook_loader import load_hook
 
-ROLE_VAR: Final = "COVEN_SESSION_ROLE"
 LOCK_NAME: Final = "coven-save.lock"
 SOURCE_LIMIT: Final = 64 * 1024  # bytes
 NEW_ENTRY_MODE: Final = 0o644
@@ -29,7 +31,15 @@ NEW_ENTRY_MODE: Final = 0o644
 PATTERN_CHARACTERS: Final = frozenset("*?[\\")
 NOT_ENTRY_NAMES: Final = frozenset(name.casefold() for name in entries.NOT_ENTRIES)
 NOT_KEYS: Final = frozenset({"", ".", "..", ".git"})
-IN_PROGRESS: Final = ("MERGE_HEAD", "rebase-merge", "rebase-apply")
+# `user/prod-<kind>.md` holds the answers the manager gives for production steps.
+PRODUCTION_PREFIX: Final = "prod-"
+IN_PROGRESS: Final = (
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+)
 
 
 def _is_name(name: str) -> bool:
@@ -40,9 +50,21 @@ def _is_name(name: str) -> bool:
     )
 
 
+def _decides_approvals(parts: Sequence[str]) -> bool:
+    """Whether the general manager decides production approvals from the entry, in any case."""
+    name = parts[-1].casefold()
+    match parts:
+        case ["systems", _]:
+            return True
+        case ["user", _]:
+            return name.startswith(PRODUCTION_PREFIX)
+        case _:
+            return name.endswith(adopt.STATE_SUFFIX)
+
+
 def _entry_parts(entry: str) -> list[str]:
-    """The parts of `entry`, judged as text: `user/<name>.md`, `systems/<name>.md` or
-    `projects/<key>/<name>.md`."""
+    """The parts of `entry`, judged as text: `user/<name>.md` or `projects/<key>/<name>.md`, and
+    none that decides production approvals."""
     parts = entry.split("/")
     match parts:
         case [folder, name] if folder in folders.FLAT_FOLDERS:
@@ -53,8 +75,12 @@ def _entry_parts(entry: str) -> list[str]:
             shaped = False
     if not shaped or not entry.isprintable() or PATTERN_CHARACTERS.intersection(entry):
         raise CovenError(
-            f"{entry!r} is not an entry: give user/<name>.md, systems/<name>.md or "
-            "projects/<key>/<name>.md"
+            f"{entry!r} is not an entry: give user/<name>.md or projects/<key>/<name>.md"
+        )
+    if _decides_approvals(parts):
+        raise CovenError(
+            f"{entry!r} is not an entry save writes: the general manager writes systems/ entries, "
+            "user/prod-*.md and projects/<key>/*-state.md, which decide production approvals"
         )
     return parts
 
@@ -130,6 +156,11 @@ def _put_back(path: Path, kept: tuple[bytes, int] | None) -> None:
         _replace(path, *kept)
 
 
+def _contents(path: Path) -> bytes | None:
+    kept = _kept(path)
+    return None if kept is None else kept[0]
+
+
 def _index_files(root: Path, entry: Path) -> list[Path]:
     """Every INDEX.md the store's hook may write or remove; a linked one it leaves alone."""
     found = [root / name for name in folders.FLAT_FOLDERS]
@@ -172,50 +203,171 @@ def _check_store_is_ready(path: Path, git_dir: Path, entry: str) -> None:
             f"git holds {lock}; wait for the other git process, or remove it when none is running"
         )
     if any((git_dir / name).exists() for name in IN_PROGRESS):
-        raise CovenError(f"{path} is in the middle of a merge or rebase; finish or abort it first")
+        raise CovenError(
+            f"{path} is in the middle of a merge, rebase, cherry-pick or revert; "
+            "finish or abort it first"
+        )
     if problem := store.hook_problem(path):
         raise CovenError(
             f"the pre-commit hook of {path} is not current ({problem}), so the entry would not be "
             f"scanned for secrets; run coven memory init --path {shlex.quote(str(path))}"
         )
     staged = store.git(path, "diff", "--cached", "--name-only", "--no-renames", "-z").stdout
-    if others := [name for name in staged.split("\0") if name and name != entry]:
+    others = [
+        name for name in staged.split("\0") if name and name != entry and not _is_scope_index(name)
+    ]
+    if others:
         raise CovenError(
             f"{path} has other staged changes ({', '.join(others[:5])}); commit or unstage them first"
         )
 
 
+def _is_scope_index(name: str) -> bool:
+    """Whether `name` is an INDEX.md the store's hook builds."""
+    match name.split("/"):
+        case [folder, entries.INDEX]:
+            return folder in folders.FLAT_FOLDERS
+        case [folders.PROJECTS, _, entries.INDEX]:
+            return True
+        case _:
+            return False
+
+
+def _rebuilt_index(
+    path: Path, folder: str, tracked: Sequence[str], entry: str, data: bytes | None
+) -> str | None:
+    """What the store's hook makes of the INDEX.md of `folder`, with its `tracked` files, once
+    `entry` holds `data`; None when it removes it. The `origin:` line is HEAD's: one that is not
+    committed is the manager's."""
+    listed = {
+        name
+        for name in tracked
+        if name.endswith(folders.ENTRY_SUFFIX)
+        and name.rpartition("/")[2] not in entries.NOT_ENTRIES
+    }
+    texts = {
+        name: store.git(path, "cat-file", "blob", f":{name}").stdout for name in listed - {entry}
+    }
+    if data is not None and entry.rpartition("/")[0] == folder:
+        texts[entry] = data.decode("utf-8")
+    found = [entries.read_entry(name.rpartition("/")[2], text) for name, text in texts.items()]
+    head = store.git(path, "cat-file", "blob", f"HEAD:{folder}/{entries.INDEX}", check=False)
+    origin = entries.origin_line(head.stdout) if head.returncode == 0 else None
+    return entries.index_text(found, origin) if found or origin is not None else None
+
+
+def _hook_loses_nothing(path: Path, index: str, entry: str, data: bytes | None) -> bool:
+    """Whether the commit keeps what the uncommitted INDEX.md `index` holds: the hook leaves the
+    file alone, or the file already holds what the hook writes."""
+    mode = _mode(path / index)
+    if mode is not None and stat.S_ISLNK(mode):
+        return True  # the hook never writes through a link
+    folder = index.rpartition("/")[0]
+    tracked = [
+        name
+        for name in store.git(path, "ls-files", "-z").stdout.split("\0")
+        if name.rpartition("/")[0] == folder
+    ]
+    if not tracked and entry.rpartition("/")[0] != folder:
+        return True  # the hook builds no index for a folder git has no file of
+    rebuilt = _rebuilt_index(path, folder, tracked, entry, data)
+    staged = store.git(path, "cat-file", "blob", f":{index}", check=False)
+    if rebuilt is not None and staged.returncode == 0 and staged.stdout == rebuilt:
+        return True
+    return _contents(path / index) == (None if rebuilt is None else rebuilt.encode("utf-8"))
+
+
+def _check_nothing_is_lost(path: Path, entry: str, data: bytes | None) -> None:
+    """Refuse to write over uncommitted work. What a killed save left holds the bytes this one
+    writes, so it can be run again."""
+    status = store.git(
+        path, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"
+    ).stdout
+    for item in status.split("\0"):
+        codes, name = item[:2], item[3:]
+        if name == entry:
+            # A staged version that the file no longer holds would be replaced too.
+            staged_apart = codes[0] not in " ?" and codes[1] != " "
+            safe = _contents(path / entry) == data and not staged_apart
+        elif _is_scope_index(name):
+            safe = _hook_loses_nothing(path, name, entry, data)
+        else:
+            continue
+        if not safe:
+            raise CovenError(
+                f"{path / name} has uncommitted changes that saving would lose; "
+                "commit or remove them first"
+            )
+
+
+def _staged_by_save(path: Path, entry: str) -> dict[str, str]:
+    """`<mode>,<object>` in git's index of `entry` and of each INDEX.md: all a save can stage."""
+    found: dict[str, str] = {}
+    for item in store.git(path, "ls-files", "--stage", "-z").stdout.split("\0"):
+        info, _, name = item.partition("\t")
+        if name == entry or _is_scope_index(name):
+            mode, blob, _stage = info.split(" ")
+            found[name] = f"{mode},{blob}"
+    return found
+
+
+def _unstage(path: Path, entry: str, before: Mapping[str, str]) -> None:
+    """Give git's index back what it held `before` for the paths a save stages; the rest, staged
+    meanwhile by another process, stays."""
+    now = _staged_by_save(path, entry)
+    for name in sorted(before.keys() | now.keys()):
+        if before.get(name) == now.get(name):
+            continue
+        if name in before:
+            store.git(path, "update-index", "--add", "--cacheinfo", f"{before[name]},{name}")
+        else:
+            store.git(path, "update-index", "--force-remove", "--", name)
+
+
 def _write(target: Path, data: bytes | None) -> None:
     if data is None:
-        target.unlink()
+        target.unlink(missing_ok=True)
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     mode = _mode(target)
     _replace(target, data, NEW_ENTRY_MODE if mode is None else stat.S_IMODE(mode))
 
 
+def _stage(path: Path, entry: str, data: bytes | None) -> None:
+    if data is None:  # `add` fails on a path that neither the folder nor the index has
+        store.git(path, "rm", "--cached", "--quiet", "--ignore-unmatch", "--", entry)
+    else:
+        store.git(path, "add", "--", entry)
+
+
 def _commit_staged(path: Path, entry: str, message: str) -> None:
     if store.git(path, "diff", "--cached", "--quiet", check=False).returncode == 0:
-        raise CovenError(f"nothing to commit: {entry} is already committed with that text")
+        raise CovenError(f"nothing to commit: git sees no change to {entry}")
     store.commit(path, message)
 
 
-def _write_and_commit(
-    path: Path, entry: str, data: bytes | None, message: str, git_index: Path
-) -> None:
+def _write_and_commit(path: Path, entry: str, data: bytes | None, message: str) -> None:
     target = path / entry
-    if data is None and _mode(target) is None:
+    in_head = store.git(path, "cat-file", "-e", f"HEAD:{entry}", check=False).returncode == 0
+    if data is None and _mode(target) is None and not in_head:
         raise CovenError(f"there is no {entry} to delete")
     with _restored_on_failure([target, *_index_files(path, target)]):
         _write(target, data)
-        index_before = _kept(git_index)
-        store.git(path, "add", "--", entry)
-        # Only from here: an `add` that failed wrote nothing, and another git may hold the index.
+        before = _staged_by_save(path, entry)
+        _stage(path, entry, data)
         try:
             _commit_staged(path, entry, message)
         except BaseException:
-            _put_back(git_index, index_before)
+            _unstage(path, entry, before)
             raise
+
+
+def _check_message(message: str) -> None:
+    """Refuse a message with a token in it, by the patterns of the store's hook: `sync` would push
+    it, and the hook sees only the files."""
+    found: list[tuple[int, str]] = load_hook(store.HOOK_SOURCE).scan(message)
+    if found:
+        raise CovenError(f"the commit message looks like a {found[0][1]}; nothing was saved")
 
 
 def save(
@@ -224,8 +376,9 @@ def save(
     """Write the text of `source` as `entry` of the store, or delete `entry` when `source` is
     None, and commit it with the indexes.
 
-    `CovenError` when the session has a role, `entry` is not an entry, `source` is not the text of
-    one, or the store or its hook refuses; the store is then as it was.
+    `CovenError` when the session has a role, `entry` is not an entry it writes, `source` is not
+    the text of one, the message holds a token, uncommitted work would be lost, or the store or its
+    hook refuses; the store is then as it was.
     """
     if ROLE_VAR in environ:
         raise CovenError(
@@ -233,6 +386,7 @@ def save(
             "the general manager"
         )
     parts = _entry_parts(entry)
+    _check_message(message)
     data = None if source is None else _read_source(source)
     if not store.is_store(store_path):
         raise CovenError(
@@ -244,6 +398,7 @@ def save(
         with _one_save_at_a_time(git_dir):
             _check_store_is_ready(store_path, git_dir, entry)
             _check_on_disk(store_path, parts)
-            _write_and_commit(store_path, entry, data, message, git_dir / "index")
+            _check_nothing_is_lost(store_path, entry, data)
+            _write_and_commit(store_path, entry, data, message)
     except OSError as error:
         raise CovenError(f"cannot save {entry}: {error}") from error

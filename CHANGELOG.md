@@ -28,8 +28,10 @@
   second word of `coven codex` or `coven memory` after a space, as in
   `` coven memory `printf sync` ``, which it let pass before.
 - `coven memory save <entry> (--from <file> | --delete) -m <message>` writes or deletes one memory
-  entry and commits it with its index. It takes nothing but an entry, so approvals, the guard's map
-  and git's own files are out of its reach, and a refused commit leaves the store as it was.
+  entry under `user/` or `projects/<key>/` and commits it with its index. Approvals, `systems/`,
+  `user/prod-*.md`, project state files and git's own files are out of its reach. It refuses to
+  write over an uncommitted change and to commit a message with a token in it, and a refused commit
+  leaves the store as it was.
 - `coven memory search WORD... [--all]` finds the entries of the memory store that hold the words
   and prints each one's path, its description and the matching lines with their numbers. A word
   matches anywhere inside another one, without case or accents. It searches `user/`, `systems/` and

@@ -55,14 +55,21 @@ def register(subparsers: Any) -> None:
     init.set_defaults(handler=run_init)
     save_parser = commands.add_parser("save", help="write or delete one entry and commit it")
     save_parser.add_argument(
-        "entry", help="user/<name>.md, systems/<name>.md or projects/<key>/<name>.md"
+        "entry",
+        help="user/<name>.md or projects/<key>/<name>.md; not user/prod-*.md and not a "
+        "*-state.md of a project, which the general manager writes",
     )
     change = save_parser.add_mutually_exclusive_group(required=True)
     change.add_argument(
         "--from", dest="source", metavar="FILE", help="the file that holds the entry's new text"
     )
     change.add_argument("--delete", action="store_true", help="delete the entry")
-    save_parser.add_argument("-m", dest="message", required=True, help="the commit message")
+    save_parser.add_argument(
+        "-m",
+        dest="message",
+        required=True,
+        help="the commit message; one that starts with - is written -m=<text>",
+    )
     save_parser.set_defaults(handler=run_save)
     sync = commands.add_parser("sync", help="fetch, rebase, rebuild indexes and push")
     sync.set_defaults(handler=run_sync)

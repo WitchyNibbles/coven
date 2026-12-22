@@ -14,6 +14,8 @@ from coven import paths
 from coven.errors import CovenError
 
 GUARD_REQUIRED = "required"
+# Set in a session with a role (a project manager): such a session does not write the memory store.
+ROLE_VAR: Final = "COVEN_SESSION_ROLE"
 # One entry of `pm_base_merge`, `<owner>/<repo>:<base>`: a GitHub repository (not `.`, `..` or with
 # a `.git` end, which no URL names) and a plain branch name. hooks/guard_config.py holds the same
 # text, because a hook does not import coven; tests/hooks/test_guard_config.py checks they agree.

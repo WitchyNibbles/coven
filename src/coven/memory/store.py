@@ -152,7 +152,8 @@ def commit(path: Path, message: str) -> None:
     if done.returncode != 0:
         detail = (done.stderr or done.stdout).strip() or "no output"
         raise CovenError(
-            f"git commit failed in {path} (git needs user.name and user.email set): {detail}"
+            f"git commit failed in {path}: {detail}\n"
+            "(if git could not tell who you are, set user.name and user.email)"
         )
 
 

@@ -48,7 +48,7 @@ Every reason was seen in a run described in the report.
 
 **Where Codex runs something other than what the hook saw.** The adapter translates names and paths (Task 5). Two cases it cannot, so doctor names them: another `PreToolUse` hook can rewrite a call after coven judged it, and `shell_environment_policy` can give a command another `HOME` or other variables than the hook has.
 
-**Writing the store without a prompt changes nothing for guarded production.** `save` writes entries, never `approvals/` or `systems/guard.json`. The guard still refuses a production command without a live committed approval, and `coven approve` on Codex needs the user's yes, or another terminal. In a restricted session and its children the sandbox stops a script, `save` refuses a set role, and after PR 4 the guard refuses `save` also when the variable is gone. Two ways stay open, and coven names them: `danger-full-access` (docs), and a rule of the user or of a trusted project that lets an interpreter out of the sandbox (doctor).
+**Writing the store without a prompt changes nothing for guarded production.** `save` writes entries under `user/` and `projects/`, never `approvals/`, `systems/`, `user/prod-*.md` or a project's `*-state.md`. The guard still refuses a production command without a live committed approval, and `coven approve` on Codex needs the user's yes, or another terminal. In a restricted session and its children the sandbox stops a script, `save` refuses a set role, and after PR 4 the guard refuses `save` also when the variable is gone. Two ways stay open, and coven names them: `danger-full-access` (docs), and a rule of the user or of a trusted project that lets an interpreter out of the sandbox (doctor).
 
 **What the spec wants and only PR 4 delivers.** As `pm`, the engines allow `codex exec --disable hooks`, `codex features disable hooks`, `codex plugin remove`, `codex plugin marketplace remove`, `codex mcp add`, `codex queue` and a write to a project's `.codex/config.toml`; in any session, a read of `$CODEX_HOME/auth.json`.
 
@@ -137,11 +137,11 @@ A user gets the memory block at session start, the shared-memory skill, store wr
 - Consumes: `store.git`, `store._commit` (public as `commit` from now on), `entries.NOT_ENTRIES`, `CovenError`.
 - Produces: `coven memory save <entry> (--from <file> | --delete) -m <message>` and `def save(store: Path, entry: str, source: Path | None, message: str, environ: Mapping[str, str]) -> None`; `source=None` deletes.
 
-It runs outside the sandbox and without a prompt, so it does one thing: write or delete one entry and commit it with the indexes. `<entry>` is `user/<name>.md`, `systems/<name>.md` or `projects/<key>/<name>.md`, and no name of `NOT_ENTRIES`. The Claude Code skill keeps its `git` commands.
+It runs outside the sandbox and without a prompt, so it does one thing: write or delete one entry and commit it with the indexes. `<entry>` is `user/<name>.md` or `projects/<key>/<name>.md`, and no name of `NOT_ENTRIES`. It writes and deletes nothing that decides production approvals: no `systems/` entry, no `user/prod-*.md` and no `projects/<key>/*-state.md` (any case of `prod-` and `-state`); the general manager writes those. The Claude Code skill keeps its `git` commands.
 
 - [ ] **Step 1: Write the failing tests.**
   - `test_save_commits_the_entry_and_its_index`, for a new, a changed and a deleted entry; the tree is clean afterwards.
-  - `test_only_entries_are_written`: refused for `approvals/a.json`, `approvals/a.md`, `systems/guard.json`, `user/INDEX.md`, `.git/x.md`, `../x.md`, `user/../approvals/a.md` and an absolute path.
+  - `test_only_entries_are_written`: refused for `approvals/a.json`, `approvals/a.md`, `systems/guard.json`, `systems/shop.md`, `systems/defects.md`, `user/prod-deploy.md`, `projects/shop/shop-state.md`, `user/INDEX.md`, `.git/x.md`, `../x.md`, `user/../approvals/a.md` and an absolute path.
   - `test_a_link_in_the_store_is_refused`: the entry, and its folder, are links that lead outside.
   - `test_a_session_with_a_role_is_refused`, also for an empty role.
   - `test_a_refused_commit_leaves_the_store_as_it_was`: a token in the text; a new and a changed entry.
