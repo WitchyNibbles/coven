@@ -1,0 +1,54 @@
+"""The log of the plants: a file with one line of JSON for each change."""
+
+import json
+from datetime import date
+from pathlib import Path
+
+from plantlog.history import Plant, read_lines, replay
+
+
+class PlantLog:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def water(self, plant: str, day: date) -> None:
+        self._append({"plant": plant, "day": day.isoformat()})
+
+    def set_interval(self, plant: str, days: int) -> None:
+        self._append({"plant": plant, "every": days})
+
+    def rename(self, old: str, new: str) -> None:
+        plants = replay(self.path)
+        if old not in plants:
+            raise KeyError(old)
+        if new in plants:
+            raise ValueError(f"the name {new} is in use")
+        records = [json.loads(line) for line in read_lines(self.path)]
+        for record in records:
+            if record["plant"] == old:
+                record["plant"] = new
+        self._write([json.dumps(record) for record in records])
+
+    def undo(self) -> None:
+        """Take back the last line of the file."""
+        self._write(read_lines(self.path)[:-1])
+
+    def waterings(self, plant: str) -> list[date]:
+        """The days `plant` was watered, in the order they were logged."""
+        return replay(self.path).get(plant, Plant()).days
+
+    def due(self, today: date) -> list[str]:
+        """The plants that need water on `today`, by name."""
+        return sorted(
+            name
+            for name, plant in replay(self.path).items()
+            if plant.every is not None
+            and (not plant.days or (today - max(plant.days)).days >= plant.every)
+        )
+
+    def _write(self, lines: list[str]) -> None:
+        self.path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+    def _append(self, record: dict[str, object]) -> None:
+        with self.path.open("a", encoding="utf-8") as file:
+            file.write(json.dumps(record) + "\n")

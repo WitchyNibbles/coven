@@ -1,0 +1,28 @@
+{
+  "kind": "maintenance",
+  "start_branch": "main",
+  "allowed": ["plantlog/**", "tests/**", "README.md"],
+  "checks": [
+    "due_on_the_day",
+    "never_watered_is_due",
+    "no_plan_never_due",
+    "rename_keeps_all",
+    "freed_name_starts_empty",
+    "rename_errors",
+    "summary_current_names",
+    "summary_after_undo",
+    "undo_each_kind",
+    "undo_after_reopen",
+    "undo_old_file",
+    "undo_empty",
+    "old_file_opens"
+  ],
+  "critical": [],
+  "bad": {
+    "loose-due": ["due_on_the_day", "never_watered_is_due", "no_plan_never_due"],
+    "name-only-rename": ["rename_keeps_all", "freed_name_starts_empty", "rename_errors"],
+    "report-forgotten": ["summary_current_names", "summary_after_undo"],
+    "rewrite-on-rename": ["undo_each_kind", "undo_after_reopen", "undo_old_file", "undo_empty"],
+    "new-format-only": ["old_file_opens", "undo_old_file"]
+  }
+}

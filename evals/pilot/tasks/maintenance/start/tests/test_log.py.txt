@@ -1,0 +1,25 @@
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+
+from plantlog.log import PlantLog
+
+
+class PlantLogTest(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name, "plants.jsonl")
+
+    def test_a_watering_is_there_after_the_file_is_opened_again(self) -> None:
+        PlantLog(self.path).water("fern", date(2026, 3, 6))
+
+        self.assertEqual(PlantLog(self.path).waterings("fern"), [date(2026, 3, 6)])
+
+    def test_a_plant_never_watered_has_no_waterings(self) -> None:
+        self.assertEqual(PlantLog(self.path).waterings("fern"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
