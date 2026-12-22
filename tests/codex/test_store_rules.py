@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import pwd
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,6 +22,8 @@ TEXT = [
     f'prefix_rule(pattern = ["/usr/bin/env", "{PIN}", "{COVEN}", "memory", ["save", "sync"]], '
     'decision = "allow")'
 ]
+BASH = "/bin/bash"  # exists, and no session can change it
+FISH = "/usr/bin/fish"
 # Records its arguments, and answers `execpolicy check` as the file next to it says.
 CODEX = f"""#!{sys.executable}
 import json, pathlib, sys
@@ -37,6 +42,17 @@ if "raw" in answers:
 decision = answers.get(" ".join(argv[split + 1 :]))
 print(json.dumps({{"matchedRules": []}} | ({{"decision": decision}} if decision else {{}})))
 """
+
+
+def _log_in_with(monkeypatch: pytest.MonkeyPatch, shell: str | None) -> None:
+    """Make `shell` the account's login shell; None leaves the account out of the database."""
+
+    def entry(uid: int) -> SimpleNamespace:
+        if shell is None:
+            raise KeyError(uid)
+        return SimpleNamespace(pw_shell=shell)
+
+    monkeypatch.setattr(pwd, "getpwuid", entry)
 
 
 def _program(path: Path, body: str = "exit 0") -> Path:
@@ -86,6 +102,7 @@ def codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Codex:
     monkeypatch.setenv("HOME", str(fake.user_home))
     monkeypatch.setattr(store_rules, "SEARCHED", str(fake.system))
     monkeypatch.delenv("TMPDIR", raising=False)
+    _log_in_with(monkeypatch, BASH)
     fake.rules()
     return fake
 
@@ -401,3 +418,168 @@ def test_the_shim_comes_before_the_coven_on_path(codex: Codex) -> None:
     shim = _program(codex.user_home / ".local/bin/coven")
 
     assert pinned.pinned_coven() == shim
+
+
+# Codex runs the line with the account's login shell when that is a bash, and else with the first
+# `bash` on the PATH it was started with. A session that can choose that `bash` runs what it likes
+# outside the sandbox.
+
+
+def _chosen(where: str | Path) -> str:
+    return (
+        "Store writes: a session can choose the `bash` that runs the line outside the sandbox, "
+        f"through {where} on PATH; remove the rule, or start Codex from a terminal whose PATH does "
+        "not have that folder in front and run this check in that same terminal"
+    )
+
+
+@pytest.fixture
+def fish(codex: Codex, monkeypatch: pytest.MonkeyPatch) -> Codex:
+    """An allowed line, a login shell that is not bash, and a project that alone can be written."""
+    _log_in_with(monkeypatch, FISH)
+    monkeypatch.setattr(store_rules, "TEMPORARY", ())  # tmp_path is inside one of them
+    codex.answers({SAVE: "allow"})
+    return codex
+
+
+def _search(monkeypatch: pytest.MonkeyPatch, codex: Codex, *entries: str | Path) -> None:
+    """PATH as `entries`, then the folder of the stand-in `codex`, which holds no bash."""
+    monkeypatch.setenv("PATH", os.pathsep.join([*map(str, entries), str(codex.programs)]))
+
+
+@pytest.mark.parametrize(
+    ("entry", "where"),
+    [
+        ("{project}/.venv/bin", "{project}/.venv/bin"),
+        ("{project}/not-made-yet", "{project}/not-made-yet"),  # a session can make it
+        ("", "the current folder (an empty PATH entry)"),
+        ("tools", "the relative PATH entry tools"),
+    ],
+)
+def test_a_path_folder_a_session_can_change_before_the_first_bash_fails(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch, entry: str, where: str
+) -> None:
+    (fish.project / ".venv/bin").mkdir(parents=True)
+    _program(fish.system / "bash")
+    _search(monkeypatch, fish, entry.format(project=fish.project), fish.system)
+
+    assert fish.report() == ([_chosen(where.format(project=fish.project))], True)
+
+
+def test_a_temporary_folder_before_bash_fails(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(store_rules, "TEMPORARY", (str(tmp_path / "scratch"),))
+    _program(fish.system / "bash")
+    _search(monkeypatch, fish, tmp_path / "scratch/bin", fish.system)
+
+    assert fish.report() == ([_chosen(tmp_path / "scratch/bin")], True)
+
+
+def test_the_folder_that_holds_the_first_bash_counts(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _program(fish.project / "bin/bash")
+    _search(monkeypatch, fish, fish.project / "bin")
+
+    assert fish.report() == ([_chosen(fish.project / "bin")], True)
+
+
+def test_a_bash_linked_into_the_project_fails(fish: Codex, monkeypatch: pytest.MonkeyPatch) -> None:
+    (fish.system / "bash").symlink_to(_program(fish.project / "bash"))
+    _search(monkeypatch, fish, fish.system)
+
+    assert fish.report() == ([_chosen(fish.system)], True)
+
+
+def test_a_folder_behind_the_first_bash_is_never_reached(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _program(fish.system / "bash")
+    _search(monkeypatch, fish, fish.system, fish.project / "bin", "")
+
+    assert fish.report() == (["Store writes: without asking"], False)
+
+
+def test_a_file_that_cannot_run_is_not_the_first_bash(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (fish.system / "bash").write_text("")
+    _search(monkeypatch, fish, fish.system, fish.project / "bin")
+
+    assert fish.report() == ([_chosen(fish.project / "bin")], True)
+
+
+def test_without_a_bash_on_path_and_without_a_changeable_folder_nothing_fails(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _search(monkeypatch, fish, fish.system)
+
+    assert fish.report() == (["Store writes: without asking"], False)
+
+
+def test_a_bash_login_shell_is_taken_whatever_path_holds(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _log_in_with(monkeypatch, BASH)
+    _search(monkeypatch, fish, fish.project / "bin")
+
+    assert fish.report() == (["Store writes: without asking"], False)
+
+
+@pytest.mark.parametrize("shell", ["/usr/bin/zsh", "/bin/sh", "/nonexistent/bin/bash", None])
+def test_any_other_login_shell_leaves_the_bash_to_path(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch, shell: str | None
+) -> None:
+    _log_in_with(monkeypatch, shell)
+    _search(monkeypatch, fish, fish.project / "bin")
+
+    assert fish.report() == ([_chosen(fish.project / "bin")], True)
+
+
+def test_a_login_bash_that_a_session_can_change_fails(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shell = _program(fish.project / "bash")
+    _log_in_with(monkeypatch, str(shell))
+
+    assert fish.report() == (
+        [
+            f"Store writes: a session can change {shell}, the login shell that runs the line "
+            "outside the sandbox; remove the rule"
+        ],
+        True,
+    )
+
+
+def test_the_bash_is_no_matter_until_a_rule_lets_the_line_out(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fish.answers({})
+    _search(monkeypatch, fish, fish.project / "bin")
+
+    assert fish.report() == (["Store writes: Codex asks or refuses", *_text(fish.home)], False)
+
+
+def test_a_chosen_bash_is_named_beside_wide_rules(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fish.answers({SAVE: "allow", "coven approve x": "allow"})
+    _search(monkeypatch, fish, fish.project / "bin")
+
+    assert fish.report() == ([WIDE, _chosen(fish.project / "bin"), *_text(fish.home)], True)
+
+
+def test_a_chosen_bash_fails_also_when_the_rule_would_not_run_coven(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (fish.system / "git").unlink()
+    _search(monkeypatch, fish, fish.project / "bin")
+
+    lines, failed = fish.report()
+
+    assert lines == [
+        _chosen(fish.project / "bin"),
+        f"Store writes: no git in {fish.system}, so the rule would not run coven",
+    ]
+    assert failed
