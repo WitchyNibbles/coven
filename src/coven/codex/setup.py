@@ -47,7 +47,11 @@ class CodexFailure(CovenError):
 
 
 class CacheSymlinkError(CovenError):
-    """A folder above the plugin cache is a symlink, which removing the plugin does not cure."""
+    """A folder above the cached version is a symlink.
+
+    `codex plugin remove` deletes the lowest of these folders, symlink or not. It leaves a symlink
+    at any folder above that one in place, so undo would stop there again.
+    """
 
 
 def _home() -> Path:
@@ -724,7 +728,7 @@ def _undo_preview(home: Path) -> list[str]:
         return [*lines, NO_RECORD]
     return [
         *lines,
-        *_native_listing(owned.source.root, market=owned.market, plugin=owned.plugin),
+        *_native_listing(owned.recorded, market=owned.market, plugin=owned.plugin),
         *_file_listing(home, owned.roles),
         "Changed resources are preserved",
     ]

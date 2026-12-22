@@ -1011,6 +1011,16 @@ def test_undo_dry_run_lists_only_what_the_record_owns(
     assert _role(native, "coven-explorer.toml").is_file()
 
 
+def test_undo_dry_run_names_the_root_as_recorded(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _link_root_to_a_deleted_checkout(native)
+    capsys.readouterr()
+    assert cli.main(["codex", "setup", "--undo"]) == 0
+    assert f"  marketplace {MARKET} from {native.source}\n" in capsys.readouterr().out
+
+
 def test_undo_without_a_codex_home_does_not_create_it(
     native: FakeCodex, capsys: pytest.CaptureFixture[str]
 ) -> None:

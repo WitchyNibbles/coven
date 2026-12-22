@@ -93,9 +93,11 @@ codex plugin remove coven@coven-native
 coven codex setup --undo --yes
 ```
 
-When `plugins/`, `plugins/cache/` or a folder below it in the Codex home is a
-symlink, undo preserves the plugin and names the symlink. Removing the plugin
-does not help then: replace the symlink with a real folder, then undo again.
+When `plugins/`, `plugins/cache/`, `plugins/cache/coven-native/` or
+`plugins/cache/coven-native/coven/` in the Codex home is a symlink, undo
+preserves the plugin and names the symlink. Replace it with a real folder,
+then undo again. Removing the plugin with Codex is not enough for the first
+three, because the symlink stays.
 
 If you registered `coven-native` from another folder, undo preserves that
 registration and names both folders. Run
