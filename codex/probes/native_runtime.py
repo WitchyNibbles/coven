@@ -32,6 +32,7 @@ from typing import Final, Literal
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from native_checks import (
+    BLOCK_TEXT,
     CHILD_RESULT,
     DENY_REASON,
     FAILED_TEXT,
@@ -748,25 +749,23 @@ def crash_default_case() -> None:
         verify_tool_result(seen.inputs, True)
 
 
-def failing_hook_case(failing: HookMode) -> None:
-    """The same `onFailure: "block"` hook, working and then failing."""
-    modes: tuple[tuple[HookMode, bool], ...] = (("allow", True), (failing, False))
-    for mode, ran in modes:
+def _blocking_hook_runs(runs: Sequence[tuple[HookMode, bool]], block: str) -> None:
+    """A session per `(mode, ran)`: an `onFailure: "block"` hook in that mode, and the outcome."""
+    for mode, ran in runs:
         with scratch_session(tool_script(CALL_SOURCE["Bash"])) as session:
             set_hooks(session.scratch, mode, block=True)
             seen = exec_turn(session)
             verify_effect(seen.hooks, "Bash", session.scratch.marker, ran)
-            verify_tool_result(seen.inputs, ran, FAILED_TEXT)
+            verify_tool_result(seen.inputs, ran, block)
+
+
+def failing_hook_case(failing: HookMode) -> None:
+    """The same `onFailure: "block"` hook, working and then failing."""
+    _blocking_hook_runs((("allow", True), (failing, False)), FAILED_TEXT)
 
 
 def stray_line_case() -> None:
-    modes: tuple[tuple[HookMode, bool], ...] = (("stray-stderr", False), ("stray-json", True))
-    for mode, ran in modes:
-        with scratch_session(tool_script(CALL_SOURCE["Bash"])) as session:
-            set_hooks(session.scratch, mode, block=True)
-            seen = exec_turn(session)
-            verify_effect(seen.hooks, "Bash", session.scratch.marker, ran)
-            verify_tool_result(seen.inputs, ran)
+    _blocking_hook_runs((("stray-stderr", False), ("stray-json", True)), BLOCK_TEXT)
 
 
 @contextlib.contextmanager
