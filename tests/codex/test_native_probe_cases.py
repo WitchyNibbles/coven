@@ -66,7 +66,7 @@ def test_every_case_passes_when_codex_behaves(probe: ModuleType, run_probe: RunP
     assert lines == [
         "codex-cli 0.179.0 (stand-in)",
         *(f"PASS {name}: {meaning}" for name, meaning in cases),
-        "28/28 cases passed",
+        "29/29 cases passed",
     ]
     assert code == 0
 
@@ -151,6 +151,8 @@ FAILURES = (
     ("store-save", "rules-session-path", "by-planted-python3"),
     ("store-save", "drops-redirect", "the read-only store did not name the line"),
     ("sandbox-protects", "blocks-all", "did not write in the workspace"),
+    ("hook-path", "hooks-drop-pin", "the session hook ran the planted sh, python3, git"),
+    ("hook-path", "never-trusts", "the session hook gave the model no memory"),
     ("fork-identity", "fork-keeps-id", "SessionStart hooks were"),
     ("fork-identity", "fork-forgets-parent", "the transcript's first line does not name"),
 )

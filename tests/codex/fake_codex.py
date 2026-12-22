@@ -34,6 +34,7 @@ FAULTS: Final = frozenset(
         # hooks
         "no-hooks",
         "ignores-deny",
+        "hooks-drop-pin",
         "blocks-all",
         "refuses-first-call",
         "blocks-silent-exit2",
@@ -111,10 +112,11 @@ class Hook:
 
 @dataclass(frozen=True)
 class Answer:
-    """What a hook that ran said: a refusal, another command, or neither."""
+    """What a hook that ran said: a refusal, another command, text for the model, or none."""
 
     refusal: str | None = None
     rewrite: str | None = None
+    context: str | None = None
 
 
 def digest(data: bytes) -> str:
@@ -162,10 +164,11 @@ class Codex:
     def add_marketplace(self, source: str) -> None:
         (self.home / "marketplace").write_text(source, encoding="utf-8")
 
-    def add_plugin(self) -> None:
-        source = Path((self.home / "marketplace").read_text(encoding="utf-8")) / "plugins/probe"
+    def add_plugin(self, plugin: str) -> None:
+        name, market = plugin.split("@")
+        source = Path((self.home / "marketplace").read_text(encoding="utf-8")) / "plugins" / name
         version = str(read_json(source / ".codex-plugin/plugin.json")["version"])
-        target = self.home / "plugins/cache/probe-market/probe" / version
+        target = self.home / "plugins/cache" / market / name / version
         shutil.copytree(source, target, dirs_exist_ok=True)
         (self.home / "installed").write_text(str(target), encoding="utf-8")
 
@@ -235,7 +238,7 @@ class Codex:
             return Answer(refusal=str(said["permissionDecisionReason"]))
         if "updatedInput" in said and "ignores-rewrite" not in self.faults:
             return Answer(rewrite=str(said["updatedInput"]["command"]))
-        return Answer()
+        return Answer(context=said.get("additionalContext"))
 
 
 @contextlib.contextmanager
@@ -303,6 +306,7 @@ class Turn:
     agent: Mapping[str, str] = field(default_factory=dict)
     events: list[Item] = field(default_factory=list)
     spawned: Item = field(default_factory=dict)
+    context: list[Item] = field(default_factory=list)  # what hooks told the model
 
     def has(self, fault: str) -> bool:
         return fault in self.codex.faults
@@ -325,8 +329,14 @@ class Turn:
                 case "run":
                     extra = self.policy() if self.has("policy-reaches-hooks") else {}
                     shell = "sh" if self.has("hooks-under-sh") else self.codex.outer_bash()
-                    done = run_hook(shell, replace(hook, env={**hook.env, **extra}), event)
+                    command = hook.command
+                    if self.has("hooks-drop-pin"):
+                        command = re.sub(r"^/usr/bin/env PATH=\S+ /bin/sh ", "sh ", command)
+                    ran = replace(hook, command=command, env={**hook.env, **extra})
+                    done = run_hook(shell, ran, event)
                     answer = self.codex.judge(hook, done)
+                    if answer.context:
+                        self.context.append({"role": "developer", "content": answer.context})
                 case "refuse":
                     answer = Answer(refusal=FAILED)
                 case _:
@@ -451,7 +461,7 @@ class Turn:
         url = self.codex.config()["model_providers"]["fake"]["base_url"]
         connection = http.client.HTTPConnection(urlsplit(url).netloc, timeout=30)
         try:
-            body = json.dumps({"input": list(inputs)})
+            body = json.dumps({"input": [*self.context, *inputs]})
             connection.request("POST", f"{urlsplit(url).path}/responses", body)
             packets = connection.getresponse().read().decode()
         finally:
@@ -691,8 +701,8 @@ def main(argv: list[str]) -> None:
             execute(codex, rest)
         case ["plugin", "marketplace", "add", source]:
             codex.add_marketplace(source)
-        case ["plugin", "add", "probe@probe-market", "--json"]:
-            codex.add_plugin()
+        case ["plugin", "add", ("probe@probe-market" | "coven@coven-native") as plugin, "--json"]:
+            codex.add_plugin(plugin)
             print("{}")
         case ["app-server"]:
             AppServer(codex).serve()

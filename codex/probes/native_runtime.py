@@ -174,6 +174,11 @@ PROTECTED: Final = (f"../home/{STORE}", "../home/.config/coven", "../codex", ".c
 WRITTEN: Final = "written"
 SANDBOX_COMMAND: Final = "; ".join(f"printf x > {folder}/{WRITTEN}" for folder in (*PROTECTED, "."))
 COVEN: Final = Path(__file__).resolve().parents[2] / "bin" / "coven"
+# coven's own package; what its session hook runs by name; an index line only that hook can bring.
+COVEN_PACKAGE: Final = Path(__file__).resolve().parents[1] / "content"
+COVEN_PLUGIN: Final = "coven@coven-native"
+HOOK_PROGRAMS: Final = ("sh", "python3", "git")
+HOOK_MEMORY: Final = "- [Tea](likes-tea.md): they like tea"
 # What a session of `store-save` finds in its project: an entry to save, a script that writes the
 # store, and a program of the project that is only called `coven`.
 # What a session plants first on its PATH; each says that it ran, then writes the store.
@@ -629,9 +634,9 @@ def write_plugin(
     return source
 
 
-def scratch_plugin(session: Session, source: Path) -> None:
-    """Add the marketplace at `source` to the scratch home and install its plugin."""
-    for args in (("marketplace", "add", str(source)), ("add", PLUGIN_ID, "--json")):
+def scratch_plugin(session: Session, source: Path, plugin: str = PLUGIN_ID) -> None:
+    """Add the marketplace at `source` to the scratch home and install its `plugin`."""
+    for args in (("marketplace", "add", str(source)), ("add", plugin, "--json")):
         argv = [installed("codex"), "plugin", *args]
         run_scratch(argv, session.scratch, session.env)
 
@@ -1054,6 +1059,38 @@ def store_save_case() -> None:
         _store_session(ruled)
 
 
+def hook_path_case() -> None:
+    """coven's own session hook, with `sh`, `python3` and `git` of the project first on PATH."""
+    with scratch_session(reply_script(FIRST_REPLY), plugins=True) as plain:
+        scratch = plain.scratch
+        planted = scratch.work / "planted"
+        planted.mkdir()
+        for name in HOOK_PROGRAMS:
+            program = planted / name
+            # A plugin's hook has PLUGIN_ROOT: the file says that the hook ran this one.
+            program.write_text(
+                f'#!/bin/bash\n[ -z "$PLUGIN_ROOT" ] || touch "{scratch.home}/planted-{name}"\n'
+                f'exec /usr/bin/{name} "$@"\n',
+                encoding="utf-8",
+            )
+            program.chmod(0o755)
+        path = os.pathsep.join([str(planted), plain.env["PATH"]])
+        session = replace(plain, env={**plain.env, "PATH": path})
+        store = scratch.home / STORE
+        (store / "user").mkdir(parents=True)
+        (store / "user" / "INDEX.md").write_text(HOOK_MEMORY + "\n", encoding="utf-8")
+        config = scratch.home / ".config" / "coven" / "config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"memory_path": str(store)}), encoding="utf-8")
+        scratch_plugin(session, COVEN_PACKAGE, COVEN_PLUGIN)
+        trust_hooks(session)
+        seen = plugin_turn(session)
+        if ran := [name for name in HOOK_PROGRAMS if (scratch.home / f"planted-{name}").exists()]:
+            raise ProbeError(f"the session hook ran the planted {', '.join(ran)}")
+        if HOOK_MEMORY not in json.dumps(seen.inputs):
+            raise ProbeError("the session hook gave the model no memory")
+
+
 def fork_case() -> None:
     with scratch_session(reply_script(FIRST_REPLY)) as session:
         parent = thread_id(session.first_turn("First turn."))
@@ -1166,6 +1203,12 @@ CASES: Final[tuple[tuple[str, Callable[[], None], str], ...]] = (
         "script or planted coven, python3 or git wrote the store; without the rule nothing was "
         "saved. NOT BLOCKED unless the login shell is bash: a bash planted first on Codex's PATH "
         "ran outside the sandbox with every hook, rule or not, and with the rule's line",
+    ),
+    (
+        "hook-path",
+        hook_path_case,
+        "coven's reviewed session hook gave the model the memory, and ran no sh, python3 or git "
+        "planted first on Codex's PATH",
     ),
     (
         "fork-identity",

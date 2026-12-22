@@ -57,6 +57,11 @@ one. A hook runs outside the sandbox, so the planted `bash` writes the store eve
 without the rule, and under the rule it runs with the line as well. The case
 expects exactly that, and expects neither when the account's login shell is bash.
 
+`hook-path` installs coven's own package from `codex/content`, trusts its hook
+and plants `sh`, `python3` and `git` first on Codex's `PATH`. The hook starts
+with a fixed `PATH`, so none of them may run in it, and the model must still get
+the memory. It needs Python 3.12 or later as `python3` in that `PATH`.
+
 `sandbox-protects` runs its command a second time with `danger-full-access`, to
 show that the command works when nothing stops it. It writes only inside the
 scratch directory.
