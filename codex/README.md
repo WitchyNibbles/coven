@@ -61,7 +61,8 @@ coven codex doctor
 ```
 
 Undo works from any Coven copy. It goes by the ownership record, so the
-checkout that ran setup may have been moved or deleted. Codex 0.179.0 cannot
+checkout that ran setup may have been moved or deleted, also when a symlink
+to a folder that is gone was left in its place. Codex 0.179.0 cannot
 list a marketplace whose folder is gone; undo then checks the folder named in
 Codex's error and the content of the plugin cache.
 

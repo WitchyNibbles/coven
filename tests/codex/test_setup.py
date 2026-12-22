@@ -600,7 +600,21 @@ def _link_root_to_the_new_checkout(fake: FakeCodex) -> None:
     old.symlink_to(setup.paths.root())
 
 
-@pytest.mark.parametrize("leave", [_keep_root, _delete_root, _link_root_to_the_new_checkout])
+def _link_root_to_a_deleted_checkout(fake: FakeCodex) -> None:
+    old = fake.source.parent.parent
+    shutil.rmtree(old)
+    old.symlink_to(old.with_name("moved-then-deleted"))
+
+
+@pytest.mark.parametrize(
+    "leave",
+    [
+        _keep_root,
+        _delete_root,
+        _link_root_to_the_new_checkout,
+        _link_root_to_a_deleted_checkout,
+    ],
+)
 def test_undo_from_another_checkout_then_setup_there(
     native: FakeCodex,
     tmp_path: Path,
@@ -618,6 +632,27 @@ def test_undo_from_another_checkout_then_setup_there(
     native.source = content
     assert _setup() == 0
     assert native.market == content
+
+
+def test_undo_recognises_the_root_that_a_dangling_symlink_leads_to(native: FakeCodex) -> None:
+    assert _setup() == 0
+    _link_root_to_a_deleted_checkout(native)
+    native.market = native.source.resolve()
+    assert _setup("--undo") == 0
+    assert native.market is None
+    assert not _record_path(native).exists()
+
+
+def test_an_undo_that_stopped_still_knows_the_root_as_recorded(native: FakeCodex) -> None:
+    assert _setup() == 0
+    _link_root_to_a_deleted_checkout(native)
+    native.failure = ["plugin", "remove", PLUGIN, "--json"]
+    assert _setup("--undo") == 1
+    assert _owned(native) == (True, True, [])
+    native.failure = None
+    assert _setup("--undo") == 0
+    assert native.market is None
+    assert not _record_path(native).exists()
 
 
 @pytest.mark.parametrize("command", [["setup", "--yes"], ["doctor"]])

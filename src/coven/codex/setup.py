@@ -272,6 +272,7 @@ class Source:
 @dataclass(frozen=True)
 class Ownership:
     source: Source
+    recorded: Path  # the root as setup wrote it; `source.root` is where it leads now
     market: bool
     plugin: bool
     roles: frozenset[str]
@@ -314,6 +315,7 @@ class Ownership:
         )
         return cls(
             source,
+            root,
             _boolean(raw["market"], "market ownership"),
             _boolean(raw["plugin"], "plugin ownership"),
             owned,
@@ -322,7 +324,7 @@ class Ownership:
     def save(self, home: Path) -> None:
         payload = {
             "schema": 1,
-            "root": str(self.source.root),
+            "root": str(self.recorded),
             "version": self.source.version,
             "package": self.source.package,
             "role_hashes": self.source.roles,
@@ -447,7 +449,9 @@ def _install(home: Path) -> None:
     state = NativeState.load(home)
     _native_conflicts(home, source, state, owns_plugin=prior is not None and prior.plugin)
     if prior is None:
-        prior = Ownership(source, state.market is None, state.plugin_version is None, missing)
+        prior = Ownership(
+            source, source.root, state.market is None, state.plugin_version is None, missing
+        )
         prior.save(home)
     if lost := _lost(prior, state, missing):
         raise CovenError(
@@ -506,14 +510,15 @@ def _remove_roles(home: Path, owned: Ownership) -> tuple[Ownership, list[str]]:
 def _undo_state(home: Path, owned: Ownership) -> NativeState:
     """The native state for undo, which also works once the recorded root is gone.
 
-    Codex then refuses to list, and its error names the marketplace and the root it registered.
+    Codex then refuses to list, and its error names the marketplace and the root it registered:
+    the recorded one, also when that is now a symlink, or the one it leads to.
     The plugin is judged by its cache, as one Codex does not list.
     """
     try:
         return NativeState.load(home)
     except CodexFailure as error:
         root = owned.source.root
-        gone = f"- `{MARKET}` at {root}: "
+        gone = tuple(f"- `{MARKET}` at {path}: " for path in (owned.recorded, root))
         if not any(line.startswith(gone) for line in error.stderr.splitlines()):
             raise CovenError(f"{error}; run codex plugin marketplace list to see why") from error
         cached = _cache(home, owned.source.version).parent
