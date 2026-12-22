@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Final
 
 from coven import paths
+from coven.content import split_frontmatter as _split_frontmatter
 from coven.opencode.profile import AGENT_ROLES
 from coven.opencode.rewrite import COMMANDS, COVEN_SKILLS, rewrite_text
 
@@ -55,15 +56,6 @@ def parse_header(text: str) -> tuple[str, str] | None:
 
 def _strip_header(text: str) -> str:
     return text.split("\n", 1)[1] if parse_header(text) else text
-
-
-def _split_frontmatter(text: str) -> tuple[list[str], str]:
-    """The frontmatter lines (between the `---` lines) and the body after them."""
-    lines = text.split("\n")
-    if lines[0] != "---" or "---" not in lines[1:]:
-        raise ValueError("no frontmatter")
-    end = lines.index("---", 1)
-    return lines[1:end], "\n".join(lines[end + 1 :])
 
 
 def _file(repo: Path, skill: str, rel: Path) -> Path:

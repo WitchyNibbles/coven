@@ -1,0 +1,6 @@
+{
+  "name": "coven",
+  "version": "0.4.0",
+  "description": "Coven's native development skills for Codex",
+  "skills": "./skills/"
+}
