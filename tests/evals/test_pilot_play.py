@@ -915,6 +915,8 @@ def test_measured_cost_reads_a_home_or_a_run_root_and_counts_each_message_once(
         ("a-box-nobody-may-open", 0.003),
         ("a-file-for-a-home", 0.0),
         ("a-folder-named-like-a-transcript", 0.003),
+        ("a-response-without-usage", None),
+        ("a-response-without-a-time", None),
     ],
 )
 def test_measured_cost_never_raises_on_what_a_dead_run_left(
@@ -940,6 +942,11 @@ def test_measured_cost_never_raises_on_what_a_dead_run_left(
     elif left == "a-folder-named-like-a-transcript":
         session_home(home, [reply("2026-01-01", "m1", context=1000)])
         write_transcript(home / ".claude/projects/x.jsonl/y.jsonl", {})
+    elif left.startswith("a-response-without"):
+        record = reply("2026-01-01", "m1", context=1000)
+        missing = record if left.endswith("time") else record["message"]
+        del missing["timestamp" if left.endswith("time") else "usage"]
+        session_home(home, [record])
     elif left == "a-linked-home":
         session_home(tmp_path / "other", [reply("2026-01-01", "m1", context=1000)])
         home.parent.mkdir(parents=True)

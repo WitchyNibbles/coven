@@ -145,6 +145,7 @@ class _Scan:
     launched: dict[str, str] = field(default_factory=dict)  # agent id -> its model
     held: dict[str, datetime] = field(default_factory=dict)  # agent id -> when the result came
     refused: set[str] = field(default_factory=set)  # calls over the subagent limit
+    uncounted: bool = False  # a response that `bench/`'s reader drops, so that it costs nothing
 
 
 def as_object(value: object) -> dict[str, object]:
@@ -193,6 +194,13 @@ def _response(scan: _Scan, file: _File, message: Mapping[str, object]) -> None:
             scan.calls.add(_string(block.get("id")))
 
 
+def _countable(message: Mapping[str, object], at: datetime) -> bool:
+    if message.get("model") == SYNTHETIC:
+        return True
+    named = bool(_string(message.get("id"))) and isinstance(message.get("usage"), dict)
+    return named and at != NEVER
+
+
 def _notified(scan: _Scan, words: str, at: datetime) -> None:
     """A task notification hands an agent's result to its parent."""
     if not words.startswith(NOTIFICATION):
@@ -227,7 +235,9 @@ def _scan_record(scan: _Scan, file: _File, record: Mapping[str, object]) -> None
     match record.get("type"):
         case "assistant":
             file.at = at
-            _response(scan, file, as_object(record.get("message")))
+            message = as_object(record.get("message"))
+            scan.uncounted = scan.uncounted or not _countable(message, at)
+            _response(scan, file, message)
         case "user":
             file.at, file.ended = at, False
             _answers(scan, record, at)
@@ -323,7 +333,7 @@ class Reading:
     """The transcripts of a home at one moment."""
 
     clean: bool  # everything in their place is what a session writes
-    measured: float | None  # None: a message with no price
+    measured: float | None  # None: a message that cannot be priced
     in_flight: float
     cost_by_role: Mapping[str, float]
     models: Mapping[str, Mapping[str, int]]  # role -> model -> sessions that used it
@@ -364,7 +374,7 @@ def _reading(folder: Path, *, clean: bool) -> Reading:
     measured, by_role = _costs(sessions)
     return Reading(
         clean=clean,
-        measured=measured,
+        measured=None if scan.uncounted else measured,
         in_flight=_in_flight(scan, messages),
         cost_by_role=by_role,
         models=_models(sessions),
