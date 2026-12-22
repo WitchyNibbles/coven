@@ -5,6 +5,7 @@ The bundles are made of the tasks' own solutions and of files written here. No t
 
 import importlib
 import json
+import os
 import shutil
 import sys
 from collections.abc import Mapping
@@ -253,7 +254,7 @@ def test_a_git_hook_or_filter_in_the_bundle_never_runs_outside_the_box(
     words = SPYING_GIT.format(python=sys.executable, git=real, commit=commit, log=str(log))
     (spy / "git").write_text(words, encoding="utf-8")
     (spy / "git").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{spy}:{tmp_path / 'bin'}:/usr/bin:/bin")
+    monkeypatch.setenv("PATH", f"{spy}{os.pathsep}{os.environ['PATH']}")
 
     _score(bundle)
     score.write_blind_diffs(state, 7)

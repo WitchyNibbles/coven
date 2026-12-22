@@ -209,7 +209,7 @@ def _diff(change: _Change) -> str:
     return in_box(change.root, change.root, shlex.join(words)).decode(errors="replace")
 
 
-def _change_of(task: Task, bundle: Path | None) -> str:
+def _readable_diff(task: Task, bundle: Path | None) -> str:
     """The diff to read of a run that kept `bundle`; "" when there is none."""
     with _opened(task, bundle) as change:
         return "" if change is None else _diff(change)
@@ -249,7 +249,7 @@ def write_blind_diffs(state: Path, seed: int) -> None:
     diffs = {}
     for label, cell in labelled.items():
         bundle = state / "runs" / cell.name / "result.bundle"
-        diffs[label] = _change_of(tasks[cell.task], bundle if bundle.is_file() else None)
+        diffs[label] = _readable_diff(tasks[cell.task], bundle if bundle.is_file() else None)
     blind = state / "blind"
     blind.mkdir(exist_ok=True)
     for label, diff in diffs.items():  # in the order of the labels, which says nothing
