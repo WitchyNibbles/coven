@@ -74,11 +74,31 @@ about your Codex home and the folder you run it in, so run it inside a project
 to check that project: a trusted project can switch hooks or plugins off in
 its own config. It does not look at the store itself; `coven doctor` does.
 
+### What runs outside the sandbox
+
+Codex runs two things outside its sandbox without asking you: every hook you
+reviewed, coven's included, and every command a rule allows, such as the one
+the rule below names. When your login shell is bash, Codex starts them with
+that shell. When it is something other
+than bash, zsh or sh, fish for example, Codex takes the first `bash` on the
+`PATH` it was started with. A session that can write to a `PATH`
+folder in front of that `bash`, such as a project's `.venv/bin`, can therefore
+run code outside the sandbox in the next session. Any program planted in such a
+folder also runs when you type its name. With zsh or sh as login shell the
+hooks start with that shell, so only a command that asks for `bash`, the rule's
+line included, is reached this way.
+
+In that state `coven codex doctor` prints a line that starts with
+`Outside the sandbox:` and exits 1, with or without the rule. It sees only the
+`PATH` it was given, so run it in the terminal you start Codex from. To close
+the gap, start Codex from a terminal whose `PATH` does not have that folder in
+front, or use a bash login shell.
+
 ### Saving without a prompt
 
-Codex's sandbox keeps a session from writing the store. There `coven memory
-save` and `coven memory sync` change nothing, exit 1 and print the start of the
-command to run instead:
+Codex's sandbox keeps the commands of a session from writing the store. There
+`coven memory save` and `coven memory sync` change nothing, exit 1 and print the
+start of the command to run instead:
 
 ```text
 /usr/bin/env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin <coven> memory save
@@ -111,13 +131,14 @@ What the rule allows:
   text of the file given with `--from`, and `sync` pushes the store to its
   remote. So a session can send the text of any file it can read to that remote
   without asking. The store's pre-commit hook refuses the secrets it recognises.
-- Nothing else, and only when the line is written exactly and plainly. Another
-  `coven` command, another `PATH`, `env` without `/usr/bin/`, a word in front
-  (`HOME=... /usr/bin/env ...`), `cd ... &&`, a pipe, a redirect or a variable
-  does not match, and the command runs in the sandbox.
+- No other command, and this one only when it is written exactly and plainly.
+  Another `coven` command, another `PATH`, `env` without `/usr/bin/`, a word
+  in front (`HOME=... /usr/bin/env ...`), `cd ... &&`, a pipe, a redirect or a
+  variable does not match, and the command runs in the sandbox.
 
 What the rule still trusts:
 
+- The `bash` that starts the line (see above).
 - The other variables of the environment Codex was started with: `HOME` chooses
   the store and coven's config, and `GIT_...` variables configure git.
 - What the line runs. The shim starts the installed plugin; a shim written from a
