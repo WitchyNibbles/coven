@@ -46,7 +46,9 @@ def read_one(transcripts: ModuleType, projects: Path):
 @pytest.mark.parametrize(
     ("model", "per_million"),
     [
+        pytest.param("claude-opus-5-6", (4, 5, 8, 0.2, 20), id="opus-5-6"),
         pytest.param(OPUS, (4, 5, 8, 0.2, 20), id="opus-5-5"),
+        pytest.param("claude-sonnet-5-6", (2, 2.5, 4, 0.1, 10), id="sonnet-5-6"),
         pytest.param("claude-sonnet-5-5", (2, 2.5, 4, 0.1, 10), id="sonnet-5-5"),
         pytest.param("claude-opus-4-8", (5, 6.25, 10, 0.5, 25), id="opus-4-8"),
     ],

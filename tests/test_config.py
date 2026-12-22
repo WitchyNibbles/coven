@@ -56,6 +56,7 @@ def test_save_writes_json_and_leaves_no_temp_file(tmp_path: Path):
         "memory_remote": None,
         "pm_cap": 2,
         "guard": None,
+        "pm_base_merge": [],
     }
     assert [p.name for p in config_file().parent.iterdir()] == ["config.json"]
 
@@ -111,4 +112,70 @@ def test_a_relative_memory_path_is_refused_with_the_file_named():
     config_file().parent.mkdir(parents=True)
     config_file().write_text('{"memory_path": "notes"}')
     with pytest.raises(CovenError, match=r"config\.json: memory_path must be an absolute path"):
+        load_config()
+
+
+def write_base_merges(value: object) -> None:
+    config_file().parent.mkdir(parents=True)
+    config_file().write_text(json.dumps({"pm_base_merge": value}))
+
+
+def test_no_repo_is_listed_for_base_merges_by_default():
+    assert load_config().pm_base_merge == ()
+
+
+def test_base_merges_round_trip_as_a_json_list(tmp_path: Path):
+    entries = ("acme/shop:main", "acme-labs/shop.web_2:release/2.x")
+    config = Config(memory_path=tmp_path / "mem", pm_base_merge=entries)
+    save_config(config)
+    assert json.loads(config_file().read_text())["pm_base_merge"] == list(entries)
+    assert load_config() == config
+
+
+BAD_BASE_MERGES = [
+    "",
+    "acme/shop",
+    "acme/shop:",
+    "shop:main",
+    "/shop:main",
+    "acme/:main",
+    "acme/web/shop:main",
+    "acme/shop:main:pre",
+    "acme/..:main",
+    "acme/shop.git:main",
+    "github.com:acme/shop",
+    "https://github.com/acme/shop:main",
+    "acme/*:main",
+    "acme/shop:*",
+    "acme/shop: main",
+    "acme/shop:main ",
+    "acme/shop:main\n",
+    "acme/shop:-main",
+    "acme/shop:HEAD",
+    "acme/shop:refs/heads/main",
+    "acme/shop:heads/main",
+    "acme/shop:origin/../main",
+    "acme/shop:a//b",
+    "acme/shop:a/.b",
+    "acme/shop:main/",
+    "acme/shop:main.",
+    "acme/shop:main.lock",
+    "acme/shop:main~1",
+    "acme/shop:main@{1}",
+]
+
+
+@pytest.mark.parametrize("entry", BAD_BASE_MERGES, ids=repr)
+def test_a_base_merge_that_is_not_one_repo_and_one_branch_is_refused(entry: str):
+    write_base_merges(["acme/shop:main", entry])
+    with pytest.raises(CovenError, match="pm_base_merge") as error:
+        load_config()
+    assert str(config_file()) in str(error.value)
+    assert repr(entry) in str(error.value)
+
+
+@pytest.mark.parametrize("value", ["acme/shop:main", {"acme/shop": "main"}, None, 1, [1], [None]])
+def test_base_merges_that_are_not_a_list_of_texts_are_refused(value: object):
+    write_base_merges(value)
+    with pytest.raises(CovenError, match="pm_base_merge"):
         load_config()

@@ -39,6 +39,7 @@ NAMES = [
     "owned settings",
     "hook errors",
     "guard",
+    "pm base merges",
     "guard refusals",
 ]
 
@@ -1141,3 +1142,31 @@ def test_the_config_helper_refuses_a_home_that_is_not_the_marked_scratch_home(
     with pytest.raises(RuntimeError, match="scratch home"):
         write_config(memory_path="/store")
     assert not (Path(os.environ["HOME"]) / ".config").exists()
+
+
+# --- the repos where a project manager may merge the base ------------------------------------------
+
+
+def test_no_repo_listed_for_base_merges_is_ok(world):
+    found = guard_result("pm base merges")
+    assert (found.status, found.detail) == ("ok", "no repo listed")
+
+
+def test_the_base_merges_are_listed_when_the_guard_is_on(world):
+    write_config(guard="required", pm_base_merge=["acme/shop:main", "acme/site:trunk"])
+    found = guard_result("pm base merges")
+    assert (found.status, found.detail) == ("ok", "acme/shop:main, acme/site:trunk")
+
+
+def test_base_merges_without_a_guard_are_listed_with_a_warning(world):
+    write_config(pm_base_merge=["acme/shop:main"])
+    found = guard_result("pm base merges")
+    assert found.status == "warn"
+    assert "acme/shop:main" in found.detail
+    assert 'ignored: the config has no "guard": "required"' in found.detail
+
+
+def test_the_base_merges_of_an_invalid_config_are_a_warning_not_a_crash(world):
+    write_config(pm_base_merge=["acme/shop"])
+    assert guard_result("pm base merges").status == "warn"
+    assert guard_result("config").status == "fail"

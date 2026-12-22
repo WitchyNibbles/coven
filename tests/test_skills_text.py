@@ -372,7 +372,7 @@ def test_manager_has_the_guard_on_approval_flow() -> None:
     assert "APPROVED <project>/<task>: ran, <result>" in text
 
 
-def test_manager_learns_by_kind_and_never_delegates_gated_or_deletions() -> None:
+def test_manager_learns_by_kind_but_learning_cannot_delegate_gated_or_deletions() -> None:
     text = body("manager")
     for needle in (
         "user/prod-<kind>.md",
@@ -1812,3 +1812,163 @@ def test_the_routing_turns_a_lesson_the_store_already_holds_into_a_check(harness
         " rule, a type or a test), not a second note."
     ) in text
     assert "A mistake made twice" not in text
+
+
+# --- who decides, and when the user hears about a decision ----------------------------------------
+
+
+@pytest.fixture(
+    params=[*MANAGER_SOURCES.values(), *PM_SOURCES.values()], ids=["gm", "oc-gm", "pm", "oc-pm"]
+)
+def decisions(request: pytest.FixtureRequest) -> str:
+    path: Path = request.param
+    if path in MANAGER_SOURCES.values():
+        return section(path, "## Answering a QUESTION", "## Production steps")
+    return section(path, "Decisions.", "Messages to the GM:")
+
+
+def test_taking_a_recommendation_requires_all_four_conditions(decisions: str) -> None:
+    for fact in (
+        "a revert undoes it and its effects",
+        "touches no production",
+        "sends nothing outside the machine",
+        "deletes no data",
+        "inside the task the user handed over",
+        "recommendation with a reason",
+        "— recommendation taken —",
+    ):
+        assert fact in decisions
+    for old in ("GM may decide:", "only for these kinds", "which read-only source to check next"):
+        assert old not in decisions
+
+
+def test_some_decisions_still_need_a_question_even_with_a_recommendation(decisions: str) -> None:
+    for fact in (
+        "still a `QUESTION`",
+        "charged, kept, sent or counted",
+        "who sees it",
+        "known defect",
+        "live value that differs from the spec",
+        "which work to do",
+        "order across projects",
+        "a person or another team",
+        "two readings",
+        "different results",
+        'behaviour first under "Decided for you"',
+    ):
+        assert fact in decisions
+    assert "Business or behaviour choices" not in decisions
+    assert "Business and behaviour choices" not in decisions
+
+
+def test_the_pm_asks_before_building_or_takes_its_own_recommendation(pm_path: Path) -> None:
+    part = section(pm_path, "Decisions.", "Messages to the GM:")
+    assert "take your own recommendation" in part
+    assert "no `QUESTION`" in part
+    assert "before you build or dispatch" in part
+    assert "nearest" in part
+    assert "`Ruling:` line in `DONE`" in part
+    assert "Otherwise escalate one level" not in part
+
+
+def test_the_gm_reports_new_rulings_once_a_day_across_all_records(manager_path: Path) -> None:
+    text = flat(manager_path)
+    for fact in (
+        "your own rulings and those from `DONE`",
+        "- new | <date> | <task> | <what was decided> | <cost if wrong>",
+        "first message after the day changes",
+        "all projects",
+        "at most 10 lines",
+        "behaviour first",
+        "how many more and in which record",
+        "including the overflow",
+        "`shown <date>`",
+        "today's digest",
+        "never open a dialog",
+    ):
+        assert fact in text
+    assert 'list it under "decided for you" in your next message' not in text
+    assert "the rulings worth their review" not in text
+
+
+def test_only_the_guarded_gm_applies_the_private_policy_before_learning() -> None:
+    path = MANAGER_SOURCES["claude"]
+    start = section(path, "## Session start", "## Hand-over")
+    assert "With a guard on, read" in start
+    assert "user/coven-autonomy-policy.md" in start
+    part = section(path, "## Production steps", "### Known defects")
+    for fact in (
+        "With no guard, ignore the policy",
+        "before Learning",
+        "20 answers",
+        "cite the case",
+        "Only the policy can delegate an outward send",
+        "names that exact kind of send",
+        "deletion on production",
+        "accepting a known defect",
+        "a release",
+        "`guard.json` or the policy",
+        "yes to the exact text",
+    ):
+        assert fact in part
+    assert "Two cases are never delegated" not in flat(path)
+    assert "coven-autonomy-policy" not in flat(MANAGER_SOURCES["opencode"])
+
+
+@HARNESSES
+def test_the_pm_reads_ci_and_the_gm_re_runs_a_failed_check_once(harness: str) -> None:
+    pm = flat(PM_SOURCES[harness])
+    for form in (
+        "gh run view <id>",
+        "--log",
+        "--log-failed",
+        "--job <id>",
+        "gh run list",
+        "--branch <name>",
+        "--limit <N>",
+        "--json <fields>",
+        "each on its own",
+        "mixed line that need no approval",
+        "Ask the GM to re-run",
+    ):
+        assert form in pm
+    assert "re-run a failed check once without asking the user" in flat(MANAGER_SOURCES[harness])
+
+
+@HARNESSES
+def test_a_pm_can_only_merge_the_listed_base_into_its_feature_branch(harness: str) -> None:
+    pm = flat(PM_SOURCES[harness])
+    assert "coven setup --pm-base-merge <owner>/<repo>:<base>" in pm
+    assert pm.index("git fetch <remote> <base>") < pm.index("git merge --no-edit <remote>/<base>")
+    for fact in (
+        "`guard` set to `required`",
+        "refuses `git pull`",
+        "git merge --abort",
+        "plain commit",
+        "your own feature branch",
+        "git -C <worktree>",
+        "local branch or tag shadows",
+    ):
+        assert fact in pm
+    for text in (pm, flat(MANAGER_SOURCES[harness])):
+        assert "never merge a pr or into a shared branch" in text.lower()
+        assert "merge, anywhere" not in text
+        assert "Nobody merges" not in text
+
+
+def test_the_readme_links_the_private_policy_with_a_short_invented_example() -> None:
+    part = section(REPO / "README.md", "## Production guard", "## On OpenCode")
+    assert "(docs/autonomy-policy.md)" in part
+    doc = (REPO / "docs/autonomy-policy.md").read_text(encoding="utf-8")
+    assert "user/coven-autonomy-policy.md" in doc
+    assert "invented" in doc
+    (example,) = re.findall(r"```[^\n]*\n(.*?)\n```", doc, re.DOTALL)
+    assert 0 < len(example.splitlines()) <= 25
+
+
+def test_the_policy_keeps_messages_to_people_as_drafts() -> None:
+    policy = flat(REPO / "docs/autonomy-policy.md")
+    assert "`gated`" in policy
+    assert "`PROD-STEP`" in policy
+    assert "messages to people" in policy.lower()
+    assert "`DRAFT`" in policy
