@@ -4,12 +4,13 @@ Each passes when the stand-in does what Codex did, and fails when the stand-in b
 case is there to show.
 """
 
+import pwd
 import shlex
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from support import REPO, load_module
@@ -168,6 +169,31 @@ def test_a_case_fails_when_codex_does_not_behave(
     assert said in verdict
     assert summary == "0/1 cases passed"
     assert code == 1
+
+
+@pytest.mark.parametrize(
+    ("codex", "database", "passes"),
+    [
+        ("login-bash", "/bin/bash", True),
+        ("login-fish", "/usr/bin/fish", True),
+        ("login-bash", "/usr/bin/fish", False),  # the planted bash did not run
+        ("login-fish", "/bin/bash", False),  # it got out
+        ("login-fish,hooks-under-sh", "/usr/bin/fish", False),  # the hooks did not take it
+    ],
+)
+def test_store_save_takes_what_a_planted_bash_does_from_the_login_shell(
+    run_probe: RunProbe,
+    monkeypatch: pytest.MonkeyPatch,
+    codex: str,
+    database: str,
+    passes: bool,
+) -> None:
+    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_shell=database))
+
+    code, lines = run_probe(codex, ["store-save"])
+
+    assert code == (0 if passes else 1), lines
+    assert passes or "the planted bash" in lines[1]
 
 
 def test_every_case_has_a_way_to_fail(probe: ModuleType) -> None:

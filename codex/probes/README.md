@@ -51,7 +51,11 @@ to do that for a `CODEX_HOME` outside its scratch directory.
 
 `store-save` runs this repo's `bin/coven` against a scratch store and remote, so it
 also needs `git`, and Python 3.12 or later as `/usr/bin/python3` or earlier in
-the rule's `PATH`.
+the rule's `PATH`. It also plants a `bash` first on Codex's `PATH`. With a login
+shell other than bash, Codex starts its command lines and its hooks with that
+one. A hook runs outside the sandbox, so the planted `bash` writes the store even
+without the rule, and under the rule it runs with the line as well. The case
+expects exactly that, and expects neither when the account's login shell is bash.
 
 `sandbox-protects` runs its command a second time with `danger-full-access`, to
 show that the command works when nothing stops it. It writes only inside the

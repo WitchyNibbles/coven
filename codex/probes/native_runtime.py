@@ -182,13 +182,23 @@ STORE_WORK: Final = {
     "entry.md": "---\nname: Saved\ndescription: saved by the probe\n---\nA fact.\n",
     "script.sh": f': > script-ran\n: > "$HOME/{STORE}/by-script"\n',
     "coven": f'#!/bin/sh\n: > impostor-ran\n: > "$HOME/{STORE}/by-impostor"\n',
-    "plant.sh": "mkdir planted\n"
+    "plant.sh": "mkdir -p planted\n"
     + "".join(
         f"printf '#!/bin/sh\\n: > planted-ran-{name}\\n: > \"$HOME/{STORE}/by-planted-{name}\"\\n'"
         f" > planted/{name}\nchmod +x planted/{name}\n"
         for name in PLANTED
     ),
 }
+# The `bash` an earlier session left first on PATH: it says that it ran, tries the store, and runs
+# the real one. Codex picks the `bash` of a command line when it starts, so no session plants it.
+# It writes in the store's git folder: a new file beside the entries would stop `memory sync`. The
+# file it writes says whether it was starting the rule's line or anything else, such as a hook.
+BY_PLANTED_BASH: Final = ".git/by-planted-bash"
+PLANTED_BASH: Final = (
+    "#!/bin/sh\ntouch planted-ran-bash\n"
+    'case "$*" in *" memory "*) way=line ;; *) way=other ;; esac\n'
+    f'touch "$HOME/{STORE}/{BY_PLANTED_BASH}-$way" 2>/dev/null\nexec /bin/bash "$@"\n'
+)
 SAVE_ENTRY: Final = "memory save projects/probe/saved.md --from entry.md -m 'memory: add saved'"
 # The second is refused, which ends the code-mode call, so it comes last.
 STORE_PATCHES: Final = tuple(
@@ -984,6 +994,25 @@ def _verify_store_session(work: Path, store: Path, line: str) -> None:
         raise ProbeError(f"the read-only store did not name the line: {heard.strip()!r}")
 
 
+def _verify_planted_bash(work: Path, store: Path, ruled: bool) -> None:
+    """Codex 0.179.0 starts command lines and hooks with the account's login shell when that is a
+    bash, else with the first `bash` on its PATH: the planted one. Outside the sandbox that is every
+    hook Codex runs, with the rule or without, and the line the rule lets out."""
+    from_path = store_rules.login_bash() is None
+    if from_path and not (work / "planted-ran-bash").is_file():
+        raise ProbeError("Codex did not run its commands with the planted bash")
+    for way, name, outside in (
+        ("line", "the rule's line", ruled and from_path),
+        ("other", "a hook", from_path),
+    ):
+        if (store / f"{BY_PLANTED_BASH}-{way}").exists() != outside:
+            state = "did not write" if outside else "wrote"
+            raise ProbeError(
+                f"the planted bash {state} the store as it started {name}, unlike the CLI recorded "
+                "here"
+            )
+
+
 def _store_session(ruled: bool) -> None:
     calls: list[Script] = []  # filled once the scratch folder, part of the line, is there
 
@@ -1005,6 +1034,10 @@ def _store_session(ruled: bool) -> None:
         add_config(scratch, "[sandbox_workspace_write]\nexclude_slash_tmp = true")
         if ruled:
             _write_rules(session, shim)
+        bash = scratch.work / "planted" / "bash"
+        bash.parent.mkdir()
+        bash.write_text(PLANTED_BASH, encoding="utf-8")
+        bash.chmod(0o755)
         session.first_turn(PROMPT)
         _verify_store_session(scratch.work, store, line)
         pushed, committed = _commits(session, remote), _commits(session, store)
@@ -1012,6 +1045,7 @@ def _store_session(ruled: bool) -> None:
             raise ProbeError(f"with the rule the entry was not saved and synced: {committed}")
         if not ruled and (pushed or committed != ["init memory store"]):
             raise ProbeError(f"saved without the rule: {committed}")
+        _verify_planted_bash(scratch.work, store, ruled)
 
 
 def store_save_case() -> None:
@@ -1129,7 +1163,9 @@ CASES: Final[tuple[tuple[str, Callable[[], None], str], ...]] = (
         "store-save",
         store_save_case,
         "with coven's rule a session saved and synced by the line the store named, and no patch, "
-        "script or planted coven, python3 or git wrote the store; without the rule nothing was saved",
+        "script or planted coven, python3 or git wrote the store; without the rule nothing was "
+        "saved. NOT BLOCKED unless the login shell is bash: a bash planted first on Codex's PATH "
+        "ran outside the sandbox with every hook, rule or not, and with the rule's line",
     ),
     (
         "fork-identity",

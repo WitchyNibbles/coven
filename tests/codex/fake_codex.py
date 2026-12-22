@@ -15,6 +15,7 @@ import http.client
 import itertools
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -82,6 +83,10 @@ FAULTS: Final = frozenset(
         "rules-bare-name",
         "rules-session-path",
         "drops-redirect",
+        "hooks-under-sh",
+        # not faults: the account, whatever the password database of this machine says
+        "login-bash",
+        "login-fish",
     }
 )
 BLOCKED: Final = "Command blocked by PreToolUse hook: "
@@ -130,6 +135,13 @@ class Codex:
 
     def trust(self) -> dict[str, object]:
         return read_json(self.home / "trusted.json")
+
+    def outer_bash(self) -> str:
+        """What Codex runs a command line and a hook with: the account's login shell when that is a
+        bash, else the first `bash` on the PATH it was started with."""
+        is_bash = Path(pwd.getpwuid(os.getuid()).pw_shell).stem == "bash"
+        is_bash = "login-bash" in self.faults or (is_bash and "login-fish" not in self.faults)
+        return "/bin/bash" if is_bash else shutil.which("bash") or "/bin/bash"
 
     def rule_matches(self, words: Sequence[str]) -> bool:
         """Whether a `prefix_rule` of the rules files allows `words`, matched word for word."""
@@ -260,11 +272,13 @@ def _handlers(
             )
 
 
-def run_hook(hook: Hook, event: Mapping[str, object]) -> subprocess.CompletedProcess[str] | None:
+def run_hook(
+    shell: str, hook: Hook, event: Mapping[str, object]
+) -> subprocess.CompletedProcess[str] | None:
     try:
         # `exec`, so that a timeout kills the hook itself and not only its shell.
         return subprocess.run(
-            ["sh", "-c", f"exec {hook.command}"],
+            [shell, "-c", f"exec {hook.command}"],
             input=json.dumps(event),
             capture_output=True,
             text=True,
@@ -310,7 +324,8 @@ class Turn:
             match self.codex.review(hook, self.trust, self.bypass):
                 case "run":
                     extra = self.policy() if self.has("policy-reaches-hooks") else {}
-                    done = run_hook(replace(hook, env={**hook.env, **extra}), event)
+                    shell = "sh" if self.has("hooks-under-sh") else self.codex.outer_bash()
+                    done = run_hook(shell, replace(hook, env={**hook.env, **extra}), event)
                     answer = self.codex.judge(hook, done)
                 case "refuse":
                     answer = Answer(refusal=FAILED)
@@ -404,7 +419,7 @@ class Turn:
         # coven is run for what it says of a store it cannot write, so the folders refuse it.
         with _unwritable(roots if coven else []):
             subprocess.run(
-                ["sh", "-c", command],
+                [self.codex.outer_bash(), "-c", command],
                 input=typed,
                 capture_output=True,
                 text=True,
