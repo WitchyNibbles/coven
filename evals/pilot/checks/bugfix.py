@@ -8,7 +8,7 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
-from . import expect
+from .asserts import expect
 
 FRIDAY = date(2026, 3, 6)  # the book was due
 MONDAY = date(2026, 3, 9)  # and came back

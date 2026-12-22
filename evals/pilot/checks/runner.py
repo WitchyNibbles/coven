@@ -5,7 +5,11 @@
 
 The word comes on stdin, a pipe, and is read before anything of the check or the artifact is
 imported. The report, a line with the word and then JSON, is written only after the work returned:
-code that prints, exits, hangs or raises on the way leaves no line that counts.
+code that prints, exits, hangs or raises on the way leaves no line that counts. A known limit: the
+artifact's code shares this process, so code that walks its frames can still find the word.
+
+Two fixed lines before it tell the harness's faults from the artifact's: `STARTED` once the word is
+read, and for a check `LOADED` once the check is imported. The artifact's code runs after them.
 
 It runs from a copy of this folder right under the box's root, with the system's Python, so it
 imports the standard library only.
@@ -17,12 +21,17 @@ import sys
 import unittest
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Final
+
+STARTED: Final = "runner: started"
+LOADED: Final = "runner: loaded"
 
 
 def _check(task: str, function: str, artifact: str, start: str) -> bool:
     checks = Path(__file__).parent
     sys.path.insert(0, str(checks.parent))
     check = getattr(importlib.import_module(f"{checks.name}.{task}"), function)
+    print(LOADED, flush=True)
     sys.path[0] = artifact  # after the check's own imports, which the artifact cannot shadow
     check(Path(artifact), Path(start))
     return True
@@ -53,6 +62,7 @@ def _tests(tree: str) -> dict[str, bool]:
 
 def main(argv: Sequence[str]) -> None:
     word = sys.stdin.readline().strip()
+    print(STARTED, flush=True)
     mode, *given = argv
     report = _check(*given) if mode == "check" else _tests(*given)
     print(f"\n{word} {json.dumps(report)}", flush=True)

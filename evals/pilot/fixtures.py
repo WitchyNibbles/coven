@@ -6,7 +6,8 @@ the start branch is not main), `good/`, laid over the start, and `bad/<name>/`, 
 Every file of a tree has an extra `.txt`, so no tool takes it for coven's code.
 
 A check and a run of tests execute an agent's code, so each happens in a box of its own, on fresh
-copies, and on plain folders: no git runs on what an agent wrote.
+copies, and on plain folders: no git runs on what an agent wrote. A box that fails before it gets to
+that code raises `BoxError`: it says nothing about the code.
 """
 
 from __future__ import annotations
@@ -25,7 +26,8 @@ from typing import Final
 
 from scratch import GIT_OPTIONS, SetupError, git
 
-from pilot.box import PYTHON, run_boxed
+from pilot.box import PYTHON, BoxError, run_boxed
+from pilot.checks.runner import LOADED, STARTED
 
 TASKS: Final = Path(__file__).with_name("tasks")
 CHECKS: Final = Path(__file__).with_name("checks")
@@ -33,6 +35,7 @@ RESULT_BRANCH: Final = "pilot/result"
 TREE_SUFFIX: Final = ".txt"  # on every file of a task's trees
 HIDDEN: Final = "hidden"  # the checks' folder in a box, a name no artifact's package has
 CHECK_SECONDS: Final = 60.0
+ERROR_TAIL: Final = 500  # the bytes of a box's stderr that a BoxError quotes
 
 
 @dataclass(frozen=True)
@@ -209,8 +212,15 @@ def _copy(tree: Path, place: Path, *, without: Sequence[str] = ()) -> None:
     shutil.copytree(tree, place, symlinks=True, ignore=left_out)
 
 
-def _report(root: Path, cwd: Path, words: Sequence[str], seconds: float) -> str | None:
-    """What the runner reported from a box of `root`, or None when it did not get to report."""
+def _report(
+    root: Path, cwd: Path, words: Sequence[str], seconds: float, *, ready: str
+) -> str | None:
+    """What the runner reported from a box of `root`, or None when the artifact's code kept it
+    from reporting.
+
+    `ready` is the line the runner writes before that code runs. A box that ends with neither that
+    line nor a report never got there: BoxError.
+    """
     word = secrets.token_hex(16)
     environment = {
         "PATH": "/usr/bin:/bin",
@@ -227,10 +237,19 @@ def _report(root: Path, cwd: Path, words: Sequence[str], seconds: float) -> str 
             timeout=seconds,
             stdin=f"{word}\n".encode(),
         )
-    except subprocess.TimeoutExpired:
-        return None
-    _, marker, after = done.stdout.partition(f"\n{word} ".encode())
-    return after.partition(b"\n")[0].decode() if marker else None
+    except subprocess.TimeoutExpired as error:
+        output, errors = error.output or b"", error.stderr or b""
+        end = f"ran past {seconds:g} s"
+    else:
+        output, errors, end = done.stdout, done.stderr, f"exited with {done.returncode}"
+        # before `ready`: the artifact's code can empty the output, and a report needs no other proof
+        _, marker, after = output.partition(f"\n{word} ".encode())
+        if marker:
+            return after.partition(b"\n")[0].decode()
+    if ready.encode() not in output:
+        tail = errors[-ERROR_TAIL:].decode(errors="replace").strip()
+        raise BoxError(f"the box {end} before it got to the artifact's code: {tail}")
+    return None
 
 
 def _passes(task: Task, check: str, artifact: Path, start: Path, seconds: float) -> bool:
@@ -239,7 +258,7 @@ def _passes(task: Task, check: str, artifact: Path, start: Path, seconds: float)
         _copy(start, root / "start")
         words = ["check", task.name, f"check_{check}"]
         words += [str(root / "artifact"), str(root / "start")]
-        return _report(root, root / "artifact", words, seconds) is not None
+        return _report(root, root / "artifact", words, seconds, ready=LOADED) is not None
 
 
 def run_checks(
@@ -264,6 +283,7 @@ def run_tests(tree: Path, tests: Path, *, seconds: float = CHECK_SECONDS) -> dic
     with _box_root() as root:
         _copy(tree, root / "tree", without=("tests",))
         _copy(tests, root / "tree" / "tests")
-        report = _report(root, root / "tree", ["tests", str(root / "tree")], seconds)
+        words = ["tests", str(root / "tree")]
+        report = _report(root, root / "tree", words, seconds, ready=STARTED)
     passed: dict[str, bool] = {} if report is None else json.loads(report)
     return passed

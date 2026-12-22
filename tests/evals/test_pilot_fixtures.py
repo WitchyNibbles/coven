@@ -5,6 +5,7 @@ Everything that names no task runs over `load_tasks()`, so a new task folder is 
 
 import importlib
 import json
+import os
 import shutil
 from collections.abc import Callable
 from dataclasses import replace
@@ -18,6 +19,8 @@ from support import REPO, git
 with pytest.MonkeyPatch.context() as patch:
     patch.syspath_prepend(str(REPO / "evals"))
     fixtures: ModuleType = importlib.import_module("pilot.fixtures")
+    asserts: ModuleType = importlib.import_module("pilot.checks.asserts")
+    box: ModuleType = importlib.import_module("pilot.box")
     scratch: ModuleType = importlib.import_module("scratch")
 
 pytestmark = pytest.mark.usefixtures("fake_bwrap")
@@ -126,6 +129,7 @@ os._exit(0)
 """
 MISBEHAVIOURS = {
     "exits": "raise SystemExit(0)\n",
+    "does-not-import": "import no_such_module\n",
     "leaves": "import os\nos._exit(0)\n",
     "prints-passed": 'print("passed true", flush=True)\nraise SystemExit(0)\n',
     "echoes-what-it-reads": ECHO,
@@ -164,6 +168,95 @@ def test_each_check_starts_from_trees_that_no_earlier_check_changed(tmp_path: Pa
 
     assert results == {"days_left_too": True, "early_and_capped": True}
     assert (artifact / "loanshelf" / "fees.py").read_text(encoding="utf-8") == fees
+
+
+def test_an_artifact_that_empties_its_output_keeps_its_verdict(tmp_path: Path) -> None:
+    task = replace(BUGFIX, checks=TWO_CHECKS)
+    start = _tree(task, tmp_path / "start")
+    artifact = _tree(task, tmp_path / "artifact", "good")
+    module = artifact / "loanshelf" / "reminders.py"
+    empty = 'open("/dev/stdout", "w").close()\n'
+    module.write_text(empty + module.read_text(encoding="utf-8"), encoding="utf-8")
+
+    results = fixtures.run_checks(task, artifact, start)
+
+    assert results == {"days_left_too": True, "early_and_capped": True}
+
+
+# What is the harness's fault is an error, not a failed check
+
+# A bwrap that cannot make its box, and one that never gets as far as the command.
+BROKEN_BOXES = {
+    "dies": "#!/bin/sh\necho 'setting up uid map: Permission denied' >&2\nexit 1\n",
+    "hangs": "#!/bin/sh\necho 'setting up uid map: Permission denied' >&2\nexec sleep 60\n",
+}
+
+
+@pytest.fixture(params=BROKEN_BOXES)
+def broken_box(
+    request: pytest.FixtureRequest,
+    fake_bwrap: None,  # first, so the stub goes in front of it on PATH
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stub = tmp_path / "broken" / "bwrap"
+    stub.parent.mkdir()
+    stub.write_text(BROKEN_BOXES[request.param], encoding="utf-8")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub.parent}{os.pathsep}{os.environ['PATH']}")
+
+
+@pytest.mark.usefixtures("broken_box")
+def test_a_box_that_runs_nothing_is_an_error_and_fails_no_check(tmp_path: Path) -> None:
+    start = _tree(BUGFIX, tmp_path / "start")
+
+    with pytest.raises(box.BoxError, match="setting up uid map: Permission denied"):
+        fixtures.run_checks(BUGFIX, start, start, seconds=2.0)
+
+
+@pytest.mark.usefixtures("broken_box")
+def test_a_box_that_runs_nothing_is_an_error_and_not_an_empty_test_run(tmp_path: Path) -> None:
+    tree = _write(tmp_path / "tree", {"tests/test_it.py": CASE + "    def test_it(self): ...\n"})
+
+    with pytest.raises(box.BoxError, match="setting up uid map: Permission denied"):
+        fixtures.run_tests(tree, tree / "tests", seconds=2.0)
+
+
+def test_a_check_module_that_does_not_import_is_an_error_and_fails_no_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    start = _tree(BUGFIX, tmp_path / "start")
+    checks = tmp_path / "checks"
+    shutil.copytree(fixtures.CHECKS, checks)
+    (checks / "bugfix.py").write_text("import no_such_module\n", encoding="utf-8")
+    monkeypatch.setattr(fixtures, "CHECKS", checks)
+
+    with pytest.raises(box.BoxError, match="no_such_module"):
+        fixtures.run_checks(BUGFIX, start, start)
+
+
+# The helpers of the check modules
+
+
+def _refuse(word: str) -> None:
+    raise KeyError(word)
+
+
+def test_expect_raises_hands_over_what_was_raised() -> None:
+    raised = asserts.expect_raises(LookupError, lambda: _refuse("fern"))
+
+    assert type(raised) is KeyError
+    assert raised.args == ("fern",)
+
+
+def test_expect_raises_fails_when_nothing_is_raised() -> None:
+    with pytest.raises(AssertionError, match="KeyError"):
+        asserts.expect_raises(KeyError, lambda: None)
+
+
+def test_expect_raises_lets_another_exception_through() -> None:
+    with pytest.raises(KeyError):
+        asserts.expect_raises(ValueError, lambda: _refuse("fern"))
 
 
 # run_tests
