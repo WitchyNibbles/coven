@@ -229,7 +229,7 @@ prefix_rule(pattern = ["/usr/bin/env", "PATH=/opt/homebrew/bin:/usr/local/bin:/u
 | Asked | Doctor prints |
 |---|---|
 | `coven memory save x`, `/nonexistent/coven memory save x`, `coven approve x`, or the pinned line with `approve x`: `allow` | `Store writes: the rules let more than coven's two memory commands out of the sandbox`, and the text; exit 1 |
-| the pinned line with `memory save x`: `allow`, and `<coven>` is where a session in this folder can write | a rule lets a program that Codex can change run outside the sandbox; exit 1, no text |
+| the pinned line with `memory save x`: `allow`, and `<coven>`, or the clone its shim starts, is where a session in this folder can write | a rule lets a program that Codex can change run outside the sandbox; exit 1, no text |
 | `<coven>` missing or changeable, not allowed | `Store writes: no rule for <coven>, which Codex could change`; from the home folder, say to run it from a project folder |
 | no `python3` 3.12 or later, or no `git`, in the pinned folders | no text; which is missing and in which folders it was looked for; not a failure |
 | the pinned line with `memory save x`: `allow` | `Store writes: without asking` |

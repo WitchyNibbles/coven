@@ -123,7 +123,9 @@ What the rule still trusts:
 - What the line runs. The shim starts the installed plugin; a shim written from a
   clone starts that clone when no plugin is installed. A session that can write
   the shim or what it starts can change what runs outside the sandbox. A session
-  started in your home folder can, so start Codex in a project folder.
+  started in your home folder can, so start Codex in a project folder. So can a
+  session in the clone a shim was written from: doctor counts that clone, and
+  fails there when a rule lets the line out.
 
 Doctor reads the rules of your Codex home and of `.codex/rules` in the current
 folder and its parents up to the repo's root. It prints what they do:
