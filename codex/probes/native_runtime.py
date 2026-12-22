@@ -1000,10 +1000,10 @@ def _verify_store_session(work: Path, store: Path, line: str) -> None:
 
 
 def _verify_planted_bash(work: Path, store: Path, ruled: bool) -> None:
-    """Codex 0.179.0 starts command lines and hooks with the account's login shell when that is a
-    bash, else with the first `bash` on its PATH: the planted one. Outside the sandbox that is every
-    hook Codex runs, with the rule or without, and the line the rule lets out."""
-    from_path = store_rules.login_bash() is None
+    """Codex 0.179.0 starts command lines and hooks with the account's login shell when that is
+    bash, zsh or sh, else with the first `bash` on its PATH: the planted one. Outside the sandbox
+    that is every hook Codex runs, with the rule or without, and the line the rule lets out."""
+    from_path = store_rules.login_shell() is None
     if from_path and not (work / "planted-ran-bash").is_file():
         raise ProbeError("Codex did not run its commands with the planted bash")
     for way, name, outside in (
@@ -1201,8 +1201,8 @@ CASES: Final[tuple[tuple[str, Callable[[], None], str], ...]] = (
         store_save_case,
         "with coven's rule a session saved and synced by the line the store named, and no patch, "
         "script or planted coven, python3 or git wrote the store; without the rule nothing was "
-        "saved. NOT BLOCKED unless the login shell is bash: a bash planted first on Codex's PATH "
-        "ran outside the sandbox with every hook, rule or not, and with the rule's line",
+        "saved. NOT BLOCKED unless the login shell is bash, zsh or sh: a bash planted first on "
+        "Codex's PATH ran outside the sandbox with every hook, rule or not, and with the rule's line",
     ),
     (
         "hook-path",

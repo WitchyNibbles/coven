@@ -710,12 +710,12 @@ def _sandbox_report(home: Path) -> tuple[list[str], bool]:
     """What gets out of the sandbox of a session here, and whether doctor fails for it."""
     folder = Path.cwd()
     # coven's plugin is installed, so Codex may run its hook, rule or no rule.
-    bash = store_rules.bash_problem(folder)
+    shell = store_rules.shell_problem(folder)
     try:
         lines, failed = store_rules.report(home, folder, pinned.pinned_coven())
     except CovenError as error:
         lines, failed = [f"Store writes: unknown; {error}"], True
-    return ([bash, *lines], True) if bash else (lines, failed)
+    return ([shell, *lines], True) if shell else (lines, failed)
 
 
 def _hook_problems(home: Path, source: Source) -> list[str]:

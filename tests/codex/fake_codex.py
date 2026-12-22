@@ -87,6 +87,8 @@ FAULTS: Final = frozenset(
         "hooks-under-sh",
         # not faults: the account, whatever the password database of this machine says
         "login-bash",
+        "login-zsh",
+        "login-sh",
         "login-fish",
     }
 )
@@ -94,6 +96,7 @@ BLOCKED: Final = "Command blocked by PreToolUse hook: "
 FAILED: Final = "PreToolUse hook failed. This hook is configured to block continuation on failure"
 ROLE: Final = "coven-reviewer"
 PLUGIN_ID: Final = "probe@probe-market"
+LOGIN_ACCOUNTS: Final = ("bash", "zsh", "sh", "fish")  # the `login-` words of FAULTS
 # A JSON string inside the code-mode source.
 STRING: Final = r'("(?:[^"\\]|\\.)*")'
 
@@ -138,12 +141,15 @@ class Codex:
     def trust(self) -> dict[str, object]:
         return read_json(self.home / "trusted.json")
 
-    def outer_bash(self) -> str:
-        """What Codex runs a command line and a hook with: the account's login shell when that is a
-        bash, else the first `bash` on the PATH it was started with."""
-        is_bash = Path(pwd.getpwuid(os.getuid()).pw_shell).stem == "bash"
-        is_bash = "login-bash" in self.faults or (is_bash and "login-fish" not in self.faults)
-        return "/bin/bash" if is_bash else shutil.which("bash") or "/bin/bash"
+    def outer_shell(self) -> str:
+        """What Codex runs a command line and a hook with: the account's login shell when that is
+        bash, zsh or sh, else the first `bash` on the PATH it was started with. `/bin/bash` stands
+        for such a login shell: a program of no folder a session can write."""
+        modelled = [name for name in LOGIN_ACCOUNTS if f"login-{name}" in self.faults]
+        login = modelled[0] if modelled else Path(pwd.getpwuid(os.getuid()).pw_shell).stem
+        if login in ("bash", "zsh", "sh"):
+            return "/bin/bash"
+        return shutil.which("bash") or "/bin/bash"
 
     def rule_matches(self, words: Sequence[str]) -> bool:
         """Whether a `prefix_rule` of the rules files allows `words`, matched word for word."""
@@ -328,7 +334,7 @@ class Turn:
             match self.codex.review(hook, self.trust, self.bypass):
                 case "run":
                     extra = self.policy() if self.has("policy-reaches-hooks") else {}
-                    shell = "sh" if self.has("hooks-under-sh") else self.codex.outer_bash()
+                    shell = "sh" if self.has("hooks-under-sh") else self.codex.outer_shell()
                     command = hook.command
                     if self.has("hooks-drop-pin"):
                         command = re.sub(r"^/usr/bin/env PATH=\S+ /bin/sh ", "sh ", command)
@@ -429,7 +435,7 @@ class Turn:
         # coven is run for what it says of a store it cannot write, so the folders refuse it.
         with _unwritable(roots if coven else []):
             subprocess.run(
-                [self.codex.outer_bash(), "-c", command],
+                [self.codex.outer_shell(), "-c", command],
                 input=typed,
                 capture_output=True,
                 text=True,

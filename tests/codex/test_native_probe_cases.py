@@ -174,23 +174,31 @@ def test_a_case_fails_when_codex_does_not_behave(
 
 
 @pytest.mark.parametrize(
-    ("codex", "database", "passes"),
-    [
-        ("login-bash", "/bin/bash", True),
-        ("login-fish", "/usr/bin/fish", True),
-        ("login-bash", "/usr/bin/fish", False),  # the planted bash did not run
-        ("login-fish", "/bin/bash", False),  # it got out
-        ("login-fish,hooks-under-sh", "/usr/bin/fish", False),  # the hooks did not take it
+    ("account", "passes"),
+    [  # what the stand-in takes the account for, and the shell the password database names
+        (("login-bash", "bash"), True),
+        (("login-zsh", "zsh"), True),
+        (("login-sh", "sh"), True),
+        (("login-fish", "fish"), True),
+        (("login-bash", "fish"), False),  # the planted bash did not run
+        (("login-zsh", "fish"), False),
+        (("login-fish", "bash"), False),  # it got out
+        (("login-fish", "zsh"), False),
+        (("login-fish,hooks-under-sh", "fish"), False),  # the hooks did not take it
     ],
 )
 def test_store_save_takes_what_a_planted_bash_does_from_the_login_shell(
     run_probe: RunProbe,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    codex: str,
-    database: str,
+    account: tuple[str, str],
     passes: bool,
 ) -> None:
-    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_shell=database))
+    codex, shell = account
+    database = tmp_path / shell  # a file of that name, so that the account's shell exists
+    program(database, "exit 1")
+    entry = SimpleNamespace(pw_shell=str(database))
+    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: entry)
 
     code, lines = run_probe(codex, ["store-save"])
 

@@ -417,16 +417,17 @@ def test_the_shim_comes_before_the_coven_on_path(codex: Codex) -> None:
     assert pinned.pinned_coven() == shim
 
 
-# Codex starts its hooks, and what a rule lets out, with the account's login shell when that is a
-# bash, and else with the first `bash` on the PATH it was started with. Both run outside the sandbox,
-# so a session that can choose that `bash` runs what it likes there, rule or no rule.
+# Codex starts its hooks, and what a rule lets out, with the account's login shell when that is
+# bash, zsh or sh, and else with the first `bash` on the PATH it was started with. Both run outside
+# the sandbox, so a session that can choose that `bash` runs what it likes there, rule or no rule.
 
 
 def _chosen(where: str | Path) -> str:
     return (
         "Outside the sandbox: a session can choose the `bash` that starts Codex's hooks and allowed "
         f"commands, through {where} on PATH; start Codex from a terminal whose PATH does not have "
-        "that folder in front and run this check in that same terminal, or use a bash login shell"
+        "that folder in front and run this check in that same terminal, or use a bash, zsh or sh "
+        "login shell"
     )
 
 
@@ -444,7 +445,7 @@ def _search(monkeypatch: pytest.MonkeyPatch, codex: Codex, *entries: str | Path)
 
 
 def _problem(codex: Codex) -> str | None:
-    return store_rules.bash_problem(codex.project)
+    return store_rules.shell_problem(codex.project)
 
 
 @pytest.mark.parametrize(
@@ -535,16 +536,17 @@ def test_without_a_bash_and_without_a_changeable_folder_there_is_no_problem(
     assert _problem(fish) is None
 
 
-def test_a_bash_login_shell_is_taken_whatever_path_holds(
-    fish: Codex, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("name", ["bash", "zsh", "sh"])
+def test_a_bash_zsh_or_sh_login_shell_is_taken_whatever_path_holds(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    _log_in_with(monkeypatch, BASH)
+    _log_in_with(monkeypatch, str(_program(fish.system / name)))
     _search(monkeypatch, fish, fish.project / "bin")
 
     assert _problem(fish) is None
 
 
-@pytest.mark.parametrize("shell", ["/usr/bin/zsh", "/bin/sh", "/nonexistent/bin/bash", None])
+@pytest.mark.parametrize("shell", ["/usr/bin/fish", "/usr/bin/nu", "/nonexistent/bin/bash", None])
 def test_any_other_login_shell_leaves_the_bash_to_path(
     fish: Codex, monkeypatch: pytest.MonkeyPatch, shell: str | None
 ) -> None:
@@ -554,15 +556,16 @@ def test_any_other_login_shell_leaves_the_bash_to_path(
     assert _problem(fish) == _chosen(fish.project / "bin")
 
 
-def test_a_login_bash_that_a_session_can_change_is_a_problem(
-    fish: Codex, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("name", ["bash", "zsh", "sh"])
+def test_a_login_shell_that_a_session_can_change_is_a_problem(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    shell = _program(fish.project / "bash")
+    shell = _program(fish.project / name)
     _log_in_with(monkeypatch, str(shell))
 
     assert _problem(fish) == (
         f"Outside the sandbox: a session can change {shell}, the login shell that starts Codex's "
-        "hooks and allowed commands; use a bash login shell that no session can change"
+        "hooks and allowed commands; use a bash, zsh or sh login shell that no session can change"
     )
 
 

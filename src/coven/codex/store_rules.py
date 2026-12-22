@@ -1,8 +1,8 @@
 """The Codex rule that lets coven's memory save and sync run without asking.
 
 coven only prints it: the user puts it in the rules folder, and Codex reads it at its next start.
-The command line it is for, and why it is a whole line, are in `pinned.py`. `bash_problem` asks what
-a session can change of the `bash` that starts that line, and Codex's hooks, outside the sandbox.
+The command line it is for, and why it is a whole line, are in `pinned.py`. `shell_problem` asks
+whether a session can change the shell that starts that line, and Codex's hooks, outside the sandbox.
 """
 
 from __future__ import annotations
@@ -29,6 +29,8 @@ SAVE: Final = ("memory", "save", "x")
 # Where the programs of that line are looked up; tests point it at stand-ins.
 SEARCHED: str = pinned.PINNED_PATH
 ROOT_MARKER: str = ".git"  # what makes a folder the root of its project
+# The login shells Codex 0.179.0 uses as they are (`shell-command/src/shell_detect.rs`).
+LOGIN_SHELLS: Final = ("bash", "zsh", "sh")
 
 
 def rules_text(coven: Path) -> str:
@@ -44,17 +46,19 @@ def _too_wide(coven: Path | None) -> list[tuple[str, ...]]:
     return commands
 
 
-def bash_problem(folder: Path) -> str | None:
-    """What to say when a session in `folder` could choose the `bash` that Codex starts its hooks,
-    and what a rule lets out, with; None when it cannot. Both run outside the sandbox. Codex takes
-    the account's login shell when that is a bash, else the first `bash` on the PATH it was started
-    with (0.179.0, `shell-command/src/shell_detect.rs` and `core/src/session/mod.rs`)."""
-    if shell := login_bash():
+def shell_problem(folder: Path) -> str | None:
+    """What to say when a session in `folder` could choose or change the shell that Codex starts its
+    hooks, and what a rule lets out, with; None when it cannot. Both run outside the sandbox. Codex
+    takes the account's login shell when that is bash, zsh or sh, else the first `bash` on the PATH
+    it was started with (0.179.0, `shell_detect.rs` and `core/src/session/mod.rs`). A command that
+    names another shell from PATH gets no release from a rule (`exec_policy`)."""
+    if shell := login_shell():
         if not _changeable(shell, folder):
             return None
         return (
             f"Outside the sandbox: a session can change {shell}, the login shell that starts "
-            "Codex's hooks and allowed commands; use a bash login shell that no session can change"
+            "Codex's hooks and allowed commands; use a bash, zsh or sh login shell that no session "
+            "can change"
         )
     for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
         place = Path(entry)
@@ -67,13 +71,14 @@ def bash_problem(folder: Path) -> str | None:
     return None
 
 
-def login_bash() -> Path | None:
-    """The account's login shell when it is a bash that exists, from the password database."""
+def login_shell() -> Path | None:
+    """The account's login shell when Codex uses it as it is and it exists, from the password
+    database."""
     try:
         shell = Path(pwd.getpwuid(os.getuid()).pw_shell)
     except KeyError:
         return None
-    return shell if shell.stem == "bash" and shell.is_file() else None
+    return shell if shell.stem in LOGIN_SHELLS and shell.is_file() else None
 
 
 def _chosen_through(entry: str) -> str:
@@ -87,7 +92,8 @@ def _chosen_through(entry: str) -> str:
     return (
         "Outside the sandbox: a session can choose the `bash` that starts Codex's hooks and allowed "
         f"commands, through {where} on PATH; start Codex from a terminal whose PATH does not have "
-        "that folder in front and run this check in that same terminal, or use a bash login shell"
+        "that folder in front and run this check in that same terminal, or use a bash, zsh or sh "
+        "login shell"
     )
 
 
