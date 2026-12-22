@@ -3,8 +3,7 @@ name: shared-memory
 description: "Use when you learn a fact worth keeping for later sessions, or the user gives a standing rule (\"from now on\", \"for the rest of the session\"); to update or delete a memory entry. Holds the entry format and the commit and sync rules."
 ---
 
-The routing instructions keep the short memory rules that are always loaded. This skill holds the
-rest of the protocol.
+This skill holds the rules of the memory store.
 
 Facts that should outlive a session live in one git store, the memory store. At session start you
 get a "Shared memory" block with the store's path, the user index and the current project's index.

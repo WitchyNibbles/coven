@@ -54,6 +54,12 @@ SESSION_HOOKS: Final = {
 # What the memory skill says for Claude Code, and what it says for Codex, whose sandbox cannot
 # write the store: only `coven memory save` writes it from there.
 MEMORY_WORDING: Final = (
+    (  # Codex loads no routing instructions, so no memory rule is loaded ahead of this skill.
+        """The routing instructions keep the short memory rules that are always loaded. This skill holds the
+rest of the protocol.
+""",
+        "This skill holds the rules of the memory store.\n",
+    ),
     ("`/coven:setup`", "`coven setup`"),
     ("that turn out wrong with `git rm`.", "that turn out wrong."),
     (

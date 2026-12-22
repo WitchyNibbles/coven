@@ -267,6 +267,12 @@ def test_the_codex_skill_writes_only_through_save(tmp_path: Path) -> None:
     assert "`user/prod-*.md`" in skill  # what save refuses is the general manager's
 
 
+def test_the_codex_skill_names_no_rules_that_codex_does_not_load(tmp_path: Path) -> None:
+    skill = (_package(tmp_path) / "skills/shared-memory/SKILL.md").read_text()
+    assert "routing instructions" not in skill
+    assert "always loaded" not in skill
+
+
 def test_a_missing_hook_file_does_not_replace_existing_output(tmp_path: Path) -> None:
     source = _sources(tmp_path / "repo")
     out = tmp_path / "out"
