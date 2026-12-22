@@ -170,7 +170,7 @@ def test_allowed_interpreters_are_named_together(codex: Codex) -> None:
 
 @pytest.mark.parametrize(
     "coven",
-    [None, "project/bin/coven", "/tmp/elsewhere/coven", "/scratch-tmp/coven"],
+    [None, "/tmp/elsewhere/coven", "/scratch-tmp/coven"],
 )
 def test_a_coven_that_codex_could_change_gets_no_rule(
     codex: Codex, monkeypatch: pytest.MonkeyPatch, coven: str | None
@@ -208,6 +208,27 @@ def test_wide_rules_fail_when_coven_could_be_changed_too(codex: Codex) -> None:
         f"Store writes: no rule for {codex.project}/coven, which Codex could change",
     ]
     assert failed
+
+
+def test_a_coven_in_the_project_is_one_codex_could_change(
+    codex: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store_rules, "TEMPORARY", ())  # tmp_path is inside one of them
+    coven = _program(codex.project / "bin/coven")
+
+    assert codex.report(coven)[0] == [
+        f"Store writes: no rule for {coven}, which Codex could change"
+    ]
+
+
+def test_a_link_in_the_project_is_one_codex_could_change(
+    codex: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store_rules, "TEMPORARY", ())
+    link = codex.project / "coven"
+    link.symlink_to(_program(codex.programs / "coven"))  # a session can point it elsewhere
+
+    assert codex.report(link)[0] == [f"Store writes: no rule for {link}, which Codex could change"]
 
 
 def test_a_link_into_the_project_is_a_coven_codex_could_change(
