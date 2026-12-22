@@ -407,7 +407,8 @@ def role_file(plugin, name):
     models = dict(MODELS)
     if MISBEHAVES == "uses-an-unpriced-model":
         models["haiku"] = "claude-nobody-1"
-    return models[fields["model"]], fields["effort"]
+    # a role that names no model gets the session's own
+    return models[fields["model"]] if "model" in fields else MODEL, fields["effort"]
 
 
 def price_of(harness):

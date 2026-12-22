@@ -136,7 +136,8 @@ def _role_file(coven: Path, role: str) -> tuple[str, str]:
 def _asked_as_its_file_says(session: _Session, coven: Path, role: str) -> bool:
     model, effort = _role_file(coven, role)
     asked = [request for request in session.api.requests if request.role == role]
-    return bool(asked) and all(
+    # "" is in every name, so a file without a `model:` line would pass with any model
+    return bool(model and asked) and all(
         model in request.model and request.effort == effort and request.max_tokens == OUTPUT_BOUND
         for request in asked
     )

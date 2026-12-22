@@ -339,6 +339,20 @@ def test_preflight_fails_for_a_cli_that_ignores_an_effort_or_leaks_the_token(
     assert pilot.scratch() == []
 
 
+def test_preflight_fails_for_a_role_file_that_names_no_model(pilot: Pilot) -> None:
+    role = pilot.repo / "agents" / "explorer.md"
+    text = role.read_text(encoding="utf-8")
+    role.write_text(re.sub(r"(?m)^model: .*\n", "", text), encoding="utf-8")
+    assert role.read_text(encoding="utf-8") != text
+    commit_all(pilot.repo)
+
+    ran = pilot.command("preflight")
+
+    assert ran.returncode == 1, ran.stdout + ran.stderr
+    assert checks_that_failed(ran.stdout) == {role_check("explorer")}, ran.stdout
+    assert not (pilot.state / "preflight.json").exists()
+
+
 def test_preflight_fails_for_a_model_without_a_price(pilot: Pilot) -> None:
     pilot.install_claude("uses-an-unpriced-model")
 
