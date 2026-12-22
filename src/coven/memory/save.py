@@ -4,18 +4,20 @@ A sandboxed Codex session runs this command outside its sandbox and without a pr
 arguments from a model that may have read hostile text. So it takes one entry name and nothing
 that moves it elsewhere, and no entry that decides production approvals. The commit holds that
 entry and the INDEX.md files the store's pre-commit hook rebuilds. Nothing uncommitted is written
-over, and a commit that is refused leaves the store as it was, with what others staged still staged.
+over, and a commit that is refused leaves the store as it was. What another process changed or
+staged meanwhile stays as that process left it.
 """
 
 from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import os
 import shlex
 import stat
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -148,10 +150,8 @@ def _kept(path: Path) -> tuple[bytes, int] | None:
 
 
 def _put_back(path: Path, kept: tuple[bytes, int] | None) -> None:
-    if _kept(path) == kept:
-        return
     if kept is None:
-        path.unlink()
+        path.unlink(missing_ok=True)
     else:
         _replace(path, *kept)
 
@@ -170,19 +170,42 @@ def _index_files(root: Path, entry: Path) -> list[Path]:
 
 
 @contextlib.contextmanager
-def _restored_on_failure(paths: Sequence[Path]) -> Iterator[None]:
-    """Put each of `paths` back as it was, without the folders made for it, when the block fails."""
-    kept = {path: _kept(path) for path in paths}
-    new_folders = [folder for path in paths for folder in path.parents if not folder.exists()]
+def _undone_on_failure(undo: Callable[[], None], unfinished: str) -> Iterator[None]:
+    """Run `undo` when the block fails. When `undo` fails as well, the block's error still comes
+    first, and `unfinished` says next to it what stays behind."""
     try:
         yield
-    except BaseException:
-        for path, before in kept.items():
-            _put_back(path, before)
-        for folder in new_folders:  # the deepest of a path first
-            with contextlib.suppress(FileNotFoundError):
-                folder.rmdir()
+    except BaseException as error:
+        try:
+            undo()
+        except (CovenError, OSError) as failed:
+            raise CovenError(f"{error}\n{unfinished}: {failed}") from error
         raise
+
+
+@contextlib.contextmanager
+def _restored_on_failure(root: Path, entry: str, data: bytes | None) -> Iterator[None]:
+    """Put the entry and each INDEX.md back, without the folders made for them, when the block
+    fails. A file that no longer holds what this save or the hook wrote there is left alone."""
+    target = root / entry
+    kept = {path: _kept(path) for path in [target, *_index_files(root, target)]}
+    new_folders = [folder for path in kept for folder in path.parents if not folder.exists()]
+
+    def restore() -> None:
+        for path, before in kept.items():
+            now = _kept(path)
+            if now == before:
+                continue
+            name = path.relative_to(root).as_posix()
+            written = {data} if name == entry else _written_by_hook(root, name, entry, data)
+            if (None if now is None else now[0]) in written:
+                _put_back(path, before)
+        for folder in new_folders:  # the deepest of a path first
+            with contextlib.suppress(OSError):  # gone, or another process put a file in it
+                folder.rmdir()
+
+    with _undone_on_failure(restore, "and could not put the files back"):
+        yield
 
 
 @contextlib.contextmanager
@@ -256,12 +279,14 @@ def _rebuilt_index(
     return entries.index_text(found, origin) if found or origin is not None else None
 
 
-def _hook_loses_nothing(path: Path, index: str, entry: str, data: bytes | None) -> bool:
-    """Whether the commit keeps what the uncommitted INDEX.md `index` holds: the hook leaves the
-    file alone, or the file already holds what the hook writes."""
+def _written_by_hook(
+    path: Path, index: str, entry: str, data: bytes | None
+) -> frozenset[bytes | None]:
+    """What the store's hook writes to the INDEX.md `index` once `entry` holds `data`: one item,
+    None when it removes the file; empty when it does not touch it."""
     mode = _mode(path / index)
     if mode is not None and stat.S_ISLNK(mode):
-        return True  # the hook never writes through a link
+        return frozenset()  # the hook never writes through a link
     folder = index.rpartition("/")[0]
     tracked = [
         name
@@ -269,12 +294,27 @@ def _hook_loses_nothing(path: Path, index: str, entry: str, data: bytes | None) 
         if name.rpartition("/")[0] == folder
     ]
     if not tracked and entry.rpartition("/")[0] != folder:
-        return True  # the hook builds no index for a folder git has no file of
+        return frozenset()  # the hook builds no index for a folder git has no file of
     rebuilt = _rebuilt_index(path, folder, tracked, entry, data)
-    staged = store.git(path, "cat-file", "blob", f":{index}", check=False)
-    if rebuilt is not None and staged.returncode == 0 and staged.stdout == rebuilt:
+    return frozenset({None if rebuilt is None else rebuilt.encode("utf-8")})
+
+
+def _staged_contents(path: Path, name: str) -> bytes | None:
+    """What git's index holds as `name`; None when it has no such file."""
+    shown = store.git(path, "cat-file", "blob", f":{name}", check=False)
+    return shown.stdout.encode("utf-8") if shown.returncode == 0 else None
+
+
+def _hook_loses_nothing(path: Path, index: str, entry: str, data: bytes | None) -> bool:
+    """Whether the commit keeps what the uncommitted INDEX.md `index` holds: the hook leaves the
+    file alone, or the file already holds what the hook writes."""
+    written = _written_by_hook(path, index, entry, data)
+    if not written:
         return True
-    return _contents(path / index) == (None if rebuilt is None else rebuilt.encode("utf-8"))
+    (rebuilt,) = written
+    if rebuilt is not None and _staged_contents(path, index) == rebuilt:
+        return True
+    return _contents(path / index) == rebuilt
 
 
 def _check_nothing_is_lost(path: Path, entry: str, data: bytes | None) -> None:
@@ -311,12 +351,26 @@ def _staged_by_save(path: Path, entry: str) -> dict[str, str]:
     return found
 
 
-def _unstage(path: Path, entry: str, before: Mapping[str, str]) -> None:
-    """Give git's index back what it held `before` for the paths a save stages; the rest, staged
-    meanwhile by another process, stays."""
+def _unstage(
+    path: Path,
+    entry: str,
+    data: bytes | None,
+    before: Mapping[str, str],
+    staged: Mapping[str, str],
+) -> None:
+    """Give git's index back what it held `before`, where it holds what this save staged (`staged`,
+    taken once the entry was) or what its commit's hook did. What another process staged
+    meanwhile stays."""
     now = _staged_by_save(path, entry)
     for name in sorted(before.keys() | now.keys()):
         if before.get(name) == now.get(name):
+            continue
+        if name == entry:
+            ours = now.get(name) == staged.get(name)
+        else:
+            written = _written_by_hook(path, name, entry, data)
+            ours = _staged_contents(path, name) in written
+        if not ours:
             continue
         if name in before:
             store.git(path, "update-index", "--add", "--cacheinfo", f"{before[name]},{name}")
@@ -351,15 +405,14 @@ def _write_and_commit(path: Path, entry: str, data: bytes | None, message: str) 
     in_head = store.git(path, "cat-file", "-e", f"HEAD:{entry}", check=False).returncode == 0
     if data is None and _mode(target) is None and not in_head:
         raise CovenError(f"there is no {entry} to delete")
-    with _restored_on_failure([target, *_index_files(path, target)]):
+    with _restored_on_failure(path, entry, data):
         _write(target, data)
         before = _staged_by_save(path, entry)
         _stage(path, entry, data)
-        try:
+        staged = _staged_by_save(path, entry)
+        unstage = functools.partial(_unstage, path, entry, data, before, staged)
+        with _undone_on_failure(unstage, "and the save is still staged, as unstaging it failed"):
             _commit_staged(path, entry, message)
-        except BaseException:
-            _unstage(path, entry, before)
-            raise
 
 
 def _check_message(message: str) -> None:
@@ -378,7 +431,8 @@ def save(
 
     `CovenError` when the session has a role, `entry` is not an entry it writes, `source` is not
     the text of one, the message holds a token, uncommitted work would be lost, or the store or its
-    hook refuses; the store is then as it was.
+    hook refuses; the store is then as it was, but for what another process changed meanwhile.
+    A clean-up that fails too is said after the reason.
     """
     if ROLE_VAR in environ:
         raise CovenError(

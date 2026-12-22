@@ -18,7 +18,7 @@ from memory_support import Lab
 
 from coven import cli, config
 from coven.errors import CovenError
-from coven.memory import save
+from coven.memory import save, store
 
 ENTRY = "user/likes-tea.md"
 OLD_TEXT = "---\nname: Tea\ndescription: they like tea\n---\nGreen.\n"
@@ -555,6 +555,91 @@ def test_a_refused_commit_keeps_what_another_process_staged(memory: Memory) -> N
     assert memory.staged() == ["approvals/a.json"]
     assert not (memory.store / ENTRY).exists()
     assert not (memory.store / "user" / "INDEX.md").exists()
+
+
+def refusing_commit_hook(memory: Memory, *commands: str) -> None:
+    """A commit-msg hook that runs `commands` once the indexes are rebuilt, then refuses."""
+    script = "\n".join(["#!/bin/sh", *commands, "echo 'refused by the test' >&2", "exit 1", ""])
+    memory.put(".git/hooks/commit-msg", script).chmod(0o755)
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
+@pytest.mark.parametrize("text", [NEW_TEXT, None], ids=["write", "delete"])
+def test_a_refused_commit_keeps_what_another_process_changed(
+    memory: Memory, text: str | None, staged: bool
+) -> None:
+    memory.save()
+    theirs = {ENTRY: "their entry\n", "user/INDEX.md": "their index\n"}
+    commands = [f"echo '{line.strip()}' > {name}" for name, line in theirs.items()]
+    if staged:
+        commands.append(f"git add -- {' '.join(theirs)}")
+    refusing_commit_hook(memory, *commands)
+    head = memory.lab.git(memory.store, "rev-parse", "HEAD")
+
+    with pytest.raises(CovenError, match="refused by the test"):
+        memory.save(text=text)
+
+    assert memory.lab.git(memory.store, "rev-parse", "HEAD") == head
+    assert memory.staged() == (sorted(theirs) if staged else [])
+    for name, line in theirs.items():
+        assert (memory.store / name).read_text(encoding="utf-8") == line
+
+
+def test_a_refused_commit_keeps_an_index_another_process_staged(memory: Memory) -> None:
+    memory.save("projects/shop/build.md")
+    index = "projects/shop/INDEX.md"
+    refusing_commit_hook(memory, f"echo 'their index' > {index}", f"git add -- {index}")
+
+    with pytest.raises(CovenError, match="refused by the test"):
+        memory.save()
+
+    assert memory.staged() == [index]
+    assert memory.lab.git(memory.store, "show", f":{index}") == "their index\n"
+    assert (memory.store / index).read_text(encoding="utf-8") == "their index\n"
+    assert not (memory.store / ENTRY).exists()
+
+
+def test_a_refused_commit_keeps_a_new_folder_another_process_wrote_in(memory: Memory) -> None:
+    refusing_commit_hook(memory, "echo theirs > projects/shop/theirs.md")
+
+    with pytest.raises(CovenError, match="refused by the test"):
+        memory.save("projects/shop/build.md")
+
+    assert (memory.store / "projects" / "shop" / "theirs.md").read_text() == "theirs\n"
+    assert not (memory.store / "projects" / "shop" / "build.md").exists()
+
+
+def test_a_failed_unstage_does_not_hide_why_the_commit_failed(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store, "pause", lambda: None)
+    refusing_commit_hook(memory, ": > .git/index.lock")
+
+    with pytest.raises(CovenError) as refused:
+        memory.save()
+
+    message = str(refused.value)
+    assert "refused by the test" in message
+    assert "still staged" in message
+    assert "index.lock" in message
+    assert message.index("refused by the test") < message.index("still staged")
+    assert not (memory.store / ENTRY).exists()
+
+
+def test_a_failed_restore_does_not_hide_why_the_commit_failed(memory: Memory) -> None:
+    folder = memory.store / "user"
+    refusing_commit_hook(memory, "chmod a-w user")
+
+    try:
+        with pytest.raises(CovenError) as refused:
+            memory.save()
+    finally:
+        folder.chmod(0o755)
+
+    message = str(refused.value)
+    assert "refused by the test" in message
+    assert "could not put the files back" in message
+    assert memory.staged() == []
 
 
 def test_a_token_in_the_message_is_refused(memory: Memory) -> None:
