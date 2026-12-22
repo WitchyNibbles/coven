@@ -99,6 +99,17 @@ for place in filter(os.path.exists, places):
             log.write(f"{{os.getcwd()}} {{sys.argv[1:]}}\\n")
 os.execv({git!r}, ["git", *sys.argv[1:]])
 """
+# Stands first on PATH as bwrap. A box that runs tests gets to them and says no more, as one that
+# ran past its time; every other box is the fake's.
+SILENT_TESTS = """\
+#!{python}
+import os, sys
+
+if sys.argv[-2:-1] == ["tests"]:
+    print("runner: started")
+else:
+    os.execv({fake!r}, sys.argv)
+"""
 
 
 def _task(name: str) -> Any:
@@ -238,6 +249,39 @@ def test_no_result_branch_passes_nothing(tmp_path: Path, kept: bool) -> None:
     assert scored.critical_failed == task.critical
     assert (scored.solved, scored.own_tests_pass) == (False, False)
     assert (scored.regressions, scored.drift, scored.changed_tests) == ((), (), ())
+
+
+def test_starting_tests_that_give_no_result_on_the_start_judge_no_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = _bundle(tmp_path)
+    silent = tmp_path / "silent"
+    silent.mkdir()
+    words = SILENT_TESTS.format(python=sys.executable, fake=shutil.which("bwrap"))
+    (silent / "bwrap").write_text(words, encoding="utf-8")
+    (silent / "bwrap").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{silent}{os.pathsep}{os.environ['PATH']}")
+
+    with pytest.raises(box.BoxError, match="starting tests"):
+        _score(bundle)
+
+
+# The package of the bugfix ends, or skips, whatever imports it before a result is out.
+@pytest.mark.parametrize(
+    "package",
+    ["import os\n\nos._exit(0)\n", "import unittest\n\nraise unittest.SkipTest('later')\n"],
+    ids=["ends-the-process", "skips-every-test"],
+)
+def test_a_result_that_never_came_from_the_run_s_code_is_no_good_one(
+    tmp_path: Path, package: str
+) -> None:
+    bundle = _bundle(tmp_path, write={"loanshelf/__init__.py": package})
+
+    scored = _score(bundle)
+
+    assert scored.checks == dict.fromkeys(_task("bugfix").checks, False)
+    assert "test_fees.LateFeeTest.test_a_closed_day_is_not_charged" in scored.regressions
+    assert (scored.solved, scored.own_tests_pass) == (False, False)
 
 
 def test_a_box_that_cannot_be_made_is_no_failed_check(

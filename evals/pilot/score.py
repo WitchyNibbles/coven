@@ -24,6 +24,7 @@ from typing import Final
 
 from scratch import git
 
+from pilot.box import BoxError
 from pilot.evidence import in_box
 from pilot.fixtures import RESULT_BRANCH, Task, build_repo, load_tasks, run_checks, run_tests
 from pilot.ledger import ROUTES, Cell
@@ -156,9 +157,12 @@ def _nothing_passed(task: Task, route_note: str) -> Score:
 
 
 def _measured(task: Task, change: _Change, route_note: str) -> Score:
-    checks = run_checks(task, change.tree, change.start)
     start_tests = change.start / "tests"
-    before, now = run_tests(change.start, start_tests), run_tests(change.tree, start_tests)
+    before = run_tests(change.start, start_tests)
+    if not before:  # these are the harness's own: without them a broken test would not show
+        raise BoxError(f"{task.name}: the starting tests gave no result on the start")
+    checks = run_checks(task, change.tree, change.start)
+    now = run_tests(change.tree, start_tests)
     regressions = tuple(test for test, passed in before.items() if passed and not now.get(test))
     own = run_tests(change.tree, change.tree / "tests")
     process = [path for status, path in change.files if _is_process(change, status, path)]
