@@ -933,3 +933,59 @@ def test_a_login_check_counts_only_for_the_cli_it_ran_on(pilot: Pilot) -> None:
     pilot.done("run")
     assert [end for _, end in pilot.ends()] == ["passed", "passed", "done"]
     assert min(pilot.charges()) > 0
+
+
+def test_score_takes_a_run_whose_folder_was_never_made(pilot: Pilot) -> None:
+    order = pilot.ready()
+    pilot.done("run")
+    shutil.rmtree(pilot.state / "runs" / order[0])  # as a harness that died before making it
+
+    assert f"{order[0]}: scored" in pilot.done("score")
+
+    assert (pilot.state / "runs" / order[0] / "score.json").is_file()
+
+
+def test_score_and_report_charge_and_show_a_run_whose_harness_was_killed(pilot: Pilot) -> None:
+    order = pilot.ready()
+    pilot.control(hang=True)
+    harness = pilot.start("run")
+    try:
+        pids = pilot.waiting_pids()
+    finally:
+        harness.kill()
+        harness.communicate(timeout=60)
+    wait_until(lambda: not any(alive(pid) for pid in pids), 10)
+
+    assert f"{order[0]}: scored" in pilot.done("score")
+    out = pilot.base / "report.md"
+    pilot.done("report", "--out", str(out))
+
+    assert pilot.ends()[1:] == [(order[0], "crash")]
+    assert pilot.charges()[-1] >= CAPS["run_cap_usd"]
+    assert "no verdict, a fault" in out.read_text()
+    assert pilot.scratch() == []
+
+
+@pytest.mark.parametrize("step", ["login-check", "run"])
+def test_a_ledger_deleted_while_a_step_hangs_does_not_hide_the_spend(
+    step: str, pilot: Pilot
+) -> None:
+    if step == "run":
+        name = pilot.ready()[0]
+        pilot.control(hang=True)
+    else:
+        name = step
+        pilot.configure()
+        pilot.plan()
+        pilot.control(login="hang")
+    harness = pilot.start(step)
+    try:
+        pids = pilot.waiting_pids()
+        assert (pilot.state / "runs" / name).is_dir()
+        (pilot.state / "ledger.jsonl").unlink()
+    finally:
+        harness.kill()
+        harness.communicate(timeout=60)
+    wait_until(lambda: not any(alive(pid) for pid in pids), 10)
+
+    assert "what was spent is unknown" in pilot.refused("login-check", "--again")

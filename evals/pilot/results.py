@@ -112,6 +112,7 @@ def _score(state: Path, name: str) -> Score | None:
 def _score_cell(state: Path, task: Task, cell: Cell, run: Outcome) -> str:
     """Scores one run and writes its score; what a person has to know of it, if anything."""
     kept = state / "runs" / cell.name
+    kept.mkdir(parents=True, exist_ok=True)  # a harness can die before it makes it
     bundle = kept / "result.bundle"
     (kept / "score.json").unlink(missing_ok=True)
     try:
