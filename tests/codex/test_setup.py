@@ -1403,7 +1403,29 @@ def test_doctor_fails_when_codex_does_not_answer(
     assert lines[-1] == UNSUPPORTED
 
 
-def test_doctor_fails_on_an_old_python3(
+@pytest.mark.parametrize("pinned_python", ["#!/bin/sh\nexit 1\n", None], ids=["old", "none"])
+def test_doctor_fails_without_a_new_enough_python3_in_the_pinned_folders(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], pinned_python: str | None
+) -> None:
+    """The hook starts with the pinned PATH, so that python3 runs, whatever PATH holds."""
+    assert _setup() == 0
+    python = Path(store_rules.SEARCHED) / "python3"
+    if pinned_python is None:
+        python.unlink()
+    else:
+        python.write_text(pinned_python)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert INACTIVE in lines
+    assert (
+        f"no python3 3.12 or later in {store_rules.SEARCHED}; the hook skips the memory block "
+        "until there is one in one of those folders"
+    ) in lines
+
+
+def test_doctor_takes_no_notice_of_the_python3_on_path(
     native: FakeCodex,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1412,15 +1434,14 @@ def test_doctor_fails_on_an_old_python3(
     assert _setup() == 0
     programs = tmp_path / "programs"
     programs.mkdir()
-    (programs / "python3").write_text("#!/bin/sh\necho Python 3.11.2\n")
+    (programs / "python3").write_text("#!/bin/sh\necho Python 3.11.2\nexit 1\n")
     (programs / "python3").chmod(0o755)
     monkeypatch.setenv("PATH", f"{programs}:{os.environ['PATH']}")
 
     code, lines = _doctor(capsys)
 
-    assert code == 1
-    assert INACTIVE in lines
-    assert "python3 is 3.11.2; coven needs 3.12 or later" in lines
+    assert code == 0
+    assert ACTIVE in lines
 
 
 def _rules(fake: FakeCodex, text: str = "# mine\n") -> Path:

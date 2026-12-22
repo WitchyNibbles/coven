@@ -174,13 +174,16 @@ def _changeable_part(coven: Path, folder: Path) -> str | None:
     return None
 
 
+def has_recent_python() -> bool:
+    """Whether the `python3` of the pinned PATH, the one a pinned command runs, is new enough."""
+    python = shutil.which("python3", path=SEARCHED)
+    return python is not None and _recent(python)
+
+
 def _missing_programs() -> str:
     """What coven would not find under the rule's PATH, as words that follow "no"; "" when it
     finds both."""
-    python = shutil.which("python3", path=SEARCHED)
-    missing = (
-        [] if python and _recent(python) else ["python3 {}.{} or later".format(*PYTHON_MINIMUM)]
-    )
+    missing = [] if has_recent_python() else ["python3 {}.{} or later".format(*PYTHON_MINIMUM)]
     if shutil.which("git", path=SEARCHED) is None:
         missing.append("git")
     return " and no ".join(missing)

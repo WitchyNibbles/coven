@@ -14,7 +14,6 @@ import tomllib
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
@@ -23,7 +22,7 @@ from coven.codex import hook_state, pinned, runner, store_rules
 from coven.codex.content import PACKAGE, ROLES, SKILLS
 from coven.codex.hook_state import PLUGIN
 from coven.content import split_frontmatter
-from coven.doctor import python_version
+from coven.doctor import PYTHON_MINIMUM
 from coven.errors import CovenError
 
 MARKET: Final = "coven-native"
@@ -721,8 +720,13 @@ def _sandbox_report(home: Path) -> tuple[list[str], bool]:
 
 def _hook_problems(home: Path, source: Source) -> list[str]:
     """Why sessions would not get the shared memory, one line per reason."""
-    python = python_version(datetime.now(UTC))  # the hooks run on the `python3` of PATH
-    found = [python.detail] if python.status == "fail" else []
+    found = []
+    if not store_rules.has_recent_python():  # the hook starts with the pinned PATH
+        found.append(
+            "no python3 {}.{} or later".format(*PYTHON_MINIMUM)
+            + f" in {store_rules.SEARCHED}; the hook skips the memory block until there is one "
+            "in one of those folders"
+        )
     try:
         expected = hook_state.expected_keys(source.root / PACKAGE)
         state = hook_state.load(home, (home, Path.cwd()))
