@@ -145,7 +145,9 @@ FAILURES = (
 )
 
 
-@pytest.mark.parametrize(("name", "fault", "said"), FAILURES)
+@pytest.mark.parametrize(
+    ("name", "fault", "said"), FAILURES, ids=[f"{name}:{fault}" for name, fault, _ in FAILURES]
+)
 def test_a_case_fails_when_codex_does_not_behave(
     run_probe: RunProbe, name: str, fault: str, said: str
 ) -> None:
