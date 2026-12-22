@@ -1420,8 +1420,8 @@ def test_doctor_fails_without_a_new_enough_python3_in_the_pinned_folders(
     assert code == 1
     assert INACTIVE in lines
     assert (
-        f"no python3 3.12 or later in {store_rules.SEARCHED}; the hook skips the memory block "
-        "until there is one in one of those folders"
+        f"the first python3 in {store_rules.SEARCHED} is not 3.12 or later, or there is none; the "
+        "hook skips the memory block until the first one there is"
     ) in lines
 
 

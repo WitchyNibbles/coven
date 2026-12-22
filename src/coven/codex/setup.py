@@ -723,9 +723,9 @@ def _hook_problems(home: Path, source: Source) -> list[str]:
     found = []
     if not store_rules.has_recent_python():  # the hook starts with the pinned PATH
         found.append(
-            "no python3 {}.{} or later".format(*PYTHON_MINIMUM)
-            + f" in {store_rules.SEARCHED}; the hook skips the memory block until there is one "
-            "in one of those folders"
+            f"the first python3 in {store_rules.SEARCHED} is not "
+            + "{}.{} or later, or there is none; ".format(*PYTHON_MINIMUM)
+            + "the hook skips the memory block until the first one there is"
         )
     try:
         expected = hook_state.expected_keys(source.root / PACKAGE)
