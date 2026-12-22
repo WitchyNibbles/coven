@@ -43,6 +43,7 @@ def _total_row(cents: int) -> str:
 
 def check_half_up(_artifact: Path, _start: Path) -> None:
     expect(_price(130, 1, member=True).discount, 7)
+    expect(_price(15, 11).discount, 17)
 
 
 def check_whole_line(_artifact: Path, _start: Path) -> None:
