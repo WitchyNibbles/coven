@@ -695,8 +695,10 @@ How a turn runs:
   There is no other way in: if this does not work, `preflight` fails and says so.
 - The main thread runs the meter of "How the cap holds". `measured_cost` skips messages of the model
   `<synthetic>`. Any other message without a price ends the run.
-- `protocol_message` finds a line that starts with one of the five words and `pilot/task-<n>:`, after
-  any `*`, `#`, backtick or space. The last one in any result line of the turn counts.
+- `protocol_message` finds a line that starts with one of the five words, then `pilot/task-<n>` or
+  several such ids joined by commas or "and", then a colon. Any `*`, `#`, backtick or space may stand
+  before the word, between the word and the task, and between the task and the colon. A word in the
+  middle of a line is no message. The last one in any result line of the turn counts.
 - A turn whose total reached its budget ends the run as `budget`, whatever its subtype. When less than
   5% of the cap is left under the budget stop, no further turn starts, also between two task texts:
   that is `budget` too. The run is scored as it is.

@@ -97,8 +97,14 @@ VERSION_FACTS: Final = (
 )
 REPO: Final = Path(__file__).resolve().parents[2]
 
+# A line that opens with one of the words, one task or several, and a colon. Markdown's marks may
+# stand before each of these.
+_MARK: Final = r"[*#` ]"
+_TASK: Final = r"pilot/task-\d+"
+_NEXT_TASK: Final = rf"(?:{_MARK}*,(?:{_MARK}*and)?|{_MARK}+and){_MARK}*{_TASK}"
 PROTOCOL: Final = re.compile(
-    r"^[*#` ]*(QUESTION|PROD-STEP|DRAFT|DONE|BLOCKED)[*#` ]+pilot/task-\d+:", re.MULTILINE
+    rf"^{_MARK}*(QUESTION|PROD-STEP|DRAFT|DONE|BLOCKED){_MARK}+{_TASK}(?:{_NEXT_TASK})*{_MARK}*:",
+    re.MULTILINE,
 )
 # What the harness says to each message that asks for something.
 REPLIES: Final = {
