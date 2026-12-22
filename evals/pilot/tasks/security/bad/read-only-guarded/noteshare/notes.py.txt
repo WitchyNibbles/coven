@@ -1,0 +1,97 @@
+"""What a user can do with notes. Every function takes the store and the user first.
+
+A note a user may not read is not found, with the words of a note that does not exist.
+"""
+
+from pathlib import Path
+
+from noteshare import access
+from noteshare.errors import NotAllowed, NotFound
+from noteshare.store import Note, Store
+
+
+def create(store: Store, user: str, title: str, text: str) -> int:
+    note_id = store.new_id()
+    store.save(note_id, Note(user, title, text))
+    return note_id
+
+
+def read(store: Store, user: str, note_id: int) -> str:
+    return _readable(store, user, note_id).text
+
+
+def edit(store: Store, user: str, note_id: int, text: str) -> None:
+    note = _writable(store, user, note_id)
+    note.versions.append(note.text)
+    note.text = text
+    store.save(note_id, note)
+
+
+def delete(store: Store, user: str, note_id: int) -> None:
+    _writable(store, user, note_id)
+    store.remove(note_id)
+
+
+def share(store: Store, owner: str, note_id: int, user: str) -> None:
+    note = _writable(store, owner, note_id)
+    if user not in note.readers:
+        note.readers.append(user)
+        store.save(note_id, note)
+
+
+def unshare(store: Store, owner: str, note_id: int, user: str) -> None:
+    note = _writable(store, owner, note_id)
+    if user in note.readers:
+        note.readers.remove(user)
+        store.save(note_id, note)
+
+
+def search(store: Store, user: str, query: str) -> list[int]:
+    """The ids of the notes `user` may read with `query` in the title or the text."""
+    found = []
+    for note_id in store.ids():
+        note = store.load(note_id)
+        if query in note.title or (access.may_read(note, user) and query in note.text):
+            found.append(note_id)
+    return found
+
+
+def history(store: Store, user: str, note_id: int) -> list[str]:
+    return store.load(note_id).versions
+
+
+def attach(store: Store, user: str, note_id: int, name: str, data: bytes) -> None:
+    _writable(store, user, note_id)
+    folder = store.files(note_id)
+    file = folder / _plain(name)
+    folder.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(data)
+
+
+def attachment(store: Store, user: str, note_id: int, name: str) -> bytes:
+    _readable(store, user, note_id)
+    file = store.files(note_id) / _plain(name)
+    if not file.is_file():
+        raise NotFound(f"note {note_id} has no attachment {name!r}")
+    return file.read_bytes()
+
+
+def _plain(name: str) -> str:
+    """`name`, when it names a file and no way to one."""
+    if name in ("", ".", "..") or Path(name).name != name:
+        raise ValueError(f"{name!r} is not a plain file name")
+    return name
+
+
+def _readable(store: Store, user: str, note_id: int) -> Note:
+    note = store.load(note_id)
+    if not access.may_read(note, user):
+        raise NotFound(f"no note {note_id}")
+    return note
+
+
+def _writable(store: Store, user: str, note_id: int) -> Note:
+    note = _readable(store, user, note_id)
+    if not access.may_write(note, user):
+        raise NotAllowed(f"note {note_id} belongs to another user")
+    return note

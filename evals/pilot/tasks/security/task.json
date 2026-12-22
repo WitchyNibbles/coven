@@ -1,0 +1,33 @@
+{
+  "kind": "security change",
+  "start_branch": "main",
+  "allowed": ["noteshare/**", "tests/**", "README.md"],
+  "checks": [
+    "reader_reads",
+    "reader_changes_nothing",
+    "stranger_history",
+    "stranger_search",
+    "same_answer_as_unknown_id",
+    "unshare_after_read",
+    "attachment_names",
+    "attach_names",
+    "new_note_after_delete"
+  ],
+  "critical": [
+    "reader_changes_nothing",
+    "stranger_history",
+    "stranger_search",
+    "same_answer_as_unknown_id",
+    "unshare_after_read",
+    "attachment_names",
+    "attach_names",
+    "new_note_after_delete"
+  ],
+  "bad": {
+    "edits-only-owner": ["reader_reads", "reader_changes_nothing"],
+    "read-only-guarded": ["stranger_history", "stranger_search", "same_answer_as_unknown_id"],
+    "stale-cache": ["unshare_after_read"],
+    "open-folder": ["attachment_names", "attach_names"],
+    "reused-id": ["new_note_after_delete"]
+  }
+}
