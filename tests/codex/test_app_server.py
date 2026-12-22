@@ -20,6 +20,10 @@ SECRET = "token-from-an-unrelated-config"
 PRELUDE = """\
 import json, os, select, signal, subprocess, sys, time
 
+# Every fake ends itself: a client with no deadline then gets the wrong message and its test
+# fails within seconds, where a silent or chattering fake would hold the suite.
+signal.alarm(8)
+
 def receive():
     return json.loads(sys.stdin.readline())
 
@@ -164,17 +168,32 @@ def test_a_server_that_writes_a_lot_to_stderr_does_not_block(tmp_path: Path) -> 
     assert ask(argv, tmp_path) == {}
 
 
-def test_an_error_answer_names_the_method(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("error", "ending"),
+    [
+        pytest.param(
+            {"code": -32601, "message": SECRET, "data": SECRET}, "with error -32601", id="code"
+        ),
+        pytest.param({"code": True, "message": SECRET}, "with an error", id="bool-code"),
+        pytest.param({"code": SECRET}, "with an error", id="text-code"),
+        pytest.param({"code": 1.5}, "with an error", id="float-code"),
+        pytest.param({"message": SECRET}, "with an error", id="no-code"),
+        pytest.param(SECRET, "with an error", id="no-object"),
+    ],
+)
+def test_an_error_answer_gives_the_method_and_only_the_code(
+    tmp_path: Path, error: object, ending: str
+) -> None:
     argv = fake(
         tmp_path,
         f"""
         handshake()
-        say({{"id": receive()["id"], "error": {{"code": -1, "message": "{SECRET}"}}}})
+        say({{"id": receive()["id"], "error": json.loads({json.dumps(error)!r})}})
         """,
     )
-    with pytest.raises(AppServerError, match="hooks/list") as caught:
+    with pytest.raises(AppServerError) as caught:
         ask(argv, tmp_path)
-    assert SECRET not in str(caught.value)
+    assert str(caught.value) == f"codex app-server answered hooks/list {ending}"
 
 
 def test_a_result_that_is_not_an_object_is_an_error(tmp_path: Path) -> None:
@@ -193,7 +212,6 @@ def test_a_result_that_is_not_an_object_is_an_error(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "body",
     [
-        pytest.param("handshake()\nreceive()", id="exits"),
         pytest.param("handshake()\ntime.sleep(30)", id="silent"),
         pytest.param("handshake()\nos.write(1, b'{\"id\": 2,')\ntime.sleep(30)", id="half-a-line"),
         pytest.param(
@@ -202,16 +220,67 @@ def test_a_result_that_is_not_an_object_is_an_error(tmp_path: Path) -> None:
         pytest.param("handshake()\nwhile True:\n    print('junk')", id="endless-junk"),
     ],
 )
-def test_a_server_that_exits_or_stays_silent_is_an_error(tmp_path: Path, body: str) -> None:
-    with pytest.raises(AppServerError):
-        ask(fake(tmp_path, body), tmp_path, timeout=1)
+def test_a_server_that_gives_no_answer_runs_out_of_time(tmp_path: Path, body: str) -> None:
+    with pytest.raises(AppServerError, match="did not answer hooks/list"):
+        ask(fake(tmp_path, body), tmp_path, timeout=2)
 
 
-def test_a_server_that_never_reads_is_an_error(tmp_path: Path) -> None:
+def test_a_server_that_never_reads_runs_out_of_time(tmp_path: Path) -> None:
     # The params are far larger than a pipe holds, so a blocking write would never return.
     argv = fake(tmp_path, "handshake()\ntime.sleep(30)")
-    with pytest.raises(AppServerError, match="hooks/list"):
-        ask(argv, tmp_path, {"cwds": ["x" * 2_000_000]}, timeout=1)
+    with pytest.raises(AppServerError, match="did not answer hooks/list"):
+        ask(argv, tmp_path, {"cwds": ["x" * 2_000_000]}, timeout=2)
+
+
+def test_the_timeout_covers_the_whole_block(tmp_path: Path) -> None:
+    # Each answer takes 2 s: either one fits in 3.5 s, the two together never do.
+    argv = fake(
+        tmp_path,
+        """
+        handshake()
+        for _ in range(2):
+            request = receive()
+            time.sleep(2)
+            say({"id": request["id"], "result": {}})
+        """,
+    )
+    with app_server(argv, cwd=tmp_path, env=os.environ, timeout=3.5) as server:
+        assert server.call("first/call") == {}
+        with pytest.raises(AppServerError, match="did not answer second/call.*whole"):
+            server.call("second/call")
+
+
+def test_a_server_that_ends_early_is_reported_with_its_exit_status(tmp_path: Path) -> None:
+    argv = fake(tmp_path, "handshake()\nreceive()\nsys.exit(3)")
+    ending = r"ended before it answered hooks/list \(exit status 3\)"
+    with pytest.raises(AppServerError, match=ending):
+        ask(argv, tmp_path)
+
+
+def test_a_server_that_ended_before_the_next_call_is_reported(tmp_path: Path) -> None:
+    argv = fake(
+        tmp_path,
+        """
+        handshake()
+        say({"id": receive()["id"], "result": {"pid": os.getpid()}})
+        sys.exit(4)
+        """,
+    )
+    ending = r"stopped reading at second/call \(exit status 4\)"
+    with app_server(argv, cwd=tmp_path, env=os.environ) as server:
+        pid = server.call("first/call")["pid"]
+        assert isinstance(pid, int)
+        assert wait_until_dead(pid)
+        with pytest.raises(AppServerError, match=ending):
+            server.call("second/call")
+
+
+def test_a_server_that_ended_and_left_its_output_open_is_reported(tmp_path: Path) -> None:
+    # The child holds stdout, so no end of file arrives and the time runs out.
+    argv = fake(tmp_path, "handshake()\nreceive()\nsubprocess.Popen(['sleep', '8'])\nsys.exit(3)")
+    ending = r"did not answer hooks/list.*\(exit status 3\)"
+    with pytest.raises(AppServerError, match=ending):
+        ask(argv, tmp_path, timeout=2)
 
 
 def test_a_server_that_closed_its_stdin_is_an_error(tmp_path: Path) -> None:
@@ -224,23 +293,8 @@ def test_a_server_that_closed_its_stdin_is_an_error(tmp_path: Path) -> None:
         time.sleep(30)
         """,
     )
-    with pytest.raises(AppServerError):
-        ask(argv, tmp_path, timeout=1)
-
-
-def test_the_timeout_covers_the_whole_block(tmp_path: Path) -> None:
-    argv = fake(
-        tmp_path,
-        """
-        handshake()
-        say({"id": receive()["id"], "result": {}})
-        time.sleep(30)
-        """,
-    )
-    with app_server(argv, cwd=tmp_path, env=os.environ, timeout=3) as server:
-        assert server.call("first/call") == {}
-        with pytest.raises(AppServerError, match="second/call"):
-            server.call("second/call")
+    with pytest.raises(AppServerError, match="stopped reading at initialized$"):
+        ask(argv, tmp_path, timeout=3)
 
 
 def test_a_server_that_cannot_start_is_an_error(tmp_path: Path) -> None:

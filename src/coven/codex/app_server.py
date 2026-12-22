@@ -1,8 +1,8 @@
 """Ask `codex app-server` a few questions, one JSON object per line on its stdin and stdout.
 
 It runs on a user's machine, so every wait ends at one deadline for the whole block, the server's
-group is stopped on the way out, and nothing it printed reaches an error message: its answers can
-hold unrelated config.
+group is stopped on the way out, and of what it printed only an error's number reaches a message:
+its answers can hold unrelated config.
 """
 
 import contextlib
@@ -22,6 +22,8 @@ from coven.proc import signals_end_group, start_group, stop_group
 
 # What the server gets to end on TERM before the KILL.
 STOP_GRACE: Final = 1.0
+# What a server that closed a pipe gets to exit, so that its status can be reported.
+_EXIT_WAIT: Final = 1.0
 _CHUNK: Final = 65536
 
 
@@ -32,10 +34,17 @@ class AppServerError(CovenError):
 class AppServer:
     """A conversation with a running app-server; `app_server` makes one."""
 
-    def __init__(self, stdin: IO[bytes], stdout: IO[bytes], timeout: float) -> None:
+    def __init__(
+        self,
+        process: subprocess.Popen[bytes],
+        stdin: IO[bytes],
+        stdout: IO[bytes],
+        timeout: float,
+    ) -> None:
         # The pipes, not their numbers: once closed, a number can name another file.
         # A write to a server that stopped reading must not outlast the deadline either.
         os.set_blocking(stdin.fileno(), False)
+        self._process = process
         self._stdin = stdin
         self._stdout = stdout
         self._timeout = timeout
@@ -52,7 +61,8 @@ class AppServer:
         self._send(request, method)
         answer = self._answer(method)
         if "error" in answer:
-            raise AppServerError(f"codex app-server answered {method} with an error")
+            name = _error_name(answer["error"])
+            raise AppServerError(f"codex app-server answered {method} with {name}")
         result = answer.get("result")
         if not isinstance(result, dict):
             raise AppServerError(f"codex app-server gave no result object for {method}")
@@ -69,7 +79,9 @@ class AppServer:
             try:
                 unsent = unsent[os.write(self._stdin.fileno(), unsent) :]
             except BrokenPipeError as error:
-                raise AppServerError(f"codex app-server stopped reading at {method}") from error
+                raise AppServerError(
+                    f"codex app-server stopped reading at {method}{self._exit_note()}"
+                ) from error
 
     def _answer(self, method: str) -> dict[str, object]:
         """The next line that answers the last request; every other line is skipped."""
@@ -92,7 +104,9 @@ class AppServer:
             self._wait(self._stdout, selectors.EVENT_READ, method)
             chunk = os.read(self._stdout.fileno(), _CHUNK)
             if not chunk:
-                raise AppServerError(f"codex app-server ended before it answered {method}")
+                raise AppServerError(
+                    f"codex app-server ended before it answered {method}{self._exit_note()}"
+                )
             self._unread += chunk
         line = bytes(self._unread[:end])
         del self._unread[: end + 1]
@@ -105,8 +119,24 @@ class AppServer:
             selector.register(pipe, event)
             if remaining <= 0 or not selector.select(remaining):
                 raise AppServerError(
-                    f"codex app-server did not answer {method} within {self._timeout:g} s"
+                    f"codex app-server did not answer {method}; the {self._timeout:g} s for the"
+                    f" whole app-server session ran out{self._exit_note()}"
                 )
+
+    def _exit_note(self) -> str:
+        """The server's exit status, for the end of an error message; empty while it runs."""
+        left = max(0.0, self._deadline - time.monotonic())
+        try:
+            status = self._process.wait(timeout=min(left, _EXIT_WAIT))
+        except subprocess.TimeoutExpired:
+            return ""
+        return f" (exit status {status})"
+
+
+def _error_name(error: object) -> str:
+    """The error's number when it has one; never its message or data."""
+    code = error.get("code") if isinstance(error, dict) else None
+    return f"error {code}" if type(code) is int else "an error"
 
 
 def _coven_version() -> str:
@@ -148,7 +178,7 @@ def app_server(
         try:
             guard.arm(process.pid)
             stdin, stdout = pipes
-            server = AppServer(stdin, stdout, timeout)
+            server = AppServer(process, stdin, stdout, timeout)
             server._initialize(client)
             yield server
         finally:
