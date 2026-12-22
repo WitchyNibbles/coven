@@ -412,6 +412,11 @@ def _token_pipe(token: str) -> Iterator[int]:
         os.close(read_end)
 
 
+def _read(job: _Job) -> Reading:
+    """The run's transcripts, read from a copy under its root that no box holds."""
+    return read_home(job.home, scratch=job.host)
+
+
 def _unreadable(reading: Reading) -> str:
     """Why the transcripts cannot tell what was spent; "" when they can."""
     if not reading.clean:
@@ -421,7 +426,7 @@ def _unreadable(reading: Reading) -> str:
 
 def _cut(job: _Job, run: _Run) -> str:
     """Why the running turn must be killed; "" to let it go on."""
-    reading = read_home(job.home)
+    reading = _read(job)
     if fault := _unreadable(reading):
         run.reason = fault
         return "crash"
@@ -583,7 +588,7 @@ def _spent_up(job: _Job, run: _Run, total: float | None, measured: float) -> boo
 
 def _judge(job: _Job, run: _Run, heard: _Heard, code: int) -> tuple[str, str]:
     """The end a turn that ended by itself brings, and why; "" when the PM's message decides."""
-    reading = read_home(job.home)
+    reading = _read(job)
     if fault := _unreadable(reading):
         return "crash", fault
     if not heard.results:
@@ -632,7 +637,7 @@ def _take_turn(job: _Job, run: _Run, message: str) -> tuple[str, str]:
         complaint = errors.read().decode(errors="replace")
     run.turns += 1
     found = _note(run, heard)
-    measured = read_home(job.home).measured
+    measured = _read(job).measured
     end, reason = (killed, "") if killed else _judge(job, run, heard, code)
     if not killed:
         run.settled = _settled(heard, measured)
@@ -820,7 +825,7 @@ def _outcome(run: _Run, reading: Reading, evidence: _Evidence, facts: dict[str, 
 def _close(job: _Job, run: _Run, facts: dict[str, str]) -> Outcome:
     """Read all that scoring needs before the root goes, keep it masked, and settle the end."""
     # First: reading the repo runs what its config names, in a box that holds these files.
-    reading = read_home(job.home)
+    reading = _read(job)
     leaked = False
     try:
         leaked = _keep_session(job)

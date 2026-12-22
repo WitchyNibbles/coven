@@ -388,20 +388,29 @@ def _reading(folder: Path, *, clean: bool) -> Reading:
     )
 
 
-def read_home(home: Path) -> Reading:
+def read_home(home: Path, *, scratch: Path | None = None) -> Reading:
     """The transcripts of the home at `home`, or of the run whose root `home` is: a scratch folder
     by its name, with the home at `box/home`. Only a root is looked below: what an agent makes in
-    its home must not stand for the run, since of one message id the oldest copy counts."""
-    below = ("box", "home") if home.name.startswith(ROOT_PREFIX) else ()
-    with tempfile.TemporaryDirectory(prefix="coven-pilot-meter-") as folder:
+    its home must not stand for the run, since of one message id the oldest copy counts.
+
+    The copy it reads is made in `scratch`, and in the root itself for a root, so that `recover`
+    deletes what a killed harness leaves; with neither, in the temp folder."""
+    below: tuple[str, ...] = ()
+    if home.name.startswith(ROOT_PREFIX):
+        below, scratch = ("box", "home"), home if home.is_dir() else scratch
+    with tempfile.TemporaryDirectory(prefix="meter-", dir=scratch) as folder:
         mirror = Path(folder)
         return _reading(mirror, clean=copy_transcripts(home, mirror / "home", below=below))
 
 
 def measured_cost(home: Path) -> float | None:
     """What the messages of the transcripts under `home` or under a run's root cost; None when
-    one has no price. It takes whatever a dead run left there."""
-    return read_home(home).measured
+    one has no price or when no copy can be made to read. It takes whatever a dead run left
+    there."""
+    try:
+        return read_home(home).measured
+    except OSError:
+        return None
 
 
 def in_flight(home: Path) -> float:

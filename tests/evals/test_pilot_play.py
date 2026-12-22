@@ -664,11 +664,11 @@ def test_nothing_is_left_of_a_turn_whose_meter_breaks(
     pid_file, left_alone = tmp_path / "child.pid", tmp_path / "left-alone"
     real, broken = rig.play.read_home, []
 
-    def breaks_once(*given: Any) -> Any:
+    def breaks_once(*given: Any, **named: Any) -> Any:
         if not broken and pid_file.exists() and pid_file.read_text():
             broken.append(True)
             raise OSError("the disk is gone")
-        return real(*given)
+        return real(*given, **named)
 
     monkeypatch.setattr(rig.play, "read_home", breaks_once)
     then = {"shell": f'touch "{left_alone}"'}  # reached only by a CLI that was not ended
@@ -1023,7 +1023,42 @@ def test_measured_cost_never_raises_on_what_a_dead_run_left(
     assert rig.play.in_flight(home) >= 0
 
 
+def test_measured_cost_of_a_root_that_takes_no_copy_is_unknown(rig: Rig, tmp_path: Path) -> None:
+    root = tmp_path / "coven-pilot-dead"
+    session_home(root / "box/home", [reply("2026-01-01", "m1", context=1000)])
+    root.chmod(0o500)
+
+    try:
+        measured = rig.play.measured_cost(root)
+    finally:
+        root.chmod(0o700)
+
+    assert measured is None
+
+
 # What a run keeps
+
+
+def test_the_meter_copies_the_transcripts_only_under_the_runs_root(
+    rig: Rig, meter: ModuleType, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A harness that is killed leaves no transcript where `recover` would not delete it."""
+    real, copies = meter.read_sessions, []
+
+    def recorded(folder: Path) -> Any:
+        copies.append(folder)
+        return real(folder)
+
+    monkeypatch.setattr(meter, "read_sessions", recorded)
+    rig.run(root, done(1, 0.1, solve()))
+    in_play = len(copies)
+
+    rig.play.measured_cost(root)
+
+    assert in_play >= 2
+    assert len(copies) == in_play + 1
+    assert all(copy.is_relative_to(root) for copy in copies)
+    assert not any(copy.is_relative_to(root / "box") for copy in copies)  # nothing an agent sees
 
 
 EVIDENCE = [
