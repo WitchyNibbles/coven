@@ -218,12 +218,15 @@ def _readable_diff(task: Task, bundle: Path | None) -> str:
         return "" if change is None else _diff(change)
 
 
-def _page(label: str, diff: str) -> str:
-    """What the person reads under `label`."""
+def _page(label: str, task: Task, diff: str) -> str:
+    """What the person reads under `label`: what was asked, the same for both routes of a task, and
+    what came of it."""
+    asked = "\n\n".join(task.texts)
+    head = f"Diff {label}\n\nWhat was asked:\n\n{asked}\n\n"
     if not diff:
-        return f"Diff {label}\n\n{NOTHING}"
+        return head + NOTHING
     questions = "".join(f"- {question}\n" for question in QUESTIONS)
-    return f"Diff {label}\n\n{questions}\n{diff}"
+    return f"{head}{questions}\n{diff}"
 
 
 def _sheet(diffs: Mapping[str, str]) -> str:
@@ -258,7 +261,8 @@ def write_blind_diffs(state: Path, seed: int) -> None:
         diffs[label] = _readable_diff(tasks[cell.task], bundle if bundle.is_file() else None)
     blind.mkdir(exist_ok=True)
     for label, diff in diffs.items():  # in the order of the labels, which says nothing
-        (blind / f"{label}.diff").write_text(_page(label, diff), encoding="utf-8")
+        page = _page(label, tasks[labelled[label].task], diff)
+        (blind / f"{label}.diff").write_text(page, encoding="utf-8")
     cells = {label: cell.name for label, cell in labelled.items()}
     (state / "blind-cells.json").write_text(json.dumps(cells, indent=2) + "\n", encoding="utf-8")
     sheet.write_text(_sheet(diffs), encoding="utf-8")

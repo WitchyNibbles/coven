@@ -472,6 +472,19 @@ def test_a_scoring_that_broke_off_before_the_sheet_can_be_run_again(tmp_path: Pa
     assert set(_labels(state).values()) == _cell_names()
 
 
+def test_the_reader_gets_what_was_asked_with_each_diff(tmp_path: Path) -> None:
+    state = _blind_state(tmp_path)
+    tasks = {task.name: task for task in fixtures.load_tasks()}
+
+    score.write_blind_diffs(state, 7)
+
+    for label, cell in _labels(state).items():
+        page = (state / f"blind/{label}.diff").read_text(encoding="utf-8")
+        texts = tasks[cell.rsplit("-", 1)[0]].texts
+        assert all(text in page for text in texts), cell
+        assert not {"adaptive", "default"} & set(page.split("diff --git")[0].lower().split())
+
+
 def test_an_attributes_file_of_the_agent_s_does_not_hide_a_change_from_the_reader(
     tmp_path: Path,
 ) -> None:
