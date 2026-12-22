@@ -22,6 +22,7 @@ import contextlib
 import errno
 import os
 import platform
+import select
 import shutil
 import socket
 import socketserver
@@ -260,6 +261,7 @@ class BoxRun(TypedDict):
     env: Mapping[str, str]  # the whole environment of the command
     timeout: float
     read_only: NotRequired[Mapping[Path, Path] | None]  # as in `box_argv`
+    stdin: NotRequired[bytes]  # no more than a pipe takes at once
 
 
 def run_boxed(
@@ -267,19 +269,29 @@ def run_boxed(
 ) -> subprocess.CompletedProcess[bytes]:
     """Run `command` in a box to its end, or to `timeout`; nothing of it is left either way.
 
-    stdin is /dev/null. A timeout raises `subprocess.TimeoutExpired` with the output so far.
+    stdin is /dev/null, or a pipe with `stdin`, which what reads it gets once. A timeout raises
+    `subprocess.TimeoutExpired` with the output so far.
     """
-    env, timeout = run["env"], run["timeout"]
+    env, timeout, given = run["env"], run["timeout"], run.get("stdin")
+    if given is not None and len(given) > select.PIPE_BUF:  # the write could outlast `timeout`
+        raise BoxError(f"stdin has {len(given)} bytes, more than a pipe takes at once")
     with (
         box_argv(root, cwd, command, read_only=run.get("read_only")) as box,
         tempfile.TemporaryFile() as out,
         tempfile.TemporaryFile() as err,
     ):
         argv = box.argv
-        process = start_group(argv, stdout=out, stderr=err, env=dict(env), pass_fds=box.pass_fds)
+        process = start_group(
+            argv,
+            stdin=subprocess.DEVNULL if given is None else subprocess.PIPE,
+            stdout=out,
+            stderr=err,
+            env=dict(env),
+            pass_fds=box.pass_fds,
+        )
         try:
             try:
-                process.wait(timeout=timeout)
+                process.communicate(given, timeout=timeout)  # writes `given`, then waits
             finally:
                 code = stop_group(process, STOP_GRACE)
         except subprocess.TimeoutExpired:

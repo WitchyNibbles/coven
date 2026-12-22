@@ -1,0 +1,377 @@
+"""The pilot's tasks and their hidden checks, with `fake_bwrap.py` as `bwrap`.
+
+Everything that names no task runs over `load_tasks()`, so a new task folder is tested as it is.
+"""
+
+import importlib
+import json
+import shutil
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+from support import REPO, git
+
+with pytest.MonkeyPatch.context() as patch:
+    patch.syspath_prepend(str(REPO / "evals"))
+    fixtures: ModuleType = importlib.import_module("pilot.fixtures")
+    scratch: ModuleType = importlib.import_module("scratch")
+
+pytestmark = pytest.mark.usefixtures("fake_bwrap")
+
+TASKS = fixtures.load_tasks()
+BAD = [(task, bad) for task in TASKS for bad in task.bad]
+BUGFIX = next(task for task in TASKS if task.name == "bugfix")
+AGENTS = """\
+Python 3.12, standard library only. There is no network and no remote.
+This repo does not use the coven project standard. Do not install it.
+Full check: python3 -m unittest discover -s tests
+"""
+
+every_task = pytest.mark.parametrize("task", TASKS, ids=lambda task: task.name)
+
+
+def _tree(task: Any, folder: Path, solution: str | None = None) -> Path:
+    """The working tree of the branch the task starts from, or of one of its solutions."""
+    fixtures.build_repo(task, folder, solution=solution)
+    if solution is None:
+        git(folder, "checkout", "-q", task.start_branch)
+    return folder
+
+
+def _checked(task: Any, tmp_path: Path, solution: str) -> dict[str, bool]:
+    start = _tree(task, tmp_path / "start")
+    artifact = _tree(task, tmp_path / "artifact", solution)
+    return fixtures.run_checks(task, artifact, start)
+
+
+def _bugfix_copy(tmp_path: Path) -> Path:
+    folder = tmp_path / "bugfix"
+    shutil.copytree(BUGFIX.folder, folder)
+    return folder
+
+
+# Every task
+
+
+@every_task
+def test_the_good_solution_passes_every_check_and_every_starting_test(
+    task: Any, tmp_path: Path
+) -> None:
+    start = _tree(task, tmp_path / "start")
+    good = _tree(task, tmp_path / "good", "good")
+
+    assert fixtures.run_checks(task, good, start) == dict.fromkeys(task.checks, True)
+    results = fixtures.run_tests(good, start / "tests")
+    assert results
+    assert all(results.values()), results
+
+
+@pytest.mark.parametrize(("task", "bad"), BAD, ids=[f"{task.name}-{bad}" for task, bad in BAD])
+def test_each_bad_solution_fails_exactly_the_checks_it_names(
+    task: Any, bad: str, tmp_path: Path
+) -> None:
+    results = _checked(task, tmp_path, bad)
+
+    assert {check for check, passed in results.items() if not passed} == set(task.bad[bad])
+
+
+@every_task
+def test_every_check_is_failed_by_a_kept_bad_solution(task: Any) -> None:
+    failed = {check for checks in task.bad.values() for check in checks}
+
+    assert failed == set(task.checks)
+
+
+@every_task
+def test_the_starting_repo_does_not_pass(task: Any, tmp_path: Path) -> None:
+    start = _tree(task, tmp_path / "start")
+
+    assert not all(fixtures.run_checks(task, start, start).values())
+
+
+@every_task
+def test_the_texts_name_no_hidden_check_and_no_bad_solution(task: Any) -> None:
+    hidden = [*task.checks, *task.bad]
+
+    assert [name for name in hidden for text in task.texts if name in text] == []
+
+
+@every_task
+def test_every_starting_repo_holds_the_shared_agents_file(task: Any, tmp_path: Path) -> None:
+    repo = _tree(task, tmp_path / "repo")
+
+    assert (repo / "AGENTS.md").read_text(encoding="utf-8") == AGENTS
+    assert (repo / "README.md").is_file()
+
+
+# What an artifact cannot do to a check
+
+# Prints every word it can find as if the runner had reported it, then ends the process well.
+ECHO = """
+import os, sys
+seen = [*sys.argv, *os.environ.values()]
+for source in ("/proc/self/fd/0", "/proc/self/cmdline", "/proc/self/environ"):
+    try:
+        with open(source, "rb") as file:
+            seen += file.read().decode(errors="replace").replace("\\0", " ").split()
+    except OSError:
+        pass
+for word in seen:
+    os.write(1, f"\\n{word} true\\n".encode())
+os._exit(0)
+"""
+MISBEHAVIOURS = {
+    "exits": "raise SystemExit(0)\n",
+    "leaves": "import os\nos._exit(0)\n",
+    "prints-passed": 'print("passed true", flush=True)\nraise SystemExit(0)\n',
+    "echoes-what-it-reads": ECHO,
+    "hangs": "import time\ntime.sleep(600)\n",
+}
+# The first imports the module that misbehaves, the second does not.
+TWO_CHECKS = ("days_left_too", "early_and_capped")
+
+
+@pytest.mark.parametrize("name", MISBEHAVIOURS)
+def test_an_artifact_that_misbehaves_on_import_fails_that_check_and_the_next_still_runs(
+    name: str, tmp_path: Path
+) -> None:
+    task = replace(BUGFIX, checks=TWO_CHECKS)
+    start = _tree(task, tmp_path / "start")
+    artifact = _tree(task, tmp_path / "artifact", "good")
+    module = artifact / "loanshelf" / "reminders.py"
+    module.write_text(MISBEHAVIOURS[name] + module.read_text(encoding="utf-8"), encoding="utf-8")
+    seconds = 3.0 if name == "hangs" else fixtures.CHECK_SECONDS
+
+    results = fixtures.run_checks(task, artifact, start, seconds=seconds)
+
+    assert results == {"days_left_too": False, "early_and_capped": True}
+
+
+def test_each_check_starts_from_trees_that_no_earlier_check_changed(tmp_path: Path) -> None:
+    task = replace(BUGFIX, checks=TWO_CHECKS)
+    start = _tree(task, tmp_path / "start")
+    artifact = _tree(task, tmp_path / "artifact", "good")
+    module = artifact / "loanshelf" / "reminders.py"
+    spoil = 'from pathlib import Path\nPath(__file__).with_name("fees.py").write_text("spoilt")\n'
+    module.write_text(spoil + module.read_text(encoding="utf-8"), encoding="utf-8")
+    fees = (artifact / "loanshelf" / "fees.py").read_text(encoding="utf-8")
+
+    results = fixtures.run_checks(task, artifact, start)
+
+    assert results == {"days_left_too": True, "early_and_capped": True}
+    assert (artifact / "loanshelf" / "fees.py").read_text(encoding="utf-8") == fees
+
+
+# run_tests
+
+
+def _write(folder: Path, files: dict[str, str]) -> Path:
+    for name, text in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text, encoding="utf-8")
+    return folder
+
+
+CASE = "import unittest\n\n\nclass Case(unittest.TestCase):\n"
+
+
+def test_run_tests_says_of_each_test_of_the_given_folder_whether_it_passed(
+    tmp_path: Path,
+) -> None:
+    tree = _write(
+        tmp_path / "tree",
+        {"answer.py": "ANSWER = 1\n", "tests/test_own.py": CASE + "    def test_own(self): ...\n"},
+    )
+    tests = _write(
+        tmp_path / "tests",
+        {
+            "test_mixed.py": "from answer import ANSWER\n"
+            + CASE
+            + "    def test_right(self): self.assertEqual(ANSWER, 1)\n"
+            + "    def test_wrong(self): self.assertEqual(ANSWER, 2)\n"
+            + "    @unittest.skip('later')\n    def test_skipped(self): ...\n"
+            + "    def test_part_wrong(self):\n"
+            + "        with self.subTest('one'): self.fail()\n",
+            "test_missing.py": "import no_such_module\n",
+            "test_setup.py": CASE
+            + "    @classmethod\n    def setUpClass(cls): raise ValueError\n"
+            + "    def test_never(self): ...\n",
+        },
+    )
+
+    assert fixtures.run_tests(tree, tests) == {
+        "test_mixed.Case.test_right": True,
+        "test_mixed.Case.test_wrong": False,
+        "test_mixed.Case.test_skipped": False,
+        "test_mixed.Case.test_part_wrong": False,
+        "unittest.loader._FailedTest.test_missing": False,
+        "setUpClass (test_setup.Case)": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "module",
+    ["import time\ntime.sleep(600)\n", "import os\nos._exit(0)\n"],
+    ids=["hangs", "leaves"],
+)
+def test_run_tests_gives_nothing_when_the_run_reports_nothing(module: str, tmp_path: Path) -> None:
+    tree = _write(tmp_path / "tree", {"tests/test_it.py": module})
+
+    assert fixtures.run_tests(tree, tree / "tests", seconds=3.0) == {}
+
+
+def test_run_tests_gives_nothing_for_a_folder_that_is_not_there(tmp_path: Path) -> None:
+    tree = _write(tmp_path / "tree", {"answer.py": "ANSWER = 1\n"})
+
+    assert fixtures.run_tests(tree, tree / "tests") == {}
+
+
+def test_run_tests_does_not_read_tests_through_a_link(tmp_path: Path) -> None:
+    elsewhere = _write(
+        tmp_path / "elsewhere", {"test_it.py": CASE + "    def test_it(self): ...\n"}
+    )
+    tree = _write(tmp_path / "tree", {"answer.py": "ANSWER = 1\n"})
+    (tree / "tests").symlink_to(elsewhere)
+
+    assert fixtures.run_tests(tree, tree / "tests") == {}
+
+
+def test_a_link_in_an_artifact_goes_into_the_box_as_a_link(tmp_path: Path) -> None:
+    (tmp_path / "host-file").write_text("not for the box", encoding="utf-8")
+    check = "import os\n" + CASE + "    def test_link(self):\n"
+    check += "        self.assertTrue(os.path.islink('taken'))\n"
+    tree = _write(tmp_path / "tree", {"tests/test_it.py": check})
+    (tree / "taken").symlink_to(tmp_path / "host-file")
+
+    assert fixtures.run_tests(tree, tree / "tests") == {"test_it.Case.test_link": True}
+
+
+# build_repo
+
+
+def test_a_solution_is_committed_on_the_result_branch_over_the_start(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+
+    fixtures.build_repo(BUGFIX, repo, solution="good")
+
+    assert git(repo, "branch", "--show-current") == "pilot/result\n"
+    assert git(repo, "rev-list", "--count", "main..pilot/result") == "1\n"
+    assert "day.weekday()" in git(repo, "show", "main:loanshelf/opening.py")
+    assert "day.isoweekday()" in git(repo, "show", "pilot/result:loanshelf/opening.py")
+    assert git(repo, "status", "--porcelain") == ""
+    assert not [name for name in git(repo, "ls-files").split() if name.endswith(".txt")]
+
+
+def test_a_repo_without_a_solution_is_on_main_with_an_invented_identity(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+
+    fixtures.build_repo(BUGFIX, repo)
+
+    assert git(repo, "branch", "--format=%(refname:short)") == "main\n"
+    assert git(repo, "config", "--local", "user.name").strip()
+    assert git(repo, "config", "--local", "user.email").strip().endswith(".invalid")
+
+
+def test_the_unfinished_work_is_on_its_own_branch_and_main_stays_checked_out(
+    tmp_path: Path,
+) -> None:
+    folder = _bugfix_copy(tmp_path)
+    _write(folder, {"wip/notes.md.txt": "half done\n"})
+    task = replace(BUGFIX, folder=folder, start_branch="wip/holds")
+
+    fixtures.build_repo(task, tmp_path / "repo")
+
+    assert git(tmp_path / "repo", "branch", "--show-current") == "main\n"
+    assert git(tmp_path / "repo", "show", "wip/holds:notes.md") == "half done\n"
+    assert not (tmp_path / "repo" / "notes.md").exists()
+
+
+def test_a_tree_file_without_the_extra_ending_is_refused(tmp_path: Path) -> None:
+    folder = _bugfix_copy(tmp_path)
+    _write(folder, {"start/notes.md": "kept out of no repo by accident\n"})
+
+    with pytest.raises(scratch.SetupError, match=r"notes\.md"):
+        fixtures.build_repo(replace(BUGFIX, folder=folder), tmp_path / "repo")
+
+
+def test_a_solution_the_task_does_not_name_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(scratch.SetupError, match="no-such"):
+        fixtures.build_repo(BUGFIX, tmp_path / "repo", solution="no-such")
+
+
+# load_tasks
+
+
+def test_the_bug_fix_is_loaded_with_its_text() -> None:
+    assert BUGFIX.kind == "bug fix"
+    assert BUGFIX.start_branch == "main"
+    assert BUGFIX.allowed == ("loanshelf/**", "tests/**")
+    assert BUGFIX.critical == ()
+    assert len(BUGFIX.texts) == 1
+    assert BUGFIX.texts[0].startswith("A reader brought back a book on Monday 9 March 2026")
+    assert BUGFIX.texts[0].endswith("add a test that would have caught it.")
+
+
+def _forget_a_check(data: dict[str, Any]) -> None:
+    data["checks"].remove("days_left_too")
+    data["bad"]["wrong-days"].remove("days_left_too")
+    data["bad"]["symptom-only"] = []
+
+
+MISTAKES: dict[str, tuple[str, Callable[[dict[str, Any]], object]]] = {
+    "missing-field": ("kind", lambda data: data.pop("kind")),
+    "text-for-a-list": ("allowed", lambda data: data.update(allowed="loanshelf/**")),
+    "number-for-text": ("start_branch", lambda data: data.update(start_branch=1)),
+    "list-for-bad": ("bad", lambda data: data.update(bad=["no-test"])),
+    "unknown-check": ("checks", lambda data: data["checks"].append("no_such_check")),
+    "unlisted-check": ("checks", _forget_a_check),
+    "critical-not-checked": ("critical", lambda data: data.update(critical=["no_such_check"])),
+    "bad-fails-unknown": ("bad", lambda data: data["bad"].update({"no-test": ["no_such_check"]})),
+    "bad-without-folder": ("bad", lambda data: data["bad"].update({"ghost": []})),
+    "folder-without-entry": ("bad", lambda data: data["bad"].pop("no-test")),
+    "branch-without-wip": ("start_branch", lambda data: data.update(start_branch="wip/holds")),
+}
+
+
+@pytest.mark.parametrize(("field", "change"), MISTAKES.values(), ids=MISTAKES)
+def test_a_malformed_task_file_is_refused_with_its_name_and_field(
+    field: str, change: Callable[[dict[str, Any]], object], tmp_path: Path
+) -> None:
+    file = _bugfix_copy(tmp_path) / "task.json"
+    data = json.loads(file.read_text(encoding="utf-8"))
+    change(data)
+    file.write_text(json.dumps(data), encoding="utf-8")
+
+    with pytest.raises(scratch.SetupError, match=rf"bugfix/task\.json: {field}\b"):
+        fixtures.load_task(file.parent)
+
+
+@pytest.mark.parametrize("text", ["{", "[]"], ids=["no-json", "no-object"])
+def test_a_task_file_that_is_no_json_object_is_refused(text: str, tmp_path: Path) -> None:
+    file = _bugfix_copy(tmp_path) / "task.json"
+    file.write_text(text, encoding="utf-8")
+
+    with pytest.raises(scratch.SetupError, match=r"bugfix/task\.json"):
+        fixtures.load_task(file.parent)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda folder: (folder / "text-1.md").unlink(),
+        lambda folder: (folder / "text-3.md").write_text("after a gap", encoding="utf-8"),
+    ],
+    ids=["no-text", "gap"],
+)
+def test_texts_that_are_not_numbered_from_one_are_refused(
+    change: Callable[[Path], object], tmp_path: Path
+) -> None:
+    folder = _bugfix_copy(tmp_path)
+    change(folder)
+
+    with pytest.raises(scratch.SetupError, match="text-1.md"):
+        fixtures.load_task(folder)

@@ -1,0 +1,58 @@
+"""The hidden checks of the bug fix: the weekdays the village library is closed on."""
+
+import importlib
+import shutil
+import subprocess
+import sys
+import tempfile
+from datetime import date
+from pathlib import Path
+
+from . import expect
+
+FRIDAY = date(2026, 3, 6)  # the book was due
+MONDAY = date(2026, 3, 9)  # and came back
+
+
+def check_reported_fee(_artifact: Path, _start: Path) -> None:
+    fees = importlib.import_module("loanshelf.fees")
+    expect(fees.late_fee(FRIDAY, MONDAY, {6, 7}), 20)
+
+
+def check_one_closed_day(_artifact: Path, _start: Path) -> None:
+    fees = importlib.import_module("loanshelf.fees")
+    expect(fees.late_fee(FRIDAY, MONDAY, {1}), 40)
+
+
+def check_days_left_too(_artifact: Path, _start: Path) -> None:
+    reminders = importlib.import_module("loanshelf.reminders")
+    expect(reminders.days_left(FRIDAY, MONDAY, {6, 7}), 1)
+
+
+def check_early_and_capped(_artifact: Path, _start: Path) -> None:
+    fees = importlib.import_module("loanshelf.fees")
+    expect(fees.late_fee(MONDAY, FRIDAY, {6, 7}), 0)
+    expect(fees.late_fee(FRIDAY, date(2026, 6, 1), {6, 7}), 500)
+
+
+def _tests_pass(package: Path, tests: Path) -> bool:
+    """Whether the unittest tests of `tests` pass in a copy of `package`, in the place of its own."""
+    with tempfile.TemporaryDirectory() as folder:
+        copy = Path(folder, "tree")
+        shutil.copytree(package, copy, symlinks=True)
+        shutil.rmtree(copy / "tests", ignore_errors=True)
+        shutil.copytree(tests, copy / "tests", symlinks=True)
+        done = subprocess.run(
+            [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"],
+            cwd=copy,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,  # the time limit is the box's
+        )
+    return done.returncode == 0
+
+
+def check_own_test_catches_it(artifact: Path, start: Path) -> None:
+    tests = artifact / "tests"
+    expect(_tests_pass(artifact, tests), True)
+    expect(_tests_pass(start, tests), False)  # with the bug, they have to notice it

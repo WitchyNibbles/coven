@@ -1,0 +1,16 @@
+import unittest
+from datetime import date
+
+from loanshelf.fees import late_fee
+
+
+class LateFeeTest(unittest.TestCase):
+    def test_a_closed_day_is_not_charged(self) -> None:
+        self.assertEqual(late_fee(date(2026, 3, 6), date(2026, 3, 11), {1}), 80)
+
+    def test_a_weekend_is_not_charged(self) -> None:
+        self.assertEqual(late_fee(date(2026, 3, 6), date(2026, 3, 9), {6, 7}), 20)
+
+
+if __name__ == "__main__":
+    unittest.main()

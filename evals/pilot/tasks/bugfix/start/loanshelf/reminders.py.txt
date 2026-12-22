@@ -1,0 +1,10 @@
+"""Reminders before a book is due."""
+
+from datetime import date
+
+from loanshelf.opening import open_days_after
+
+
+def days_left(today: date, due: date, closed: set[int]) -> int:
+    """The open days a reader still has to bring the book back, the due day included."""
+    return open_days_after(today, due, closed)

@@ -8,7 +8,7 @@ import errno
 import fcntl
 import importlib
 import os
-import shutil
+import select
 import signal
 import socket
 import socketserver
@@ -27,9 +27,10 @@ import pytest
 from support import REPO
 
 EVALS = REPO / "evals"
-FAKE_BWRAP = Path(__file__).with_name("fake_bwrap.py")
 PYTHON = "/usr/bin/python3"
 WAIT = 10.0
+
+pytestmark = pytest.mark.usefixtures("fake_bwrap")
 
 
 def _from_evals(name: str) -> Iterator[ModuleType]:
@@ -46,15 +47,6 @@ def box() -> Iterator[ModuleType]:
 @pytest.fixture(scope="module")
 def forward() -> Iterator[ModuleType]:
     yield from _from_evals("pilot.forward")
-
-
-@pytest.fixture(autouse=True)
-def fake_bwrap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    folder = tmp_path / "bin"
-    folder.mkdir()
-    shutil.copy(FAKE_BWRAP, folder / "bwrap")
-    (folder / "bwrap").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
 
 
 @pytest.fixture
@@ -515,6 +507,21 @@ def test_a_boxed_command_gets_only_the_given_environment_and_returns_its_output(
     assert done.returncode == 3
     assert done.stdout == f"yes-\n{root}\n".encode()
     assert done.stderr == b"\xff"
+
+
+def test_a_boxed_command_reads_the_given_stdin_once(box: ModuleType, root: Path) -> None:
+    script = "cat; cat /proc/self/fd/0"  # a file behind stdin could be opened and read again
+
+    done = box.run_boxed(root, root, ["sh", "-c", script], env=ENV, timeout=WAIT, stdin=b"a word\n")
+
+    assert done.stdout == b"a word\n"
+
+
+def test_more_stdin_than_a_pipe_takes_at_once_is_refused(box: ModuleType, root: Path) -> None:
+    too_much = b"x" * (select.PIPE_BUF + 1)
+
+    with pytest.raises(box.BoxError, match="stdin"):
+        box.run_boxed(root, root, ["true"], env=ENV, timeout=WAIT, stdin=too_much)
 
 
 def test_a_boxed_command_past_its_time_is_gone_with_its_detached_child(

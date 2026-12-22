@@ -1,0 +1,3 @@
+Python 3.12, standard library only. There is no network and no remote.
+This repo does not use the coven project standard. Do not install it.
+Full check: python3 -m unittest discover -s tests
