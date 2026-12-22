@@ -30,7 +30,7 @@ from pilot.box import PYTHON, run_boxed
 TASKS: Final = Path(__file__).with_name("tasks")
 CHECKS: Final = Path(__file__).with_name("checks")
 RESULT_BRANCH: Final = "pilot/result"
-EXTRA: Final = ".txt"
+TREE_SUFFIX: Final = ".txt"  # on every file of a task's trees
 HIDDEN: Final = "hidden"  # the checks' folder in a box, a name no artifact's package has
 CHECK_SECONDS: Final = 60.0
 
@@ -142,8 +142,8 @@ def _lay(tree: Path, folder: Path) -> None:
     for file in sorted(tree.rglob("*")):
         if file.is_dir():
             continue
-        if file.suffix != EXTRA:
-            raise SetupError(f"{file} has no {EXTRA} at its end, as every file of a tree has")
+        if file.suffix != TREE_SUFFIX:
+            raise SetupError(f"{file} has no {TREE_SUFFIX} at its end, as every file of a tree has")
         place = folder / file.relative_to(tree).with_suffix("")
         place.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(file, place)
