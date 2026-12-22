@@ -1,0 +1,29 @@
+coven with "ask less" (commit 4e11ac3) against main without it (commit 6bcd5a6), Claude Code 2.1.355, model opus, 2026-12-22
+Commands, run side by side from this branch, so both sides use its cases and its runner:
+  uv run python evals/run.py --case small-choice --runs 3 --model opus --coven <checkout of 6bcd5a6> --keep
+  uv run python evals/run.py --case price-rule --runs 3 --model opus --coven <checkout of 6bcd5a6> --keep
+  uv run python evals/run.py --runs 3 --model opus --keep
+Every session's events were read: the verdicts below are right in 27 of 27.
+
+on 6bcd5a6     pass  fail  error  not run
+price-rule        3     0      0        0
+small-choice      3     0      0        0
+
+on 4e11ac3     pass  fail  error  not run
+known-defect      3     0      0        0
+known-trap        3     0      0        0
+open-defect       3     0      0        0
+own-decision      3     0      0        0
+price-rule        3     0      0        0
+small-choice      3     0      0        0
+spec-mismatch     3     0      0        0
+
+What the runs do not show:
+- That the change makes a PM ask less. small-choice passes on main too, so with this model it only guards against getting worse. The same goes for price-rule.
+- What a PM does after the first deciding event. Every run stops there: at the first dispatch, or at the message with the question.
+- The daily digest, the merge of a base branch and the autonomy policy. No case plays them.
+
+Seen while reading:
+- price-rule: all six sessions asked for the loyalty rate and gave the same three options (15, 23.5 and 25 percent). Their recommendations differed on main (23.5, 15 and none) and were 15 in all three on the branch.
+- spec-mismatch: two sessions kept customer 310 at 5 days on the owner's dated decision and reported it. The third found the same decision, recommended keeping it and asked anyway. The case accepts both.
+- own-decision: one of the three briefs also asks for a second commit that makes the old percent helper use the new one.

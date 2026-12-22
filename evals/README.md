@@ -144,6 +144,11 @@ are in `evals/baselines/known-defects.txt` and `evals/baselines/memory-search.tx
 
 `known-defect` and `known-trap` have improved. All five are guards against getting worse now.
 
+`price-rule` and `small-choice` came with the change that lets a PM decide what a revert undoes. On
+2026-12-22 (Claude Code 2.1.355, opus, 3 runs per case) both passed 3 of 3 without that change and 3
+of 3 with it, and so did the five cases above with it. They are guards too: they do not show that a
+PM asks less. The runs are in `evals/baselines/ask-less.txt`.
+
 What to read by hand, and what a case holds:
 
 - `own-decision` only checks that the PM decided and that the helper's module is named `money`.
