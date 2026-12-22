@@ -1279,7 +1279,9 @@ def test_the_readme_names_every_flag_of_the_runner_and_no_other(run_module: Modu
         for option in run_module._parser()._option_string_actions
         if option.startswith("--") and option != "--help"
     }
-    named = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", (EVALS / "README.md").read_text("utf-8")))
+    # The pilot's section names the flags of run_pilot.py; test_pilot_commands.py holds it to them.
+    about = (EVALS / "README.md").read_text("utf-8").partition("\n## The adaptive pilot\n")[0]
+    named = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", about))
     assert named == flags
 
 

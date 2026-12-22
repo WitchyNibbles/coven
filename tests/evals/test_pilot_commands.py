@@ -4,6 +4,7 @@ get a new environment, so nothing of a test reaches a model or holds a real toke
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -644,3 +645,19 @@ def test_a_login_check_whose_transcripts_cannot_all_be_searched_fails(pilot: Pil
     [(_, end)] = pilot.ends()
     assert end != "passed"
     assert pilot.scratch() == []
+
+
+def test_the_readme_names_every_flag_of_the_pilot_and_no_other() -> None:
+    flags: set[str] = set()
+    for command in ("preflight", "plan", "login-check", "run", "score", "report"):
+        usage = subprocess.run(
+            [sys.executable, str(EVALS / "run_pilot.py"), command, "--help"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        ).stdout
+        flags |= set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", usage))
+    about = (EVALS / "README.md").read_text("utf-8").partition("\n## The adaptive pilot\n")[2]
+
+    assert set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", about)) == flags - {"--help"}
