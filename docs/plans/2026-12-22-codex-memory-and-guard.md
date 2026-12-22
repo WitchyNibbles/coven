@@ -14,9 +14,9 @@
 
 - Python 3.12+, standard library only. `ruff` and `mypy` strict, no suppressions, no weakened rules, never `--no-verify`.
 - Checks run as `python3 .coven/check.py fast <test paths>`; `full` only before a PR.
-- Claude Code and OpenCode behave as before. No engine in `hooks/` changes, except in PR 4, which waits for the owner's yes.
+- Claude Code and OpenCode behave as before. No engine in `hooks/` changes, except in PR 4.
 - No test and no CI job starts a model or needs Codex installed. What needs the CLI is a probe case that a person runs, in a scratch home, against the scripted provider.
-- Setup never trusts a hook for the user, and never writes `config.toml`, `hooks.json` or `/etc/codex` itself.
+- Setup never trusts a hook for the user, and never writes `config.toml`, `hooks.json`, a rules file or `/etc/codex` itself.
 - No customer data, real hosts or secrets in tests and docs. No dollar amounts. Plain English.
 - Commits carry no `Co-Authored-By` and no "Generated with" line.
 
@@ -24,12 +24,12 @@
 
 | Session | Gets |
 |---|---|
-| Plain Codex session | The memory block at start, `coven memory search`, the secrets check, and the targets and approvals of the production guard. In `workspace-write` the user approves each write to the store |
+| Plain Codex session | The memory block at start, `coven memory search`, and `coven memory save` and `sync` without a prompt, once the owner has added a rules file. The secrets check, and the targets and approvals of the production guard |
 | Restricted session: a person starts `COVEN_SESSION_ROLE=pm codex --no-daemon` (or `codex exec`) | The same, plus a project manager's limits: no writes to the store, coven's config, the Codex home or its own role record, and no forced push. Until PR 4 it can still switch its hooks off through `codex` itself |
 | Their children, at any depth | The limits of the main thread, whose `session_id` a child's hooks carry |
 | Resume or fork of a restricted session | Still restricted, also when the role variable is gone |
 
-Undo removes the plugin hooks and prints how to remove the managed copy. Codex's trust entries and coven's role records stay; they do nothing without the hooks.
+Undo removes the plugin hooks and prints how to remove the managed copy and the rules file. Codex's trust entries and coven's role records stay; they do nothing without the hooks.
 
 ## Decisions and the evidence for them
 
@@ -42,10 +42,13 @@ Every reason was seen in a run described in the report.
 | Not guarded until reviewed: at the first install, and for each release that adds a hook. | An added hook is `untrusted` and skipped. A reviewed one whose files change is `modified`, and refuses every call. Between undo and setup there is no hook. |
 | Guarded production rests on a managed hook. | It needs no plugin and no review, and held against a project that switches everything off, `--disable hooks` and `--ignore-user-config`. Pinned features alone did not. Both hooks run, side by side, which adds about 0.2 s to a run. |
 | Beside it, the file pins `hooks = true` and `unified_exec_tty = false`. | Without the first, `--disable hooks` skips the managed hook too. Without the second, text typed into a terminal runs unseen. |
+| One command, `coven memory save`, writes the store. A rules file lets it and `sync` out of the sandbox; the store is no writable root. | With the store as a root, a script in a restricted session deleted `systems/guard.json`, which switches off a guard without the latch, and a resume opened the folder again. Git also needs `.git` open, hooks and config included. With a rule for `git commit`, a plain session approved its own production command. |
 
 **What coven may claim.** Of the plugin hook doctor always says "active, but it can be skipped", and how: a flag or a profile, a trusted project's config, the plugin removed, a missing review, text typed into a terminal, a session open since before the review. The managed hook closes all but the last. With it, doctor says "best effort": coven's config, store, approvals and role records stay the user's files, as in Claude Code.
 
 **Where Codex runs something other than what the hook saw.** The adapter translates names and paths (Task 5). Two cases it cannot, so doctor names them: another `PreToolUse` hook can rewrite a call after coven judged it, and `shell_environment_policy` can give a command another `HOME` or other variables than the hook has.
+
+**Writing the store without a prompt changes nothing for guarded production.** `save` writes entries, never `approvals/` or `systems/guard.json`. The guard still refuses a production command without a live committed approval, and `coven approve` on Codex needs the user's yes, or another terminal. In a restricted session and its children the sandbox stops a script, `save` refuses a set role, and after PR 4 the guard refuses `save` also when the variable is gone. Two ways stay open, and coven names them: `danger-full-access` (docs), and a rule of the user or of a trusted project that lets an interpreter out of the sandbox (doctor).
 
 **What the spec wants and only PR 4 delivers.** As `pm`, the engines allow `codex exec --disable hooks`, `codex features disable hooks`, `codex plugin remove`, `codex plugin marketplace remove`, `codex mcp add`, `codex queue` and a write to a project's `.codex/config.toml`; in any session, a read of `$CODEX_HOME/auth.json`.
 
@@ -56,6 +59,7 @@ Every reason was seen in a run described in the report.
 3. **Doctor promising more than holds**: an old or user-writable managed copy, a missing pin. Tasks 4 and 6.
 4. **A thread with no role record** gets a manager's limits. Task 7.
 5. **Bytecode** in the installed plugin is not a change. Task 3.
+6. **The rules file letting out more than two commands**, or a program that is only called `coven`. Tasks 3a and 4.
 
 ---
 
@@ -123,7 +127,30 @@ Wire format, one JSON object per line: `{"id": 1, "method": "initialize", "param
 
 ## PR 2: shared memory
 
-A user gets the memory block at session start, the shared-memory skill, and a doctor that says whether Codex runs the hook.
+A user gets the memory block at session start, the shared-memory skill, store writes without a prompt, and a doctor that says whether Codex runs the hook.
+
+### Task 3a: `coven memory save`
+
+**Files:** Create `src/coven/memory/save.py`, `tests/memory/test_save.py`. Modify `src/coven/memory/__init__.py`, `store.py`, `README.md`, `CHANGELOG.md`.
+
+**Interfaces:**
+- Consumes: `store.git`, `store._commit` (public as `commit` from now on), `entries.NOT_ENTRIES`, `CovenError`.
+- Produces: `coven memory save <entry> (--from <file> | --delete) -m <message>` and `def save(store: Path, entry: str, source: Path | None, message: str, environ: Mapping[str, str]) -> None`; `source=None` deletes.
+
+It runs outside the sandbox and without a prompt, so it does one thing: write or delete one entry and commit it with the indexes. `<entry>` is `user/<name>.md`, `systems/<name>.md` or `projects/<key>/<name>.md`, and no name of `NOT_ENTRIES`. The Claude Code skill keeps its `git` commands.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `test_save_commits_the_entry_and_its_index`, for a new, a changed and a deleted entry; the tree is clean afterwards.
+  - `test_only_entries_are_written`: refused for `approvals/a.json`, `approvals/a.md`, `systems/guard.json`, `user/INDEX.md`, `.git/x.md`, `../x.md`, `user/../approvals/a.md` and an absolute path.
+  - `test_a_link_in_the_store_is_refused`: the entry, and its folder, are links that lead outside.
+  - `test_a_session_with_a_role_is_refused`, also for an empty role.
+  - `test_a_refused_commit_leaves_the_store_as_it_was`: a token in the text; a new and a changed entry.
+  - `test_other_staged_changes_are_refused`: a staged `approvals/a.json` does not travel along.
+  - `test_the_source_is_a_small_text_file`: a folder, a FIFO, bytes that are not UTF-8, more than 64 KiB, and no `name` or `description` are refused.
+- [ ] **Step 2: Run** `python3 .coven/check.py fast tests/memory`; these fail. Implement and run it again: pass.
+- [ ] **Step 3: Commit** `feat(memory): save one entry with one command`.
+
+**A reviewer should try:** an argument that makes it write, stage or run anything but the entry; a message that starts with `-`.
 
 ### Task 3: ship the session hook and the memory skill
 
@@ -143,11 +170,12 @@ A user gets the memory block at session start, the shared-memory skill, and a do
 }]}]}}
 ```
 
-The limit is 0 because `memory_context.py` already stops at 8,000 characters. The skill text changes with `_replace`: `/coven:setup` becomes `coven setup`; the sentence about `coven:manager` and "the Read tool" get Codex wording. Add under "One commit per change": "Codex's sandbox keeps the store read-only. Ask for approval to run the commit and `coven memory sync` outside it."
+The limit is 0 because `memory_context.py` already stops at 8,000 characters. The skill text changes with `_replace`: `/coven:setup` becomes `coven setup`; the sentence about `coven:manager` and "the Read tool" get Codex wording. `git rm` and the `git` commands of "One commit per change" give way to: "Write the entry to a file in the project or the temporary folder. Run `coven memory save projects/<key>/<name>.md --from <file> -m 'memory: add <slug>'`, or `--delete` instead of `--from <file>`, and then `coven memory sync`. Keep each command plain: no `cd`, variable, pipe or redirect, or Codex runs it in the sandbox, where the store is read-only. If it still fails there, ask for approval to run it outside."
 
 - [ ] **Step 1: Write the failing tests.**
   - `test_hook_files_are_byte_identical_copies`: for each name in `HOOK_FILES`, the rendered bytes equal `REPO / "hooks" / name`.
   - `test_the_session_hook_runs_from_the_package_alone`: from a copy in `tmp_path`, run the command of `hooks.json` with `sh -c`, `PLUGIN_ROOT`, a recorded payload and a store in the test's home; `additionalContext` holds the index line.
+  - `test_the_codex_skill_writes_only_through_save`: the rendered skill names `coven memory save` and holds no `git -C` and no `git rm`.
   - `test_session_hooks_never_block`: no `SessionStart` handler has `onFailure`.
   - `test_bytecode_in_the_cache_is_not_a_change`: with `hooks/__pycache__/launch.cpython-312.pyc` in the cache, doctor returns 0 and undo removes the cache. `test_any_other_new_file_in_the_cache_is_a_change` covers a `.py` file and a symlink inside `__pycache__`.
 - [ ] **Step 2: Run** `python3 .coven/check.py fast tests/codex`; these fail. Implement, render with `uv run python -m coven.codex.content`, and run it again: pass, drift test included. `_tree_digest` skips regular `*.pyc` files directly inside a real `__pycache__` folder and nothing else.
@@ -155,9 +183,9 @@ The limit is 0 because `memory_context.py` already stops at 8,000 characters. Th
 
 **A reviewer should try:** a symlink named `__pycache__`, a payload with no `cwd`, no store at all.
 
-### Task 4: doctor and setup report the hooks
+### Task 4: doctor and setup report the hooks and the rules file
 
-**Files:** Create `src/coven/codex/hook_state.py`. Modify `src/coven/codex/setup.py`, `src/coven/doctor.py`, `codex/README.md`, `docs/known-gaps.md`, `CHANGELOG.md`. Test: `tests/codex/test_hook_state.py`, `tests/codex/test_setup.py`.
+**Files:** Create `src/coven/codex/hook_state.py`, `src/coven/codex/store_rules.py`. Modify `src/coven/codex/setup.py`, `src/coven/doctor.py`, `codex/probes/native_runtime.py`, `codex/README.md`, `docs/known-gaps.md`, `CHANGELOG.md`. Test: `tests/codex/test_hook_state.py`, `tests/codex/test_store_rules.py`, `tests/codex/test_setup.py`.
 
 **Interfaces:**
 - Consumes: `app_server`; `PLUGIN`, `HOOKS`. `doctor._python` becomes public as `python_version(now: datetime) -> Outcome`, unchanged otherwise.
@@ -188,14 +216,34 @@ Keys look like `coven@coven-native:hooks/hooks.json:session_start:0:0`. `hooks/l
 | `trusted` or `managed` | nothing |
 | any other status | `<event>: unknown trust status '<status>'` |
 
+**The rules file.** Setup and doctor print this text for `<CODEX_HOME>/rules/coven.rules`, and that Codex reads it at its next start. `<coven>` is the absolute path of the `coven` on `PATH`. The first line matters: without it, any file called `coven` in the project matches the rule and runs outside the sandbox.
+
+```python
+host_executable(name = "coven", paths = ["<coven>"])
+prefix_rule(pattern = ["coven", "memory", ["save", "sync"]], decision = "allow")
+```
+
+`store_rules.py` has `rules_text(coven: Path) -> str` and `report(home: Path, folder: Path, coven: Path | None) -> tuple[list[str], bool]`, the lines and whether doctor fails. It asks `codex execpolicy check --resolve-host-executables --rules <file> … -- <command>`, with every `*.rules` file of `<home>/rules` and `<folder>/.codex/rules`. The answer is JSON; `decision` is missing when no rule matches, and the strictest rule wins.
+
+| Asked | Doctor prints |
+|---|---|
+| `coven memory save x`: `allow` | `Store writes: without asking` |
+| the same: anything else | `Store writes: Codex asks or refuses`, the text and where it goes; not a failure |
+| `/nonexistent/coven memory save x` or `coven approve x`: `allow` | `Store writes: the rules let more than coven's two memory commands out of the sandbox`, and the text; exit 1 |
+| `python3 x`, `bash x`, `sh x` or `node x`: `allow` | `a rule lets <names> run outside the sandbox in <folder>; the guard cannot see what a script does` |
+| `coven` is missing, or in the current or a temporary folder | `Store writes: no rule for <coven>, which Codex could change`; no text |
+
+Undo prints `rm <CODEX_HOME>/rules/coven.rules` when that file exists.
+
 - [ ] **Step 1: Write the failing tests.** One per table row for `problems`, plus:
   - `test_a_project_that_turns_hooks_off_is_named`: only the home lists the hook; one problem, and it names the project folder.
   - `test_doctor_fails_until_the_hooks_are_reviewed`, with the `/hooks` line on stdout; `test_doctor_fails_when_codex_does_not_answer`; `test_doctor_fails_on_an_old_python3`, the one on `PATH`.
+  - One per row of the rules table, with `codex` replaced by a script that records its arguments; a file that does not parse is named and fails; `test_setup_and_undo_leave_the_rules_folder_alone`.
   - `test_setup_says_the_hooks_need_a_review`, and `test_setup_writes_no_trust`: coven leaves `config.toml` as it was.
 - [ ] **Step 2: Run** `python3 .coven/check.py fast tests/codex tests/test_doctor.py`; these fail. Implement. Doctor prints `Shared memory: active in sessions started from now on`, or `Shared memory: not active` and the problems. The last line stays `Guarded production and persistent GM/PM: unsupported`. Extend `FakeCodex` with the hook list; tests replace `hook_state.app_server`.
-- [ ] **Step 3: Update the docs:** a hook does nothing until its review; open sessions stay as they were; undo leaves Codex's trust entries; store writes need an approval. Run `python3 .coven/check.py fast tests/codex tests/test_doctor.py tests/test_cli.py tests/test_privacy.py tests/test_readme.py`. Expected: pass. Commit `feat(codex): report whether Codex runs coven's hooks`.
+- [ ] **Step 3: Update the docs:** a hook does nothing until its review; open sessions stay as they were; undo leaves Codex's trust entries; what the rules file allows, that without it a store write asks or fails, and that a rule for an interpreter lets a script write the store in any session. Add the probe case `store-save`: with the printed text a session saves an entry and syncs, while a patch, a script and `./coven` cannot write the store; without the text the command fails. Run `python3 .coven/check.py fast tests/codex tests/test_doctor.py tests/test_cli.py tests/test_privacy.py tests/test_readme.py`. Expected: pass. Commit `feat(codex): report whether Codex runs coven's hooks`.
 
-**A reviewer should try:** a `hooks/list` answer with missing fields, two folders that are the same, a Codex home path with a symlink.
+**A reviewer should try:** a second rules file that widens the first, a `hooks/list` answer with missing fields, two folders that are the same, a Codex home path with a symlink.
 
 ---
 
@@ -330,13 +378,14 @@ New rules hold in an older managed copy only as far as the plugin hook does, hen
 
 ---
 
-## PR 4: engine rules (waits for the owner's yes)
+## PR 4: engine rules
 
-It lands before PR 5, which advertises restricted sessions. It changes Claude Code and OpenCode too, and gets its own short plan:
+The owner said yes on 2026-12-22, for Claude Code and OpenCode too. It lands before PR 5, which advertises restricted sessions, and gets its own short plan:
 
 - A restricted session may run no `codex` command but `codex --version`, the rule `claude` has today.
 - It may not write `config.toml` or `hooks.json` in any `.codex` folder, nor anything under `/etc/codex`.
 - No session may read `$CODEX_HOME/auth.json` or Claude Code's `.credentials.json`.
+- `memory save` joins `memory sync` in the list of `coven` commands a restricted session may not run. `save` refuses a set role by itself; a session resumed without the variable needs the guard.
 
 ---
 
@@ -387,7 +436,7 @@ Two processes can resume one thread, so `bind` writes only when the value change
   - `test_a_plain_resume_never_overwrites_a_restricted_record`: the restricted record appears between the read and the write.
   - `test_an_id_that_is_a_path_writes_nothing` with `../config.json`, and `test_a_restricted_session_cannot_change_its_record` by shell, by patch and by an MCP tool.
 - [ ] **Step 2: Run** `python3 .coven/check.py fast tests/hooks/test_codex_session.py tests/hooks/test_codex_tool_gate.py tests/codex`; these fail. Implement, render and run it again: pass.
-- [ ] **Step 3: Add probe cases** `role-child`, `role-resume` and `role-fork` with the real package, the last two without the variable: the store write is refused. `role-managed`, in a private `/etc` and without the plugin: the record is there before the first call.
+- [ ] **Step 3: Add probe cases** `role-child`, `role-resume` and `role-fork` with the real package, the last two without the variable: a patch into the store, `coven memory save` and a script that writes there without naming it are all refused, with the rules file in place. `role-managed`, in a private `/etc` and without the plugin: the record is there before the first call.
 - [ ] **Step 4: By hand, with the scripted provider in a scratch home,** open the restricted TUI. Record in the report whether the startup warning, `/hooks` and the `systemMessage` show, and what `source` and `session_id` `/clear` sends.
 - [ ] **Step 5: Document** the start command, that a session without the line "coven: restricted session" at its start is not restricted and has to be stopped, `workspace-write` as the sandbox to use, that records are never pruned, and that a thread from before this release has none, so it gets the limits when resumed. Run the docs tests of Task 6 and commit `feat(codex): keep a restricted session restricted`.
 
@@ -401,14 +450,16 @@ The project manager launcher, its approvals prompt and routing text (M3); role e
 
 ## For the owner
 
-1. **May coven's guard run as a root-owned hook for everyone on this machine?** A project or a flag can switch a normal hook off, so protecting production needs a copy that only root can change. You paste a command that `coven codex doctor` prints, now and when it says the copy is old. For every user, Codex can then no longer run commands in an interactive terminal, the secrets check applies, and later, with restricted sessions, each session leaves a small file in the user's home. If the copy breaks or `/usr/bin/python3` becomes older than 3.12, every Codex tool call on the machine is refused until it is repaired. Recommended: yes. Without it coven calls production on Codex unsupported.
-2. **Will you review coven's hooks in `/hooks`** after setup and each update, and restart open sessions? Recommended: yes. A new hook guards nothing until its review; a changed one refuses every call.
-3. **Is it fine that Codex asks you before each write to the shared memory?** Recommended: yes. Opening the folder to Codex would also open it to restricted sessions, the ones with a project manager's limits.
-4. **May coven add three rules to the guard that Claude Code and OpenCode also use?** Restricted sessions could no longer start `codex` or change its hook settings, and no session could read the login files of Codex or Claude Code. Recommended: yes, before coven offers restricted sessions on Codex: without the rules such a session can start `codex` without hooks.
+You answered these on 2026-12-22.
+
+1. **May coven's guard run as a root-owned hook for everyone on this machine? Yes.** You paste a command that `coven codex doctor` prints, now and when it says the copy is old. For every user, Codex can then no longer run commands in an interactive terminal, the secrets check applies, and later, with restricted sessions, each session leaves a small file in the user's home. If the copy breaks or `/usr/bin/python3` becomes older than 3.12, every Codex tool call on the machine is refused until it is repaired.
+2. **Will you review coven's hooks in `/hooks`** after setup and each update, and restart open sessions? **Yes.** A new hook guards nothing until its review; a changed one refuses every call.
+3. **Should Codex ask you before each write to the shared memory? No.** For that you put two lines, which setup prints, into `~/.codex/rules/coven.rules`. They let one coven command save entries and one sync them. The folder stays closed to everything else, so restricted sessions and approvals for production steps gain nothing. Codex calls these rules experimental: if an update breaks them, Codex asks or refuses again, and doctor says so.
+4. **May coven add three rules to the guard that Claude Code and OpenCode also use? Yes, for all three programs.** Restricted sessions can no longer start `codex` or change its hook settings, and no session can read the login files of Codex or Claude Code. The new save command also joins the list of what a restricted session may not run.
 
 ## Open questions
 
 | Question | What depends on it |
 |---|---|
-| Does the TUI behave as `codex exec` did, and does `/clear` after a resume without the variable start a plain thread? | Whether a restricted session can lose its limits. A listed gap until Task 7. |
+| Does the TUI behave as `codex exec` did, the rules file included, and does `/clear` after a resume without the variable start a plain thread? | Whether a restricted session can lose its limits. A listed gap until Task 7. |
 | Does the real shared daemon drop the role, as the explicit app-server did? | Whether M3 can use the daemon. Until then `--no-daemon` is required. |

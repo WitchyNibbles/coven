@@ -533,11 +533,56 @@ no `SessionStart` but its first request holds the parent's text.
   config folder, the memory store, or the workspace's `.git`, `.codex` and
   `.agents`. Anything under `/tmp` or `TMPDIR` is writable by default. There is no
   network. `danger-full-access` protects none of these.
-- A plain session can commit to the store when the user approves the command, or
-  when both `<store>` and `<store>/.git` are in `writable_roots`. With the store
-  alone, git cannot take its lock.
+- A plain session can commit to the store when the user approves the command, when
+  both `<store>` and `<store>/.git` are in `writable_roots`, or when a rule lets the
+  command out of the sandbox. The next part compares them.
 - A permission profile that marks those folders `read` and a secrets folder `none`
   held for the shell. Hooks and MCP servers run outside the sandbox.
+
+### Writing the store without a prompt
+
+The documentation says that `.git` stays read-only in every writable root
+([protected paths](https://developers.openai.com/codex/agent-approvals-security)), and
+that a rule with `decision = "allow"` runs a command outside the sandbox without a
+prompt ([rules](https://developers.openai.com/codex/rules), "experimental"). Runs on
+2026-12-22 with `codex exec`, a real coven store and coven's own `prod_guard_gate.py`
+as the `PreToolUse` hook; `/tmp` was excluded from the sandbox:
+
+| Setup | Saw |
+|---|---|
+| store as the only root | files writable; `git commit` failed on `.git/index.lock` |
+| store and `.git` as roots | commit worked, the pre-commit hook ran and rebuilt the index; the shell could also change `.git/hooks/pre-commit` and `.git/config` |
+| store as root, rules for `git -C <store> add` and `commit` | commit worked and `.git` stayed read-only. A plain session committed its own approval, and the guard then allowed the production command |
+| store closed, a rule for `coven memory save` (a prototype) and `sync` | saved and committed, also under `read-only`; a patch, a script and `git commit` could not write |
+
+- `never` and `on-request` gave the same result. Under `on-request` no
+  `PermissionRequest` was raised for a command the rule allows, and one was raised for a
+  request to leave the sandbox.
+- `coven memory sync` runs in the sandbox when there is nothing to fetch or commit: no
+  remote, or a guarded store. With a remote it fails on `.git/FETCH_HEAD`; with the
+  rule it pushed to a bare repository outside the sandbox.
+- A rule for `git` also matched `./git`, a file in the project, which then wrote outside
+  the sandbox. With `host_executable(name = "git", paths = ["/usr/bin/git"])` neither
+  `./git` nor an absolute path to that file matched.
+- A command matches when it is plain words: alone, or joined to another allowed command by
+  `&&` or a new line. With `cd … &&`, `$HOME`, a pipe, a redirect or a variable in front
+  it ran in the sandbox and failed. `--ignore-rules` has the same effect.
+- `codex execpolicy check --resolve-host-executables` gave the same verdicts offline.
+
+**Restricted sessions with the store as a root.** The hook refused a write and a commit
+that named the store, and `coven memory sync`. A script that hid the path wrote an entry
+and deleted `systems/guard.json` from the work tree. Without the latch in coven's config
+the guard was then off for every session; with it the guard went on refusing. A profile, or
+`-c sandbox_workspace_write.writable_roots=[]`, closed the folder; with the flag it was
+closed for a child too. A resume or a fork without the flag opened it again.
+
+**Restricted sessions with the store closed.** The same script could write nothing, in the
+main thread and with no hook at all. `coven memory save` refused the role, also in a child.
+Resumed without the variable, the session could save. In a trusted project whose
+`.codex/rules` allowed `python3`, the script wrote everything, `.git` included; in the
+same project without trust, nothing.
+
+Not checked: the TUI, the daemon, a remote that needs credentials.
 
 ### Coven's engines on Codex payloads
 
