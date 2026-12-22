@@ -228,7 +228,7 @@ def test_the_session_hook_runs_from_the_package_alone(tmp_path: Path) -> None:
     }
     python = tmp_path / "bin/python3"
     python.parent.mkdir()
-    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "$@"\n')
     python.chmod(0o755)
     env = {
         **os.environ,
