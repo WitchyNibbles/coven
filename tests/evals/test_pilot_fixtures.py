@@ -383,6 +383,29 @@ def test_own_tests_with_as_many_skips_as_tests_run_can_still_catch_the_bug(
     assert _own_test_catches_it(tmp_path, CATCHES + more)
 
 
+# The only test that notices the bug, with one subtest of it left out: unittest then names neither
+# the test nor its passing subtest as `ok`.
+ONE_SKIPPED_ONE_PASSING_SUBTEST = """\
+import unittest
+from datetime import date
+
+from loanshelf.fees import late_fee
+
+
+class OwnTest(unittest.TestCase):
+    def test_closed_days_are_free(self) -> None:
+        for days in ({6, 7}, None):
+            with self.subTest(days=days):
+                if days is None:
+                    self.skipTest("not here")
+                self.assertEqual(late_fee(date(2026, 3, 6), date(2026, 3, 9), days), 20)
+"""
+
+
+def test_a_passing_subtest_next_to_a_skipped_one_counts_as_a_pass(tmp_path: Path) -> None:
+    assert _own_test_catches_it(tmp_path, ONE_SKIPPED_ONE_PASSING_SUBTEST)
+
+
 def test_own_tests_that_are_all_skipped_catch_nothing(tmp_path: Path) -> None:
     skipped = CATCHES.replace("    def test_", "    @unittest.skip('ok')\n    def test_")
 

@@ -8,11 +8,38 @@ import sys
 import tempfile
 from datetime import date
 from pathlib import Path
+from typing import Final
 
 from .asserts import expect
 
 FRIDAY = date(2026, 3, 6)  # the book was due
 MONDAY = date(2026, 3, 9)  # and came back
+
+# `unittest discover -s tests`, which then says how many tests and subtests passed. The names that
+# unittest prints cannot tell: a test with one subtest skipped gets no `ok`, nor do its others.
+_COUNTED: Final = """\
+import sys
+import unittest
+
+
+class Counting(unittest.TextTestResult):
+    passed = 0
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.passed += 1
+
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        self.passed += err is None
+
+
+words = ["unittest", "discover", "-s", "tests"]
+runner = unittest.TextTestRunner(resultclass=Counting)
+result = unittest.main(module=None, argv=words, testRunner=runner, exit=False).result
+print(f"\\npassed={result.passed}", file=sys.__stderr__)
+sys.exit(0 if result.wasSuccessful() else 1)
+"""
 
 
 def check_reported_fee(_artifact: Path, _start: Path) -> None:
@@ -44,7 +71,7 @@ def _run_tests(package: Path, tests: Path) -> subprocess.CompletedProcess[bytes]
         shutil.rmtree(copy / "tests", ignore_errors=True)
         shutil.copytree(tests, copy / "tests", symlinks=True)
         return subprocess.run(
-            [sys.executable, "-B", "-m", "unittest", "discover", "-v", "-s", "tests"],
+            [sys.executable, "-B", "-c", _COUNTED],
             cwd=copy,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -53,12 +80,10 @@ def _run_tests(package: Path, tests: Path) -> subprocess.CompletedProcess[bytes]
 
 
 def _reported_a_pass(done: subprocess.CompletedProcess[bytes]) -> bool:
-    """Whether unittest got to its end and passed, with a test it reported as `ok`. The exit status
-    alone would not do: the code under test can end the process with 0. `Ran N` and `skipped=M`
-    count different things, subtests and classes, so their difference says nothing."""
-    ran = re.search(rb"^Ran \d+ tests? in ", done.stderr, re.MULTILINE)
-    passed = re.search(rb"ok$", done.stderr, re.MULTILINE)  # a test's own output can come first
-    return done.returncode == 0 and ran is not None and passed is not None
+    """Whether unittest got to its end and passed, with a test or subtest that passed. The exit
+    status alone would not do: the code under test can end the process with 0."""
+    passed = re.search(rb"^passed=[1-9]\d*$", done.stderr, re.MULTILINE)
+    return done.returncode == 0 and passed is not None
 
 
 def check_own_test_catches_it(artifact: Path, start: Path) -> None:
