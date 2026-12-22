@@ -14,7 +14,7 @@ import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Final
+from typing import IO, Final
 
 from coven import paths, safe_json
 from coven.errors import CovenError
@@ -32,9 +32,10 @@ class AppServerError(CovenError):
 class AppServer:
     """A conversation with a running app-server; `app_server` makes one."""
 
-    def __init__(self, stdin: int, stdout: int, timeout: float) -> None:
+    def __init__(self, stdin: IO[bytes], stdout: IO[bytes], timeout: float) -> None:
+        # The pipes, not their numbers: once closed, a number can name another file.
         # A write to a server that stopped reading must not outlast the deadline either.
-        os.set_blocking(stdin, False)
+        os.set_blocking(stdin.fileno(), False)
         self._stdin = stdin
         self._stdout = stdout
         self._timeout = timeout
@@ -66,7 +67,7 @@ class AppServer:
         while unsent:
             self._wait(self._stdin, selectors.EVENT_WRITE, method)
             try:
-                unsent = unsent[os.write(self._stdin, unsent) :]
+                unsent = unsent[os.write(self._stdin.fileno(), unsent) :]
             except BrokenPipeError as error:
                 raise AppServerError(f"codex app-server stopped reading at {method}") from error
 
@@ -89,7 +90,7 @@ class AppServer:
     def _line(self, method: str) -> bytes:
         while (end := self._unread.find(b"\n")) < 0:
             self._wait(self._stdout, selectors.EVENT_READ, method)
-            chunk = os.read(self._stdout, _CHUNK)
+            chunk = os.read(self._stdout.fileno(), _CHUNK)
             if not chunk:
                 raise AppServerError(f"codex app-server ended before it answered {method}")
             self._unread += chunk
@@ -97,7 +98,7 @@ class AppServer:
         del self._unread[: end + 1]
         return line
 
-    def _wait(self, pipe: int, event: int, method: str) -> None:
+    def _wait(self, pipe: IO[bytes], event: int, method: str) -> None:
         """Return when `pipe` is ready for `event`; raise once the deadline has passed."""
         remaining = self._deadline - time.monotonic()
         with selectors.DefaultSelector() as selector:
@@ -147,7 +148,7 @@ def app_server(
         try:
             guard.arm(process.pid)
             stdin, stdout = pipes
-            server = AppServer(stdin.fileno(), stdout.fileno(), timeout)
+            server = AppServer(stdin, stdout, timeout)
             server._initialize(client)
             yield server
         finally:

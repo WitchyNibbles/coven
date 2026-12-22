@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import sys
 import textwrap
 from collections.abc import Mapping
@@ -11,6 +12,7 @@ import pytest
 from reaping import wait_until_dead
 from support import REPO
 
+from coven import paths
 from coven.codex.app_server import AppServerError, app_server
 
 SECRET = "token-from-an-unrelated-config"
@@ -271,3 +273,59 @@ def test_no_process_is_left(tmp_path: Path, setup: str) -> None:
     server, child = (int(pid) for pid in pids.read_text().split())
     assert wait_until_dead(server)
     assert wait_until_dead(child)
+
+
+def test_a_call_after_the_block_writes_nowhere(tmp_path: Path) -> None:
+    argv = fake(tmp_path, "handshake()\ntime.sleep(30)")
+    with app_server(argv, cwd=tmp_path, env=os.environ) as server:
+        pass
+    # These take the descriptor numbers the closed pipes had.
+    others = [(tmp_path / f"other{number}").open("w+") for number in range(4)]
+    try:
+        with pytest.raises(ValueError, match="closed"):
+            server.call("hooks/list")
+    finally:
+        for other in others:
+            other.close()
+    assert [(tmp_path / f"other{number}").read_text() for number in range(4)] == [""] * 4
+
+
+def test_a_term_to_coven_ends_the_server_too(tmp_path: Path) -> None:
+    argv = fake(
+        tmp_path,
+        """
+        handshake()
+        say({"id": receive()["id"], "result": {"pid": os.getpid()}})
+        time.sleep(30)
+        """,
+    )
+    received: list[int] = []
+    previous = signal.signal(signal.SIGTERM, lambda number, frame: received.append(number))
+    try:
+        with app_server(argv, cwd=tmp_path, env=os.environ) as server:
+            pid = server.call("hooks/list")["pid"]
+            assert isinstance(pid, int)
+            os.kill(os.getpid(), signal.SIGTERM)
+            assert wait_until_dead(pid)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert received == [signal.SIGTERM]
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        pytest.param(None, id="missing"),
+        pytest.param("{", id="not-json"),
+        pytest.param("{}", id="no-version"),
+    ],
+)
+def test_no_readable_version_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manifest: str | None
+) -> None:
+    if manifest is not None:
+        (tmp_path / ".claude-plugin").mkdir()
+        (tmp_path / ".claude-plugin/plugin.json").write_text(manifest)
+    monkeypatch.setattr(paths, "root", lambda: tmp_path)
+    with pytest.raises(AppServerError, match="coven's version"):
+        ask(fake(tmp_path, ""), tmp_path)
