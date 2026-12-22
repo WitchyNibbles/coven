@@ -14,7 +14,6 @@ import hashlib
 import json
 import math
 import os
-import random
 import shutil
 import stat
 import subprocess
@@ -38,7 +37,6 @@ LOGIN_CHECK: Final = "login-check"  # the ledger's name for the paid login check
 PASSED: Final = "passed"  # how a login check that passed ends
 RECOVERED: Final = "crash"  # how a run whose harness died ends
 ROOT_PREFIX: Final = "coven-pilot-"  # of a run's scratch folder in the temp folder
-VERSION_TIMEOUT: Final = 30.0
 
 
 class Refused(Exception):
@@ -86,17 +84,18 @@ class Cell:
         return f"{self.task}-{self.route}"
 
 
+def _by_digest(tasks: Sequence[str], salt: str) -> list[str]:
+    return sorted(tasks, key=lambda task: hashlib.sha256(f"{salt}:{task}".encode()).digest())
+
+
 def plan_order(tasks: Sequence[str], seed: int) -> tuple[Cell, ...]:
-    """The cells in the order `seed` gives: both routes of a task back to back, half of the tasks
-    with `default` first."""
-    # The module's own generator, seeded: it gives what random.Random(seed) would, and nothing else
-    # here draws from it.
-    random.seed(seed)
-    shuffled = random.sample(tasks, len(tasks))
-    default_first = set(random.sample(shuffled, len(shuffled) // 2))
+    """The cells in the order `seed` gives: the tasks by the SHA-256 of seed and task, both routes
+    of a task back to back, and half of the tasks, picked by a second digest, with `default`
+    first."""
+    default_first = set(_by_digest(tasks, f"{seed}:first")[: len(tasks) // 2])
     return tuple(
         Cell(task, route)
-        for task in shuffled
+        for task in _by_digest(tasks, str(seed))
         for route in (ROUTES if task in default_first else ROUTES[::-1])
     )
 
@@ -153,7 +152,9 @@ def _claude_version(claude: Path) -> str:
         environment = {"PATH": search_path(), "HOME": home, "DISABLE_AUTOUPDATER": "1"}
 
         def run(argv: list[str]) -> subprocess.CompletedProcess[str]:
-            return run_reaped([str(claude), *argv[1:]], timeout=VERSION_TIMEOUT, env=environment)
+            return run_reaped(
+                [str(claude), *argv[1:]], timeout=claude_version.TIMEOUT, env=environment
+            )
 
         try:
             return claude_version.dotted(claude_version.installed(run))
@@ -173,6 +174,21 @@ def _plugin_version(plugin: Path) -> str:
     return version
 
 
+def _refuse_uncommitted(coven: Path) -> None:
+    """`copy_coven` copies the tracked files as they are, and the recorded commit must say what
+    they hold."""
+    if git(coven, "status", "--porcelain", "--untracked-files=no"):
+        raise Refused(f"{coven} has uncommitted changes: commit them before the freeze")
+
+
+def _refuse_links_out(tree: Path) -> None:
+    """A link is hashed by its text alone, so what it leads to must be in the tree."""
+    real = tree.resolve()
+    for path in tree.rglob("*"):
+        if path.is_symlink() and not Path(os.path.realpath(path)).is_relative_to(real):
+            raise Refused(f"the link {path.relative_to(tree)} in {tree.name} leads out of it")
+
+
 def freeze(state: Path, claude: Path, coven: Path, superpowers: Path) -> Frozen:
     """Copies the file behind `claude` and both plugins under `state`, and records what they are.
 
@@ -180,6 +196,7 @@ def freeze(state: Path, claude: Path, coven: Path, superpowers: Path) -> Frozen:
     state = state.resolve()
     with _take_lock(state):
         _refuse_after_a_run(state)
+        _refuse_uncommitted(coven)
         target = state / "frozen"
         if target.exists():
             _delete_tree(target)
@@ -188,6 +205,8 @@ def freeze(state: Path, claude: Path, coven: Path, superpowers: Path) -> Frozen:
         shutil.copy(claude.resolve(), binary)
         copy_coven(coven, plugin)
         shutil.copytree(superpowers, other, symlinks=True)
+        _refuse_links_out(plugin)
+        _refuse_links_out(other)
         facts = {
             **_digests(binary, plugin, other),
             "claude_version": _claude_version(binary),
@@ -257,12 +276,13 @@ def _read_ledger(state: Path) -> tuple[list[_Run], int]:
     """The runs of the ledger, and the length of its whole lines: a last line without its line
     break was cut off while it was written and counts for nothing."""
     file, kept = state / "ledger.jsonl", state / "runs"
-    if not file.exists():
-        if kept.is_dir() and any(kept.iterdir()):
-            raise Refused(f"the ledger is gone but {kept} is not empty: what was spent is unknown")
-        return [], 0
-    data = file.read_bytes()
+    data = file.read_bytes() if file.exists() else b""
     length = data.rfind(b"\n") + 1
+    if not length and kept.is_dir() and any(kept.iterdir()):
+        raise Refused(
+            f"the ledger is gone or has no whole line, but {kept} is not empty: what was spent is"
+            " unknown"
+        )
     runs: list[_Run] = []
     for number, line in enumerate(data[:length].split(b"\n")[:-1], start=1):
         try:
@@ -356,17 +376,16 @@ def _delete_tree(folder: Path) -> None:
     shutil.rmtree(folder)
 
 
-def _delete_root(root: Path) -> None:
-    """Deletes a run's scratch folder. Only a folder `coven-pilot-*` right in the temp folder is
-    one, by its real path, so that no link and no `..` can lead the deletion elsewhere."""
+def _is_scratch(root: Path) -> bool:
+    """Whether `root` is a folder `coven-pilot-*` right in the temp folder, by its real path, so
+    that no link and no `..` can lead a deletion elsewhere."""
     real = root.resolve()
-    if (
+    return (
         not root.is_symlink()
         and real.is_dir()
         and real.parent == Path(tempfile.gettempdir()).resolve()
         and real.name.startswith(ROOT_PREFIX)
-    ):
-        _delete_tree(real)
+    )
 
 
 # The campaign
@@ -447,11 +466,16 @@ class Campaign:
         started = {run.name for run in runs}
         return next((cell for cell in self.order if cell.name not in started), None)
 
-    def start(self, name: str, root: Path, reserve: float) -> None:
-        """Records that `name` starts in `root` and may cost `reserve`, before it does anything."""
-        runs, _ = _read_ledger(self._state)
-        if name != LOGIN_CHECK and any(run.name == name for run in runs):
-            raise Refused(f"{name} was started before: a cell is never played again")
+    def start(self, name: str, root: Path, reserve: float, *, again: bool = False) -> None:
+        """Records that `name` starts in `root` and may cost `reserve`, before it does anything.
+        A login check after the first one needs `again`."""
+        self._refuse_closed()
+        if name == LOGIN_CHECK:
+            self._refuse_unasked_check(again)
+        else:
+            self._refuse_cell(name, reserve)
+        if not _is_scratch(root):
+            raise Refused(f"{root} is no scratch folder that recover would delete")
         if math.fsum((self.spent(), reserve)) > self._config.total_cap:
             raise Refused(f"{name} could pass the total cap")
         self._append(
@@ -460,17 +484,51 @@ class Campaign:
 
     def settle(self, name: str, charged: float, end: str) -> None:
         """Records what the open run `name` cost and how it ended."""
+        self._refuse_closed()
         self._append({"event": "end", "name": name, "charged": charged, "end": end})
 
     def recover(self, measure: Callable[[Path], float | None]) -> None:
         """Ends the run whose harness died, charged by what `measure` finds in its root and at
-        least by its reserve, and then deletes every run's root that is still there."""
+        least by its reserve, and then deletes every run's root that is still there. Refused at
+        the end when one is there that is no scratch folder, such as after the temp folder
+        changed."""
+        self._refuse_closed()
         runs, _ = _read_ledger(self._state)
         if runs and runs[-1].charged is None:
             last = runs[-1]
             self.settle(last.name, charge(last.reserve, None, measure(last.root)), RECOVERED)
+        left = []
         for run in runs:
-            _delete_root(run.root)
+            if _is_scratch(run.root):
+                _delete_tree(run.root.resolve())
+            elif run.root.exists(follow_symlinks=False):
+                left.append(str(run.root))
+        if left:
+            raise Refused(
+                f"not deleted, as only a folder {ROOT_PREFIX}* right in the temp folder is:"
+                f" {', '.join(left)}"
+            )
+
+    def _refuse_closed(self) -> None:
+        if self._lock.closed:
+            raise Refused("the campaign is closed: without its lock it changes nothing")
+
+    def _refuse_unasked_check(self, again: bool) -> None:
+        runs, _ = _read_ledger(self._state)
+        if not again and any(run.name == LOGIN_CHECK for run in runs):
+            raise Refused(
+                "a login check was started before: a second one needs the user's yes, given with"
+                " the campaign command's --again"
+            )
+
+    def _refuse_cell(self, name: str, reserve: float) -> None:
+        cell = self.next_cell()
+        if cell is None or cell.name != name:
+            raise Refused(
+                f"{name} is not the next cell of the plan: one that was started is never played again"
+            )
+        if reserve < self._config.run_cap:
+            raise Refused(f"{name} must reserve a full run")
 
     def _append(self, record: Mapping[str, object]) -> None:
         """Writes `record` after the whole lines, over a torn one, and waits for the disk."""

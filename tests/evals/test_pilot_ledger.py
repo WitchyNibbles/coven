@@ -8,7 +8,10 @@ import hashlib
 import importlib
 import json
 import os
+import random
+import re
 import signal
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator
@@ -199,6 +202,16 @@ def test_another_seed_can_give_another_order(ledger: ModuleType) -> None:
     orders = [ledger.plan_order(TASKS, seed) for seed in range(8)]
     assert len({tuple(cell.task for cell in order) for order in orders}) > 1
     assert len({tuple(cell.route for cell in order) for order in orders}) > 1
+    first = [frozenset(c.task for c in order[::2] if c.route == "default") for order in orders]
+    assert len(set(first)) > 1  # the seed also picks the tasks that play default first
+
+
+def test_the_order_is_by_the_digest_of_seed_and_task(ledger: ModuleType) -> None:
+    by_digest = sorted(TASKS, key=lambda task: hashlib.sha256(f"{SEED}:{task}".encode()).digest())
+    state = random.getstate()
+    order = ledger.plan_order(TASKS, SEED)
+    assert [cell.task for cell in order[::2]] == by_digest
+    assert random.getstate() == state
 
 
 # The charge and the caps
@@ -241,15 +254,14 @@ def test_a_cell_is_started_once_and_one_run_at_a_time(pilot: Pilot) -> None:
     refused = pilot.ledger.Refused
     with pilot.plan() as campaign:
         pilot.log_in(campaign)
-        pilot.log_in(campaign)  # a second login check is for the command to allow
         first = run_cell(campaign, 0.5)
-        with pytest.raises(refused, match="started before"):
+        with pytest.raises(refused, match="never played again"):
             campaign.start(first, scratch_root(), RUN_CAP)
         second = campaign.next_cell().name
         campaign.start(second, scratch_root(), RUN_CAP)
         before = pilot.ledger_file.read_bytes()
         with pytest.raises(refused, match="has no end"):
-            campaign.start(pilot.ledger.LOGIN_CHECK, scratch_root(), CHECK_RESERVE)
+            campaign.start(pilot.ledger.LOGIN_CHECK, scratch_root(), CHECK_RESERVE, again=True)
         for name, charged in ((first, 0.5), (second, -1.0), (second, float("nan"))):
             with pytest.raises(refused):
                 campaign.settle(name, charged, "done")
@@ -272,6 +284,53 @@ def test_every_cell_is_given_once_and_then_none(pilot: Pilot) -> None:
     assert started == [cell.name for cell in pilot.ledger.plan_order(TASKS, SEED)]
 
 
+def test_no_cell_is_started_without_a_passed_login_check(pilot: Pilot) -> None:
+    with pilot.plan() as campaign:
+        with pytest.raises(pilot.ledger.Refused, match="login check"):
+            campaign.start(campaign.order[0].name, scratch_root(), RUN_CAP)
+        assert not pilot.ledger_file.exists()
+
+
+@pytest.mark.parametrize("name", ["second in the order", "bugfix-other", "preflight"])
+def test_only_the_next_cell_of_the_order_is_started(pilot: Pilot, name: str) -> None:
+    with pilot.plan() as campaign:
+        pilot.log_in(campaign)
+        wanted = campaign.order[1].name if name == "second in the order" else name
+        before = pilot.ledger_file.read_bytes()
+        with pytest.raises(pilot.ledger.Refused, match="not the next cell"):
+            campaign.start(wanted, scratch_root(), RUN_CAP)
+        assert pilot.ledger_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("reserve", [0.99, 0.05])
+def test_a_cell_reserves_at_least_a_full_run(pilot: Pilot, reserve: float) -> None:
+    with pilot.plan() as campaign:
+        pilot.log_in(campaign)
+        before = pilot.ledger_file.read_bytes()
+        with pytest.raises(pilot.ledger.Refused, match="full run"):
+            campaign.start(campaign.order[0].name, scratch_root(), reserve)
+        assert pilot.ledger_file.read_bytes() == before
+        campaign.start(campaign.order[0].name, scratch_root(), 1.5)
+        assert campaign.spent() == 1.5
+
+
+def test_a_closed_campaign_writes_and_deletes_nothing(pilot: Pilot) -> None:
+    root = scratch_root()
+    with pilot.plan() as campaign:
+        campaign.start(pilot.ledger.LOGIN_CHECK, root, CHECK_RESERVE)
+    before = pilot.ledger_file.read_bytes()
+    calls: list[Callable[[], object]] = [
+        lambda: campaign.start(pilot.ledger.LOGIN_CHECK, scratch_root(), CHECK_RESERVE),
+        lambda: campaign.settle(pilot.ledger.LOGIN_CHECK, 0.0, pilot.ledger.PASSED),
+        lambda: campaign.recover(lambda _: 0.0),
+    ]
+    for call in calls:
+        with pytest.raises(pilot.ledger.Refused, match="closed"):
+            call()
+    assert pilot.ledger_file.read_bytes() == before
+    assert root.is_dir()
+
+
 # The login check
 
 
@@ -283,12 +342,26 @@ def test_no_cell_starts_before_a_login_check_that_passed(pilot: Pilot) -> None:
         pilot.log_in(campaign, charged=0.05, end="api-error")
         with pytest.raises(refused, match="login check"):
             campaign.next_cell()
-        campaign.start(pilot.ledger.LOGIN_CHECK, scratch_root(), CHECK_RESERVE)
+        campaign.start(pilot.ledger.LOGIN_CHECK, scratch_root(), CHECK_RESERVE, again=True)
         with pytest.raises(refused, match="login check"):
             campaign.next_cell()
         campaign.settle(pilot.ledger.LOGIN_CHECK, 0.01, pilot.ledger.PASSED)
         assert campaign.next_cell() == campaign.order[0]
         assert campaign.spent() == pytest.approx(0.06)
+
+
+@pytest.mark.parametrize("end", ["api-error", "passed"])
+def test_a_second_login_check_needs_again(pilot: Pilot, end: str) -> None:
+    check = pilot.ledger.LOGIN_CHECK
+    with pilot.plan() as campaign:
+        pilot.log_in(campaign, end=end)
+    with pilot.open() as campaign:
+        before = pilot.ledger_file.read_bytes()
+        with pytest.raises(pilot.ledger.Refused, match="--again"):
+            campaign.start(check, scratch_root(), CHECK_RESERVE)
+        assert pilot.ledger_file.read_bytes() == before
+        campaign.start(check, scratch_root(), CHECK_RESERVE, again=True)
+        assert campaign.spent() == CHECK_RESERVE
 
 
 # A killed harness, and the scratch folders
@@ -396,31 +469,97 @@ def dots_back_to_the_temp_folder(temp: Path, _: Path) -> tuple[Path, Path]:
     return temp / "coven-pilot-x" / "..", temp / "neighbour"
 
 
-@pytest.mark.parametrize(
-    "place",
-    [
-        outside_the_temp_folder,
-        with_another_name,
-        nested_deeper,
-        a_link_that_leads_out,
-        a_link_to_another_scratch_folder,
-        dots_that_lead_out,
-        dots_back_to_the_temp_folder,
-    ],
-)
-def test_recover_deletes_only_a_scratch_folder_right_in_the_temp_folder(
-    pilot: Pilot, temporary: Path, tmp_path: Path, place: Place
-) -> None:
+PLACES = [
+    outside_the_temp_folder,
+    with_another_name,
+    nested_deeper,
+    a_link_that_leads_out,
+    a_link_to_another_scratch_folder,
+    dots_that_lead_out,
+    dots_back_to_the_temp_folder,
+]
+
+
+def recorded(pilot: Pilot, root: Path) -> str:
+    """A start as another harness, or one with another temp folder, would have written it."""
+    record = {"event": "start", "name": pilot.ledger.LOGIN_CHECK, "root": str(root)}
+    return json.dumps(record | {"reserve": CHECK_RESERVE}) + "\n"
+
+
+def set_up(place: Place, temporary: Path, tmp_path: Path) -> tuple[Path, Path]:
     (temporary / "coven-pilot-x").mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
     root, kept = place(temporary, outside)
     write(kept / "file", "text\n")
+    return root, kept
+
+
+def nothing_yet(temp: Path, _: Path) -> tuple[Path, Path]:
+    return temp / "coven-pilot-later", temp / "neighbour"
+
+
+@pytest.mark.parametrize("place", [*PLACES, nothing_yet])
+def test_a_root_that_recover_would_not_delete_is_not_started_in(
+    pilot: Pilot, temporary: Path, tmp_path: Path, place: Place
+) -> None:
+    root, _ = set_up(place, temporary, tmp_path)
+    with pilot.plan() as campaign:
+        with pytest.raises(pilot.ledger.Refused, match="scratch folder"):
+            campaign.start(pilot.ledger.LOGIN_CHECK, root, CHECK_RESERVE)
+        assert not pilot.ledger_file.exists()
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_recover_deletes_only_a_scratch_folder_right_in_the_temp_folder(
+    pilot: Pilot, temporary: Path, tmp_path: Path, place: Place
+) -> None:
+    root, kept = set_up(place, temporary, tmp_path)
+    pilot.planned()
+    pilot.ledger_file.write_text(recorded(pilot, root))
+    with pilot.open() as campaign:
+        with pytest.raises(pilot.ledger.Refused, match=re.escape(str(root))):
+            campaign.recover(lambda _: 0.0)
+        assert campaign.spent() == CHECK_RESERVE
+    last = json.loads(pilot.ledger_file.read_text().splitlines()[-1])
+    assert (last["event"], last["end"]) == ("end", pilot.ledger.RECOVERED)
+    assert (kept / "file").read_text() == "text\n"
+
+
+def test_another_temp_folder_loses_neither_the_spend_nor_the_word_of_the_root(
+    pilot: Pilot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = scratch_root()
     with pilot.plan() as campaign:
         campaign.start(pilot.ledger.LOGIN_CHECK, root, CHECK_RESERVE)
-        campaign.recover(lambda _: 0.0)
-        assert campaign.spent() == CHECK_RESERVE
-    assert (kept / "file").read_text() == "text\n"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    with monkeypatch.context() as patch:
+        patch.setattr(tempfile, "tempdir", str(elsewhere))
+        with pilot.open() as campaign:
+            with pytest.raises(pilot.ledger.Refused, match=re.escape(str(root))):
+                campaign.recover(lambda _: 0.4)
+            assert campaign.spent() == 0.4
+    assert root.is_dir()
+    with pilot.open() as campaign:
+        campaign.recover(lambda _: pytest.fail("the run has its end already"))
+    assert not root.exists()
+
+
+def test_a_folder_that_cannot_be_deleted_holds_back_no_other(pilot: Pilot, tmp_path: Path) -> None:
+    stuck = tmp_path / "coven-pilot-stuck"
+    stuck.mkdir()
+    pilot.planned()
+    end = {"event": "end", "name": pilot.ledger.LOGIN_CHECK, "charged": 0.0, "end": "passed"}
+    pilot.ledger_file.write_text(recorded(pilot, stuck) + json.dumps(end) + "\n")
+    root = scratch_root()
+    with pilot.open() as campaign:
+        campaign.start(campaign.order[0].name, root, RUN_CAP)
+        with pytest.raises(pilot.ledger.Refused, match="coven-pilot-stuck"):
+            campaign.recover(lambda _: 0.4)
+        assert campaign.spent() == RUN_CAP
+    assert not root.exists()
+    assert stuck.is_dir()
 
 
 # The ledger file
@@ -514,7 +653,10 @@ def test_every_kind_of_broken_line_is_refused(pilot: Pilot, broken: bytes) -> No
     assert pilot.ledger_file.read_bytes() == content
 
 
-def test_nothing_resets_what_was_spent(pilot: Pilot) -> None:
+@pytest.mark.parametrize(
+    "left", [None, b"", b'{"event": "start"'], ids=["gone", "empty", "only a torn line"]
+)
+def test_nothing_resets_what_was_spent(pilot: Pilot, left: bytes | None) -> None:
     refused = pilot.ledger.Refused
     with pilot.plan() as campaign:
         pilot.log_in(campaign)
@@ -528,10 +670,12 @@ def test_nothing_resets_what_was_spent(pilot: Pilot) -> None:
         assert campaign.spent() == 0.5
     write(pilot.state / "runs" / name / "outcome.json", "{}\n")
     pilot.ledger_file.unlink()
+    if left is not None:
+        pilot.ledger_file.write_bytes(left)
     for call in (pilot.open, pilot.freeze, lambda: pilot.plan(frozen)):
         with pytest.raises(refused, match="ledger is gone"):
             call()
-    assert not pilot.ledger_file.exists()
+    assert (pilot.ledger_file.read_bytes() if pilot.ledger_file.exists() else None) == left
 
 
 def test_a_new_plan_before_the_first_run_keeps_what_was_spent(pilot: Pilot) -> None:
@@ -630,6 +774,7 @@ def test_a_changed_frozen_file_is_refused(pilot: Pilot, change: str) -> None:
 def test_freeze_can_be_done_again_before_the_first_run(pilot: Pilot, sources: Sources) -> None:
     pilot.planned()
     write(sources.coven / "skills" / "hello" / "SKILL.md", "fixed\n")
+    commit_all(sources.coven)
     frozen = pilot.freeze()
     assert (frozen.coven / "skills" / "hello" / "SKILL.md").read_text() == "fixed\n"
     with pytest.raises(pilot.ledger.Refused, match="changed"):
@@ -649,3 +794,81 @@ def test_a_plugin_without_a_version_is_not_frozen(pilot: Pilot, sources: Sources
     write(sources.superpowers / ".claude-plugin" / "plugin.json", '{"name": "superpowers"}')
     with pytest.raises(sys.modules["scratch"].SetupError, match="version"):
         pilot.freeze()
+
+
+def link_in(sources: Sources, tree: str, target: str) -> None:
+    """A link `skills/link` in the plugin `tree`, committed when that is coven."""
+    folder = sources.coven if tree == "coven" else sources.superpowers
+    (folder / "skills" / "link").symlink_to(target)
+    if tree == "coven":
+        commit_all(folder)
+
+
+@pytest.mark.parametrize("tree", ["coven", "superpowers"])
+@pytest.mark.parametrize(
+    "target",
+    ["{outside}", "../../outside.txt", "../../claude", "{source}/skills/hello/SKILL.md"],
+    ids=["absolute", "up and out", "to a sibling copy", "back into the source"],
+)
+def test_a_link_that_leaves_its_tree_is_not_frozen(
+    pilot: Pilot, sources: Sources, tmp_path: Path, tree: str, target: str
+) -> None:
+    source = sources.coven if tree == "coven" else sources.superpowers
+    outside = write(tmp_path / "outside.txt", "text\n")
+    link_in(sources, tree, target.format(outside=outside, source=source))
+    with pytest.raises(pilot.ledger.Refused, match="link"):
+        pilot.freeze()
+
+
+@pytest.mark.parametrize("tree", ["coven", "superpowers"])
+def test_a_link_within_its_tree_is_frozen(pilot: Pilot, sources: Sources, tree: str) -> None:
+    link_in(sources, tree, "hello/SKILL.md")
+    frozen = pilot.freeze()
+    pilot.plan(frozen).close()
+    copy = frozen.coven if tree == "coven" else frozen.superpowers
+    assert (copy / "skills" / "link").is_symlink()
+    pilot.open().close()
+
+
+def change_a_file(coven: Path) -> None:
+    write(coven / "docs" / "guide.md", "other\n")
+
+
+def delete_a_file(coven: Path) -> None:
+    (coven / "docs" / "guide.md").unlink()
+
+
+def stage_a_new_file(coven: Path) -> None:
+    write(coven / "skills" / "new.md", "new\n")
+    git(coven, "add", "skills/new.md")
+
+
+@pytest.mark.parametrize("change", [change_a_file, delete_a_file, stage_a_new_file])
+def test_a_coven_with_uncommitted_changes_is_not_frozen(
+    pilot: Pilot, sources: Sources, change: Callable[[Path], None]
+) -> None:
+    pilot.planned()
+    change(sources.coven)
+    with pytest.raises(pilot.ledger.Refused, match="uncommitted"):
+        pilot.freeze()
+    pilot.open().close()  # the files frozen before are still there
+
+
+def test_an_untracked_file_is_neither_copied_nor_in_the_way(pilot: Pilot, sources: Sources) -> None:
+    write(sources.coven / "skills" / "scratch.md", "not tracked\n")
+    assert not (pilot.freeze().coven / "skills" / "scratch.md").exists()
+
+
+def test_a_claude_that_hangs_is_told_the_time_it_was_given(
+    pilot: Pilot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[float] = []
+
+    def hang(argv: list[str], *, timeout: float, **_: object) -> None:
+        given.append(timeout)
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(pilot.ledger, "run_reaped", hang)
+    with pytest.raises(sys.modules["scratch"].SetupError) as refused:
+        pilot.freeze()
+    assert f"did not answer in {given[0]:g} s" in str(refused.value)
