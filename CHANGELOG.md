@@ -6,6 +6,11 @@
   picks direct work, one owner with review, parallel delegation or the full pipeline by risk and
   dependencies. It is off unless the general manager marks a task for it; every other task runs as
   before. [How to use it](docs/adaptive-workflow.md).
+- `coven codex setup --yes` installs coven's development skills and roles in Codex CLI 0.179.0 or
+  later on Linux, through Codex's own plugin commands. Without `--yes` it lists what it would
+  install. `coven codex doctor` checks the result. `coven codex setup --undo --yes` removes what
+  coven installed and keeps what was changed since. It works from any copy of coven, also when the
+  one that installed it is gone. There is no production guard on Codex. See [codex/README.md](codex/README.md).
 - `coven memory search WORD... [--all]` finds the entries of the memory store that hold the words
   and prints each one's path, its description and the matching lines with their numbers. A word
   matches anywhere inside another one, without case or accents. It searches `user/`, `systems/` and

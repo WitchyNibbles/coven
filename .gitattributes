@@ -2,5 +2,6 @@
 uv.lock linguist-generated
 standard/typescript/eslint.config.mjs linguist-vendored
 examples/ linguist-documentation
+codex/content/** linguist-generated
 opencode/content/** linguist-generated
 opencode/overrides/** linguist-vendored
