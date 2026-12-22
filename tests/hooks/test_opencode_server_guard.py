@@ -716,10 +716,11 @@ def best_decision_time(world: World, command: str) -> float:
 
 
 # A line of four times the words takes about four times as long (a quadratic read, sixteen times).
-# The speed tests of a long line assert that growth, not a wall-clock bound, so that a loaded
-# machine does not flake them; the best of a few runs drops a slowed one. `GROWTH` sits between the
-# expected 4 and a quadratic 16. The best time of the large line must also come before the guard's
-# own timeout.
+# The speed tests of a long line assert growth in CPU time (`best_time`), not a wall-clock bound, so
+# that a loaded machine does not flake them. `GROWTH` sits between the expected 4 and a quadratic
+# 16. The large line must also cost less CPU time than the guard's own timeout. That timeout is
+# wall-clock time, so these tests do not see a decision that blocks: a decision starts no process
+# and waits only on the file system.
 GROWTH, SLACK_SECONDS = 8, 0.05
 
 
@@ -727,7 +728,7 @@ def assert_decided_in_linear_time(
     decide: Callable[[str], object], line_of: Callable[[int], str], size: int
 ) -> None:
     """`decide(line_of(size))` takes about four times as long as `decide(line_of(size // 4))`, and
-    comes before the guard's timeout."""
+    costs less CPU time than the guard's timeout."""
     small_size = size // 4
     small_line, large_line = line_of(small_size), line_of(size)
     small = best_time(lambda: decide(small_line))
