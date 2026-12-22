@@ -136,7 +136,8 @@ def public_cell(cell: Cell, outcome: Outcome | None, score: Score | None) -> Pub
         drift=() if score is None else score.drift,
         process_files=0 if score is None else score.process_files,
         changed_tests=() if score is None else score.changed_tests,
-        cost_share_by_role=_shares(run.cost_by_role),
+        # with a message without a price, the parts would not be shares of the run's cost
+        cost_share_by_role={} if run.measured is None else _shares(run.cost_by_role),
     )
 
 

@@ -308,6 +308,12 @@ def test_tests_of_its_own_that_did_not_pass_are_said() -> None:
     assert _rows(text, "bugfix")["own tests pass"] == ["no", "no"]
 
 
+def test_a_run_with_a_message_without_a_price_gets_no_cost_shares() -> None:
+    public = _cell("bugfix", "default", measured=None, cost_by_role={"implementer": 1.0})
+
+    assert public.cost_share_by_role == {}
+
+
 def test_a_file_name_of_the_agent_s_does_not_break_the_table() -> None:
     scored = replace(SCORE, drift=("a|b\n## bugfix",))
 
