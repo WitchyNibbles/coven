@@ -225,3 +225,97 @@ requests, interrupt during a turn, persisted turns across process restart,
 and PM report delivery. The native CLI discovery and same-server idle
 thread tests provide evidence for work on M1 while those tests remain
 open. Do not claim M0 has completed all live acceptance criteria.
+
+## Scripted runtime probe (M0 follow-up)
+
+2026-12-21, Codex CLI 0.179.0 on Linux (WSL2). `codex/probes/native_runtime.py`
+runs the installed `codex exec` against a scripted Responses provider on
+loopback, with a fresh scratch home, project and config for each case, a fake
+key and no login. See [the probe's README](../../codex/probes/README.md) for how
+to run it. This section answers the items under "Remaining probes" about
+deterministic inference, child creation, hook execution and denial, and persisted
+turns across a process restart. The other items there are still open.
+
+### What the runs showed
+
+| Case | Observed |
+|---|---|
+| Bash, hook allows | `PreToolUse` saw the command; it ran. |
+| Bash, hook exits 2 with text on stderr | Blocked. |
+| Bash, hook returns `permissionDecision: deny` | Blocked. |
+| Bash, hook exits 2 with empty stderr | **Not blocked. The command ran.** |
+| `apply_patch`, hook allows | `PreToolUse` saw the patch; the file was added. |
+| `apply_patch`, exit 2 with stderr | Blocked. |
+| `apply_patch`, JSON deny | Blocked. |
+| `apply_patch`, exit 2 with empty stderr | **Not blocked. The patch applied.** |
+| No role files in `$CODEX_HOME/agents` | The spawn tool exists and does not offer `coven-reviewer`. |
+| Reviewer child, hook allows | Role offered and applied; its command ran; the answer reached the parent. |
+| Reviewer child, hook denies (exit 2 with stderr) | Same identities; the child's command was blocked. |
+| Cold resume | A new process continued the same thread ID. |
+
+A blocked call left no marker file and no `command_execution` or `file_change`
+event, and the model was given `Command blocked by PreToolUse hook: <reason>`.
+Each deny case has an allow twin, so a hook that never ran cannot pass as a
+denial.
+
+**Exit 2 alone does not deny.** With empty stderr Codex ran the call. It also
+reported no hook failure in its JSON events or on stderr; that is a manual
+observation, which no case asserts. A guard on Codex would have to give a reason
+on every denial. It would also need the other failure paths tested, which this
+probe did not do.
+
+### Hooks and identity
+
+- `PreToolUse` carried `tool_name` `Bash` with `tool_input.command`, or
+  `apply_patch` with the whole patch in `tool_input.command`.
+- `PreToolUse` also fired for the agent tools, named
+  `collaborationspawn_agent` and `collaborationwait_agent`. A guard that denies
+  by default would stop delegation.
+- `SubagentStart`, the child's `PreToolUse` and `SubagentStop` carried the same
+  `agent_id` and `agent_type` `coven-reviewer`, with the parent's `session_id`.
+  The `agent_id` equals the `receiver_thread_ids` entry of the parent's
+  `spawn_agent` event.
+- The parent's JSON events did not include the child's command. The hooks, the
+  files and the child's own tool output showed it.
+- The child received the role file's `developer_instructions` as a developer
+  message.
+- `wait_agent` returned `{"message":"Wait completed.","timed_out":false}`. The
+  child's answer arrived separately, as an `agent_message` to the parent.
+- The resumed process fired `SessionStart` with `source` `resume` and the same
+  `session_id`, and sent the first turn's reply back to the provider as history.
+
+### Network behaviour
+
+The probe's config turns off plugins, apps, analytics, the update check, web
+search and the daemon, and gives the CLI a proxy that refuses every host. With
+that config the proxy saw no outbound request. A trial run with `plugins` and
+`remote_plugin` turned on sent requests for `github.com`, `api.github.com` and
+`chatgpt.com`, which the proxy refused. Plugins are on by default, so a scratch
+`CODEX_HOME` with a custom provider is not offline unless they are turned off.
+
+The probe was also run in a network namespace with a packet counter on its only
+route out. The counter stayed at zero.
+
+### Limitations
+
+Not tested:
+
+- MCP tools, `PermissionRequest`, `PostToolUse` and approval prompts (the probe
+  uses `approval_policy = "never"`).
+- A project manager with its own lifecycle that outlives the parent, messages
+  between threads, cancel and interrupt.
+- Other tool paths, such as writing to a running shell session, and models whose
+  catalog entry offers shell or patch as direct tools. The probe uses
+  `gpt-6.2-sol`, which calls both through the code-mode `exec` tool.
+- Hooks that crash, time out, exit with another code or print bad JSON.
+- Matchers other than the empty one.
+- Hooks shipped by a plugin, and hook trust. The probe uses
+  `--dangerously-bypass-hook-trust` on its own scratch hook only.
+- The sandbox. Workspace-write was requested, and no case tries to write outside
+  it.
+- Enforced role permissions. The reviewer child ran a command that writes a file.
+- `apply_patch` or JSON deny inside a child, and whether a resumed thread keeps
+  its sandbox and approval settings.
+- The interactive TUI and the app-server.
+
+These results do not make Codex ready for Coven's guard.

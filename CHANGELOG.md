@@ -23,6 +23,10 @@
   install. `coven codex doctor` checks the result. `coven codex setup --undo --yes` removes what
   coven installed and keeps what was changed since. It works from any copy of coven, also when the
   one that installed it is gone. There is no production guard on Codex. See [codex/README.md](codex/README.md).
+- The production guard now refuses `coven codex setup` to a project manager, as it does
+  `coven setup`; `coven codex doctor` stays allowed. It also refuses backticks that give the
+  second word of `coven codex` or `coven memory` after a space, as in
+  `` coven memory `printf sync` ``, which it let pass before.
 - `coven memory search WORD... [--all]` finds the entries of the memory store that hold the words
   and prints each one's path, its description and the matching lines with their numbers. A word
   matches anywhere inside another one, without case or accents. It searches `user/`, `systems/` and
@@ -87,6 +91,15 @@
   defects" while the store lists one, a lesson in an old entry of a large store, a choice a revert
   undoes, a value the owner asked for, an empty section on a stock sheet and two discounts on the
   same order. See `evals/README.md` to run them by hand. CI checks the examples offline.
+- `evals/run.py` now counts the output of a run it stops early. The stream gives only a placeholder
+  for it, so the cost left out nearly all output and `--max-cost-usd` was held to a sum that was
+  too low. The figure now comes from the transcripts the session writes in its throwaway home,
+  subagents' included, and stays a lower bound (`>=`): a response still being written when the run
+  is stopped is not in it in full, a few finished responses may be undercounted too, and the output
+  says so. When there is no transcript, or it holds none of the stream's messages, the figure is
+  far too low and no run starts after it, as after a run with no figure; lines that cannot be read
+  only bring a warning. A total of zero beside messages that used tokens is no longer taken as a
+  free run.
 
 ## 0.4.0 (2026-12-18)
 

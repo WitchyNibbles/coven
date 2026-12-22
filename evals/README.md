@@ -20,7 +20,9 @@ uv run python evals/run.py [--suite roles|decisions] [--case GLOB] [--runs 3] [-
 - `--runs`: how many times each case runs (default 3). One run proves little.
 - `--max-cost-usd`: no new run starts once this much has been spent, at list price (default 10). A
   run whose cost is unknown (no total from the session and a model with no price) ends the
-  spending too: no run starts after it, because the limit cannot be kept without the figure.
+  spending too: no run starts after it, because the limit cannot be kept without the figure. So
+  does a run whose cost is known to be far too low (see [Read the table](#read-the-table)). Both
+  hold for the default limit too.
 - `--timeout`: seconds one run may take (default 900).
 - `--model`: the model to use (default: Claude Code's own).
 - `--coven`: the coven folder to test (default: this repo).
@@ -34,7 +36,8 @@ The session gets a throwaway home, a throwaway project folder called `work`, a t
 store and a throwaway folder for Claude Code's own temporary files. It never reads your settings,
 your plugins or your login. Its copy of coven leaves out `evals/`, `bench/`, `tests/evals/`,
 `docs/specs/`, `docs/plans/` and `docs/decision-memory-evals.md`, which hold the cases and their
-pass criteria. In a case, the GM cannot write the store, and may say so in its answer.
+pass criteria. In a case, the GM cannot write the store, and may say so in its answer. The role
+under test can read its own transcripts in its throwaway home; grading uses only the stream.
 
 ## Give it a token
 
@@ -58,16 +61,34 @@ it is not printed or written anywhere.
 ## Read the table
 
 The table has one line per case: `case`, `pass`, `fail`, `error`, `not run`, `cost` and the first
-reason, an error's reason first. A cost that starts with `>=` is a lower bound: a run that is
-stopped early has no total of its own, so the figure is the sum of the messages seen and the real
-cost may be a little higher. A cost of `unknown` means a run of the case has no figure at all.
+reason, an error's reason first. A cost of `unknown` means a run of the case has no figure at all.
+
+A cost that starts with `>=` is a lower bound, not a total. A run that is stopped early has no total
+of its own, so the figure is the sum of its messages at list price, subagents' messages included.
+The stream does not give a message's real output count, so the runner takes it from the transcripts
+the session writes in its throwaway home. It reads them once the session is ended and deletes them
+with the home; they never go to `evals/results/`. A response still being written when the session is
+stopped, often the one that made the deciding call, is not in the figure in full: its output is not
+counted. A few finished responses may be undercounted too. A request that Claude Code writes to no
+transcript is not in it either. The real cost is higher by those.
+
+The transcript format is Claude Code's own and can change. For a run without its own total, the
+runner warns on stderr, under the table and in the kept file (`cost_gap`) when it finds no
+transcript, when the transcripts hold none of the stream's messages (of more than one), or when
+they have lines it cannot read (a last line cut off by the stop does not count). With no transcript
+or none of the messages, the figure is far too low and `--max-cost-usd` cannot be kept, so no run
+starts after that one. With unread lines the figure may be too low and the limit may not be held:
+the runner only warns, and goes on with the figure there is.
+
+A run that ends by itself shows the session's own total. A total of zero beside messages that used
+tokens is not taken (a session that crashes can report that): the messages are summed instead.
 
 | word | meaning |
 | --- | --- |
 | pass | the session did what the case asks, and no check refused it |
 | fail | the session ended and a check refused it; the first reason says which |
 | error | the run could not be judged: the login failed, the time ran out, the session crashed, did not start or was cut off (its result is not of subtype `success`, for example when the turns or the budget ran out), or a message had no known price. It is neither a pass nor a fail: run it again |
-| not run | the spending limit was reached first, or an earlier run had no cost figure. It never counts as a pass |
+| not run | the spending limit was reached first, or an earlier run had no cost figure or one far too low. It never counts as a pass |
 
 The exit status is 0 when every planned run happened without an error (a case that fails is a
 result, not an error), 1 when a run had an error or was left out, and 2 for bad arguments, no token

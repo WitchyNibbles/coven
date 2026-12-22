@@ -9,6 +9,12 @@ memory store, and copies of coven and superpowers. The session's environment is 
 the token is in that environment and nowhere else. The runner reads the session's event stream as
 it comes, stops the session at the first event the case says decides it, and grades the events.
 
+A run that ends by itself costs what its session says. One that is stopped has no total: its cost is
+summed from its messages, with the output counts of the transcripts the session wrote in its
+throwaway home, and is a lower bound. When there is no transcript, or it holds none of the
+stream's messages, the figure is far too low and no run starts after it. When only some lines cannot
+be read, the runner warns.
+
 A run is `pass` or `fail` by the case's checks, or `error` when the session did not give a result to
 grade: a login failure, a crash, the time limit, no start, a session cut off before a result of
 subtype `success`, or no cost figure at all. A run with no cost figure ends the spending: the limit
@@ -40,8 +46,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from itertools import product
 from pathlib import Path
-from types import FrameType
-from typing import IO, NoReturn
+from types import FrameType, ModuleType
+from typing import IO, NoReturn, Protocol
 
 from eval_cases import (
     Case,
@@ -119,27 +125,73 @@ NOT_COPIED = (
 )
 GROUP_AND_OTHERS = 0o077
 VERSION = re.compile(r"\d+(\.\d+)*")
+TRANSCRIPTS = Path(".claude", "projects")  # under the session's HOME
+AT_LEAST = ">="  # before a cost that is a lower bound
+LOWER_BOUND_NOTE = (
+    f"{AT_LEAST} is a lower bound, not a total: the session gave no total of its own, and of a response\n"
+    "still being written when it ended, the output is not counted. A few finished responses\n"
+    "may be undercounted too.\n"
+)
 
 
-def _load_message_cost() -> Callable[[str, Mapping[str, object]], float | None]:
-    """`message_cost` of `bench/prices.py`, loaded by path: bench is not a package."""
-    path = REPO / "bench" / "prices.py"
-    spec = importlib.util.spec_from_file_location("coven_eval_prices", path)
+class _Message(Protocol):
+    @property
+    def id(self) -> str: ...
+    @property
+    def model(self) -> str: ...
+    @property
+    def usage(self) -> Mapping[str, object]: ...
+
+
+class _Session(Protocol):
+    @property
+    def messages(self) -> Sequence[_Message]: ...
+    @property
+    def unread_lines(self) -> int: ...
+
+
+def _load_bench(name: str) -> ModuleType:
+    """`bench/<name>.py`, loaded by path: bench is not a package."""
+    path = REPO / "bench" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"coven_eval_{name}", path)
     if spec is None or spec.loader is None:
         raise SystemExit(f"run.py: cannot load {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    cost: Callable[[str, Mapping[str, object]], float | None] = module.message_cost
-    return cost
+    return module
 
 
-message_cost = _load_message_cost()
+_prices = _load_bench("prices")
+message_cost: Callable[[str, Mapping[str, object]], float | None] = _prices.message_cost
+context_tokens: Callable[[Mapping[str, object]], int] = _prices.context_tokens
+read_sessions: Callable[[Path], Iterator[_Session]] = _load_bench("usage_transcripts").read_sessions
 
 
 class Status(StrEnum):
     PASSED = "pass"
     FAILED = "fail"
     ERRORED = "error"
+
+
+class Gap(StrEnum):
+    """Why a summed cost may miss far more than a lower bound usually does."""
+
+    NO_TRANSCRIPT = "no transcript of the session was found"
+    NONE_HELD = "the transcripts hold none of the messages the stream showed"
+    UNREAD = "some transcript lines could not be read"
+
+    @property
+    def far_too_low(self) -> bool:
+        """Whether the figure is no figure to spend on, rather than one that may be too low."""
+        return self is not Gap.UNREAD
+
+    @property
+    def effect(self) -> str:
+        if self.far_too_low:
+            return (
+                "the cost is far too low, --max-cost-usd cannot be kept and no run starts after it"
+            )
+        return "the cost may be too low and --max-cost-usd may not be held"
 
 
 @dataclass(frozen=True)
@@ -157,13 +209,15 @@ class Setup:
 @dataclass(frozen=True)
 class Outcome:
     """How a run ended. `cost_usd` is None when no figure could be had; `lower_bound` says the
-    figure is the sum of the messages seen, not the session's own total."""
+    figure is the sum of the messages seen, not the session's own total; `cost_gap` says why that
+    sum is not to be relied on for the spending limit."""
 
     status: Status
     reasons: tuple[str, ...]
     cost_usd: float | None
     events: tuple[Event, ...]
     lower_bound: bool = False
+    cost_gap: Gap | None = None
 
 
 class SetupError(Exception):
@@ -182,7 +236,8 @@ class _Tally:
     """What the stream has shown so far."""
 
     events: list[Event] = field(default_factory=list)
-    # message id -> (model, the last usage seen): one message comes on several lines.
+    # message id -> (model, the last usage seen): one message comes on several lines. The stream's
+    # output count is a placeholder: the transcripts' figures replace it once the session is ended.
     usage: dict[str, tuple[str, Mapping[str, object]]] = field(default_factory=dict)
     result: Mapping[str, object] | None = None
 
@@ -288,17 +343,73 @@ def _lines(descriptor: int, deadline: float) -> Generator[bytes, None, None]:
         yield pending
 
 
+type _Usage = Mapping[str, tuple[str, Mapping[str, object]]]  # message id -> (model, usage)
+
+
+@dataclass(frozen=True)
+class _Transcripts:
+    """What the session's transcripts add up to, its subagents' included."""
+
+    usage: _Usage  # only the messages with an output count
+    files: int
+    unread_lines: int  # a torn last line is not one
+
+    def gap(self, streamed: _Usage) -> Gap | None:
+        """What says that the output counts did not all come from here."""
+        used = {key for key, (_, usage) in streamed.items() if _used_tokens(usage)}
+        if used and not self.files:
+            return Gap.NO_TRANSCRIPT
+        # One message alone may be the deciding one, not written yet when the session ended.
+        if len(used) > 1 and used.isdisjoint(self.usage):
+            return Gap.NONE_HELD
+        return Gap.UNREAD if self.unread_lines else None
+
+
+def _is_torn(path: Path) -> bool:
+    """Whether the file's last line is cut off, as a session that is killed can leave it."""
+    try:
+        with path.open("rb") as file:
+            file.seek(-1, os.SEEK_END)
+            return file.read(1) != b"\n"
+    except OSError:  # empty, or not to be opened: the reader counts what it cannot read
+        return False
+
+
+def _read_transcripts(home: Path) -> _Transcripts:
+    """The transcripts under `home`. They hold the output count of a finished response, also of one
+    the stream never showed."""
+    folder = home / TRANSCRIPTS
+    sessions = list(read_sessions(folder))
+    usage = {
+        message.id: (message.model, message.usage)
+        for session in sessions
+        for message in session.messages
+        if isinstance(message.usage.get("output_tokens"), int)
+    }
+    unread = sum(session.unread_lines for session in sessions)
+    torn = sum(_is_torn(path) for path in folder.rglob("*.jsonl"))
+    return _Transcripts(usage, len(sessions), max(0, unread - torn))
+
+
+def _used_tokens(usage: Mapping[str, object]) -> bool:
+    return bool(context_tokens(usage) or usage.get("output_tokens"))
+
+
 def _cost(tally: _Tally) -> tuple[float | None, bool]:
     """The cost and whether it is only a lower bound.
 
     The session's own total when its result line has one; else the sum over the messages seen,
-    which a stopped run has less of than the whole. None when a message has no price.
+    which a stopped run has less of than the whole. A result written after a crash can hold zeroed
+    figures, so a total of zero beside messages that used tokens is not taken. A message without
+    tokens (Claude Code writes such ones itself) costs nothing and needs no price. None when
+    another message has no price.
     """
     total = None if tally.result is None else tally.result.get("total_cost_usd")
-    if isinstance(total, int | float) and not isinstance(total, bool):
+    used = [(model, usage) for model, usage in tally.usage.values() if _used_tokens(usage)]
+    if isinstance(total, int | float) and not isinstance(total, bool) and (total or not used):
         return float(total), False
     dollars = 0.0
-    for model, usage in tally.usage.values():
+    for model, usage in used:
         price = message_cost(model, usage)
         if price is None:
             return None, True
@@ -526,7 +637,6 @@ def _argv(case: Case, setup: Setup, root: Path) -> list[str]:
         *("--plugin-dir", str(root / "plugins" / "coven")),
         *("--plugin-dir", str(root / "plugins" / "superpowers")),
         *("--setting-sources", "project"),
-        "--no-session-persistence",
         *("--permission-mode", "dontAsk"),
     ]
     if setup.model is not None:
@@ -571,8 +681,17 @@ def _prepare(case: Case, setup: Setup, root: Path) -> _Command:
 
 def run_once(case: Case, setup: Setup, root: Path) -> Outcome:
     """Plays `case` once, with everything it needs built under the empty folder `root`."""
-    command = _prepare(case, setup, root.resolve())
-    return _outcome(case, setup.token, _play(case, command, setup.timeout))
+    root = root.resolve()
+    played = _play(case, _prepare(case, setup, root), setup.timeout)
+    # The session is ended, and the root, its transcripts with it, is not deleted yet.
+    transcripts = _read_transcripts(root / "home")
+    gap = transcripts.gap(played.tally.usage)
+    played.tally.usage.update(transcripts.usage)
+    outcome = _outcome(case, setup.token, played)
+    # A session's own total does not rest on the transcripts, and `unknown` says enough by itself.
+    if outcome.lower_bound and outcome.cost_usd is not None:
+        return replace(outcome, cost_gap=gap)
+    return outcome
 
 
 # Arguments
@@ -725,6 +844,7 @@ def _keep(folder: Path, case: Case, number: int, outcome: Outcome, token: str) -
         "reasons": list(outcome.reasons),
         "cost_usd": outcome.cost_usd,
         "lower_bound": outcome.lower_bound,
+        "cost_gap": outcome.cost_gap,
         "events": [{"kind": e.kind, "tool": e.tool, "text": e.text} for e in outcome.events],
     }
     folder.mkdir(parents=True, exist_ok=True)
@@ -735,21 +855,27 @@ def _keep(folder: Path, case: Case, number: int, outcome: Outcome, token: str) -
 type Results = dict[str, list[Outcome | None]]
 
 
+def _warning(case_name: str, number: int, gap: Gap) -> str:
+    return f"{case_name} run {number}: {gap}, so {gap.effect}"
+
+
 def _run_all(plan: _Plan) -> Results:
     """Every planned run in turn, while the spend is under the limit; None for one left out."""
     results: Results = {case.name: [] for case in plan.cases}
     kept = RESULTS / datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     limit = plan.setup.budget_usd
     spent = 0.0
-    cost_unknown = False  # what a run cost is not known: the limit cannot be kept, so none starts
+    # A run's cost is unknown or far too low: the limit cannot be kept, so none starts.
+    cannot_keep = False
     for case, number in product(plan.cases, range(1, plan.runs + 1)):
         outcome = None
-        if spent < limit and not cost_unknown:
+        if spent < limit and not cannot_keep:
             outcome = _run_in_new_root(case, replace(plan.setup, budget_usd=limit - spent))
-            if outcome.cost_usd is None:
-                cost_unknown = True
-            else:
-                spent += outcome.cost_usd
+            gap = outcome.cost_gap
+            cannot_keep = outcome.cost_usd is None or (gap is not None and gap.far_too_low)
+            spent += outcome.cost_usd or 0.0
+            if gap is not None:  # said at once, not only under the table at the end
+                print(f"run.py: warning: {_warning(case.name, number, gap)}", file=sys.stderr)
             if plan.keep:
                 _keep(kept, case, number, outcome, plan.setup.token)
         results[case.name].append(outcome)
@@ -764,7 +890,7 @@ def _spent(ran: Sequence[Outcome]) -> str:
     known = [outcome.cost_usd for outcome in ran if outcome.cost_usd is not None]
     if len(known) < len(ran):
         return "unknown"
-    bound = ">=" if any(outcome.lower_bound for outcome in ran) else ""
+    bound = AT_LEAST if any(outcome.lower_bound for outcome in ran) else ""
     return f"{bound}${sum(known):.4f}"
 
 
@@ -795,6 +921,21 @@ def _table(results: Results) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _notes(results: Results) -> str:
+    """What the table's cost cells leave unsaid: what `>=` means, and which figures fall short."""
+    rows = (_cells(name, outcomes) for name, outcomes in results.items())
+    lines = []
+    if any(row[HEADER.index("cost")].startswith(AT_LEAST) for row in rows):
+        lines.append(LOWER_BOUND_NOTE)
+    lines.extend(
+        _warning(name, number, outcome.cost_gap) + "\n"
+        for name, outcomes in results.items()
+        for number, outcome in enumerate(outcomes, start=1)
+        if outcome is not None and outcome.cost_gap is not None
+    )
+    return "\n" + "".join(lines) if lines else ""
+
+
 def _incomplete(results: Results) -> bool:
     """Whether a planned run had an error or was left out."""
     return any(
@@ -812,7 +953,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (_UsageError, SetupError) as error:
         print(f"run.py: {error}", file=sys.stderr)
         return 2
-    sys.stdout.write(_table(results))
+    sys.stdout.write(_table(results) + _notes(results))
     return 1 if _incomplete(results) else 0
 
 

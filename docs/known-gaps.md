@@ -589,19 +589,14 @@ spliced names, short names, defaults and Grep and Glob braces). What is still op
 
 - There is no production guard on Codex, and no general or project managers.
 - The production guard in Claude Code does not protect the Codex home (`CODEX_HOME`, by default
-  `~/.codex`). It lets a project manager run `coven codex setup`, which writes there.
+  `~/.codex`). It refuses `coven codex setup` to a project manager, not other writes there.
 - Role files inherit the parent's sandbox and approval settings. The explorer and the reviewer are
   told not to edit; nothing enforces it.
 - While any other marketplace in the Codex configuration is broken, `codex plugin marketplace list`
   fails, and so do setup, doctor and undo. Undo then points to that command.
-- Undo stops when the folder that setup recorded is now a symlink whose target is gone. Run
-  `codex plugin marketplace remove coven-native`, then undo again.
-- When `plugins/`, `plugins/cache/` or a folder below it in the Codex home is a symlink, undo keeps
-  the plugin, and the command it prints does not help. Replace the symlink with a real folder, then
-  undo again.
-- A setup killed with `kill -9` while it writes a role can leave a `coven-*` folder in the Codex
-  home. Setup and undo do not remove it; you can delete it.
-- No test runs the roles with a model.
+- No test runs the roles with a model. One manual run on 2026-12-22 (Codex CLI 0.179.0) made a direct
+  change and one delegated to the implementer and the reviewer. The explorer, the final reviewer and
+  a review that finds something were not tried.
 
 ## OpenCode
 
@@ -620,9 +615,9 @@ What `coven opencode` does not do, or does not know. The install steps are in
   `systems/guard.json`. The GM session has no production guard. With no `guard.json` in the store
   the guard is off, and with one that has no targets it has no targets, so either way a PM's own
   text is the only barrier to a production step. A PM tree still meets the guard's restricted
-  rules (no writes to the store or coven's config, no `coven setup` or `coven approve`, no remote
-  command whose host is not written out), and a `guard.json` that is not committed makes the guard
-  refuse every Bash and MCP call of a PM.
+  rules (no writes to the store or coven's config, no `coven setup`, `coven codex setup` or
+  `coven approve`, no remote command whose host is not written out), and a `guard.json` that is not
+  committed makes the guard refuse every Bash and MCP call of a PM.
 - Approvals and the guard-on flow are not on OpenCode; they are planned for M3. Until then the
   manager follows the No guard flow: every `PROD-STEP` goes to the user, and the GM runs it after
   the user's yes.

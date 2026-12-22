@@ -1,7 +1,8 @@
 """evals/run.py: how a role case is played in a throwaway home and graded from the event stream.
 
 Every session is a fake `claude`: a script first on PATH that records its argv, environment and
-folder, and prints the stream the test chose. The real one is never started. Cases are invented
+folder, prints the stream the test chose and writes the transcripts the test chose. The real one is
+never started. Cases are invented
 for a shop and its orders; the token is invented too."""
 
 import itertools
@@ -21,6 +22,7 @@ from typing import Any
 
 import pytest
 import reaping
+import transcript_lines
 from support import REPO, commit_all, git
 
 from coven.memory import store as memory_store
@@ -32,6 +34,7 @@ OWN_VARIABLES = {"PATH", "LANG", "TERM", "HOME", "CLAUDE_CODE_TMPDIR", TOKEN_VAR
 FAKE_CLAUDE = """#!{python}
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -78,6 +81,28 @@ record = {{
 }}
 with (here / "records.jsonl").open("a") as records:
     records.write(json.dumps(record) + "\\n")
+
+
+def write_transcripts():
+    if "--no-session-persistence" in argv:  # as claude: nothing is kept then
+        return
+    projects = Path(os.environ["HOME"]) / ".claude" / "projects"
+    for name, lines in plan.get("transcripts", {{}}).items():
+        (projects / name).parent.mkdir(parents=True, exist_ok=True)
+        (projects / name).write_text(
+            "".join(line if isinstance(line, str) else json.dumps(line) + "\\n" for line in lines)
+        )
+
+
+if plan.get("writes_when_ended"):
+
+    def end(*_):
+        write_transcripts()
+        os._exit(143)
+
+    signal.signal(signal.SIGTERM, end)
+else:
+    write_transcripts()
 if plan.get("linger"):
     member = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     (here / "pids.json").write_text(json.dumps({{"leader": os.getpid(), "member": member.pid}}))
@@ -510,7 +535,8 @@ def test_the_command_has_the_proved_shape(scene: Scene) -> None:
         "--max-budget-usd": "1.5000",
     }.items():
         assert scene.fake.option(option) == value
-    assert "--no-session-persistence" in argv
+    # The session keeps its transcripts, in its own home: a stopped run's cost is read from them.
+    assert "--no-session-persistence" not in argv
     assert "--verbose" in argv
     # --allowedTools takes a list: another option stands between it and the brief.
     rules = argv[argv.index("--allowedTools") + 1 : argv.index("--output-format")]
@@ -764,8 +790,232 @@ def test_a_message_is_counted_once_with_the_last_usage_seen(scene: Scene) -> Non
 
 
 def test_the_result_lines_cost_wins_over_the_sum_and_is_not_a_lower_bound(scene: Scene) -> None:
-    outcome = scene.play([assistant(text("a")), result("order 1042", cost=4.5)])
-    assert (outcome.cost_usd, outcome.lower_bound) == (4.5, False)
+    outcome = scene.play([assistant(text("a")), result("order 1042", cost=4.5)])  # no transcript
+    assert (outcome.cost_usd, outcome.lower_bound, outcome.cost_gap) == (4.5, False, None)
+
+
+# The transcripts of the session: the real output counts of a run that has no result line
+
+SESSION = "-work/session-1.jsonl"
+SUBAGENT = "-work/session-1/subagents/agent-a1.jsonl"
+# What the stream says of a message's output: what the API had counted before it wrote the answer.
+PLACEHOLDER = {"input_tokens": 1000, "output_tokens": 1}
+PLACEHOLDER_COST = 0.00201
+
+
+def written(
+    message_id: str,
+    output: int = 100,
+    *,
+    model: str = PRICED,
+    usage: Mapping[str, object] | None = None,
+) -> dict[str, object]:
+    """One message as a transcript holds it: MESSAGE_COST at the default output."""
+    return transcript_lines.assistant(
+        "2026-12-20T10:00:00Z",
+        message_id,
+        usage={"input_tokens": 1000, "output_tokens": output} if usage is None else usage,
+        model=model,
+    )
+
+
+STOPPED = [
+    assistant(text("a"), id="m1", usage=PLACEHOLDER),
+    assistant(DECIDING, id="m2", usage=PLACEHOLDER),
+]
+
+
+def play_stopped(scene: Scene, transcripts: Mapping[str, Sequence[object]], **plan: object) -> Any:
+    """A run of STOPPED, ended at its deciding event, with those transcripts in its home."""
+    outcome = scene.play(
+        STOPPED, setup={"timeout": 30.0}, linger=True, transcripts=transcripts, **plan
+    )
+    assert (outcome.status, outcome.lower_bound) == ("pass", True)
+    return outcome
+
+
+def test_a_stopped_run_counts_the_output_its_transcripts_hold(scene: Scene) -> None:
+    outcome = play_stopped(scene, {SESSION: [written("m1", 400), written("m2")]})
+    assert outcome.cost_usd == pytest.approx(0.006 + MESSAGE_COST)
+
+
+def test_a_stopped_run_counts_its_subagents_also_what_the_stream_never_showed(
+    scene: Scene,
+) -> None:
+    outcome = play_stopped(
+        scene,
+        {SESSION: [written("m1"), written("m2")], SUBAGENT: [written("s1"), written("s2")]},
+    )
+    assert outcome.cost_usd == pytest.approx(4 * MESSAGE_COST)
+
+
+def test_a_message_the_transcripts_do_not_hold_keeps_the_streams_count(scene: Scene) -> None:
+    outcome = play_stopped(scene, {SESSION: [written("m1")]})
+    assert outcome.cost_usd == pytest.approx(MESSAGE_COST + PLACEHOLDER_COST)
+
+
+def test_the_transcripts_are_read_after_the_session_has_ended(scene: Scene) -> None:
+    transcripts = {SESSION: [written("m1"), written("m2")]}
+    outcome = play_stopped(scene, transcripts, writes_when_ended=True)
+    assert outcome.cost_usd == pytest.approx(2 * MESSAGE_COST)
+
+
+def test_a_message_without_tokens_needs_no_price(scene: Scene) -> None:
+    # What Claude Code writes itself, for an interrupted turn or a refused login.
+    nothing = {"input_tokens": 0, "output_tokens": 0}
+    own = written("own", model="<synthetic>", usage=nothing)
+    outcome = play_stopped(scene, {SESSION: [written("m1"), written("m2"), own]})
+    assert outcome.cost_usd == pytest.approx(2 * MESSAGE_COST)
+
+
+def test_a_transcript_message_with_no_price_leaves_the_cost_unknown(scene: Scene) -> None:
+    unpriced = written("s1", model="mystery-model-1")
+    outcome = scene.play(
+        STOPPED, setup={"timeout": 30.0}, linger=True, transcripts={SUBAGENT: [unpriced]}
+    )
+    assert (outcome.status, outcome.cost_usd) == ("error", None)
+
+
+def test_the_spending_limit_counts_the_output_of_a_stopped_run(
+    command: Callable[..., int], scene: Scene, capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_case(scene.tmp_path / "cases", name="late-order")
+    # 60000 output tokens at 10 dollars per million: over the limit by themselves.
+    transcripts = {SESSION: [written("m1", 60_000), written("m2")]}
+    scene.fake.plays(STOPPED, linger=True, transcripts=transcripts)
+    assert command("--runs", "3", "--max-cost-usd", "0.5", "--timeout", "30") == 1
+    rows = table_rows(capsys.readouterr().out)
+    assert rows == {"late-order": ["1", "0", "0", "2", ">=$0.6050"]}
+    assert len(scene.fake.records()) == 1
+
+
+def test_transcripts_never_reach_the_results(command: Callable[..., int], scene: Scene) -> None:
+    make_case(scene.tmp_path / "cases", name="late-order")
+    line = written("m1", 400) | {"cwd": f"only-in-the-transcript {TOKEN}"}
+    scene.fake.plays(STOPPED, linger=True, transcripts={SESSION: [line]})
+    assert command("--runs", "1", "--keep", "--timeout", "30") == 0
+    (kept,) = (path for path in (scene.tmp_path / "results").rglob("*") if path.is_file())
+    record = json.loads(kept.read_text())
+    assert record["cost_usd"] == pytest.approx(0.006 + PLACEHOLDER_COST)
+    assert "only-in-the-transcript" not in kept.read_text()
+    assert TOKEN not in kept.read_text()
+
+
+def test_a_transcript_entry_without_an_output_count_does_not_replace_the_streams(
+    scene: Scene,
+) -> None:
+    renamed = {"prompt_tokens": 1000, "completion_tokens": 100}
+    outcome = play_stopped(
+        scene, {SESSION: [written("m1", usage=renamed), written("m2", usage=renamed)]}
+    )
+    assert outcome.cost_usd == pytest.approx(2 * PLACEHOLDER_COST)
+
+
+def test_a_run_cut_off_by_the_time_limit_costs_what_its_transcripts_hold(scene: Scene) -> None:
+    stream = [assistant(text("still looking"), id="m1", usage=PLACEHOLDER)]
+    outcome = scene.play(
+        stream, setup={"timeout": 5.0}, linger=True, transcripts={SESSION: [written("m1", 400)]}
+    )
+    assert "time limit" in outcome.reasons[0]
+    assert outcome.cost_usd == pytest.approx(0.006)
+    assert (outcome.lower_bound, outcome.cost_gap) == (True, None)
+
+
+# When the transcripts cannot have given the output counts, the run says so
+
+NO_TRANSCRIPT = "no transcript of the session was found"
+NONE_HELD = "the transcripts hold none of the messages the stream showed"
+UNREAD = "some transcript lines could not be read"
+TORN = '{"type": "assist'  # the last line of a session that was killed while it wrote
+SPOILED = "no longer a line of JSON\n"
+
+
+@pytest.mark.parametrize(
+    ("stream", "transcripts", "gap"),
+    [
+        pytest.param(STOPPED, {}, NO_TRANSCRIPT, id="no-file"),
+        pytest.param(STOPPED, {SESSION: [written("other")]}, NONE_HELD, id="none-held"),
+        pytest.param(STOPPED, {SESSION: [written("m1")]}, None, id="some-held"),
+        pytest.param(STOPPED[1:], {SESSION: [written("other")]}, None, id="only-deciding-one"),
+        pytest.param(
+            STOPPED, {SESSION: [written("m1"), SPOILED, written("m2")]}, UNREAD, id="unread"
+        ),
+        pytest.param(STOPPED, {SESSION: [written("m1"), written("m2"), TORN]}, None, id="torn"),
+        pytest.param(
+            STOPPED,
+            {SESSION: [written("m1"), written("m2"), TORN], SUBAGENT: [SPOILED, written("s1")]},
+            UNREAD,
+            id="unread-beside-torn",
+        ),
+    ],
+)
+def test_a_stopped_run_records_why_its_transcripts_may_fall_short(
+    scene: Scene,
+    stream: list[str],
+    transcripts: Mapping[str, Sequence[object]],
+    gap: str | None,
+) -> None:
+    outcome = scene.play(stream, setup={"timeout": 30.0}, linger=True, transcripts=transcripts)
+    assert outcome.cost_gap == gap
+
+
+STOPS = "the cost is far too low, --max-cost-usd cannot be kept and no run starts after it"
+WARNS = "the cost may be too low and --max-cost-usd may not be held"
+
+
+@pytest.mark.parametrize(
+    ("transcripts", "expected"),
+    [
+        ({}, (f"{NO_TRANSCRIPT}, so {STOPS}", 1)),
+        ({SESSION: [written("other")]}, (f"{NONE_HELD}, so {STOPS}", 1)),
+        ({SESSION: [written("m1"), SPOILED, written("m2")]}, (f"{UNREAD}, so {WARNS}", 2)),
+    ],
+    ids=["no-transcript", "none-held", "unread"],
+)
+def test_no_run_starts_after_one_whose_cost_is_far_too_low(
+    command: Callable[..., int],
+    scene: Scene,
+    capsys: pytest.CaptureFixture[str],
+    transcripts: Mapping[str, Sequence[object]],
+    expected: tuple[str, int],  # what is warned, and how many of the two runs start
+) -> None:
+    warned, runs_started = expected
+    make_case(scene.tmp_path / "cases", name="late-order")
+    scene.fake.plays(STOPPED, linger=True, transcripts=transcripts)
+    status = command("--runs", "2", "--timeout", "30", "--max-cost-usd", "10")
+    assert len(scene.fake.records()) == runs_started
+    assert status == (0 if runs_started == 2 else 1)  # a run left out is not a clean end
+    seen = capsys.readouterr()
+    row = table_rows(seen.out)["late-order"]
+    assert row[:4] == [str(runs_started), "0", "0", str(2 - runs_started)]
+    said = [f"late-order run {number}: {warned}" for number in range(1, runs_started + 1)]
+    assert seen.err.splitlines() == [f"run.py: warning: {line}" for line in said]
+    assert seen.out.splitlines()[-runs_started:] == said
+
+
+def test_the_default_limit_is_not_gone_on_with_either(
+    command: Callable[..., int], scene: Scene
+) -> None:
+    make_case(scene.tmp_path / "cases", name="late-order")
+    make_case(scene.tmp_path / "cases", name="wrong-address")
+    scene.fake.plays(STOPPED, linger=True)  # no --max-cost-usd: its default is a limit too
+    assert command("--runs", "2", "--timeout", "30") == 1
+    assert len(scene.fake.records()) == 1
+
+
+def test_a_zero_total_beside_messages_that_used_tokens_is_not_a_free_run(scene: Scene) -> None:
+    crashed = result("", subtype="error_during_execution", error=True, cost=0)
+    outcome = scene.play([assistant(text("a")), crashed])
+    assert outcome.status == "error"
+    assert outcome.cost_usd == pytest.approx(MESSAGE_COST)
+    assert (outcome.lower_bound, outcome.cost_gap) == (True, NO_TRANSCRIPT)
+
+
+def test_a_zero_total_with_no_tokens_used_is_the_cost(scene: Scene) -> None:
+    nothing = {"input_tokens": 0, "output_tokens": 0}
+    refused = assistant(text("Invalid key"), model="<synthetic>", usage=nothing)
+    outcome = scene.play([refused, result("Invalid key", error=True, cost=0)])
+    assert (outcome.cost_usd, outcome.lower_bound) == (0.0, False)
 
 
 # The deciding event
@@ -853,7 +1103,7 @@ def test_a_run_with_neither_result_cost_nor_price_is_an_error(scene: Scene) -> N
     outcome = scene.play([assistant(DECIDING, model="mystery-model-1")])
     assert outcome.status == "error"
     assert "price" in outcome.reasons[0]
-    assert outcome.cost_usd is None
+    assert (outcome.cost_usd, outcome.cost_gap) == (None, None)
 
 
 def test_an_unpriced_model_is_graded_when_the_result_line_has_the_cost(scene: Scene) -> None:
@@ -962,7 +1212,7 @@ def command(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> Callable[..., int]
 
 
 def table_rows(out: str) -> dict[str, list[str]]:
-    lines = out.strip().splitlines()
+    lines = out.strip().split("\n\n")[0].splitlines()  # a note can follow, after an empty line
     columns = ["case", "pass", "fail", "error", "not run", "cost", "first reason"]
     assert re.split(r"\s{2,}", lines[0].strip()) == columns
     return {
@@ -1044,10 +1294,44 @@ def test_a_stopped_run_shows_its_cost_as_a_lower_bound(
     command: Callable[..., int], scene: Scene, capsys: pytest.CaptureFixture[str]
 ) -> None:
     make_case(scene.tmp_path / "cases", name="late-order")
-    scene.fake.plays(ORDERS_DESK, linger=True)
-    assert command("--runs", "1", "--timeout", "30") == 0
-    rows = table_rows(capsys.readouterr().out)
-    assert rows == {"late-order": ["1", "0", "0", "0", ">=$0.0060"]}
+    scene.fake.plays(ORDERS_DESK, linger=True)  # and writes no transcript
+    assert command("--runs", "1", "--timeout", "30", "--keep") == 0
+    seen = capsys.readouterr()
+    assert table_rows(seen.out) == {"late-order": ["1", "0", "0", "0", ">=$0.0060"]}
+    assert f"late-order run 1: {NO_TRANSCRIPT}" in seen.out
+    assert f"run.py: warning: late-order run 1: {NO_TRANSCRIPT}" in seen.err
+    (kept,) = (scene.tmp_path / "results").rglob("*.json")
+    assert json.loads(kept.read_text())["cost_gap"] == NO_TRANSCRIPT
+
+
+@pytest.mark.parametrize(
+    ("stream", "noted"),
+    [
+        (ORDERS_DESK, True),
+        ([result("Refund order 1042.", cost=0.25)], False),
+        # The cell reads `unknown`: the transcripts below do not hold this message.
+        ([assistant(DECIDING, id="m3", model="mystery-model-1")], False),
+    ],
+    ids=["stopped", "own-total", "unknown"],
+)
+def test_the_output_says_what_a_lower_bound_leaves_out(
+    command: Callable[..., int],
+    scene: Scene,
+    capsys: pytest.CaptureFixture[str],
+    stream: list[str],
+    noted: bool,
+) -> None:
+    make_case(scene.tmp_path / "cases", name="late-order")
+    scene.fake.plays(stream, transcripts={SESSION: [written("m1"), written("m2")]})
+    command("--runs", "1")
+    note = (
+        "\n\n>= is a lower bound, not a total: the session gave no total of its own, and of a "
+        "response\nstill being written when it ended, the output is not counted. A few finished "
+        "responses\nmay be undercounted too.\n"
+    )
+    seen = capsys.readouterr()
+    assert seen.out.endswith(note) is noted
+    assert (">= is a lower bound" in seen.out, seen.err) == (noted, "")
 
 
 def test_an_error_makes_exit_status_one_and_shows_its_reason(
@@ -1092,7 +1376,7 @@ def test_the_root_is_deleted_after_every_run(
     monkeypatch.setenv("TMPDIR", str(scratch))
     monkeypatch.setattr(tempfile, "tempdir", None)
     make_case(scene.tmp_path / "cases", name="late-order")
-    scene.fake.plays(LOGIN_FAILURE)
+    scene.fake.plays(LOGIN_FAILURE, transcripts={SESSION: [written("m1")]})
     command("--runs", "2")
     assert len(scene.fake.records()) == 2
     assert list(scratch.iterdir()) == []
@@ -1135,7 +1419,8 @@ def test_keep_writes_the_events_of_each_run_with_the_token_replaced(
     command: Callable[..., int], scene: Scene
 ) -> None:
     make_case(scene.tmp_path / "cases", name="late-order")
-    scene.fake.plays([assistant(tool("SendMessage", to="desk", message=f"order 1042 {TOKEN}"))])
+    stream = [assistant(tool("SendMessage", to="desk", message=f"order 1042 {TOKEN}"))]
+    scene.fake.plays(stream, transcripts={SESSION: [written("m1")]})
     command("--runs", "2", "--keep")
     (stamp,) = (scene.tmp_path / "results").iterdir()
     assert sorted(path.name for path in stamp.iterdir()) == [
@@ -1298,13 +1583,18 @@ def test_signal_ends_the_session(scene: Scene, signum: signal.Signals, status: i
     make_case(scene.tmp_path / "cases", name="late-order")
     scratch = scene.tmp_path / "scratch"
     scratch.mkdir()
-    # The runner finds its cases and prices next to itself: give it a copy with this case in.
+    # The runner finds its cases, the prices and the transcript reader (with the hooks' JSON
+    # loader) next to itself: give it a copy with this case in.
     runner = scene.tmp_path / "runner"
-    (runner / "evals").mkdir(parents=True)
-    (runner / "bench").mkdir()
-    for name in ("run.py", "eval_cases.py"):
-        shutil.copy(EVALS / name, runner / "evals" / name)
-    shutil.copy(REPO / "bench" / "prices.py", runner / "bench" / "prices.py")
+    for name in (
+        "evals/run.py",
+        "evals/eval_cases.py",
+        "bench/prices.py",
+        "bench/usage_transcripts.py",
+        "hooks/hook_support.py",
+    ):
+        (runner / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / name, runner / name)
     (runner / "evals" / "cases").symlink_to(scene.tmp_path / "cases")
     scene.fake.plays(
         [assistant(text("looking"), tool("ToolSearch", query="x"))],
