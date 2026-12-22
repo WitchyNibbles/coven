@@ -211,6 +211,21 @@ def test_a_link_into_the_project_is_a_coven_codex_could_change(
     assert codex.report(link)[0] == [f"Store writes: no rule for {link}, which Codex could change"]
 
 
+def test_the_home_folder_is_told_to_ask_from_a_project(
+    codex: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store_rules, "TEMPORARY", ())
+    shim = _program(codex.user_home / ".local/bin/coven")
+
+    lines, failed = store_rules.report(codex.home, codex.user_home, shim)
+
+    assert lines == [
+        f"Store writes: no rule for {shim}, which Codex could change; "
+        "run this from a project folder"
+    ]
+    assert not failed
+
+
 def test_every_rules_file_is_asked_about_in_codexs_order(codex: Codex) -> None:
     later = codex.rules("z.rules")
     project = codex.rules("a.rules", of="project")

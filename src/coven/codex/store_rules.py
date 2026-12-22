@@ -90,7 +90,7 @@ def _store_writes(
         else []
     )
     if coven is None or _changeable(coven, folder):
-        line, unsafe = _without_rule(coven, allowed)
+        line, unsafe = _without_rule(coven, folder, allowed)
         return [*lines, line], wide or unsafe
     if wide:
         lines += _text(home, coven)
@@ -101,14 +101,20 @@ def _store_writes(
     return lines, wide
 
 
-def _without_rule(coven: Path | None, allowed: Callable[..., bool]) -> tuple[str, bool]:
+def _without_rule(
+    coven: Path | None, folder: Path, allowed: Callable[..., bool]
+) -> tuple[str, bool]:
     """What to say of a `coven` that gets no rule, and whether a rule lets it out all the same."""
     if coven is not None and allowed(*command_start(coven), *SAVE):
         return (
             "Store writes: a rule lets a program that Codex can change run outside the sandbox: "
             f"{coven}"
         ), True
-    return f"Store writes: no rule for {coven or 'coven'}, which Codex could change", False
+    line = f"Store writes: no rule for {coven or 'coven'}, which Codex could change"
+    # `coven setup` puts its shim under the home folder, so a project folder has a rule for it.
+    if coven is not None and folder.resolve() == Path.home().resolve():
+        line += "; run this from a project folder"
+    return line, False
 
 
 def _text(home: Path, coven: Path) -> list[str]:
