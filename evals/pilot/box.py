@@ -1,13 +1,16 @@
 """The box an agent session runs in, and the one door through which it reaches the model API.
 
 The box is bubblewrap: every namespace fresh, so no IP network but loopback, and a file system made
-of the system's programs, the caller's root and the sources the caller names. There is no way to run
-without it. A network namespace does not cover `AF_VSOCK`, which a virtual machine (WSL2 too) has to
-its host: nothing here closes that.
+of the system's programs, the caller's root and the sources the caller names. A seccomp filter goes
+with it, because a network namespace does not hold every kind of socket: `AF_VSOCK` leads from a
+virtual machine to its host, and WSL2 serves the Windows files over it. So only unix, IP and netlink
+sockets can be made. There is no way to run without the box or without the filter.
 
 The root is the one place a boxed command can write, and it stays from one box to the next. So
 nothing a box left there is followed on the way to the next one: a symbolic link where a mount goes
-is refused, and the user files are written anew.
+is refused, and the user files are written anew. Inside a box, no folder above a mount can be moved
+away to put another in its place: the places are right under the root, the box's own folders are
+read-only, and the folders between /tmp and a root under it are mounts themselves.
 
 `--die-with-parent` follows the thread that started the box, not the process, so only the main
 thread may start one. A caller that starts the argv itself starts it on the thread that built it.
@@ -16,14 +19,18 @@ thread may start one. A caller that starts the argv itself starts it on the thre
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
+import platform
 import shutil
 import socket
 import socketserver
+import struct
 import subprocess
 import tempfile
 import threading
 from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Final, NotRequired, TypedDict, Unpack
 
@@ -53,12 +60,71 @@ HEAD_BYTES: Final = 8192
 HEAD_SECONDS: Final = 30.0
 TARGET_LIMIT: Final = 200
 
+# The filter, as linux/filter.h, seccomp.h and audit.h name it. Its numbers are those of x86_64.
+MACHINE: Final = "x86_64"
+AUDIT_ARCH_X86_64: Final = 0xC000003E
+X32_SYSCALL_BIT: Final = 0x40000000
+SYS_SOCKET: Final = 41
+SYS_IO_URING_SETUP: Final = 425
+FAMILIES: Final = (socket.AF_UNIX, socket.AF_INET, socket.AF_INET6, socket.AF_NETLINK)
+LOAD: Final = 0x20  # a word of seccomp_data
+IF_EQUAL: Final = 0x15
+IF_AT_LEAST: Final = 0x35
+RETURN: Final = 0x06
+NUMBER_AT: Final = 0
+ARCH_AT: Final = 4
+FIRST_ARGUMENT_AT: Final = 16  # its low 32 bits, which are all the kernel takes of a family
+ALLOW: Final = 0x7FFF0000
+FAIL_WITH: Final = 0x00050000  # plus the errno the call returns
+KILL_PROCESS: Final = 0x80000000
+
 
 class BoxError(Exception):
     """No box can be made: the message says why."""
 
 
+# The filter
+
+
+def _step(code: int, value: int, then: int = 0, otherwise: int = 0) -> bytes:
+    """One BPF instruction; `then` and `otherwise` are how many to jump over."""
+    return struct.pack("<HBBI", code, then, otherwise, value)
+
+
+def _filter() -> bytes:
+    """The seccomp program of every process in the box."""
+    families = [
+        _step(IF_EQUAL, family, then=len(FAMILIES) - at) for at, family in enumerate(FAMILIES)
+    ]
+    return b"".join(
+        [
+            _step(LOAD, ARCH_AT),
+            _step(IF_EQUAL, AUDIT_ARCH_X86_64, then=1),
+            _step(RETURN, KILL_PROCESS),  # another architecture numbers its calls differently
+            _step(LOAD, NUMBER_AT),
+            _step(IF_AT_LEAST, X32_SYSCALL_BIT, otherwise=1),
+            _step(RETURN, FAIL_WITH | errno.ENOSYS),
+            _step(IF_EQUAL, SYS_IO_URING_SETUP, otherwise=1),
+            _step(RETURN, FAIL_WITH | errno.ENOSYS),  # a ring opens sockets past the filter
+            _step(IF_EQUAL, SYS_SOCKET, then=1),
+            _step(RETURN, ALLOW),
+            _step(LOAD, FIRST_ARGUMENT_AT),
+            *families,
+            _step(RETURN, FAIL_WITH | errno.EAFNOSUPPORT),
+            _step(RETURN, ALLOW),
+        ]
+    )
+
+
 # The box
+
+
+@dataclass(frozen=True)
+class Boxed:
+    """How to start one box: once, with `pass_fds`, inside the `box_argv` block that made it."""
+
+    argv: list[str]
+    pass_fds: tuple[int, ...]  # what bwrap reads and closes before the command starts
 
 
 def _refuse_links(base: Path, path: Path) -> None:
@@ -91,53 +157,96 @@ def _write_users(root: Path) -> tuple[Path, Path]:
 
 
 def _place(root: Path, place: Path) -> Path:
-    """`place` as a mount point, which has to lie under the root."""
-    if ".." in place.parts or root not in place.parents:
-        raise BoxError(f"{place} is not a place under the root {root}")
+    """`place` as a mount point, which has to lie right under the root."""
+    if place.parent != root or place.name == "..":
+        raise BoxError(f"{place} is not a place right under the root {root}")
     _refuse_links(root, place)
     return place
 
 
+def _pins(root: Path, tmp: Path) -> list[str]:
+    """Binds that make each folder between /tmp and a root under it a mount, which stays put."""
+    if not root.is_relative_to(BOX_TMP):
+        return []
+    below = root.relative_to(BOX_TMP)  # the root's mount point is then inside the root's own tmp
+    _refuse_links(tmp, tmp / below)
+    words: list[str] = []
+    for folder in reversed(below.parents[:-1]):
+        (tmp / folder).mkdir(exist_ok=True)
+        words += ["--bind", str(tmp / folder), str(BOX_TMP / folder)]
+    return words
+
+
+def _handed_over(files: contextlib.ExitStack, data: bytes) -> int:
+    """A descriptor that holds `data` for bwrap to read, in a nameless file `files` closes."""
+    file = files.enter_context(tempfile.TemporaryFile())
+    file.write(data)
+    file.seek(0)
+    return file.fileno()
+
+
+def _boxed(
+    files: contextlib.ExitStack,
+    root: Path,
+    read_only: Mapping[Path, Path],
+) -> Boxed:
+    """The box of `root` up to the command; it makes what is mounted from the root."""
+    tmp = _own_dir(root, root / "tmp")
+    passwd, group = _write_users(root)
+    pins = _pins(root, tmp)
+    program = _handed_over(files, _filter())
+    held = [program]
+    named: list[str] = []
+    for source, place in read_only.items():
+        at = str(_place(root, place))
+        if source == FORWARDER:  # bwrap copies the text in: no path of the harness shows in the box
+            held.append(_handed_over(files, source.read_bytes()))
+            named += ["--ro-bind-data", str(held[-1]), at]
+        else:
+            named += ["--ro-bind", str(source), at]
+    argv = [
+        *("--unshare-all", "--unshare-user", "--disable-userns"),
+        *("--die-with-parent", "--new-session", "--hostname", "pilot"),
+        *("--seccomp", str(program)),
+        *SYSTEM,
+        *("--bind", str(tmp), str(BOX_TMP)),  # before the root, which may lie under /tmp
+        *pins,
+        *("--bind", str(root), str(root)),
+        *("--ro-bind", str(passwd), "/etc/passwd"),
+        *("--ro-bind", str(group), "/etc/group"),
+        *named,
+        *("--remount-ro", "/"),  # after every mount, which needs its mount point made
+    ]
+    return Boxed(argv, tuple(held))
+
+
+@contextlib.contextmanager
 def box_argv(
     root: Path,
     cwd: Path,
     command: Sequence[str],
     *,
     read_only: Mapping[Path, Path] | None = None,
-) -> list[str]:
-    """The `bwrap` argv that runs `command` in `cwd`, with each `read_only` source at its place.
+) -> Iterator[Boxed]:
+    """How to run `command` in `cwd` in a box, with each `read_only` source at its place.
 
-    It also makes what the box mounts from the root: `tmp`, and `etc` with the user files. Call it
-    on the main thread, and only when no box of this root is still alive.
+    A place lies right under the root. It also makes what the box mounts from the root: `tmp`, and
+    `etc` with the user files. Enter it on the main thread, only when no box of this root is still
+    alive, and start the argv once inside the block: the descriptors are closed on the way out.
     """
     if threading.current_thread() is not threading.main_thread():
         raise BoxError("only the main thread may start a box: the box dies with that thread")
+    if platform.machine() != MACHINE:
+        raise BoxError(f"the box's filter is written for {MACHINE}, and nothing runs without it")
     bwrap = shutil.which("bwrap")
     if bwrap is None:
         raise BoxError("bwrap is not on PATH, and nothing runs without the box")
-    tmp = _own_dir(root, root / "tmp")
-    passwd, group = _write_users(root)
-    if root.is_relative_to(BOX_TMP):
-        # The root's mount point is then inside the box's /tmp, which is the root's own tmp.
-        _refuse_links(tmp, tmp / root.relative_to(BOX_TMP))
-    named = [
-        word
-        for source, place in (read_only or {}).items()
-        for word in ("--ro-bind", str(source), str(_place(root, place)))
-    ]
-    return [
-        bwrap,
-        *("--unshare-all", "--die-with-parent", "--new-session", "--hostname", "pilot"),
-        *SYSTEM,
-        *("--bind", str(tmp), str(BOX_TMP)),  # before the root, which may lie under /tmp
-        *("--bind", str(root), str(root)),
-        *("--ro-bind", str(passwd), "/etc/passwd"),
-        *("--ro-bind", str(group), "/etc/group"),
-        *named,
-        *("--chdir", str(cwd)),
-        "--",
-        *command,
-    ]
+    with contextlib.ExitStack() as files:
+        try:
+            box = _boxed(files, root, read_only or {})
+        except OSError as error:  # what an earlier box left in the way
+            raise BoxError(f"the box cannot be made from {root}: {error}") from error
+        yield Boxed([bwrap, *box.argv, "--chdir", str(cwd), "--", *command], box.pass_fds)
 
 
 def _read_back(file: IO[bytes]) -> bytes:
@@ -160,10 +269,14 @@ def run_boxed(
 
     stdin is /dev/null. A timeout raises `subprocess.TimeoutExpired` with the output so far.
     """
-    argv = box_argv(root, cwd, command, read_only=run.get("read_only"))
     env, timeout = run["env"], run["timeout"]
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        process = start_group(argv, stdout=out, stderr=err, env=dict(env))
+    with (
+        box_argv(root, cwd, command, read_only=run.get("read_only")) as box,
+        tempfile.TemporaryFile() as out,
+        tempfile.TemporaryFile() as err,
+    ):
+        argv = box.argv
+        process = start_group(argv, stdout=out, stderr=err, env=dict(env), pass_fds=box.pass_fds)
         try:
             try:
                 process.wait(timeout=timeout)
@@ -180,14 +293,17 @@ def run_boxed(
 
 
 def forwarder_bind(socket_path: Path) -> dict[Path, Path]:
-    """The `read_only` entry a box needs to run `forwarded(socket_path, ...)`."""
+    """The `read_only` entry a box needs to run `forwarded(socket_path, ...)`.
+
+    `box_argv` gives the box a copy of the script, and the socket has to lie right under the root.
+    """
     return {FORWARDER: socket_path.with_name(FORWARDER.name)}
 
 
 def forwarded(socket_path: Path, command: Sequence[str], *, fds: Sequence[int] = ()) -> list[str]:
     """`command` behind the forwarder to `socket_path`, keeping the descriptors `fds`.
 
-    The box needs `forwarder_bind(socket_path)`, and the socket under its root.
+    The box needs `forwarder_bind(socket_path)`, and the socket right under its root.
     """
     return [
         *(PYTHON, "-I", str(socket_path.with_name(FORWARDER.name)), str(socket_path)),
@@ -292,8 +408,12 @@ def door(socket_path: Path, allowed: str = API) -> Iterator[list[str]]:
     It yields the list of the refused targets, filled while the door is open. On the way out every
     connection is closed, the threads are joined and the socket is removed.
     """
-    socket_path.unlink(missing_ok=True)
-    with _Door(socket_path, allowed) as server:
+    try:
+        socket_path.unlink(missing_ok=True)
+        opened = _Door(socket_path, allowed)
+    except OSError as error:
+        raise BoxError(f"the door cannot be opened at {socket_path}: {error}") from error
+    with opened as server:
         thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         thread.start()
         try:
@@ -302,4 +422,6 @@ def door(socket_path: Path, allowed: str = API) -> Iterator[list[str]]:
             server.shutdown()
             thread.join()
             server.hang_up_all()  # first: server_close waits for every visitor's thread
-            socket_path.unlink(missing_ok=True)
+            # A box can leave a folder here; the next door refuses it, and this run's end stands.
+            with contextlib.suppress(OSError):
+                socket_path.unlink(missing_ok=True)

@@ -4,6 +4,7 @@ No test here starts the real bubblewrap or connects beyond this machine.
 """
 
 import contextlib
+import errno
 import fcntl
 import importlib
 import os
@@ -11,6 +12,7 @@ import shutil
 import signal
 import socket
 import socketserver
+import struct
 import subprocess
 import sys
 import tempfile
@@ -57,8 +59,8 @@ def fake_bwrap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def root() -> Iterator[Path]:
-    """A box root with a short path, because a unix socket's path has at most 107 bytes."""
-    with tempfile.TemporaryDirectory(prefix="box-") as folder:
+    """A box root right under /tmp: a unix socket's path has at most 107 bytes."""
+    with tempfile.TemporaryDirectory(prefix="box-", dir="/tmp") as folder:
         yield Path(folder).resolve()
 
 
@@ -89,6 +91,11 @@ def _binds(argv: list[str]) -> list[tuple[str, str, str]]:
         for at, value in enumerate(options)
         if "bind" in value
     ]
+
+
+def _argv(box: ModuleType, *args: object, **kwargs: object) -> list[str]:
+    with box.box_argv(*args, **kwargs) as boxed:
+        return boxed.argv
 
 
 def _read_head(client: socket.socket) -> bytes:
@@ -149,17 +156,22 @@ def test_the_box_shows_only_the_named_paths(box: ModuleType, root: Path, tmp_pat
     source = tmp_path / "plugin"
     source.mkdir()
 
-    argv = box.box_argv(root, root, ["true"], read_only={source: root / "plugins/coven"})
+    argv = _argv(box, root, root, ["true"], read_only={source: root / "coven"})
 
     assert Path(argv[0]).name == "bwrap"
-    assert argv[1:7] == [
+    assert argv[1:9] == [
         "--unshare-all",
+        "--unshare-user",
+        "--disable-userns",
         "--die-with-parent",
         "--new-session",
         "--hostname",
         "pilot",
-        "--ro-bind",
+        "--seccomp",
     ]
+    options = argv[: argv.index("--")]
+    assert options[options.index("--proc") + 1] == "/proc"
+    assert options[options.index("--dev") + 1] == "/dev"
     system = {"/usr", "/etc/ssl", "/etc/alternatives", str(source)}
     for option, bound, _ in _binds(argv):
         assert option in ("--bind", "--ro-bind")
@@ -183,16 +195,16 @@ def test_read_only_sources_are_bound_read_only_after_the_root(
     source = tmp_path / "claude"
     source.touch()
 
-    argv = box.box_argv(root, root, ["true"], read_only={source: root / "bin/claude"})
+    argv = _argv(box, root, root, ["true"], read_only={source: root / "claude"})
 
     binds = _binds(argv)
-    assert binds[-1] == ("--ro-bind", str(source), str(root / "bin/claude"))
+    assert binds[-1] == ("--ro-bind", str(source), str(root / "claude"))
     assert [option for option, bound, _ in binds if bound == str(source)] == ["--ro-bind"]
     assert binds.index(("--bind", str(root), str(root))) < len(binds) - 1
 
 
 def test_the_box_has_one_invented_user_for_this_uid(box: ModuleType, root: Path) -> None:
-    argv = box.box_argv(root, root, ["true"])
+    argv = _argv(box, root, root, ["true"])
 
     assert (str(root / "etc/passwd"), "/etc/passwd") in [bind[1:] for bind in _binds(argv)]
     assert (str(root / "etc/group"), "/etc/group") in [bind[1:] for bind in _binds(argv)]
@@ -210,21 +222,20 @@ def test_a_link_left_as_the_user_file_is_replaced_and_not_written_through(
     (root / "etc").mkdir()
     (root / "etc/passwd").symlink_to(outside)
 
-    box.box_argv(root, root, ["true"])
+    _argv(box, root, root, ["true"])
 
     assert outside.read_text() == "kept"
     assert not (root / "etc/passwd").is_symlink()
 
 
-@pytest.mark.parametrize("link", ["tmp", "etc", "plugins", "plugins/coven"])
+@pytest.mark.parametrize("link", ["tmp", "etc", "coven"])
 def test_a_link_an_earlier_box_left_under_the_root_is_never_bound(
     box: ModuleType, root: Path, tmp_path: Path, link: str
 ) -> None:
-    (root / link).parent.mkdir(parents=True, exist_ok=True)
     (root / link).symlink_to(tmp_path)
 
     with pytest.raises(box.BoxError, match="symbolic link"):
-        box.box_argv(root, root, ["true"], read_only={tmp_path: root / "plugins/coven"})
+        _argv(box, root, root, ["true"], read_only={tmp_path: root / "coven"})
 
 
 def test_a_link_on_the_way_to_a_root_under_tmp_is_refused(box: ModuleType, tmp_path: Path) -> None:
@@ -234,15 +245,211 @@ def test_a_link_on_the_way_to_a_root_under_tmp_is_refused(box: ModuleType, tmp_p
         (root / "tmp" / root.name).symlink_to(tmp_path)
 
         with pytest.raises(box.BoxError, match="symbolic link"):
-            box.box_argv(root, root, ["true"])
+            _argv(box, root, root, ["true"])
 
 
-@pytest.mark.parametrize("place", ["/etc/shadow", "../beside", "."])
-def test_a_place_that_is_not_under_the_root_is_refused(
+@pytest.mark.parametrize("place", ["plugins/coven", "/etc/shadow", "../beside", "..", "."])
+def test_a_place_that_is_not_right_under_the_root_is_refused(
     box: ModuleType, root: Path, tmp_path: Path, place: str
 ) -> None:
-    with pytest.raises(box.BoxError, match="under the root"):
-        box.box_argv(root, root, ["true"], read_only={tmp_path: root / place})
+    """A folder between the root and a place could be moved away, and another put there."""
+    with pytest.raises(box.BoxError, match="right under the root"):
+        _argv(box, root, root, ["true"], read_only={tmp_path: root / place})
+
+
+def test_the_folders_above_a_root_under_tmp_are_mount_points(box: ModuleType, root: Path) -> None:
+    deep = root / "run"
+    deep.mkdir()
+
+    argv = _argv(box, deep, deep, ["true"])
+
+    binds = _binds(argv)
+    pin = ("--bind", str(deep / "tmp" / root.name), str(root))
+    assert binds.index(pin) == binds.index(("--bind", str(deep / "tmp"), "/tmp")) + 1
+    assert binds.index(pin) < binds.index(("--bind", str(deep), str(deep)))
+
+
+def test_the_boxs_own_folders_are_read_only(box: ModuleType, root: Path, tmp_path: Path) -> None:
+    argv = _argv(box, root, root, ["true"], read_only={tmp_path: root / "coven"})
+
+    remount = argv.index("--remount-ro")
+    assert argv[remount + 1] == "/"
+    assert not any("bind" in word for word in argv[remount : argv.index("--")])
+
+
+@pytest.mark.parametrize(
+    ("leftover", "folder"),
+    [("etc/passwd", True), ("etc/group", True), ("etc", False), ("tmp", False)],
+)
+def test_what_a_box_left_in_the_way_is_a_box_error(
+    box: ModuleType, root: Path, leftover: str, folder: bool
+) -> None:
+    (root / leftover).parent.mkdir(exist_ok=True)
+    if folder:
+        (root / leftover).mkdir()
+    else:
+        (root / leftover).touch()
+
+    with pytest.raises(box.BoxError, match="cannot be made"):
+        _argv(box, root, root, ["true"])
+
+
+def test_a_box_on_a_machine_with_no_filter_is_refused(
+    box: ModuleType, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(box.platform, "machine", lambda: "aarch64")
+
+    with pytest.raises(box.BoxError, match="x86_64"):
+        box.run_boxed(root, root, ["touch", str(root / "ran")], env=ENV, timeout=WAIT)
+
+    assert not (root / "ran").exists()
+
+
+# The filter
+
+ALLOWED = 0x7FFF0000
+X86_64 = 0xC000003E
+I386 = 0x40000003
+X32_BIT = 0x40000000
+SOCKET, IO_URING_SETUP, READ, EXECVE = 41, 425, 0, 59
+
+
+def _refused(number: int) -> int:
+    """SECCOMP_RET_ERRNO with `number`."""
+    return 0x00050000 | number
+
+
+def _judge(program: bytes, arch: int, number: int, first_argument: int = 0) -> int:
+    """What the kernel would do with one syscall under `program`, a classic BPF filter."""
+    data = struct.pack("<IIQ6Q", number, arch, 0, first_argument, 0, 0, 0, 0, 0)
+    steps = list(struct.iter_unpack("<HBBI", program))
+    at = loaded = 0
+    while True:
+        code, then, otherwise, value = steps[at]
+        at += 1
+        match code:
+            case 0x20:  # load a word of the syscall's data
+                loaded = int.from_bytes(data[value : value + 4], "little")
+            case 0x15:  # jump on equal
+                at += then if loaded == value else otherwise
+            case 0x35:  # jump on at least
+                at += then if loaded >= value else otherwise
+            case 0x06:  # return
+                return value
+            case _:
+                pytest.fail(f"an instruction the test does not know: {code:#x}")
+
+
+@pytest.mark.parametrize(
+    ("syscall", "verdict"),
+    [
+        ((X86_64, SOCKET, socket.AF_UNIX), ALLOWED),
+        ((X86_64, SOCKET, socket.AF_INET), ALLOWED),
+        ((X86_64, SOCKET, socket.AF_INET6), ALLOWED),
+        ((X86_64, SOCKET, socket.AF_NETLINK), ALLOWED),
+        ((X86_64, SOCKET, socket.AF_VSOCK), _refused(errno.EAFNOSUPPORT)),
+        ((X86_64, SOCKET, socket.AF_PACKET), _refused(errno.EAFNOSUPPORT)),
+        ((X86_64, SOCKET, socket.AF_UNSPEC), _refused(errno.EAFNOSUPPORT)),
+        ((X86_64, SOCKET, 38), _refused(errno.EAFNOSUPPORT)),
+        ((X86_64, SOCKET, 1 << 32 | socket.AF_VSOCK), _refused(errno.EAFNOSUPPORT)),
+        ((X86_64, SOCKET, 1 << 32 | socket.AF_UNIX), ALLOWED),
+        ((X86_64, IO_URING_SETUP, 8), _refused(errno.ENOSYS)),
+        ((X86_64, X32_BIT | SOCKET, socket.AF_UNIX), _refused(errno.ENOSYS)),
+        ((X86_64, X32_BIT | EXECVE, 0), _refused(errno.ENOSYS)),
+        ((X86_64, READ, 0), ALLOWED),
+        ((X86_64, EXECVE, 0), ALLOWED),
+        ((I386, READ, 0), 0x80000000),
+        ((I386, SOCKET, socket.AF_UNIX), 0x80000000),
+    ],
+    ids=[
+        "unix",
+        "inet",
+        "inet6",
+        "netlink",
+        "vsock",
+        "packet",
+        "unspecified",
+        "algorithms",
+        "vsock-high-bits",
+        "unix-high-bits",
+        "io-uring",
+        "x32-socket",
+        "x32-execve",
+        "read",
+        "execve",
+        "i386-read",
+        "i386-socket",
+    ],
+)
+def test_the_filter_the_box_gets_judges_each_syscall(
+    box: ModuleType,
+    root: Path,
+    tmp_path: Path,
+    syscall: tuple[int, int, int],
+    verdict: int,
+) -> None:
+    box.run_boxed(root, root, ["true"], env=ENV, timeout=WAIT)
+    [program] = (tmp_path / "bin").glob("seccomp-*")
+
+    assert _judge(program.read_bytes(), *syscall) == verdict
+
+
+def test_the_fake_runs_nothing_without_a_filter(root: Path, tmp_path: Path) -> None:
+    done = subprocess.run(
+        [tmp_path / "bin/bwrap", "--unshare-all", "--", "touch", root / "ran"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=WAIT,
+        check=False,
+    )
+
+    assert done.returncode != 0
+    assert b"--seccomp" in done.stderr
+    assert not (root / "ran").exists()
+
+
+def test_no_descriptor_of_a_run_stays_open_or_reaches_the_command(
+    box: ModuleType, root: Path
+) -> None:
+    before = os.listdir("/proc/self/fd")
+
+    done = box.run_boxed(
+        root,
+        root,
+        ["ls", "/proc/self/fd"],
+        env=ENV,
+        timeout=WAIT,
+        read_only=box.forwarder_bind(root / "door.sock"),
+    )
+
+    assert os.listdir("/proc/self/fd") == before
+    assert done.stdout.split() == [b"0", b"1", b"2", b"3"]  # 3 is what `ls` reads with
+
+
+def test_the_descriptors_of_an_argv_are_closed_after_its_block(box: ModuleType, root: Path) -> None:
+    with box.box_argv(root, root, ["true"]) as boxed:
+        held = boxed.pass_fds
+        [program] = held
+        assert boxed.argv[boxed.argv.index("--seccomp") + 1] == str(program)
+
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(program)
+
+
+def test_the_box_gets_the_forwarder_as_a_copy_that_names_no_path_of_the_harness(
+    box: ModuleType, root: Path
+) -> None:
+    sock = root / "door.sock"
+
+    with box.box_argv(root, root, ["true"], read_only=box.forwarder_bind(sock)) as boxed:
+        at = boxed.argv.index("--ro-bind-data")
+        descriptor = int(boxed.argv[at + 1])
+        copy = os.pread(descriptor, 1 << 20, 0)
+
+    assert boxed.argv[at + 2] == str(root / "forward.py")
+    assert descriptor in boxed.pass_fds
+    assert copy == (EVALS / "pilot/forward.py").read_bytes()
+    assert not any(str(REPO) in word for word in boxed.argv)
 
 
 def test_without_bwrap_nothing_runs(
@@ -443,6 +650,40 @@ def test_the_door_closes_what_is_still_open_and_takes_its_socket_away(
     assert not path.exists()
 
 
+def test_a_folder_at_the_sockets_path_is_a_box_error(box: ModuleType, root: Path, api: str) -> None:
+    (root / "door.sock").mkdir()
+
+    with (
+        pytest.raises(box.BoxError, match="door cannot be opened"),
+        box.door(root / "door.sock", allowed=api),
+    ):
+        pass
+
+
+def test_a_folder_put_at_the_sockets_path_does_not_replace_the_runs_result(
+    box: ModuleType, root: Path, api: str
+) -> None:
+    path = root / "door.sock"
+    with box.door(path, allowed=api):
+        path.unlink()
+        path.mkdir()
+
+
+def test_a_folder_put_at_the_sockets_path_does_not_replace_the_runs_error(
+    box: ModuleType, root: Path, api: str
+) -> None:
+    path = root / "door.sock"
+
+    def fail_inside() -> None:
+        with box.door(path, allowed=api):
+            path.unlink()
+            path.mkdir()
+            raise ValueError("the run's own")
+
+    with pytest.raises(ValueError, match="the run's own"):
+        fail_inside()
+
+
 # The forwarder
 
 
@@ -480,10 +721,17 @@ def test_two_forwarders_run_at_once_and_pass_on_the_exit_code(
             sock = own / "door.sock"
             open_now.enter_context(box.door(sock, allowed=api))
             command = box.forwarded(sock, [PYTHON, "-c", session, name, api, code, str(meet)])
-            argv = box.box_argv(own, own, command, read_only=box.forwarder_bind(sock))
+            boxed = open_now.enter_context(
+                box.box_argv(own, own, command, read_only=box.forwarder_bind(sock))
+            )
             out = open_now.enter_context(tempfile.TemporaryFile())
             process = subprocess.Popen(
-                argv, stdin=subprocess.DEVNULL, stdout=out, env=env, start_new_session=True
+                boxed.argv,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                env=env,
+                pass_fds=boxed.pass_fds,
+                start_new_session=True,
             )
             open_now.callback(process.wait, WAIT)
             open_now.callback(process.terminate)
