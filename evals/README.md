@@ -234,6 +234,8 @@ Only `login-check` and `run` spend money.
   twelve runs. After the first run it is refused.
 - `login-check` sends one short message with the real token, on a small share of a run's cap. No run
   starts until it has passed. A second attempt needs `--again`: give it only when the user says yes.
+  It counts for the frozen `claude`, coven and superpowers it ran on: after a `plan` that froze
+  others, `run` asks for a new one, and the old one stays charged.
 - `run` plays the next run, or the next `N` with `--cells N`. It stops after a fault (`crash`,
   `api-error`, `nothing` or `stopped`). A run that was started is charged and never played again,
   also when you stop it or it dies. When what it left cannot be saved, as on a full disk, it counts

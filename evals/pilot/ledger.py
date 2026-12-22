@@ -251,18 +251,20 @@ class _Run:
     reserve: float
     charged: float | None = None
     end: str = ""
+    frozen: str = ""  # the frozen CLI and plugins it started on
 
 
 def _apply(runs: list[_Run], record: object) -> None:
     """Folds one record of the ledger into `runs`; ValueError when it cannot be one."""
     open_run = runs[-1] if runs and runs[-1].charged is None else None
     match record:
-        case {"event": "start", "name": str(name), "root": str(root), "reserve": reserve}:
+        case {"event": "start", "name": str(name), "root": str(root), "reserve": reserve, **more}:
             if open_run is not None:
                 raise ValueError(f"{open_run.name} has no end yet: recover first")
             if not _is_amount(reserve) or not reserve:
                 raise ValueError("a reserve is a number above 0")
-            runs.append(_Run(name, Path(root), float(reserve)))
+            frozen = str(more.get("frozen", ""))
+            runs.append(_Run(name, Path(root), float(reserve), frozen=frozen))
         case {"event": "end", "name": str(name), "charged": charged, "end": str(end)}:
             if open_run is None or open_run.name != name:
                 raise ValueError(f"{name} has no open start")
@@ -291,6 +293,12 @@ def _read_ledger(state: Path) -> tuple[list[_Run], int]:
         except ValueError as error:
             raise Refused(f"line {number} of {file} is broken: {error}") from error
     return runs, length
+
+
+def _files_of(frozen: Frozen) -> str:
+    """The frozen CLI and plugins, as their digests name them."""
+    names = ("claude_sha256", "coven_sha256", "superpowers_sha256")
+    return " ".join(frozen.facts.get(name, "") for name in names)
 
 
 def _refuse_after_a_run(state: Path) -> None:
@@ -473,9 +481,14 @@ class Campaign:
     def next_cell(self) -> Cell | None:
         """The first cell of the order that was never started; None when all were."""
         runs, _ = _read_ledger(self._state)
-        checks = [run.end for run in runs if run.name == LOGIN_CHECK]
-        if checks[-1:] != [PASSED]:
+        checks = [run for run in runs if run.name == LOGIN_CHECK]
+        if not checks or checks[-1].end != PASSED:
             raise Refused("no cell starts before a login check has passed")
+        if checks[-1].frozen != _files_of(self.frozen):
+            raise Refused(
+                "the login check that passed ran on other frozen files than the plan's: a new one"
+                " is needed, with the user's yes, given with login-check --again"
+            )
         started = {run.name for run in runs}
         return next((cell for cell in self.order if cell.name not in started), None)
 
@@ -492,7 +505,13 @@ class Campaign:
         if math.fsum((self.spent(), reserve)) > self._config.total_cap:
             raise Refused(f"{name} could pass the total cap")
         self._append(
-            {"event": "start", "name": name, "root": str(root.absolute()), "reserve": reserve}
+            {
+                "event": "start",
+                "name": name,
+                "root": str(root.absolute()),
+                "reserve": reserve,
+                "frozen": _files_of(self.frozen),
+            }
         )
 
     def settle(self, name: str, charged: float, end: str) -> None:

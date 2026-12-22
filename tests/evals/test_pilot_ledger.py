@@ -481,9 +481,12 @@ PLACES = [
 
 
 def recorded(pilot: Pilot, root: Path) -> str:
-    """A start as another harness, or one with another temp folder, would have written it."""
+    """A start as another harness, or one with another temp folder, would have written it, on the
+    files of the plan."""
+    facts = json.loads((pilot.state / "campaign.json").read_text())["facts"]
+    frozen = " ".join(facts[f"{name}_sha256"] for name in ("claude", "coven", "superpowers"))
     record = {"event": "start", "name": pilot.ledger.LOGIN_CHECK, "root": str(root)}
-    return json.dumps(record | {"reserve": CHECK_RESERVE}) + "\n"
+    return json.dumps(record | {"reserve": CHECK_RESERVE, "frozen": frozen}) + "\n"
 
 
 def set_up(place: Place, temporary: Path, tmp_path: Path) -> tuple[Path, Path]:

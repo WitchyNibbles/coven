@@ -876,3 +876,21 @@ def test_run_looks_again_before_each_cell(changed: str, named: str, pilot: Pilot
     assert named in errors
     assert [name for name, _ in pilot.ends()] == ["login-check", order[0]]
     assert pilot.scratch() == []
+
+
+def test_a_login_check_counts_only_for_the_cli_it_ran_on(pilot: Pilot) -> None:
+    pilot.ready()
+    pilot.plan()  # the same files again: the check still counts for them
+    claude = Path(pilot.env["PATH"].split(os.pathsep)[0]) / "claude"
+    claude.write_text(claude.read_text(encoding="utf-8") + "\n# another version\n", "utf-8")
+    pilot.plan()
+
+    said = pilot.refused("run")
+
+    assert "login check" in said
+    assert "--again" in said
+    assert "--again" in pilot.refused("login-check")
+    pilot.done("login-check", "--again")
+    pilot.done("run")
+    assert [end for _, end in pilot.ends()] == ["passed", "passed", "done"]
+    assert min(pilot.charges()) > 0
