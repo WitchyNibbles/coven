@@ -131,11 +131,12 @@ git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r tr
 done
 """
 COMMITS: Final = "git rev-list --all --reflog"
-OBJECTS: Final = "git cat-file --batch-all-objects --batch"
+CAT_OBJECTS: Final = "cat-file --batch-all-objects --batch"  # every one, unpacked
+OBJECTS_LISTED: Final = f"git {CAT_OBJECTS}"  # of the repo, also those no branch reaches
 BUNDLE: Final = "git bundle create -q - --all"
 UNBUNDLE: Final = (
     "git init -q --bare repo && git -C repo bundle unbundle ../result.bundle >/dev/null"
-    f" && git -C repo {OBJECTS.removeprefix('git ')}"
+    f" && git -C repo {CAT_OBJECTS}"
 )
 
 type Network = Callable[[Path], contextlib.AbstractContextManager[list[str]]]
@@ -705,7 +706,7 @@ def _evidence(job: _Job) -> _Evidence:
     commits = frozenset(read(COMMITS).decode(errors="replace").split())
     left = read(LEFT).decode(errors="replace")
     strategy = read(STRATEGY).decode(errors="replace")
-    objects, bundle = read(OBJECTS), read(BUNDLE)
+    objects, bundle = read(OBJECTS_LISTED), read(BUNDLE)
     scan = job.root / "scan"
     scan.mkdir()
     (scan / "result.bundle").write_bytes(bundle)

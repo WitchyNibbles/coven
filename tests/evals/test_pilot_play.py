@@ -491,6 +491,22 @@ def test_a_run_that_asked_and_then_fell_silent_is_no_fault(rig: Rig, root: Path)
     assert outcome.end == "no-message"
 
 
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [{"result": "DONE pilot/task-1: it works", "total": 0.1}, {"say": "One more thing."}],
+        [{"say": "working"}, {"result": "DONE pilot/task-1: it works", "total": 0}],
+    ],
+    ids=["a-response-after-it", "zero-after-responses"],
+)
+def test_a_total_that_cannot_be_the_whole_is_not_settled(
+    rig: Rig, root: Path, steps: list[Step]
+) -> None:
+    outcome = rig.run(root, [solve(), *steps])
+
+    assert (outcome.end, outcome.settled) == ("done", None)
+
+
 def test_a_session_that_prints_no_result_ends_as_a_crash(rig: Rig, root: Path) -> None:
     outcome = rig.run(root, [{"say": "DONE pilot/task-1: it works"}, {"exit": 3}])
 
@@ -701,7 +717,7 @@ def test_a_box_that_cannot_be_made_on_a_later_turn_is_a_crash(rig: Rig, root: Pa
 
     outcome = rig.run(root, turn("QUESTION pilot/task-1: which?", 0.1, solve(), block), done())
 
-    assert outcome.end == "crash"
+    assert (outcome.end, outcome.settled) == ("crash", None)  # not the first turn's total
     assert len(rig.starts()) == 1
     assert "symbolic link" in outcome.facts["reason"]
     assert "stream.jsonl" in kept_bytes(root)
@@ -1129,3 +1145,34 @@ def test_a_token_in_a_packed_git_object_drops_the_bundle(
     assert not any(TOKEN.encode() in content for content in kept_bytes(root).values())
     assert TOKEN not in repr(outcome)
     assert "revoke" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "write",
+    ['echo "$TOKEN" >&2', 'touch "$HOME/.claude/projects/pilot-work/$TOKEN.jsonl"'],
+    ids=["stderr", "a-file-name"],
+)
+def test_a_token_outside_the_texts_ends_the_run_too(
+    rig: Rig, root: Path, capfd: pytest.CaptureFixture[str], write: str
+) -> None:
+    outcome = rig.run(root, done(1, 0.1, solve(), {"shell": write}))
+
+    assert outcome.end == "crash"
+    kept = kept_bytes(root)
+    assert not any(TOKEN in name for name in kept)
+    assert not any(TOKEN.encode() in content for content in kept.values())
+    assert TOKEN not in repr(outcome)
+    assert "revoke" in capfd.readouterr().err
+
+
+def test_the_bundle_is_searched_whatever_the_repo_lists(
+    rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The repo's own list of objects stands in for one that misses some."""
+    monkeypatch.setattr(rig.play, "OBJECTS_LISTED", "true")
+    hide = 'echo "$TOKEN" > kept.txt && git add kept.txt && git commit -qm one'
+
+    outcome = rig.run(root, done(1, 0.1, solve(), {"shell": hide}))
+
+    assert outcome.end == "crash"
+    assert "result.bundle" not in kept_bytes(root)
