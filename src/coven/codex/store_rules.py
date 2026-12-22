@@ -90,14 +90,25 @@ def _store_writes(
         else []
     )
     if coven is None or _changeable(coven, folder):
-        lines.append(f"Store writes: no rule for {coven or 'coven'}, which Codex could change")
-    elif wide:
+        line, unsafe = _without_rule(coven, allowed)
+        return [*lines, line], wide or unsafe
+    if wide:
         lines += _text(home, coven)
     elif allowed(*command_start(coven), *SAVE):
         lines.append("Store writes: without asking")
     else:
         lines += ["Store writes: Codex asks or refuses", *_text(home, coven)]
     return lines, wide
+
+
+def _without_rule(coven: Path | None, allowed: Callable[..., bool]) -> tuple[str, bool]:
+    """What to say of a `coven` that gets no rule, and whether a rule lets it out all the same."""
+    if coven is not None and allowed(*command_start(coven), *SAVE):
+        return (
+            "Store writes: a rule lets a program that Codex can change run outside the sandbox: "
+            f"{coven}"
+        ), True
+    return f"Store writes: no rule for {coven or 'coven'}, which Codex could change", False
 
 
 def _text(home: Path, coven: Path) -> list[str]:

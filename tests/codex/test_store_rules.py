@@ -173,6 +173,19 @@ def test_a_coven_that_codex_could_change_gets_no_rule(
     assert not failed
 
 
+def test_a_rule_that_lets_a_changeable_coven_out_fails(codex: Codex) -> None:
+    coven = codex.project / "coven"
+    codex.answers({_pinned("memory", "save", "x", coven=coven): "allow"})
+
+    lines, failed = codex.report(coven)
+
+    assert lines == [
+        "Store writes: a rule lets a program that Codex can change run outside the sandbox: "
+        f"{coven}"
+    ]
+    assert failed
+
+
 def test_wide_rules_fail_when_coven_could_be_changed_too(codex: Codex) -> None:
     codex.answers({"coven approve x": "allow"})
 
