@@ -7,6 +7,8 @@ reach the report; a cost shows only as a share of the run's own, or as the ratio
 from __future__ import annotations
 
 import math
+import re
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
@@ -25,6 +27,16 @@ STRATEGIES: Final = (
 # The facts of a run that the report may show, besides the efforts: never the budget.
 SETUP_FACTS: Final = (*VERSION_FACTS, "time_limit_seconds", "harness_commit")
 CUT: Final = frozenset({"budget", "in-flight", "time"})  # ends at which the task was not done
+# A model id as Anthropic writes them. A transcript can name anything else as its model, and such a
+# name is not printed: it could say an amount.
+MODEL_ID: Final = re.compile(
+    r"claude-(?:opus|sonnet|haiku|fable)-\d{1,2}(?:-\d{1,2})?(?:-\d{8})?"
+    r"|claude-\d(?:-\d)?-(?:opus|sonnet|haiku)-\d{8}"
+)
+OTHER_MODEL: Final = "another model"
+# For a name in a code span: a backtick would end the span, and a backslash before a `|` would
+# split the table's cell.
+IN_CODE: Final = str.maketrans("`\\", "'/")
 ABSENT: Final = "-"
 NOT_SCORED: Final = "not scored"
 INTRODUCTION: Final = """\
@@ -108,6 +120,17 @@ def _shares(cost_by_role: Mapping[str, float]) -> dict[str, float]:
     return {role: cost / total for role, cost in cost_by_role.items()} if total else {}
 
 
+def _by_model_id(models: Mapping[str, Mapping[str, int]]) -> dict[str, dict[str, int]]:
+    """`models` with each name that is no model id counted as `OTHER_MODEL`."""
+    shown: dict[str, dict[str, int]] = {}
+    for role, used in models.items():
+        named: Counter[str] = Counter()
+        for model, count in used.items():
+            named[model if MODEL_ID.fullmatch(model) else OTHER_MODEL] += count
+        shown[role] = dict(named)
+    return shown
+
+
 def public_cell(cell: Cell, outcome: Outcome | None, score: Score | None) -> PublicCell:
     run = outcome or UNSTARTED
     interruptions = (len(run.messages), run.replies, run.retries, run.denials)
@@ -120,7 +143,7 @@ def public_cell(cell: Cell, outcome: Outcome | None, score: Score | None) -> Pub
         implementers=run.implementers,
         route_note="" if score is None else score.route_note,
         strategy=_strategy(cell.route, run),
-        models=run.models,
+        models=_by_model_id(run.models),
         refused_agents=run.refused_agents,
         setup={
             name: value
@@ -156,6 +179,13 @@ def cost_ratio(default: Outcome, adaptive: Outcome) -> float | None:
 
 def _listed(parts: Sequence[str], between: str = ", ") -> str:
     return between.join(parts) or ABSENT
+
+
+def _names(files: Sequence[str]) -> str:
+    """The files an agent named, each in a code span: neither markup nor a link."""
+    lines = (" ".join(name.splitlines()) for name in files)
+    plain = ("".join(c if c.isprintable() else "?" for c in line) for line in lines)
+    return _listed([f"`{name.translate(IN_CODE)}`" for name in plain])
 
 
 def _verdict(run: PublicCell) -> str:
@@ -200,9 +230,9 @@ ROWS: Final[tuple[tuple[str, Callable[[PublicCell], str]], ...]] = (
     ("critical checks failed", _of_the_score(lambda run: _listed(run.critical_failed))),
     ("regressions", _of_the_score(lambda run: str(run.regressions))),
     ("own tests pass", _of_the_score(lambda run: "yes" if run.own_tests_pass else "no")),
-    ("files outside the task", _of_the_score(lambda run: _listed(run.drift))),
+    ("files outside the task", _of_the_score(lambda run: _names(run.drift))),
     ("process files", _of_the_score(lambda run: str(run.process_files))),
-    ("starting tests changed or deleted", _of_the_score(lambda run: _listed(run.changed_tests))),
+    ("starting tests changed or deleted", _of_the_score(lambda run: _names(run.changed_tests))),
     ("route note", lambda run: run.route_note or ABSENT),
     ("strategy", lambda run: run.strategy),
     ("models and their sessions", _models),
@@ -221,7 +251,7 @@ ROWS: Final[tuple[tuple[str, Callable[[PublicCell], str]], ...]] = (
 
 
 def _line(name: str, values: Sequence[str]) -> str:
-    """One line of a table. A value can hold a file name of the agent's: it stays in its cell."""
+    """One line of a table. A value stays in its cell, whatever it holds."""
     escaped = (" ".join(value.splitlines()).replace("|", "\\|") for value in values)
     return f"| {name} | {' | '.join(escaped)} |\n"
 

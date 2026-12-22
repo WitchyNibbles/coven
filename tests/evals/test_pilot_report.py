@@ -161,6 +161,7 @@ def test_the_public_report_holds_no_amount_and_no_token_count() -> None:
         "reviews": ("that cost 1.25 USD",),
         "strategy": "Full SDD, 654321 tokens, $4",
         "left": "99999 tokens",
+        "models": {"implementer": {"claude-opus-5-5 $3.50": 1, "123456-tokens": 2}},
         "facts": {**FACTS, "reason": "over $9.99 after 123456 tokens"},
     }
     cells = [_cell("bugfix", route, **run) for route in ledger.ROUTES]
@@ -229,9 +230,9 @@ def test_both_routes_of_a_task_stand_side_by_side_with_every_field() -> None:
         "critical checks failed": "two",
         "regressions": "1",
         "own tests pass": "yes",
-        "files outside the task": "notes.txt",
+        "files outside the task": "`notes.txt`",
         "process files": "2",
-        "starting tests changed or deleted": "tests/test_a.py",
+        "starting tests changed or deleted": "`tests/test_a.py`",
         "route note": "-",
         "strategy": "not named",
         "models and their sessions": "-",
@@ -314,9 +315,41 @@ def test_a_run_with_a_message_without_a_price_gets_no_cost_shares() -> None:
     assert public.cost_share_by_role == {}
 
 
-def test_a_file_name_of_the_agent_s_does_not_break_the_table() -> None:
-    scored = replace(SCORE, drift=("a|b\n## bugfix",))
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("[here](http://example.com)", "`[here](http://example.com)`"),
+        ("<img src=x>.py", "`<img src=x>.py`"),
+        ("a` **b**", "`a' **b**`"),
+        ("a|b\n## bugfix", "`a\\|b ## bugfix`"),
+        ("a\\|b", "`a/\\|b`"),
+        ("gp\u202ej.py\t", "`gp?j.py?`"),
+    ],
+    ids=["link", "html", "backtick", "new-line", "escaped-pipe", "unprintable"],
+)
+def test_a_name_the_agent_chose_is_neither_markup_nor_a_link(name: str, shown: str) -> None:
+    scored = replace(SCORE, drift=(name, "b.txt"), changed_tests=(name,))
 
     text = report.render([_cell("bugfix", route, scored) for route in ledger.ROUTES], {}, 7)
 
-    assert _rows(text, "bugfix")["files outside the task"] == ["a\\|b ## bugfix"] * 2
+    rows = _rows(text, "bugfix")
+    assert rows["files outside the task"] == [f"{shown}, `b.txt`"] * 2
+    assert rows["starting tests changed or deleted"] == [shown] * 2
+
+
+def test_a_model_name_that_is_no_model_id_is_not_printed() -> None:
+    models = {
+        "implementer": {
+            "claude-sonnet-5-5": 1,
+            "claude-haiku-4-5-20251001": 1,
+            "claude-opus-5-5 cost $12.50": 2,
+            "[x](http://example.com)": 1,
+        }
+    }
+    cells = [_cell("bugfix", route, models=models) for route in ledger.ROUTES]
+
+    text = report.render(cells, {}, 7)
+
+    assert _rows(text, "bugfix")["models and their sessions"][0] == (
+        "implementer: another model x3, claude-haiku-4-5-20251001 x1, claude-sonnet-5-5 x1"
+    )
