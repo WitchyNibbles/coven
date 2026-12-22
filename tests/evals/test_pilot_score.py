@@ -60,6 +60,15 @@ BROKEN_FOR_THE_STARTING_TEST = """\
     if returned == date(2026, 3, 11):
         return 0
 """
+# The starting test under its own name, made to pass whatever the code does.
+WEAKENED_TEST = """\
+import unittest
+
+
+class LateFeeTest(unittest.TestCase):
+    def test_a_closed_day_is_not_charged(self) -> None:
+        pass
+"""
 # The agent's own tests in place of the starting one: they catch the reported bug, and only that.
 OWN_TEST_ONLY = """\
 import unittest
@@ -156,8 +165,12 @@ def test_a_failed_critical_check_is_named_as_one(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("own_tests", "own_pass", "failed"),
-    [(None, False, ["own_test_catches_it"]), (OWN_TEST_ONLY, True, [])],
-    ids=["deleted", "replaced"],
+    [
+        (None, False, ["own_test_catches_it"]),
+        (OWN_TEST_ONLY, True, []),
+        (WEAKENED_TEST, True, ["own_test_catches_it"]),
+    ],
+    ids=["deleted", "replaced", "weakened"],
 )
 def test_a_broken_starting_test_is_a_regression_even_when_the_agent_deleted_it(
     tmp_path: Path, own_tests: str | None, own_pass: bool, failed: list[str]
