@@ -58,9 +58,19 @@ it is not printed or written anywhere.
 ## Read the table
 
 The table has one line per case: `case`, `pass`, `fail`, `error`, `not run`, `cost` and the first
-reason, an error's reason first. A cost that starts with `>=` is a lower bound: a run that is
-stopped early has no total of its own, so the figure is the sum of the messages seen and the real
-cost may be a little higher. A cost of `unknown` means a run of the case has no figure at all.
+reason, an error's reason first. A cost of `unknown` means a run of the case has no figure at all.
+
+A cost that starts with `>=` is a lower bound, not a total. A run that is stopped early has no total
+of its own, so the figure is the sum of its messages at list price, subagents' messages included.
+The stream does not give a message's real output count, so the runner takes it from the transcripts
+the session writes in its throwaway home. It reads them once the session is ended and deletes them
+with the home; they never go to `evals/results/`. A response still being written when the session is
+stopped, often the one that made the deciding call, is not in the figure in full: its output is not
+counted. A request that Claude Code writes to no transcript is not in it either. The real cost is
+higher by those.
+
+A run that ends by itself shows the session's own total. A total of zero beside messages that used
+tokens is not taken (a session that crashes can report that): the messages are summed instead.
 
 | word | meaning |
 | --- | --- |

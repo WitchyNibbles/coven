@@ -9,6 +9,10 @@ memory store, and copies of coven and superpowers. The session's environment is 
 the token is in that environment and nowhere else. The runner reads the session's event stream as
 it comes, stops the session at the first event the case says decides it, and grades the events.
 
+A run that ends by itself costs what its session says. One that is stopped has no total: its cost is
+summed from its messages, with the output counts of the transcripts the session wrote in its
+throwaway home, and is a lower bound.
+
 A run is `pass` or `fail` by the case's checks, or `error` when the session did not give a result to
 grade: a login failure, a crash, the time limit, no start, a session cut off before a result of
 subtype `success`, or no cost figure at all. A run with no cost figure ends the spending: the limit
@@ -40,8 +44,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from itertools import product
 from pathlib import Path
-from types import FrameType
-from typing import IO, NoReturn
+from types import FrameType, ModuleType
+from typing import IO, NoReturn, Protocol
 
 from eval_cases import (
     Case,
@@ -119,21 +123,42 @@ NOT_COPIED = (
 )
 GROUP_AND_OTHERS = 0o077
 VERSION = re.compile(r"\d+(\.\d+)*")
+TRANSCRIPTS = Path(".claude", "projects")  # under the session's HOME
+LOWER_BOUND_NOTE = (
+    ">= is a lower bound, not a total: the session gave no total of its own, and of a response\n"
+    "still being written when it ended, the output is not counted.\n"
+)
 
 
-def _load_message_cost() -> Callable[[str, Mapping[str, object]], float | None]:
-    """`message_cost` of `bench/prices.py`, loaded by path: bench is not a package."""
-    path = REPO / "bench" / "prices.py"
-    spec = importlib.util.spec_from_file_location("coven_eval_prices", path)
+class _Message(Protocol):
+    @property
+    def id(self) -> str: ...
+    @property
+    def model(self) -> str: ...
+    @property
+    def usage(self) -> Mapping[str, object]: ...
+
+
+class _Session(Protocol):
+    @property
+    def messages(self) -> Sequence[_Message]: ...
+
+
+def _load_bench(name: str) -> ModuleType:
+    """`bench/<name>.py`, loaded by path: bench is not a package."""
+    path = REPO / "bench" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"coven_eval_{name}", path)
     if spec is None or spec.loader is None:
         raise SystemExit(f"run.py: cannot load {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    cost: Callable[[str, Mapping[str, object]], float | None] = module.message_cost
-    return cost
+    return module
 
 
-message_cost = _load_message_cost()
+_prices = _load_bench("prices")
+message_cost: Callable[[str, Mapping[str, object]], float | None] = _prices.message_cost
+context_tokens: Callable[[Mapping[str, object]], int] = _prices.context_tokens
+read_sessions: Callable[[Path], Iterator[_Session]] = _load_bench("usage_transcripts").read_sessions
 
 
 class Status(StrEnum):
@@ -182,7 +207,8 @@ class _Tally:
     """What the stream has shown so far."""
 
     events: list[Event] = field(default_factory=list)
-    # message id -> (model, the last usage seen): one message comes on several lines.
+    # message id -> (model, the last usage seen): one message comes on several lines. The stream's
+    # output count is a placeholder: the transcripts' figures replace it once the session is ended.
     usage: dict[str, tuple[str, Mapping[str, object]]] = field(default_factory=dict)
     result: Mapping[str, object] | None = None
 
@@ -288,17 +314,37 @@ def _lines(descriptor: int, deadline: float) -> Generator[bytes, None, None]:
         yield pending
 
 
+def _transcript_usage(home: Path) -> dict[str, tuple[str, Mapping[str, object]]]:
+    """Each message of the transcripts under `home`, subagents' included: id -> (model, usage).
+
+    They hold the output count of a finished response, also of one the stream never showed.
+    """
+    return {
+        message.id: (message.model, message.usage)
+        for session in read_sessions(home / TRANSCRIPTS)
+        for message in session.messages
+    }
+
+
+def _used_tokens(usage: Mapping[str, object]) -> bool:
+    return bool(context_tokens(usage) or usage.get("output_tokens"))
+
+
 def _cost(tally: _Tally) -> tuple[float | None, bool]:
     """The cost and whether it is only a lower bound.
 
     The session's own total when its result line has one; else the sum over the messages seen,
-    which a stopped run has less of than the whole. None when a message has no price.
+    which a stopped run has less of than the whole. A result written after a crash can hold zeroed
+    figures, so a total of zero beside messages that used tokens is not taken. A message without
+    tokens (Claude Code writes such ones itself) costs nothing and needs no price. None when
+    another message has no price.
     """
     total = None if tally.result is None else tally.result.get("total_cost_usd")
-    if isinstance(total, int | float) and not isinstance(total, bool):
+    used = [(model, usage) for model, usage in tally.usage.values() if _used_tokens(usage)]
+    if isinstance(total, int | float) and not isinstance(total, bool) and (total or not used):
         return float(total), False
     dollars = 0.0
-    for model, usage in tally.usage.values():
+    for model, usage in used:
         price = message_cost(model, usage)
         if price is None:
             return None, True
@@ -526,7 +572,6 @@ def _argv(case: Case, setup: Setup, root: Path) -> list[str]:
         *("--plugin-dir", str(root / "plugins" / "coven")),
         *("--plugin-dir", str(root / "plugins" / "superpowers")),
         *("--setting-sources", "project"),
-        "--no-session-persistence",
         *("--permission-mode", "dontAsk"),
     ]
     if setup.model is not None:
@@ -571,8 +616,11 @@ def _prepare(case: Case, setup: Setup, root: Path) -> _Command:
 
 def run_once(case: Case, setup: Setup, root: Path) -> Outcome:
     """Plays `case` once, with everything it needs built under the empty folder `root`."""
-    command = _prepare(case, setup, root.resolve())
-    return _outcome(case, setup.token, _play(case, command, setup.timeout))
+    root = root.resolve()
+    played = _play(case, _prepare(case, setup, root), setup.timeout)
+    # The session is ended, and the root, its transcripts with it, is not deleted yet.
+    played.tally.usage.update(_transcript_usage(root / "home"))
+    return _outcome(case, setup.token, played)
 
 
 # Arguments
@@ -813,6 +861,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"run.py: {error}", file=sys.stderr)
         return 2
     sys.stdout.write(_table(results))
+    if any(o.lower_bound for outcomes in results.values() for o in outcomes if o is not None):
+        sys.stdout.write("\n" + LOWER_BOUND_NOTE)
     return 1 if _incomplete(results) else 0
 
 
