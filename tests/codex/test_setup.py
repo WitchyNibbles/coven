@@ -13,7 +13,7 @@ import pytest
 from support import REPO
 
 from coven import cli
-from coven.codex import hook_state, setup, store_rules
+from coven.codex import hook_state, runner, setup, store_rules
 from coven.codex.app_server import AppServerError
 
 MARKET = "coven-native"
@@ -168,8 +168,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCodex:
     fake = FakeCodex(home, source)
     monkeypatch.setenv("CODEX_HOME", str(home))
     monkeypatch.setattr(setup.paths, "root", lambda: source.parent.parent)
-    monkeypatch.setattr(setup, "run_reaped", fake.run)
-    monkeypatch.setattr(store_rules, "run_reaped", fake.run)
+    monkeypatch.setattr(runner, "run_reaped", fake.run)
     monkeypatch.setattr(store_rules, "installed_coven", lambda: COVEN)
     monkeypatch.setattr(hook_state, "app_server", fake.app_server)
     (tmp_path / "work").mkdir()
@@ -517,10 +516,10 @@ def test_timeout_leaves_recoverable_record(
             raise subprocess.TimeoutExpired(argv, 30)
         return original(argv, **kwargs)
 
-    monkeypatch.setattr(setup, "run_reaped", timeout)
+    monkeypatch.setattr(runner, "run_reaped", timeout)
     assert _setup() == 1
     assert native.market == native.source
-    monkeypatch.setattr(setup, "run_reaped", original)
+    monkeypatch.setattr(runner, "run_reaped", original)
     assert _setup("--undo") == 0
     assert native.market is None
 
@@ -1001,7 +1000,7 @@ def test_a_role_that_appears_during_setup_is_not_overwritten(
             _role(native).write_text("written meanwhile")
         return run(argv, **kwargs)
 
-    monkeypatch.setattr(setup, "run_reaped", add_role_meanwhile)
+    monkeypatch.setattr(runner, "run_reaped", add_role_meanwhile)
     assert _setup() == 1
     assert "role appeared during setup" in capsys.readouterr().err
     assert _role(native).read_text() == "written meanwhile"
@@ -1443,11 +1442,13 @@ def test_doctor_says_when_the_rules_could_not_be_checked(
 ) -> None:
     assert _setup() == 0
     _rules(native)
-    monkeypatch.setattr(
-        store_rules,
-        "run_reaped",
-        lambda argv, **_kwargs: subprocess.CompletedProcess(argv, 0, "nonsense", ""),
-    )
+
+    def nonsense(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if argv[1] == "execpolicy":
+            return subprocess.CompletedProcess(argv, 0, "nonsense", "")
+        return native.run(argv, **kwargs)
+
+    monkeypatch.setattr(runner, "run_reaped", nonsense)
 
     code, lines = _doctor(capsys)
 

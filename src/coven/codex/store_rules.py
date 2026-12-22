@@ -13,10 +13,9 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
+from coven.codex import runner
 from coven.errors import CovenError
-from coven.proc import run_reaped
 
-TIMEOUT: Final = 30.0
 # Codex's workspace-write sandbox writes here; TMPDIR is added to it.
 TEMPORARY: tuple[str, ...] = (os.path.join(os.sep, "tmp"),)
 INTERPRETERS: Final = ("python3", "bash", "sh", "node")
@@ -140,12 +139,11 @@ def _execpolicy(
     home: Path, files: Sequence[Path], command: Sequence[str]
 ) -> subprocess.CompletedProcess[str]:
     rules = [part for file in files for part in ("--rules", str(file))]
-    argv = ["codex", "execpolicy", "check", "--resolve-host-executables", *rules, "--", *command]
+    check = ("execpolicy", "check", "--resolve-host-executables", *rules, "--", *command)
     try:
-        return run_reaped(
-            argv, cwd=home, timeout=TIMEOUT, env={**os.environ, "CODEX_HOME": str(home)}
-        )
+        return runner.run(home, *check)
     except FileNotFoundError as error:
         raise CovenError("codex not found on PATH") from error
     except subprocess.TimeoutExpired as error:
-        raise CovenError(f"codex execpolicy check did not answer in {TIMEOUT:g} s") from error
+        limit = f"{runner.TIMEOUT:g} s"
+        raise CovenError(f"codex execpolicy check did not answer in {limit}") from error

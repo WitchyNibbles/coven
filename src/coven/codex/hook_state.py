@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from coven.codex import runner
 from coven.codex.app_server import app_server
 from coven.codex.content import HOOKS
 from coven.errors import CovenError
 
 PLUGIN: Final = "coven@coven-native"
 ARGV: Final = ("codex", "app-server", "--stdio")
-TIMEOUT: Final = 30.0
 
 
 @dataclass(frozen=True)
@@ -49,8 +48,8 @@ def _snake(event: str) -> str:
 def load(home: Path, folders: Sequence[Path]) -> HookState:
     """Ask the Codex of `home` which hooks a session started in each folder would have."""
     asked = tuple(dict.fromkeys(folders))
-    env = {**os.environ, "CODEX_HOME": str(home)}
-    with app_server(ARGV, cwd=home, env=env, timeout=TIMEOUT) as server:
+    env = runner.environment(home)
+    with app_server(ARGV, cwd=home, env=env, timeout=runner.TIMEOUT) as server:
         answer = server.call("hooks/list", {"cwds": [str(folder) for folder in asked]})
     listed = {
         _field(entry, "cwd", str): tuple(map(_hook, _records(entry, "hooks")))
@@ -70,17 +69,16 @@ def _hook(record: Mapping[str, object]) -> ListedHook:
 
 
 def _field[T](record: Mapping[str, object], name: str, kind: type[T]) -> T:
-    value = record.get(name)
-    if not isinstance(value, kind):
-        raise CovenError(f"codex app-server hooks/list gave no usable `{name}`")
-    return value
+    return runner.as_type(record.get(name), kind, _unusable(name))
+
+
+def _unusable(name: str) -> str:
+    return f"codex app-server hooks/list gave no usable `{name}`"
 
 
 def _records(record: Mapping[str, object], name: str) -> list[dict[str, object]]:
     entries = _field(record, name, list)
-    if not all(isinstance(entry, dict) for entry in entries):
-        raise CovenError(f"codex app-server hooks/list gave no usable `{name}`")
-    return entries
+    return [runner.as_type(entry, dict, _unusable(name)) for entry in entries]
 
 
 def problems(state: HookState, expected: Sequence[str]) -> list[str]:
