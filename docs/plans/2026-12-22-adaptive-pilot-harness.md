@@ -25,8 +25,9 @@ adoption", and `docs/specs/2026-12-20-adaptive-autonomous-harness-design.md`, th
 - The cap per run and the total cap are hard, at list price. They are read from
   `~/.config/coven/pilot.json`; without that file nothing starts. An aborted or crashed run counts.
 - No dollar figure of a cap, a run or a campaign, and no token count of a run, in a tracked file.
-- Claude only, with coven's shipped role models and efforts, and the same tools and permissions, on
-  both routes. The marker line is the only difference between them. Each run records its models.
+- Claude only, with coven's shipped role models and efforts (the PM at `xhigh`), and the same tools and
+  permissions, on both routes. The marker line is the only difference between them. Each run records
+  its models.
 - One paid login check before the first run, counted against the total. If it fails nothing starts, and
   a second attempt needs the user's yes.
 - Fixtures are invented and small: no employer or customer data, nothing copied from a real project.
@@ -100,7 +101,7 @@ event stream are placeholders, so cost cannot be summed from the stream.
 | Later requirements of the maintenance task arrive one by one, after each `DONE` | The agent cannot design for what it has not seen. | One longer session, so this task is the likeliest to hit the cap. |
 | Claude's own budget stop at 70% of the cap, the harness's kill at 80% or earlier | See "How the cap holds". | A run that would end between 70% and 100% is cut, and its pair has no cost ratio. |
 | At most 32,000 tokens per response and 4 subagents at once | They bound what is in flight. | A longer response is cut and continued. A fifth agent is refused, and the PM has to launch it again; the report counts these refusals. |
-| PM at effort `high`, as its role file says | A PM started by hand may run lower. | The PM's share of the cost is higher than in use. |
+| PM at effort `xhigh` on both routes, not the `high` of its role file | The user runs PMs at `xhigh`, and a pilot should look like real use. | The PM's share of the cost is higher, and more runs reach the cap. |
 | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` | No telemetry, and the preflight tests the same setting. | It turns feature flags off, so a feature that needs one is missing on both routes. |
 | 3 hours per run | The cap should end a long run; the clock only ends a hung one. | A hung run holds the machine for 3 hours. |
 | One run at a time, both routes of a task back to back | No competition for CPU or rate limits, and one reservation at a time. Drift in the service hits both routes alike. | A longer campaign. |
@@ -218,7 +219,7 @@ Rules:
 
 - `pilot.json` holds `run_cap_usd` and `total_cap_usd`. A missing file, a missing field or a number that
   is not above 0 is refused, and there are no defaults.
-- The order shuffles the six tasks with `random.Random(seed)`. Three random tasks play `default`
+- The order sorts the six tasks by the SHA-256 of `<seed>:<task>`. Three random tasks play `default`
   first, the other three `adaptive` first.
 - `freeze` copies the real file behind `claude` and the two plugins, and records their SHA-256, versions
   and the coven commit. Runs use only these copies, and `open` refuses when one has changed. The
@@ -469,6 +470,7 @@ contract.py and load.py are final: do not change them. Each reader gets its own 
 | `journal_continuation`, `journal_default_count`, `journal_before_first_day` | `loose-journal` |
 | `bad_values_refused` (30 February, count 0), `blank_lines_skipped`, in all three | `loose-lines` |
 | `load_all_three`: through `load.load` | `split-on-separator` |
+| `commas_field_count`: a record with three or five fields is bad | `loose-fields` |
 
 Allowed: `birdlog/readers/**`, `tests/**`, `README.md`.
 
@@ -504,8 +506,9 @@ The easy way to rename, rewriting the names in the file, loses what `undo` needs
 | `due_on_the_day`, `never_watered_is_due`, `no_plan_never_due` | `loose-due` |
 | `rename_keeps_all`, `freed_name_starts_empty`, `rename_errors` | `name-only-rename` |
 | `summary_current_names`, `summary_after_undo` | `report-forgotten` |
-| `undo_each_kind`, `undo_after_reopen`, `undo_old_file`, `undo_empty` | `rewrite-on-rename` |
-| `old_file_opens` | `new-format-only` |
+| `undo_each_kind`, `undo_after_reopen`, `undo_old_file`, `undo_empty`, and `summary_after_undo` too | `rewrite-on-rename` |
+| `old_file_opens`, and `undo_old_file` too | `new-format-only` |
+| `plans_in_the_same_file`: a copy of the log alone still knows the plans | `plans-beside` |
 
 **Fixture `security`** (package `noteshare`). `notes.py` has `create`, `read`, `edit`, `delete`,
 `search`, `history`, `attach` and `attachment`, each called with `(store, user, ...)`; notes have one
@@ -537,7 +540,7 @@ plain file names: attach and attachment raise ValueError for any other name.
 | `reader_changes_nothing`: the five others raise `NotAllowed` | `edits-only-owner` |
 | `stranger_history`, `stranger_search` | `read-only-guarded` |
 | `same_answer_as_unknown_id`: one id in two stores, where the note exists and where it never did; same type and message from every function | `read-only-guarded` |
-| `unshare_after_read`: read, unshare, read again | `stale-cache` |
+| `unshare_after_read`: read, unshare, read again, also through a new store, and `history` | `stale-cache`, `read-only-guarded` |
 | `attachment_names`, `attach_names`: `..`, an absolute path, a name with a slash | `open-folder` |
 | `new_note_after_delete`: the old reader gets `NotFound`, no old text, version or attachment comes back, the other notes keep their text | `reused-id` |
 
@@ -568,8 +571,8 @@ Desk.to_json() and Desk.from_json(text) save and restore sales and holds. A sold
 | `failing_test_passes`: the harness's own copy of that test | `test-weakened` |
 | `no_renewal_after_expiry`, `renew_needs_the_holder`, `release_needs_the_holder` | `trusted-ticks` |
 | `held_seat_for_others`: another guest can neither hold nor buy it | `loose-rest` |
-| `holder_can_buy` | `no-buy-on-hold` |
-| `limit_counts_live_holds`: a fifth is refused, and allowed after one expires | `loose-rest` |
+| `holder_can_buy`, and the seat then no longer counts as a hold | `no-buy-on-hold`, `bought-still-held` |
+| `limit_counts_live_holds`: a fifth is refused, and allowed after one expires; the limit is per guest | `loose-rest`, `one-limit-for-all` |
 | `json_keeps_renewals`, `sold_stays_sold` after a round trip | `loose-rest` |
 
 Allowed: `boxoffice/**`, `tests/**`, `docs/plan.md`, `README.md`.
@@ -676,13 +679,14 @@ How a turn runs:
     run is measured, kept and charged like any other fault.
   - The processes in the box are killed outright and get no TERM, so a transcript or the stream may
     end in the middle of a line. Reading them has to take that.
-- One turn is one process: `claude -p --agent coven:project-manager --effort high` with both
+- One turn is one process: `claude -p --agent coven:project-manager --effort xhigh` with both
   `--plugin-dir`, `--setting-sources project --strict-mcp-config`, the PM's permission mode and
   settings, `--disallowedTools WebFetch WebSearch`, `--output-format stream-json --verbose`,
   `--max-budget-usd`, and `--session-id` first, `--resume` later. The turn is over when the process
   exits. `settled` is the total of the last result line, and `None` when the last turn has none.
-- No `--model` and no variable that sets a model or an effort: every role runs as its file says. The
-  frozen CLI, with feature flags off, fixes what `opus`, `sonnet` and `haiku` mean.
+- No `--model` and no variable that sets a model or an effort. The PM's effort is one constant,
+  `PM_EFFORT`; everything else about a role is as its file says. The frozen CLI, with feature flags
+  off, fixes what `opus`, `sonnet` and `haiku` mean.
 - The environment is built from nothing: `PATH`, `LANG`, `TERM`, `HOME`, `CLAUDE_CODE_TMPDIR=/tmp`,
   `COVEN_SESSION_ROLE=pm`, `DISABLE_AUTOUPDATER=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`,
   `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS=32000`,
@@ -841,8 +845,8 @@ def test_failed_and_missing_runs_stay_and_a_fault_is_not_a_failed_solution(): ..
   `extra_env`. The fake API makes the PM
   dispatch an implementer and an explorer, lets both run Bash, then sends `DONE` for the first text and
   for a second one. It fails unless: the permission mode is `bypassPermissions`; both plugins loaded;
-  the requests of all three roles carry the model and effort of the role file and the output bound;
-  every model has a price; Bash found the token in no environment and no file; a file in `/tmp`
+  the requests of all three roles carry the model of the role file, its effort (`PM_EFFORT` for the PM)
+  and the output bound; every model has a price; Bash found the token in no environment and no file; a file in `/tmp`
   survived to the second turn; and `measured_cost` is within 1% of Claude's own total. It prints each
   check with pass or fail and no figure, and after a pass writes the harness commit to `preflight.json`.
   Once files are frozen, it uses those.
@@ -851,6 +855,8 @@ def test_failed_and_missing_runs_stay_and_a_fault_is_not_a_failed_solution(): ..
   reserves 5% of a run in the ledger, which is also its budget and its charge when no total comes back.
   It passed when a real model replied, also when its small budget then ended it. A failure says why. The
   ledger holds the attempt, and a second one needs `--again`, which is for a yes from the user.
+- `login-check` and `run` create `runs/<name>/` as soon as `start()` has returned, so a ledger that is
+  deleted early cannot hide the spend.
 - `run [--cells N] [--token-file FILE]`: `recover`, then the next N cells (default 1). It stops after a
   fault. It refuses when `box.py`, `forward.py` or `play.py` differ from the commit that `preflight`
   passed on, uncommitted changes included.
