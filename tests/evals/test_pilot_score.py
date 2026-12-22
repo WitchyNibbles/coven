@@ -3,6 +3,7 @@
 The bundles are made of the tasks' own solutions and of files written here. No test starts a model.
 """
 
+import functools
 import importlib
 import json
 import os
@@ -301,6 +302,22 @@ def test_no_result_branch_passes_nothing(tmp_path: Path, kept: bool) -> None:
     assert scored.critical_failed == task.critical
     assert (scored.solved, scored.own_tests_pass) == (False, False)
     assert (scored.regressions, scored.drift, scored.changed_tests) == ((), (), ())
+
+
+def test_a_hidden_check_cut_at_its_time_limit_is_named_and_counts_as_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the test hangs where the check runs it, with `python -c`, and nowhere else
+    hangs = "import sys\nimport time\n\nif sys.argv[0] == '-c':\n    time.sleep(600)\n"
+    bundle = _bundle(tmp_path, write={"tests/test_hangs.py": hangs})
+    cut_soon = functools.partial(fixtures.run_checks, seconds=20.0)
+    monkeypatch.setattr(score, "run_checks", cut_soon)
+
+    scored = _score(bundle)
+
+    assert scored.checks_cut == ("own_test_catches_it",)
+    assert scored.checks["own_test_catches_it"] is False
+    assert not scored.solved
 
 
 def test_starting_tests_that_give_no_result_on_the_start_judge_no_run(

@@ -103,10 +103,25 @@ def _score(state: Path, name: str) -> Score | None:
         route_note=str(kept.get("route_note", "")),
         solved=kept.get("solved") is True,
         starting_tests_unreported=kept.get("starting_tests_unreported") is True,
+        checks_cut=_texts(kept.get("checks_cut")),
     )
 
 
 # score
+
+
+def _doubts(found: Score) -> list[str]:
+    """What of a score may come from the machine and not from the run."""
+    doubts = []
+    if found.checks_cut:
+        cut = ", ".join(found.checks_cut)
+        doubts.append(f"hidden checks cut at their time limit ({cut}) count as failed")
+    if found.starting_tests_unreported:
+        doubts.append(
+            "the starting tests gave no result on what it left, so all count as regressed; the box"
+            " was cut, or the code ends the process"
+        )
+    return doubts
 
 
 def _score_cell(state: Path, task: Task, cell: Cell, run: Outcome) -> str:
@@ -121,12 +136,8 @@ def _score_cell(state: Path, task: Task, cell: Cell, run: Outcome) -> str:
         return f"{cell.name}: not scored: {why_unread(error)}"
     record = asdict(found) | {"task_sha256": task_digest(task)}
     (kept / "score.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
-    if found.starting_tests_unreported:
-        return (
-            f"{cell.name}: the starting tests gave no result on what it left, so all count as"
-            " regressed; the box was cut, or the code ends the process: score again on a quiet"
-            " machine"
-        )
+    if doubts := _doubts(found):
+        return f"{cell.name}: {'; '.join(doubts)}: score again on a quiet machine"
     return f"{cell.name}: scored"
 
 

@@ -228,9 +228,9 @@ def _copy(tree: Path, place: Path, *, without: Sequence[str] = ()) -> None:
 
 def _report(
     root: Path, cwd: Path, words: Sequence[str], seconds: float, *, ready: str
-) -> str | None:
-    """What the runner reported from a box of `root`, or None when the artifact's code kept it
-    from reporting.
+) -> tuple[str | None, bool]:
+    """What the runner reported from a box of `root`, and whether the box was cut at its time limit.
+    The report is None when it was cut, or the artifact's code kept the runner from reporting.
 
     `ready` is the line the runner writes before that code runs, out of its reach. A box that ends
     without it never got there: BoxError.
@@ -260,22 +260,25 @@ def _report(
         tail = errors[-ERROR_TAIL:].decode(errors="replace").strip()
         raise BoxError(f"the box {end} before it got to the artifact's code: {tail}")
     _, marker, after = output.partition(f"\n{word} ".encode())
-    return after.partition(b"\n")[0].decode() if finished and marker else None
+    report = after.partition(b"\n")[0].decode() if finished and marker else None
+    return report, not finished
 
 
-def _passes(task: Task, check: str, artifact: Path, start: Path, seconds: float) -> bool:
+def _passes(task: Task, check: str, artifact: Path, start: Path, seconds: float) -> bool | None:
     with _box_root() as root:
         _copy(artifact, root / "artifact")
         _copy(start, root / "start")
         words = ["check", task.name, f"check_{check}"]
         words += [str(root / "artifact"), str(root / "start")]
-        return _report(root, root / "artifact", words, seconds, ready=LOADED) is not None
+        report, cut = _report(root, root / "artifact", words, seconds, ready=LOADED)
+    return None if cut else report is not None
 
 
 def run_checks(
     task: Task, artifact: Path, start: Path, *, seconds: float = CHECK_SECONDS
-) -> dict[str, bool]:
-    """Each hidden check of `task` on the tree `artifact`, `start` being the tree it came from.
+) -> dict[str, bool | None]:
+    """Each hidden check of `task` on the tree `artifact`, `start` being the tree it came from:
+    whether it passed, or None when it was cut at its time limit.
 
     A check gets `seconds`, and a box and copies of both trees of its own.
     """
@@ -295,6 +298,6 @@ def run_tests(tree: Path, tests: Path, *, seconds: float = CHECK_SECONDS) -> dic
         _copy(tree, root / "tree", without=("tests",))
         _copy(tests, root / "tree" / "tests")
         words = ["tests", str(root / "tree")]
-        report = _report(root, root / "tree", words, seconds, ready=STARTED)
+        report, _ = _report(root, root / "tree", words, seconds, ready=STARTED)
     passed: dict[str, bool] = {} if report is None else json.loads(report)
     return passed

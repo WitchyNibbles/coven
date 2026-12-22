@@ -34,6 +34,9 @@ This repo does not use the coven project standard. Do not install it.
 Full check: python3 -m unittest discover -s tests
 """
 
+# A test of an artifact that hangs where a hidden check runs it, with `python -c`, and nowhere else.
+HANGS_A_CHECK = "import sys\nimport time\n\nif sys.argv[0] == '-c':\n    time.sleep(600)\n"
+
 every_task = pytest.mark.parametrize("task", TASKS, ids=lambda task: task.name)
 
 
@@ -169,11 +172,11 @@ def test_an_artifact_that_misbehaves_on_import_fails_that_check_and_the_next_sti
     artifact = _tree(task, tmp_path / "artifact", "good")
     module = artifact / "loanshelf" / "reminders.py"
     module.write_text(MISBEHAVIOURS[name] + module.read_text(encoding="utf-8"), encoding="utf-8")
-    seconds = 3.0 if name == "hangs" else fixtures.CHECK_SECONDS
+    seconds, verdict = (3.0, None) if name == "hangs" else (fixtures.CHECK_SECONDS, False)
 
     results = fixtures.run_checks(task, artifact, start, seconds=seconds)
 
-    assert results == {"days_left_too": False, "early_and_capped": True}
+    assert results == {"days_left_too": verdict, "early_and_capped": True}
 
 
 def test_each_check_starts_from_trees_that_no_earlier_check_changed(tmp_path: Path) -> None:
@@ -225,11 +228,11 @@ def test_an_artifact_that_empties_its_output_still_fails_the_check(
     artifact = _tree(task, tmp_path / "artifact")
     module = artifact / "loanshelf" / "reminders.py"
     module.write_text(EMPTIES + THEN[then] + module.read_text(encoding="utf-8"), encoding="utf-8")
-    seconds = 3.0 if then == "hangs" else fixtures.CHECK_SECONDS
+    seconds, verdict = (3.0, None) if then == "hangs" else (fixtures.CHECK_SECONDS, False)
 
     results = fixtures.run_checks(task, artifact, start, seconds=seconds)
 
-    assert results == {"days_left_too": False}
+    assert results == {"days_left_too": verdict}
 
 
 @pytest.mark.parametrize(
@@ -508,6 +511,16 @@ def test_a_link_in_an_artifact_goes_into_the_box_as_a_link(tmp_path: Path) -> No
     (tree / "taken").symlink_to(tmp_path / "host-file")
 
     assert fixtures.run_tests(tree, tree / "tests") == {"test_it.Case.test_link": True}
+
+
+def test_a_check_that_its_time_limit_cuts_is_told_from_one_that_fails(tmp_path: Path) -> None:
+    start = _tree(BUGFIX, tmp_path / "start")
+    artifact = _tree(BUGFIX, tmp_path / "artifact", "good")
+    (artifact / "tests" / "test_hangs.py").write_text(HANGS_A_CHECK, encoding="utf-8")
+
+    results = fixtures.run_checks(BUGFIX, artifact, start, seconds=20.0)
+
+    assert results == dict.fromkeys(BUGFIX.checks, True) | {"own_test_catches_it": None}
 
 
 # build_repo

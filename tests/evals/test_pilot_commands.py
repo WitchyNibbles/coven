@@ -1015,6 +1015,24 @@ def test_score_names_a_run_that_cannot_be_read_and_scores_the_others(
     assert (pilot.state / "blind" / "sheet.md").is_file()
 
 
+def test_score_names_a_hidden_check_cut_at_its_time_limit(pilot: Pilot) -> None:
+    first = pilot.ready()[0]
+    pilot.done("run")
+    harness, task = pilot.repo / "evals" / "pilot", first.rsplit("-", 1)[0]
+    check = json.loads((harness / "tasks" / task / "task.json").read_text())["checks"][0]
+    with (harness / "checks" / f"{task}.py").open("a", encoding="utf-8") as file:
+        file.write(
+            f"\n\ndef check_{check}(_artifact, _start):\n    __import__('time').sleep(600)\n"
+        )
+    _rewrite(harness / "fixtures.py", "SECONDS: Final = 60.0", "SECONDS: Final = 20.0")
+
+    printed = pilot.done("score")
+
+    assert f"{first}: hidden checks cut at their time limit ({check}) count as failed" in printed
+    kept = json.loads((pilot.state / "runs" / first / "score.json").read_text())
+    assert kept["checks_cut"] == [check]
+
+
 def test_score_takes_a_run_whose_folder_was_never_made(pilot: Pilot) -> None:
     order = pilot.ready()
     pilot.done("run")

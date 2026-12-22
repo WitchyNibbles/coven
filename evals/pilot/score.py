@@ -77,6 +77,7 @@ class Score:
     route_note: str  # "", "off route" or "without SDD"
     solved: bool  # every hidden check passes and no regression
     starting_tests_unreported: bool = False  # on the result; its regressions say nothing then
+    checks_cut: tuple[str, ...] = ()  # hidden checks that the time limit cut; they count as failed
 
 
 @dataclass(frozen=True)
@@ -163,7 +164,8 @@ def _measured(task: Task, change: _Change, route_note: str) -> Score:
     before = run_tests(change.start, start_tests)
     if not before:  # these are the harness's own: without them a broken test would not show
         raise BoxError(f"{task.name}: the starting tests gave no result on the start")
-    checks = run_checks(task, change.tree, change.start)
+    results = run_checks(task, change.tree, change.start)
+    checks = {check: passed is True for check, passed in results.items()}
     now = run_tests(change.tree, start_tests)
     regressions = tuple(test for test, passed in before.items() if passed and not now.get(test))
     own = run_tests(change.tree, change.tree / "tests")
@@ -187,6 +189,7 @@ def _measured(task: Task, change: _Change, route_note: str) -> Score:
         solved=all(checks.values()) and not regressions,
         # a box that was cut at its time limit, or code that ends the process of its tests
         starting_tests_unreported=not now,
+        checks_cut=tuple(check for check, passed in results.items() if passed is None),
     )
 
 
