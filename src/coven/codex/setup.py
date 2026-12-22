@@ -43,6 +43,10 @@ class CodexFailure(CovenError):
         self.stderr = result.stderr
 
 
+class CacheSymlinkError(CovenError):
+    """A folder above the plugin cache is a symlink, which removing the plugin does not cure."""
+
+
 def _home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
 
@@ -356,7 +360,7 @@ def _cache_parent_safe(home: Path, cache: Path) -> None:
         if folder == home:
             break
         if folder.is_symlink():
-            raise CovenError(f"{folder}: Codex plugin cache contains a symlink")
+            raise CacheSymlinkError(f"{folder}: Codex plugin cache contains a symlink")
 
 
 def _verify_cache(home: Path, source: Source) -> None:
@@ -535,6 +539,8 @@ def _remove_plugin(home: Path, owned: Ownership, state: NativeState) -> NativeSt
         return state
     try:
         cache = _removable_cache(home, owned.source, state)
+    except CacheSymlinkError as error:
+        raise CovenError(f"{error}; replace it with a real folder, then undo again") from error
     except CovenError as error:
         folder = _cache(home, owned.source.version).parent
         raise CovenError(

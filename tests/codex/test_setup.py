@@ -834,6 +834,39 @@ def test_undo_preserves_a_cache_with_additional_versions(
     assert other.is_dir()
 
 
+CACHE_FOLDERS = [
+    "plugins",
+    "plugins/cache",
+    "plugins/cache/coven-native",
+    "plugins/cache/coven-native/coven",
+]
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["installed", "orphan"])
+@pytest.mark.parametrize("folder", CACHE_FOLDERS)
+def test_undo_says_to_replace_a_symlink_above_the_cache(
+    native: FakeCodex, tmp_path: Path, folder: str, listed: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    link = native.home / folder
+    moved = tmp_path / "moved"
+    link.rename(moved)
+    link.symlink_to(moved)
+    if not listed:
+        native.forget_marketplace()
+    native.calls.clear()
+    assert _setup("--undo") == 1
+    error = capsys.readouterr().err
+    assert f"{link}: Codex plugin cache contains a symlink" in error
+    assert "replace it with a real folder, then undo again" in error
+    assert "codex plugin remove" not in error
+    assert native.cache.is_dir()
+    assert not [call for call in native.calls if "remove" in call]
+    link.unlink()
+    moved.rename(link)
+    assert _setup("--undo") == 0
+
+
 def test_a_role_that_appears_during_setup_is_not_overwritten(
     native: FakeCodex, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
