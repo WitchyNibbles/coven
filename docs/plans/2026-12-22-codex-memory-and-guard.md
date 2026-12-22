@@ -224,7 +224,7 @@ prefix_rule(pattern = ["/usr/bin/env", "PATH=/opt/homebrew/bin:/usr/local/bin:/u
 
 `coven memory save` and `sync`, when the store is read-only to them, change nothing, exit 1 and print the start of that line, and the Codex text of the memory skill says to run it with the same arguments.
 
-`store_rules.py` has `rules_text(coven: Path) -> str` and `report(home: Path, folder: Path, coven: Path | None) -> tuple[list[str], bool]`, the lines and whether doctor fails. It asks `codex execpolicy check --resolve-host-executables --rules <file> … -- <command>`, with every `*.rules` file of `<home>/rules` and of `.codex/rules` in `<folder>` and its parents up to the repo's root. The answer is JSON; `decision` is missing when no rule matches, and the strictest rule wins. The pinned line below is `/usr/bin/env PATH=… <coven>`.
+`store_rules.py` has `rules_text(coven: Path) -> str` and `report(home: Path, folder: Path, coven: Path | None) -> tuple[list[str], bool]`, the lines and whether doctor fails; `bash_problem(folder: Path) -> str | None` is the line of the `bash` check below. It asks `codex execpolicy check --resolve-host-executables --rules <file> … -- <command>`, with every `*.rules` file of `<home>/rules` and of `.codex/rules` in `<folder>` and its parents up to the repo's root. The answer is JSON; `decision` is missing when no rule matches, and the strictest rule wins. The pinned line below is `/usr/bin/env PATH=… <coven>`.
 
 | Asked | Doctor prints |
 |---|---|
