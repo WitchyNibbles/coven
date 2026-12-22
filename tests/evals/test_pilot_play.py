@@ -647,6 +647,7 @@ def test_a_message_with_no_price_ends_the_run_as_a_crash(rig: Rig, root: Path) -
     outcome = rig.run(root, [solve(), unknown, HANG, *done()])
 
     assert (outcome.end, outcome.measured, outcome.settled) == ("crash", None, None)
+    assert "no price" in outcome.facts["reason"]
 
 
 @pytest.mark.parametrize(
@@ -670,6 +671,7 @@ def test_what_no_session_writes_among_the_transcripts_is_not_read_and_ends_the_r
     outcome = rig.run(root, [solve(), {"shell": plant.format(host=host)}, HANG])
 
     assert outcome.end == "crash"
+    assert "no session writes" in outcome.facts["reason"]  # killed for it, not for the hang
     assert outcome.measured is not None
     assert outcome.measured < 0.1
     assert not any(b"msg_host" in content for content in kept_bytes(root).values())
