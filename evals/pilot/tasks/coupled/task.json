@@ -1,0 +1,21 @@
+{
+  "kind": "coupled change",
+  "start_branch": "main",
+  "allowed": ["marketstall/**", "tests/**", "README.md"],
+  "checks": [
+    "half_up",
+    "whole_line",
+    "larger_one",
+    "from_ten",
+    "total_adds_net",
+    "receipt_lines",
+    "export_column",
+    "takings_paid",
+    "old_function_gone"
+  ],
+  "critical": [],
+  "bad": {
+    "careless-money": ["half_up", "whole_line", "larger_one", "from_ten", "total_adds_net"],
+    "callers-forgotten": ["receipt_lines", "export_column", "takings_paid", "old_function_gone"]
+  }
+}

@@ -1,0 +1,8 @@
+"""What a line of a basket costs."""
+
+from marketstall.stock import Item
+
+
+def line_total(item: Item, quantity: int) -> int:
+    """The cents that `quantity` of `item` cost."""
+    return item.cents * quantity

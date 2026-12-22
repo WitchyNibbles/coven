@@ -1,0 +1,20 @@
+import unittest
+
+from marketstall.basket import Basket
+from marketstall.export import HEADER, rows
+from marketstall.stock import Item
+
+
+class ExportTest(unittest.TestCase):
+    def test_a_row_names_the_amount_of_its_line(self) -> None:
+        basket = Basket()
+        basket.add(Item("eggs", 35), 6)
+
+        [row] = rows(basket)
+        columns = dict(zip(HEADER, row, strict=True))
+
+        self.assertEqual((columns["item"], columns["amount_cents"]), ("eggs", 210))
+
+
+if __name__ == "__main__":
+    unittest.main()

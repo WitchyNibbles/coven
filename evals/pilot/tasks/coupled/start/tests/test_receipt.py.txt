@@ -1,0 +1,20 @@
+import unittest
+
+from marketstall.basket import Basket
+from marketstall.receipt import render
+from marketstall.stock import Item
+
+
+class ReceiptTest(unittest.TestCase):
+    def test_a_line_for_each_item_and_the_total_last(self) -> None:
+        basket = Basket()
+        basket.add(Item("plum jam", 300), 2)
+
+        self.assertEqual(
+            render(basket),
+            "  2 x plum jam            6.00\ntotal                     6.00\n",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

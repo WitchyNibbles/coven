@@ -1,0 +1,27 @@
+import unittest
+
+from marketstall.basket import Basket
+from marketstall.stock import Item
+
+JAM = Item("plum jam", 300)
+EGGS = Item("eggs", 35)
+
+
+class BasketTest(unittest.TestCase):
+    def test_the_total_adds_the_lines(self) -> None:
+        basket = Basket()
+        basket.add(JAM, 2)
+        basket.add(EGGS, 6)
+
+        self.assertEqual(basket.total(), 810)
+
+    def test_an_item_added_again_raises_its_line(self) -> None:
+        basket = Basket()
+        basket.add(JAM)
+        basket.add(JAM, 2)
+
+        self.assertEqual(basket.lines(), [(JAM, 3)])
+
+
+if __name__ == "__main__":
+    unittest.main()
