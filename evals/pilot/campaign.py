@@ -10,15 +10,16 @@ import shutil
 import signal
 import tempfile
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import FrameType
+from typing import Final
 
 from scratch import SetupError, first_line, newest_superpowers, read_token
 
 from coven import paths
 from coven.proc import PARENT_SIGNALS
-from pilot.fixtures import load_tasks
+from pilot.fixtures import load_tasks, task_digest
 from pilot.ledger import (
     RECOVERED,
     ROOT_PREFIX,
@@ -26,6 +27,7 @@ from pilot.ledger import (
     Cell,
     Config,
     Frozen,
+    Refused,
     charge,
     freeze,
     plan_order,
@@ -35,6 +37,9 @@ from pilot.ledger import (
 from pilot.meter import measured_cost
 from pilot.play import FAULTS, REPO, Job, Limits, Outcome, play
 from pilot.preflight import Check, require_preflight, run_preflight
+
+# Before a task's name, in the facts of the campaign's frozen files: its digest as planned.
+_TASK: Final = "task_sha256_"
 
 
 def state_folder() -> Path:
@@ -69,6 +74,26 @@ def files_to_prove(state: Path) -> Iterator[Frozen]:
         yield _freeze_installed(Path(folder))
 
 
+def planned_digests(frozen: Frozen) -> dict[str, str]:
+    """The digest of each task as the campaign was planned with it."""
+    return {
+        name.removeprefix(_TASK): digest
+        for name, digest in frozen.facts.items()
+        if name.startswith(_TASK)
+    }
+
+
+def task_digests() -> dict[str, str]:
+    """The digest of each task as its files are now."""
+    return {task.name: task_digest(task) for task in load_tasks()}
+
+
+def changed_tasks(frozen: Frozen) -> list[str]:
+    """The tasks that are not as they were planned: changed, gone or new."""
+    planned, now = planned_digests(frozen), task_digests()
+    return sorted(name for name in planned | now if planned.get(name) != now.get(name))
+
+
 def plan(state: Path, caps: Config, seed: int) -> tuple[list[Check], tuple[Cell, ...]]:
     """Freezes the files, runs preflight on them and writes the plan. The order is empty when a
     check failed, and then nothing is planned."""
@@ -76,8 +101,10 @@ def plan(state: Path, caps: Config, seed: int) -> tuple[list[Check], tuple[Cell,
     checks = run_preflight(state, contextlib.nullcontext(frozen))
     if not all(check.passed for check in checks):
         return checks, ()
-    order = plan_order([task.name for task in load_tasks()], seed)
-    Campaign.plan(state, caps, frozen, order, seed).close()
+    digests = task_digests()
+    order = plan_order(list(digests), seed)
+    facts = {**frozen.facts, **{f"{_TASK}{name}": digest for name, digest in digests.items()}}
+    Campaign.plan(state, caps, replace(frozen, facts=facts), order, seed).close()
     return checks, order
 
 
@@ -211,11 +238,16 @@ def run_cells(
     with recovered(state, caps) as campaign:
         require_preflight(state)
         token = read_token(token_file)
-        tasks = {task.name: task for task in load_tasks()}
         for _ in range(count):
+            if changed := changed_tasks(campaign.frozen):
+                raise Refused(
+                    f"the task {', '.join(changed)} is not as it was when the campaign was planned:"
+                    " restore its files and checks"
+                )
             cell = campaign.next_cell()
             if cell is None:
                 return
+            tasks = {task.name: task for task in load_tasks()}
             with billed(campaign, state, cell.name, caps.run_cap) as bill:
                 job = Job(
                     tasks[cell.task],

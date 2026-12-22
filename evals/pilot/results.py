@@ -13,14 +13,15 @@ from bench_readers import as_object
 
 from coven import safe_json
 from pilot.box import BoxError
-from pilot.campaign import recovered
-from pilot.fixtures import Task, load_tasks
+from pilot.campaign import changed_tasks, planned_digests, recovered
+from pilot.fixtures import Task, load_tasks, task_digest
 from pilot.ledger import ROUTES, Cell, Config, Refused
 from pilot.play import Outcome
-from pilot.report import UNSTARTED, cost_ratio, public_cell, render
+from pilot.report import UNSTARTED, PublicCell, cost_ratio, public_cell, render
 from pilot.score import Score, score, write_blind_diffs
 
 AMOUNTS: Final = "report-amounts.md"
+_SHOWN: Final = 12  # characters of a task's digest
 
 
 # What a kept run's files hold. The harness wrote them; what is not as it should be counts as
@@ -117,7 +118,8 @@ def _score_cell(state: Path, task: Task, cell: Cell, run: Outcome) -> str:
         found = score(task, cell.route, bundle if bundle.is_file() else None, run)
     except BoxError as error:
         return f"{cell.name}: not scored: {error}"
-    (kept / "score.json").write_text(json.dumps(asdict(found), indent=2), encoding="utf-8")
+    record = asdict(found) | {"task_sha256": task_digest(task)}
+    (kept / "score.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
     if found.starting_tests_unreported:
         return (
             f"{cell.name}: the starting tests gave no result on what it left, so all count as"
@@ -133,6 +135,11 @@ def score_campaign(state: Path, caps: Config) -> list[str]:
         ends = {name: end for name, _, end in campaign.ended()}
         tasks = {task.name: task for task in load_tasks()}
         said = [
+            f"warning: the task {name} is not as it was planned; its scores come from its files as"
+            " they are now"
+            for name in changed_tasks(campaign.frozen)
+        ]
+        said += [
             _score_cell(state, tasks[cell.task], cell, _outcome(state, cell.name, ends[cell.name]))
             for cell in campaign.order
             if cell.name in ends
@@ -145,6 +152,14 @@ def score_campaign(state: Path, caps: Config) -> list[str]:
 
 
 # report
+
+
+def _task_setup(cell: PublicCell, state: Path, planned: str) -> PublicCell:
+    """`cell` with the digest of its task, and whether it was scored with another."""
+    kept = _record(state / "runs" / cell.cell.name / "score.json") or {}
+    scored = kept.get("task_sha256", planned)
+    differed = "" if scored == planned else ", differed when scored"
+    return replace(cell, setup={**cell.setup, "task_sha256": f"{planned[:_SHOWN]}{differed}"})
 
 
 def _ratios(order: Sequence[Cell], runs: Mapping[str, Outcome]) -> dict[str, float | None]:
@@ -201,10 +216,18 @@ def write_report(state: Path, caps: Config, out: Path) -> list[str]:
         charged = campaign.ended()
         ends = {name: end for name, _, end in charged}
         order, seed = campaign.order, campaign.seed
+        planned = planned_digests(campaign.frozen)
     started = [cell for cell in order if cell.name in ends]
     runs = {cell.name: _outcome(state, cell.name, ends[cell.name]) for cell in started}
     scores = {cell.name: _score(state, cell.name) for cell in started}
-    cells = [public_cell(cell, runs.get(cell.name), scores.get(cell.name)) for cell in order]
+    cells = [
+        _task_setup(
+            public_cell(cell, runs.get(cell.name), scores.get(cell.name)),
+            state,
+            planned.get(cell.task, ""),
+        )
+        for cell in order
+    ]
     _write_new(out, render(cells, _ratios(order, runs), seed))
     (state / AMOUNTS).write_text(_amounts(charged, runs, caps.total_cap), encoding="utf-8")
     said = [f"the report is in {out}", f"the amounts, which stay here, are in {state / AMOUNTS}"]

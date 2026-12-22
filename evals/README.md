@@ -229,18 +229,22 @@ Only `login-check` and `run` spend money.
 - `preflight` needs no login. It checks that the box refuses a vsock socket, then plays a session
   against a fake API on this machine with a token that logs in nowhere, and prints `pass` or `fail`
   for each thing it looked at.
-- `plan` freezes the `claude` program, coven and superpowers, runs `preflight` on those copies and
-  prints the order of the twelve runs. After the first run it is refused.
+- `plan` freezes the `claude` program, coven and superpowers, runs `preflight` on those copies,
+  records a digest of each task (its texts, its files and its checks) and prints the order of the
+  twelve runs. After the first run it is refused.
 - `login-check` sends one short message with the real token, on a small share of a run's cap. No run
   starts until it has passed. A second attempt needs `--again`: give it only when the user says yes.
 - `run` plays the next run, or the next `N` with `--cells N`. It stops after a fault (`crash`,
   `api-error`, `nothing` or `stopped`). A run that was started is charged and never played again,
   also when you stop it or it dies. When what it left cannot be saved, as on a full disk, it counts
   as `crash`, the command says so and stops. The first Ctrl-C or TERM while a run is being saved
-  waits until it is saved; a second one stops at once.
+  waits until it is saved; a second one stops at once. It refuses when a task is not as `plan`
+  recorded it, and looks again before each run.
 - `score` runs the hidden checks on every run so far and writes the blind diffs. It names a run
-  whose starting tests gave no result: score again on a quiet machine before you trust it.
-- `report` writes the public report to a new file. It holds no amounts.
+  whose starting tests gave no result: score again on a quiet machine before you trust it. A check
+  may need a repair after its run, so a changed task is only a warning here.
+- `report` writes the public report to a new file. It holds no amounts. It shows each task's digest,
+  and says when a run was scored with a task that differed from it.
 
 ### When `preflight` has to run again
 

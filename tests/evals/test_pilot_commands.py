@@ -807,3 +807,72 @@ def test_a_run_whose_end_cannot_be_written_is_told_and_charged_by_the_next_call(
     pilot.done("score")
     assert pilot.ends()[1:] == [(order[0], "crash")]
     assert pilot.scratch() == []
+
+
+# The tasks a campaign was planned with
+
+
+def _change(file: Path) -> str:
+    """Adds a line to `file`; the text it had."""
+    text = file.read_text(encoding="utf-8")
+    file.write_text(text + "\n# changed\n", encoding="utf-8")
+    return text
+
+
+def test_run_refuses_a_task_that_is_not_as_it_was_planned(pilot: Pilot) -> None:
+    order = pilot.ready()
+    task = order[-1].rsplit("-", 1)[0]
+    held = pilot.repo / "evals" / "pilot"
+    start = sorted(path for path in (held / "tasks" / task / "start").rglob("*") if path.is_file())
+
+    for file in (held / "tasks" / task / "text-1.md", start[0], held / "checks" / f"{task}.py"):
+        text = _change(file)
+        assert f"the task {task} " in pilot.refused("run"), file
+        file.write_text(text, encoding="utf-8")
+
+    assert [name for name, _ in pilot.ends()] == ["login-check"]
+    assert pilot.scratch() == []
+    pilot.done("run")
+
+
+def test_score_warns_and_the_report_says_so_when_a_check_changed_after_the_run(
+    pilot: Pilot,
+) -> None:
+    order = pilot.ready()
+    task = order[0].rsplit("-", 1)[0]
+    pilot.done("run")
+    pilot.done("score")
+    first, second = pilot.base / "first.md", pilot.base / "second.md"
+    pilot.done("report", "--out", str(first))
+    [planned] = re.findall(r"task_sha256 ([0-9a-f]{12})", first.read_text())
+    assert "differed" not in first.read_text()
+
+    _change(pilot.repo / "evals" / "pilot" / "checks" / f"{task}.py")
+    printed = pilot.done("score")
+    pilot.done("report", "--out", str(second))
+
+    assert f"warning: the task {task} " in printed
+    assert f"task_sha256 {planned}, differed when scored" in second.read_text()
+
+
+@pytest.mark.parametrize(
+    ("changed", "named"), [("evals/pilot/checks/security.py", "the task security ")]
+)
+def test_run_looks_again_before_each_cell(changed: str, named: str, pilot: Pilot) -> None:
+    order = pilot.ready()
+    gate = Gate(pilot.base)
+    harness = pilot.start("run", "--cells", "2", **gate.env)
+    try:
+        gate.wait(harness)
+        _change(pilot.repo / changed)
+        gate.open()
+        out, errors = harness.communicate(timeout=120)
+    finally:
+        harness.kill()
+        harness.wait(timeout=30)
+
+    assert harness.returncode == 2, out + errors
+    assert out.splitlines() == [f"{order[0]}: done"]
+    assert named in errors
+    assert [name for name, _ in pilot.ends()] == ["login-check", order[0]]
+    assert pilot.scratch() == []

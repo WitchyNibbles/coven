@@ -13,6 +13,7 @@ that code raises `BoxError`: it says nothing about the code.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib
 import json
 import secrets
@@ -135,6 +136,19 @@ def load_task(folder: Path) -> Task:
 
 def load_tasks() -> tuple[Task, ...]:
     return tuple(load_task(folder) for folder in sorted(TASKS.iterdir()) if folder.is_dir())
+
+
+def task_digest(task: Task) -> str:
+    """Of the files of the task and of its checks: what a run of a campaign is asked, what it starts
+    from and what it is scored by."""
+    checks = (f"{task.name}.py", "__init__.py", "asserts.py", "runner.py")
+    files = [path for path in sorted(task.folder.rglob("*")) if path.is_file()]
+    digest = hashlib.sha256()
+    for file in (*files, *(CHECKS / name for name in checks)):
+        data = file.read_bytes()
+        where = file.relative_to(TASKS.parent).as_posix()
+        digest.update(f"{where}\0{len(data)}\0".encode() + data)
+    return digest.hexdigest()
 
 
 # The repo
