@@ -1591,6 +1591,7 @@ def test_signal_ends_the_session(scene: Scene, signum: signal.Signals, status: i
         "evals/run.py",
         "evals/eval_cases.py",
         "evals/scratch.py",
+        "evals/bench_readers.py",
         "bench/prices.py",
         "bench/usage_transcripts.py",
         "hooks/hook_support.py",

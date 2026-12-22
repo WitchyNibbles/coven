@@ -27,7 +27,6 @@ read.
 
 import argparse
 import contextlib
-import importlib.util
 import json
 import math
 import os
@@ -38,15 +37,15 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from itertools import product
 from pathlib import Path
-from types import ModuleType
-from typing import IO, NoReturn, Protocol
+from typing import IO, NoReturn
 
+from bench_readers import context_tokens, message_cost, read_sessions
 from eval_cases import (
     Case,
     CaseError,
@@ -108,39 +107,6 @@ LOWER_BOUND_NOTE = (
     "still being written when it ended, the output is not counted. A few finished responses\n"
     "may be undercounted too.\n"
 )
-
-
-class _Message(Protocol):
-    @property
-    def id(self) -> str: ...
-    @property
-    def model(self) -> str: ...
-    @property
-    def usage(self) -> Mapping[str, object]: ...
-
-
-class _Session(Protocol):
-    @property
-    def messages(self) -> Sequence[_Message]: ...
-    @property
-    def unread_lines(self) -> int: ...
-
-
-def _load_bench(name: str) -> ModuleType:
-    """`bench/<name>.py`, loaded by path: bench is not a package."""
-    path = REPO / "bench" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(f"coven_eval_{name}", path)
-    if spec is None or spec.loader is None:
-        raise SystemExit(f"run.py: cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_prices = _load_bench("prices")
-message_cost: Callable[[str, Mapping[str, object]], float | None] = _prices.message_cost
-context_tokens: Callable[[Mapping[str, object]], int] = _prices.context_tokens
-read_sessions: Callable[[Path], Iterator[_Session]] = _load_bench("usage_transcripts").read_sessions
 
 
 class Status(StrEnum):
