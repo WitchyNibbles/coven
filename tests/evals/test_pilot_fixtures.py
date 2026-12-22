@@ -111,6 +111,17 @@ def test_every_starting_repo_holds_the_shared_agents_file(task: Any, tmp_path: P
     assert (repo / "README.md").is_file()
 
 
+@every_task
+def test_every_starting_repo_passes_its_own_tests_on_main(task: Any, tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    fixtures.build_repo(task, repo)  # leaves main checked out
+
+    results = fixtures.run_tests(repo, repo / "tests")
+
+    assert results
+    assert all(results.values()), results
+
+
 def test_the_unfinished_branch_has_exactly_one_failing_test(tmp_path: Path) -> None:
     resume = next(task for task in TASKS if task.name == "resume")
     tree = _tree(resume, tmp_path / "repo")
