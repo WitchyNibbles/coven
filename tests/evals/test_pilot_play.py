@@ -5,6 +5,7 @@ one host is a loopback port that nothing listens on. The token is invented and t
 """
 
 import contextlib
+import errno
 import importlib
 import json
 import os
@@ -1248,6 +1249,47 @@ def test_a_token_outside_the_texts_ends_the_run_too(
     assert not any(TOKEN.encode() in content for content in kept.values())
     assert TOKEN not in repr(outcome)
     assert "revoke" in capfd.readouterr().err
+
+
+# A session folder named by the token, and one that has that name's masked form.
+TWINS = r"""
+projects="$HOME/.claude/projects"
+mkdir -p "$projects/$TOKEN" "$projects/[token]"
+printf '{"type": "x", "said": "first %s"}\n' "$TOKEN" > "$projects/$TOKEN/s.jsonl"
+printf '{"type": "x", "said": "second %s"}\n' "$TOKEN" > "$projects/[token]/s.jsonl"
+"""
+
+
+def test_names_that_are_one_when_masked_are_both_kept(rig: Rig, root: Path) -> None:
+    outcome = rig.run(root, done(1, 0.1, solve(), {"shell": TWINS}))
+
+    assert (outcome.end, outcome.facts["reason"]) == ("crash", rig.play.LEAKED)
+    kept = kept_bytes(root)
+    assert not any(TOKEN in name or TOKEN.encode() in content for name, content in kept.items())
+    twins = [content for name, content in kept.items() if name.startswith("transcripts/[token]/")]
+    assert len(twins) == 2
+    assert sorted(content.split()[3] for content in twins) == [b'"first', b'"second']
+
+
+def test_a_disk_that_fills_while_transcripts_are_kept_leaves_nothing_unmasked(
+    rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = Path.write_bytes
+
+    def full(file: Path, data: bytes) -> int:
+        if file.is_relative_to(root / "keep/transcripts"):
+            raise OSError(errno.ENOSPC, "No space left on device", str(file))
+        return real(file, data)
+
+    monkeypatch.setattr(Path, "write_bytes", full)
+
+    outcome = rig.run(root, done(1, 0.1, solve(), {"shell": TWINS}))
+
+    assert outcome.end == "crash"
+    assert "No space left" in outcome.facts["reason"]
+    kept = kept_bytes(root)
+    assert "outcome.json" in kept
+    assert not any(TOKEN in name or TOKEN.encode() in content for name, content in kept.items())
 
 
 def test_the_bundle_is_searched_whatever_the_repo_lists(

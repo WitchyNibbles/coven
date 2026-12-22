@@ -22,7 +22,8 @@ import selectors
 import signal
 import subprocess
 import sys
-from collections.abc import Callable, Iterator, Mapping
+import tempfile
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from time import monotonic, sleep
@@ -727,17 +728,37 @@ def _write_masked(file: Path, data: bytes, token: str) -> bool:
     return clean != text
 
 
+def _numbered(folder: Path, name: str, fits: Callable[[Path], bool]) -> Path:
+    """`folder / name`, or the first `name~2`, `name~3`, ... before its suffix that `fits`."""
+    stem, dot, suffix = name.partition(".")
+    place, number = folder / name, 1
+    while not fits(place):
+        number += 1
+        place = folder / f"{stem}~{number}{dot}{suffix}"
+    return place
+
+
+def _free_place(folder: Path, names: Sequence[str]) -> Path:
+    """Where to write a new file at `names` below `folder`, two of which can be one once masked."""
+    for name in names[:-1]:
+        folder = _numbered(folder, name, lambda path: path.is_dir() or not path.exists())
+    folder.mkdir(parents=True, exist_ok=True)
+    return _numbered(folder, names[-1], lambda path: not path.exists())
+
+
 def _keep_transcripts(job: _Job) -> bool:
-    """The transcripts, masked, names too; True when one held the token."""
-    folder = job.keep / "transcripts"
-    copy_transcripts(job.home, folder)
+    """The transcripts, masked, names too; True when one held the token. They are copied out of
+    the home into `host/` first, so that `keep/` never holds anything that is not masked."""
     held = False
-    for path in sorted(folder.rglob("*"), key=lambda path: len(path.parts), reverse=True):
-        if path.is_file():
-            held = _write_masked(path, path.read_bytes(), job.token) or held
-        if (name := mask(path.name, job.token)) != path.name:
-            path.rename(path.with_name(name))
-            held = True
+    with tempfile.TemporaryDirectory(dir=job.host) as folder:
+        raw = Path(folder)
+        copy_transcripts(job.home, raw)
+        for source in sorted(path for path in raw.rglob("*") if path.is_file()):
+            parts = source.relative_to(raw).parts
+            names = [mask(part, job.token) for part in parts]
+            place = _free_place(job.keep / "transcripts", names)
+            masked = _write_masked(place, source.read_bytes(), job.token)
+            held = held or masked or tuple(names) != parts
     return held
 
 
@@ -800,7 +821,11 @@ def _close(job: _Job, run: _Run, facts: dict[str, str]) -> Outcome:
     """Read all that scoring needs before the root goes, keep it masked, and settle the end."""
     # First: reading the repo runs what its config names, in a box that holds these files.
     reading = read_home(job.home)
-    leaked = _keep_session(job)
+    leaked = False
+    try:
+        leaked = _keep_session(job)
+    except OSError as error:  # its message can name a file of the agent's
+        run.fail(first_line(str(error), job.token))
     try:
         evidence = _evidence(job)
     except ERRORS as error:
