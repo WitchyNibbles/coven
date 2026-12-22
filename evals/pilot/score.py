@@ -26,7 +26,7 @@ from scratch import git
 from pilot.box import BoxError
 from pilot.evidence import in_box
 from pilot.fixtures import RESULT_BRANCH, Task, build_repo, load_tasks, run_checks, run_tests
-from pilot.ledger import ROUTES, Cell, by_digest
+from pilot.ledger import ROUTES, Cell, Refused, by_digest
 from pilot.play import ADAPTIVE, Outcome
 
 ADAPTIVE_SKILL: Final = "coven:adaptive-development"
@@ -243,18 +243,22 @@ def write_blind_diffs(state: Path, seed: int) -> None:
     """In `state/blind/`, one diff per cell under its label and the score sheet; which cell has
     which label goes to `state/blind-cells.json`, apart from what the person reads.
 
-    A kept run is in `state/runs/<cell>/`. Written anew each time, a filled sheet too.
+    A kept run is in `state/runs/<cell>/`. A sheet that is there may be filled in: Refused, and
+    nothing is written. The sheet is written last, so a call that broke off can be repeated.
     """
+    blind = state / "blind"
+    sheet = blind / "sheet.md"
+    if sheet.exists():
+        raise Refused(f"{sheet} is there and may be filled in: move it away to write it anew")
     tasks = {task.name: task for task in load_tasks()}
     labelled = _labelled(tasks, seed)
     diffs = {}
     for label, cell in labelled.items():
         bundle = state / "runs" / cell.name / "result.bundle"
         diffs[label] = _readable_diff(tasks[cell.task], bundle if bundle.is_file() else None)
-    blind = state / "blind"
     blind.mkdir(exist_ok=True)
     for label, diff in diffs.items():  # in the order of the labels, which says nothing
         (blind / f"{label}.diff").write_text(_page(label, diff), encoding="utf-8")
-    (blind / "sheet.md").write_text(_sheet(diffs), encoding="utf-8")
     cells = {label: cell.name for label, cell in labelled.items()}
     (state / "blind-cells.json").write_text(json.dumps(cells, indent=2) + "\n", encoding="utf-8")
+    sheet.write_text(_sheet(diffs), encoding="utf-8")

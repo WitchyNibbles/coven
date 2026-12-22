@@ -431,12 +431,45 @@ def test_the_seed_gives_each_cell_its_label(tmp_path: Path) -> None:
 
     score.write_blind_diffs(state, 7)
     first = _labels(state)
+    (state / "blind/sheet.md").unlink()
     score.write_blind_diffs(state, 7)
     again = _labels(state)
+    (state / "blind/sheet.md").unlink()
     score.write_blind_diffs(state, 8)
 
     assert again == first
     assert _labels(state) != first
+
+
+def _written(state: Path) -> dict[str, str]:
+    files = [*(state / "blind").iterdir(), state / "blind-cells.json"]
+    return {file.name: file.read_text(encoding="utf-8") for file in files}
+
+
+def test_scoring_again_stops_at_a_sheet_and_writes_nothing(tmp_path: Path) -> None:
+    state = _blind_state(tmp_path)
+    score.write_blind_diffs(state, 7)
+    for name in ("sheet.md", "A.diff"):
+        (state / "blind" / name).write_text("filled in by hand\n", encoding="utf-8")
+    before = _written(state)
+
+    with pytest.raises(ledger.Refused, match=r"sheet\.md is there"):
+        score.write_blind_diffs(state, 8)
+
+    assert _written(state) == before
+
+
+def test_a_scoring_that_broke_off_before_the_sheet_can_be_run_again(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    (state / "blind-cells.json").mkdir(parents=True)  # the file of the labels cannot be written
+
+    with pytest.raises(IsADirectoryError):
+        score.write_blind_diffs(state, 7)
+    (state / "blind-cells.json").rmdir()
+    score.write_blind_diffs(state, 7)
+
+    assert (state / "blind/sheet.md").is_file()
+    assert set(_labels(state).values()) == _cell_names()
 
 
 def test_an_attributes_file_of_the_agent_s_does_not_hide_a_change_from_the_reader(
