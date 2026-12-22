@@ -244,8 +244,10 @@ Only `login-check` and `run` spend money.
   waits until it is saved; a second one stops at once. It refuses when a task is not as `plan`
   recorded it, and looks again before each run.
 - `score` runs the hidden checks on every run so far and writes the blind diffs. It names a run
-  whose starting tests gave no result: score again on a quiet machine before you trust it. A check
-  may need a repair after its run, so a changed task is only a warning here.
+  whose starting tests gave no result, and each hidden check that was cut at its time limit: score
+  again on a quiet machine before you trust them. It also names a run that it cannot read and goes
+  on with the others; the blind page of that run says so. A check may need a repair after its run,
+  so a changed task is only a warning here.
 - `report` writes the public report to a new file. It holds no amounts. It shows each task's digest,
   and says when a run was scored with a task that differed from it.
 
@@ -256,10 +258,15 @@ uncommitted changes included, and `run` looks again before each run:
 
 - `evals/pilot/box.py`, `forward.py`, `play.py`, `meter.py`, `evidence.py` and `keep.py`
 - `evals/bench_readers.py`, `evals/scratch.py`, `bench/prices.py` and `bench/usage_transcripts.py`
-- `src/coven/pm/profile.py`
+- `src/coven/pm/profile.py` and `src/coven/proc.py`
 
 The money cap, the masking of the token and the kept evidence depend on them. A failed `preflight`
 also removes the record of an earlier pass.
+
+### Limits
+
+The agent in the box can read the names of the folders that are bound into it, so your user name
+and the path of the state folder; that is the same on both routes.
 
 ### What a person reads
 
