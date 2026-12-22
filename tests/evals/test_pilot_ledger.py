@@ -7,6 +7,7 @@ version. The temporary folder is the test's own."""
 import hashlib
 import importlib
 import json
+import os
 import signal
 import sys
 import tempfile
@@ -305,7 +306,7 @@ def test_a_killed_harness_is_measured_before_its_folder_is_deleted(
     done = reaping.run_reaped(
         [sys.executable, "-c", KILLED, str(EVALS), str(pilot.state), str(root)],
         timeout=30.0,
-        env={"PYTHONPATH": str(REPO / "src"), "PATH": "/usr/bin:/bin"},
+        env={**os.environ, "PYTHONPATH": str(REPO / "src")},
     )
     assert done.returncode == -signal.SIGKILL, done.stderr
     seen: list[tuple[Path, bool]] = []
@@ -425,16 +426,19 @@ def test_recover_deletes_only_a_scratch_folder_right_in_the_temp_folder(
 # The ledger file
 
 
-def test_a_torn_last_line_is_dropped(pilot: Pilot) -> None:
+def test_a_torn_last_line_is_dropped_and_another_broken_line_is_refused(pilot: Pilot) -> None:
     with pilot.plan() as campaign:
         pilot.log_in(campaign, charged=0.5)
     whole = pilot.ledger_file.read_bytes()
     # A torn start never ran; the next record does not run into it.
-    pilot.ledger_file.write_bytes(whole + b'{"event": "start", "na')
+    pilot.ledger_file.write_bytes(whole + b'{"event": "start", "name": "' + b"x" * 500)
     with pilot.open() as campaign:
         assert campaign.spent() == 0.5
         run_cell(campaign, 0.25)
-    assert pilot.ledger_file.read_bytes().startswith(whole)
+    after = pilot.ledger_file.read_bytes()
+    assert after.startswith(whole)
+    assert after.endswith(b"}\n")
+    assert b"xxx" not in after
     with pilot.open() as campaign:
         assert campaign.spent() == 0.75
     # A torn end, here one that only lacks its line break, leaves its start open.
@@ -444,6 +448,28 @@ def test_a_torn_last_line_is_dropped(pilot: Pilot) -> None:
         campaign.recover(lambda _: None)
     with pilot.open() as campaign:
         assert campaign.spent() == 1.5
+    # The same cut line with its line break is not a torn one.
+    pilot.ledger_file.write_bytes(pilot.ledger_file.read_bytes() + b'{"event": "start", "na\n')
+    with pytest.raises(pilot.ledger.Refused, match="broken"):
+        pilot.open()
+
+
+def test_a_record_is_on_disk_when_the_call_returns(
+    pilot: Pilot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    synced: list[bytes] = []
+    real = os.fsync
+
+    def fsync(descriptor: int) -> None:
+        if os.path.samestat(os.fstat(descriptor), pilot.ledger_file.stat()):
+            synced.append(pilot.ledger_file.read_bytes())
+        real(descriptor)
+
+    with pilot.plan() as campaign:
+        pilot.log_in(campaign)
+        monkeypatch.setattr(pilot.ledger.os, "fsync", fsync)
+        campaign.start(campaign.next_cell().name, scratch_root(), RUN_CAP)
+        assert synced == [pilot.ledger_file.read_bytes()]
 
 
 START = b'{"event": "start", "name": "x", "root": "/nowhere", "reserve": 1.0}\n'
@@ -464,8 +490,21 @@ START = b'{"event": "start", "name": "x", "root": "/nowhere", "reserve": 1.0}\n'
         START + b'{"event": "end", "name": "y", "charged": 1.0, "end": "done"}\n',
         START + b'{"event": "end", "name": "x", "charged": -1.0, "end": "done"}\n',
     ],
+    ids=[
+        "not json",
+        "empty",
+        "not utf-8",
+        "not an object",
+        "unknown event",
+        "no finite reserve",
+        "no root",
+        "end without start",
+        "start over an open one",
+        "end of another run",
+        "negative charge",
+    ],
 )
-def test_another_broken_line_is_refused(pilot: Pilot, broken: bytes) -> None:
+def test_every_kind_of_broken_line_is_refused(pilot: Pilot, broken: bytes) -> None:
     with pilot.plan() as campaign:
         pilot.log_in(campaign)
     content = pilot.ledger_file.read_bytes() + broken
@@ -509,15 +548,26 @@ def test_a_second_harness_is_refused_while_the_first_holds_the_lock(pilot: Pilot
         for call in (pilot.open, pilot.freeze, lambda: pilot.plan(frozen)):
             with pytest.raises(refused, match="lock"):
                 call()
-    with pilot.open() as campaign, pytest.raises(refused, match="lock"):
+    with pilot.open(), pytest.raises(refused, match="lock"):
         pilot.open()
-    assert campaign.spent() == 0.0
     pilot.open().close()
 
 
 def test_without_a_plan_there_is_no_campaign(pilot: Pilot) -> None:
     pilot.freeze()
     with pytest.raises(pilot.ledger.Refused, match="plan"):
+        pilot.open()
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "[]", '{"seed": 1}', '{"seed": 1, "order": [["a", "default"]]}'],
+    ids=["empty", "not an object", "fields missing", "half a plan"],
+)
+def test_a_broken_campaign_file_is_refused(pilot: Pilot, text: str) -> None:
+    pilot.planned()
+    write(pilot.state / "campaign.json", text)
+    with pytest.raises(pilot.ledger.Refused, match="broken"):
         pilot.open()
 
 

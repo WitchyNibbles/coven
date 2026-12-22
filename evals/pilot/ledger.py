@@ -25,7 +25,7 @@ from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from types import TracebackType
-from typing import IO, Any, Final, Self, TypeGuard
+from typing import IO, Final, Self, TypeGuard
 
 from scratch import SetupError, copy_coven, git, search_path
 
@@ -297,23 +297,41 @@ def _write_campaign(state: Path, frozen: Frozen, order: Sequence[Cell], seed: in
     _sync_folder(state)
 
 
+def _parse_cell(record: object) -> Cell:
+    match record:
+        case {"task": str(task), "route": str(route)}:
+            return Cell(task, route)
+        case _:
+            raise ValueError("not a cell")
+
+
+def _parse_campaign(record: object) -> tuple[Frozen, tuple[Cell, ...], int]:
+    match record:
+        case {
+            "seed": int(seed),
+            "order": list(cells),
+            "claude": str(claude),
+            "coven": str(coven),
+            "superpowers": str(superpowers),
+            "facts": dict(facts),
+        }:
+            kept = {str(name): str(value) for name, value in facts.items()}
+            frozen = Frozen(Path(claude), Path(coven), Path(superpowers), kept)
+            return frozen, tuple(_parse_cell(cell) for cell in cells), seed
+        case _:
+            raise ValueError("not a campaign")
+
+
 def _read_campaign(state: Path) -> tuple[Frozen, tuple[Cell, ...], int]:
     """The plan as `plan` wrote it, its frozen files checked against what they were."""
     file = state / "campaign.json"
     try:
-        record: Any = safe_json.loads(file.read_text(encoding="utf-8"))
-        frozen = Frozen(
-            Path(record["claude"]),
-            Path(record["coven"]),
-            Path(record["superpowers"]),
-            dict(record["facts"]),
-        )
-        order = tuple(Cell(**cell) for cell in record["order"])
-        seed: int = record["seed"]
+        record = safe_json.loads(file.read_text(encoding="utf-8"))
+        frozen, order, seed = _parse_campaign(record)
     except FileNotFoundError as error:
         raise Refused(f"there is no campaign in {state}: plan first") from error
-    except (ValueError, KeyError, TypeError) as error:
-        raise Refused(f"{file} is broken ({type(error).__name__})") from error
+    except ValueError as error:
+        raise Refused(f"{file} is broken: {error}") from error
     try:
         now = _digests(frozen.claude, frozen.coven, frozen.superpowers)
     except OSError as error:
@@ -365,8 +383,8 @@ class Campaign:
         plan: tuple[Frozen, tuple[Cell, ...], int],
     ) -> None:
         self.frozen, self.order, self.seed = plan
-        self._ledger = state / "ledger.jsonl"
-        self._runs, self._length = _read_ledger(state)
+        _read_ledger(state)  # a broken or lost one is refused at once
+        self._state = state
         self._config = config
         self._lock = lock
 
@@ -417,19 +435,22 @@ class Campaign:
 
     def spent(self) -> float:
         """What the runs were charged; one without an end counts with its reserve."""
-        return math.fsum(run.reserve if run.charged is None else run.charged for run in self._runs)
+        runs, _ = _read_ledger(self._state)
+        return math.fsum(run.reserve if run.charged is None else run.charged for run in runs)
 
     def next_cell(self) -> Cell | None:
         """The first cell of the order that was never started; None when all were."""
-        checks = [run.end for run in self._runs if run.name == LOGIN_CHECK]
+        runs, _ = _read_ledger(self._state)
+        checks = [run.end for run in runs if run.name == LOGIN_CHECK]
         if checks[-1:] != [PASSED]:
             raise Refused("no cell starts before a login check has passed")
-        started = {run.name for run in self._runs}
+        started = {run.name for run in runs}
         return next((cell for cell in self.order if cell.name not in started), None)
 
     def start(self, name: str, root: Path, reserve: float) -> None:
         """Records that `name` starts in `root` and may cost `reserve`, before it does anything."""
-        if name != LOGIN_CHECK and any(run.name == name for run in self._runs):
+        runs, _ = _read_ledger(self._state)
+        if name != LOGIN_CHECK and any(run.name == name for run in runs):
             raise Refused(f"{name} was started before: a cell is never played again")
         if math.fsum((self.spent(), reserve)) > self._config.total_cap:
             raise Refused(f"{name} could pass the total cap")
@@ -444,26 +465,27 @@ class Campaign:
     def recover(self, measure: Callable[[Path], float | None]) -> None:
         """Ends the run whose harness died, charged by what `measure` finds in its root and at
         least by its reserve, and then deletes every run's root that is still there."""
-        last = self._runs[-1] if self._runs else None
-        if last is not None and last.charged is None:
+        runs, _ = _read_ledger(self._state)
+        if runs and runs[-1].charged is None:
+            last = runs[-1]
             self.settle(last.name, charge(last.reserve, None, measure(last.root)), RECOVERED)
-        for run in self._runs:
+        for run in runs:
             _delete_root(run.root)
 
     def _append(self, record: Mapping[str, object]) -> None:
         """Writes `record` after the whole lines, over a torn one, and waits for the disk."""
-        runs = list(self._runs)
+        ledger = self._state / "ledger.jsonl"
+        runs, length = _read_ledger(self._state)
         try:
             _apply(runs, record)  # what could not be read back is not written
         except ValueError as error:
             raise Refused(f"{record['name']}: {error}") from error
         line = (json.dumps(record) + "\n").encode()
-        descriptor = os.open(self._ledger, os.O_WRONLY | os.O_CREAT, 0o600)
+        descriptor = os.open(ledger, os.O_WRONLY | os.O_CREAT, 0o600)
         with os.fdopen(descriptor, "wb") as file:
-            file.truncate(self._length)
-            file.seek(self._length)
+            file.truncate(length)
+            file.seek(length)
             file.write(line)
             file.flush()
             os.fsync(file.fileno())
-        _sync_folder(self._ledger.parent)
-        self._runs, self._length = runs, self._length + len(line)
+        _sync_folder(self._state)
