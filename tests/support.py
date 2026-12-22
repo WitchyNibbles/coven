@@ -12,7 +12,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from time import perf_counter
 from types import ModuleType
 
 import pytest
@@ -78,20 +77,6 @@ def load_module(
     return module
 
 
-def best_time(call: Callable[[], object], runs: int = 3) -> float:
-    """The shortest wall-clock time, in seconds, of `runs` calls of `call`.
-
-    The speed tests compare the best time of a small input with that of a large one (growth, not
-    a fixed bound): the best of a few runs drops the ones a busy machine slowed down.
-    """
-    times = []
-    for _ in range(runs):
-        started = perf_counter()
-        call()
-        times.append(perf_counter() - started)
-    return min(times)
-
-
 def cpu_seconds() -> float:
     """User plus system CPU time of this process and of its finished children, in seconds.
 
@@ -127,6 +112,21 @@ def cpu_clock() -> Iterator[CpuClock]:
         clock.seconds = cpu_seconds() - before
         if was_enabled:
             gc.enable()
+
+
+def best_time(call: Callable[[], object], runs: int = 3) -> float:
+    """The least CPU time, in seconds, of `runs` calls of `call`, each read with `cpu_clock`.
+
+    The speed tests compare the best time of a small input with that of a large one (growth, not
+    a fixed bound). A busy machine stretches the wall-clock time of the large input more than that
+    of the small one, because it runs for longer; it changes the CPU time much less.
+    """
+    times = []
+    for _ in range(runs):
+        with cpu_clock() as clock:
+            call()
+        times.append(clock.seconds)
+    return min(times)
 
 
 def receipt(out: subprocess.CompletedProcess[str]) -> str:

@@ -716,10 +716,9 @@ def best_decision_time(world: World, command: str) -> float:
 
 
 # A line of four times the words takes about four times as long (a quadratic read, sixteen times).
-# The speed tests of a long line assert that growth, not a wall-clock bound, so that a loaded
-# machine does not flake them; the best of a few runs drops a slowed one. `GROWTH` sits between the
-# expected 4 and a quadratic 16. The best time of the large line must also come before the guard's
-# own timeout.
+# The speed tests of a long line assert that growth in CPU time (`best_time`), so that a loaded
+# machine does not flake them. `GROWTH` sits between the expected 4 and a quadratic 16. The best
+# time of the large line must also be below the guard's own timeout.
 GROWTH, SLACK_SECONDS = 8, 0.05
 
 

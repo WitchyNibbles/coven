@@ -214,10 +214,10 @@ def test_git_helper_that_hangs_is_stopped(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 def fake_clock(monkeypatch: pytest.MonkeyPatch, durations: list[float]) -> None:
-    """Make `support.perf_counter` read a start and an end that are `durations[i]` apart for the
-    i-th call, so a test needs no real time."""
+    """Make `support.cpu_seconds` read a start and an end that are `durations[i]` apart for the
+    i-th call, so a test needs no real work."""
     readings = iter([reading for d in durations for reading in (0.0, d)])
-    monkeypatch.setattr(support, "perf_counter", lambda: next(readings))
+    monkeypatch.setattr(support, "cpu_seconds", lambda: next(readings))
 
 
 def test_best_time_is_the_shortest_of_the_runs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -237,6 +237,10 @@ def test_best_time_runs_three_times_by_default(monkeypatch: pytest.MonkeyPatch) 
     calls: list[int] = []
     support.best_time(lambda: calls.append(1))
     assert len(calls) == 3
+
+
+def test_best_time_does_not_count_time_spent_waiting() -> None:
+    assert support.best_time(lambda: time.sleep(0.3), runs=1) < 0.15
 
 
 @pytest.mark.parametrize("enabled", [True, False])
