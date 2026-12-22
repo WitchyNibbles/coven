@@ -1,0 +1,261 @@
+"""The pilot's public report: what may be said of the runs, without a single amount.
+
+`PublicCell` is all that `render` sees of a run. It has no cost and no token field, so neither can
+reach the report; a cost shows only as a share of the run's own, or as the ratio of two runs.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Final
+
+from pilot.ledger import ROUTES, Cell
+from pilot.play import ADAPTIVE, FAULTS, VERSION_FACTS, Outcome
+from pilot.score import Score
+
+# The names in the strategy table of `coven:adaptive-development`.
+STRATEGIES: Final = (
+    "Direct local work",
+    "One owner plus independent review",
+    "Selective parallel delegation",
+    "Full SDD",
+)
+# The facts of a run that the report may show, besides the efforts: never the budget.
+SETUP_FACTS: Final = (*VERSION_FACTS, "time_limit_seconds", "harness_commit")
+CUT: Final = frozenset({"budget", "in-flight", "time"})  # ends at which the task was not done
+ABSENT: Final = "-"
+NOT_SCORED: Final = "not scored"
+INTRODUCTION: Final = """\
+# Adaptive pilot report
+
+Each cell is one run. This can show large differences only, it says nothing about how often a route
+succeeds, and it cannot justify a new default.
+
+Both routes ran with coven's own role models. Each route decides how many agents of each role it
+dispatches, so a difference between them includes the mix of models. It is not a pure comparison of
+orchestration.
+
+`own_test_catches_it` counts any failure of the artifact's tests on the starting package, an import error too.
+
+The blind reading's answers are added by hand, after the last diff.
+"""
+# What stands for the run that a cell never started.
+UNSTARTED: Final = Outcome(
+    end="",
+    settled=None,
+    measured=None,
+    cost_by_role={},
+    seconds=0.0,
+    messages=(),
+    replies=0,
+    retries=0,
+    denials=0,
+    refused_hosts=(),
+    refused_agents=0,
+    skills=(),
+    models={},
+    reviews=(),
+    strategy="",
+    left="",
+    facts={},
+)
+
+
+@dataclass(frozen=True)
+class PublicCell:
+    """All the report can see of a run."""
+
+    cell: Cell
+    end: str | None  # None: never started
+    minutes: float
+    interruptions: int
+    reviews: int
+    implementers: int
+    route_note: str
+    strategy: str
+    models: Mapping[str, Mapping[str, int]]
+    refused_agents: int
+    setup: Mapping[str, str]  # efforts, CLI and plugin versions, time limit, harness commit
+    solved: bool
+    checks_passed: int
+    checks_total: int  # 0: not scored
+    critical_failed: tuple[str, ...]
+    regressions: int
+    drift: tuple[str, ...]
+    changed_tests: tuple[str, ...]
+    cost_share_by_role: Mapping[str, float]
+
+
+def _strategy(route: str, run: Outcome) -> str:
+    """What the ledger files of an adaptive run name, or else its DONE."""
+    if route != ADAPTIVE:
+        return "default"
+    done = " ".join(text for kind, text in run.messages if kind == "DONE")
+    for text in (run.strategy, done):
+        plain = " ".join(text.split()).casefold()
+        if found := [name for name in STRATEGIES if name.casefold() in plain]:
+            return ", ".join(found)
+    return "not named"
+
+
+def _shares(cost_by_role: Mapping[str, float]) -> dict[str, float]:
+    total = math.fsum(cost_by_role.values())
+    return {role: cost / total for role, cost in cost_by_role.items()} if total else {}
+
+
+def public_cell(cell: Cell, outcome: Outcome | None, score: Score | None) -> PublicCell:
+    run = outcome or UNSTARTED
+    interruptions = (len(run.messages), run.replies, run.retries, run.denials)
+    return PublicCell(
+        cell=cell,
+        end=None if outcome is None else outcome.end,
+        minutes=run.seconds / 60,
+        interruptions=sum(interruptions) + len(run.refused_hosts),
+        reviews=len(run.reviews),
+        implementers=sum(run.models.get("implementer", {}).values()),
+        route_note="" if score is None else score.route_note,
+        strategy=_strategy(cell.route, run),
+        models=run.models,
+        refused_agents=run.refused_agents,
+        setup={
+            name: value
+            for name, value in run.facts.items()
+            if name in SETUP_FACTS or name.startswith("effort_")
+        },
+        solved=score is not None and score.solved,
+        checks_passed=0 if score is None else sum(score.checks.values()),
+        checks_total=0 if score is None else len(score.checks),
+        critical_failed=() if score is None else score.critical_failed,
+        regressions=0 if score is None else len(score.regressions),
+        drift=() if score is None else score.drift,
+        changed_tests=() if score is None else score.changed_tests,
+        cost_share_by_role=_shares(run.cost_by_role),
+    )
+
+
+def cost_ratio(default: Outcome, adaptive: Outcome) -> float | None:
+    """What the adaptive run cost divided by what the default run cost; None when either run was
+    cut or ended in a fault, as it would not be the cost of the task."""
+    if any(run.end in CUT | FAULTS for run in (default, adaptive)):
+        return None
+    if adaptive.measured is None or not default.measured:
+        return None
+    return adaptive.measured / default.measured
+
+
+# The rows
+
+
+def _listed(parts: Sequence[str], between: str = ", ") -> str:
+    return between.join(parts) or ABSENT
+
+
+def _verdict(run: PublicCell) -> str:
+    if run.solved:
+        return "yes"
+    if run.end in FAULTS:
+        return "no verdict, a fault"
+    return "no" if run.checks_total else NOT_SCORED
+
+
+def _of_the_score(text: Callable[[PublicCell], str]) -> Callable[[PublicCell], str]:
+    return lambda run: text(run) if run.checks_total else NOT_SCORED
+
+
+def _models(run: PublicCell) -> str:
+    return _listed(
+        [
+            f"{role}: {_listed([f'{model} x{count}' for model, count in sorted(used.items())])}"
+            for role, used in sorted(run.models.items())
+        ],
+        "; ",
+    )
+
+
+def _setup(run: PublicCell) -> str:
+    return _listed([f"{name} {value}" for name, value in sorted(run.setup.items())], "; ")
+
+
+def _share_by_role(run: PublicCell) -> str:
+    return _listed(
+        [f"{role} {share:.0%}" for role, share in sorted(run.cost_share_by_role.items())]
+    )
+
+
+# After "end", which says whether there is anything else to show.
+ROWS: Final[tuple[tuple[str, Callable[[PublicCell], str]], ...]] = (
+    ("solved", _verdict),
+    (
+        "hidden checks passed",
+        _of_the_score(lambda run: f"{run.checks_passed} of {run.checks_total}"),
+    ),
+    ("critical checks failed", _of_the_score(lambda run: _listed(run.critical_failed))),
+    ("regressions", _of_the_score(lambda run: str(run.regressions))),
+    ("files outside the task", _of_the_score(lambda run: _listed(run.drift))),
+    ("starting tests changed or deleted", _of_the_score(lambda run: _listed(run.changed_tests))),
+    ("route note", lambda run: run.route_note or ABSENT),
+    ("strategy", lambda run: run.strategy),
+    ("models and their sessions", _models),
+    ("refused agents", lambda run: str(run.refused_agents)),
+    ("reviews", lambda run: str(run.reviews)),
+    ("implementers", lambda run: str(run.implementers)),
+    ("interruptions", lambda run: str(run.interruptions)),
+    ("minutes", lambda run: f"{run.minutes:.1f}"),
+    ("setup", _setup),
+    ("share of cost by role", _share_by_role),
+    ("blind reading", lambda _run: "not read"),
+)
+
+
+# The page
+
+
+def _line(name: str, values: Sequence[str]) -> str:
+    """One line of a table. A value can hold a file name of the agent's: it stays in its cell."""
+    escaped = (" ".join(value.splitlines()).replace("|", "\\|") for value in values)
+    return f"| {name} | {' | '.join(escaped)} |\n"
+
+
+def _table(title: str, rows: Sequence[tuple[str, Sequence[str]]]) -> str:
+    head = _line("", ROUTES) + _line("---", ["---"] * len(ROUTES))
+    return f"\n## {title}\n\n{head}{''.join(_line(*row) for row in rows)}"
+
+
+def _task_table(task: str, runs: Sequence[PublicCell]) -> str:
+    """`runs` in the order of the routes."""
+    ends = ("end", ["never started" if run.end is None else run.end for run in runs])
+    rows = [
+        (name, [ABSENT if run.end is None else text(run) for run in runs]) for name, text in ROWS
+    ]
+    return _table(task, [ends, *rows])
+
+
+def _totals(by_route: Sequence[Sequence[PublicCell]]) -> str:
+    """Every cell stays in the denominator, whatever became of its run."""
+    return _table(
+        "All cells",
+        [
+            (
+                "cells solved",
+                [f"{sum(r.solved for r in runs)} of {len(runs)}" for runs in by_route],
+            ),
+            ("ended in a fault", [str(sum(r.end in FAULTS for r in runs)) for runs in by_route]),
+            ("never started", [str(sum(r.end is None for r in runs)) for runs in by_route]),
+        ],
+    )
+
+
+def render(cells: Sequence[PublicCell], ratios: Mapping[str, float | None], seed: int) -> str:
+    """The report, in Markdown; `cells` has both routes of each task, `ratios` is by task."""
+    by_cell = {run.cell: run for run in cells}
+    tasks = tuple(dict.fromkeys(run.cell.task for run in cells))
+    parts = [INTRODUCTION, f"\nSeed: {seed}.\n"]
+    for task in tasks:
+        ratio = ratios.get(task)
+        said = "no ratio" if ratio is None else f"{ratio:.2f}"
+        parts.append(_task_table(task, [by_cell[Cell(task, route)] for route in ROUTES]))
+        parts.append(f"\nCost, adaptive divided by default: {said}\n")
+    parts.append(_totals([[by_cell[Cell(task, route)] for task in tasks] for route in ROUTES]))
+    return "".join(parts)

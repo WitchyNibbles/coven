@@ -57,7 +57,9 @@ class Evidence:
     bundle: bytes = b""
 
 
-def _in_box(root: Path, cwd: Path, script: str) -> bytes:
+def in_box(root: Path, cwd: Path, script: str) -> bytes:
+    """What `script` prints, run in a box of `root` with no git configuration of anyone's;
+    SetupError when it fails."""
     env = {
         "PATH": "/usr/bin:/bin",
         "LANG": "C.UTF-8",
@@ -82,7 +84,7 @@ def read_evidence(
 
     def read(script: str, root: Path = box, cwd: Path = work) -> bytes | None:
         try:
-            return _in_box(root, cwd, script)
+            return in_box(root, cwd, script)
         except ERRORS as error:
             failed(error)
             return None
