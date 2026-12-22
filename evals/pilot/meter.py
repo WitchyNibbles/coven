@@ -254,7 +254,7 @@ def _file_of(path: Path, projects: Path) -> _File:
 
 def _scan(folder: Path) -> _Scan:
     scan = _Scan()
-    for path in sorted(folder.rglob("*.jsonl")):
+    for path in sorted(path for path in folder.rglob("*.jsonl") if path.is_file()):
         file = _file_of(path, folder)
         for record in records(path.read_bytes()):
             _scan_record(scan, file, record)
