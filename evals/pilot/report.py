@@ -84,7 +84,9 @@ class PublicCell:
     checks_total: int  # 0: not scored
     critical_failed: tuple[str, ...]
     regressions: int
+    own_tests_pass: bool
     drift: tuple[str, ...]
+    process_files: int
     changed_tests: tuple[str, ...]
     cost_share_by_role: Mapping[str, float]
 
@@ -130,7 +132,9 @@ def public_cell(cell: Cell, outcome: Outcome | None, score: Score | None) -> Pub
         checks_total=0 if score is None else len(score.checks),
         critical_failed=() if score is None else score.critical_failed,
         regressions=0 if score is None else len(score.regressions),
+        own_tests_pass=score is not None and score.own_tests_pass,
         drift=() if score is None else score.drift,
+        process_files=0 if score is None else score.process_files,
         changed_tests=() if score is None else score.changed_tests,
         cost_share_by_role=_shares(run.cost_by_role),
     )
@@ -194,7 +198,9 @@ ROWS: Final[tuple[tuple[str, Callable[[PublicCell], str]], ...]] = (
     ),
     ("critical checks failed", _of_the_score(lambda run: _listed(run.critical_failed))),
     ("regressions", _of_the_score(lambda run: str(run.regressions))),
+    ("own tests pass", _of_the_score(lambda run: "yes" if run.own_tests_pass else "no")),
     ("files outside the task", _of_the_score(lambda run: _listed(run.drift))),
+    ("process files", _of_the_score(lambda run: str(run.process_files))),
     ("starting tests changed or deleted", _of_the_score(lambda run: _listed(run.changed_tests))),
     ("route note", lambda run: run.route_note or ABSENT),
     ("strategy", lambda run: run.strategy),

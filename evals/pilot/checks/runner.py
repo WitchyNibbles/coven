@@ -22,7 +22,7 @@ import json
 import os
 import sys
 import unittest
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -49,7 +49,8 @@ def _check(task: str, function: str, artifact: str, start: str) -> bool:
 
 
 class _Passes(unittest.TestResult):
-    """Which tests passed, by id. A test that started counts as failed until it succeeds."""
+    """Which tests passed, by id. A test that started counts as failed until it succeeds or turns
+    out to be skipped."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -63,13 +64,22 @@ class _Passes(unittest.TestResult):
         self.passed[test.id()] = True
 
 
+def _ids(found: Iterable[tuple[unittest.TestCase, str]]) -> set[str]:
+    """The ids of the tests of `found`; a subtest stands for the test it is part of."""
+    parts = ((test, getattr(test, "test_case", None)) for test, _ in found)
+    return {(whole if isinstance(whole, unittest.TestCase) else test).id() for test, whole in parts}
+
+
 def _tests(tree: str) -> dict[str, bool]:
     _turn_output_away()
     sys.path.insert(0, tree)  # as `python -m unittest` does with the folder it is run in
     result = _Passes()
     unittest.defaultTestLoader.discover(str(Path(tree, "tests"))).run(result)
+    # a skipped test neither passed nor failed, unless another part of it did fail
+    neither = _ids(result.skipped) - _ids([*result.failures, *result.errors])
+    ran = {name: passed for name, passed in result.passed.items() if name not in neither}
     # an error outside a test, as in setUpClass, starts no test
-    return result.passed | {test.id(): False for test, _ in result.errors}
+    return ran | {test.id(): False for test, _ in result.errors}
 
 
 def main(argv: Sequence[str]) -> None:

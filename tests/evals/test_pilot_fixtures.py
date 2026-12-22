@@ -350,8 +350,18 @@ def test_run_tests_says_of_each_test_of_the_given_folder_whether_it_passed(
             + "    def test_right(self): self.assertEqual(ANSWER, 1)\n"
             + "    def test_wrong(self): self.assertEqual(ANSWER, 2)\n"
             + "    @unittest.skip('later')\n    def test_skipped(self): ...\n"
+            + "    def test_skips_itself(self): self.skipTest('not here')\n"
             + "    def test_part_wrong(self):\n"
-            + "        with self.subTest('one'): self.fail()\n",
+            + "        with self.subTest('one'): self.fail()\n"
+            + "    def test_part_skipped(self):\n"
+            + "        with self.subTest('one'): self.skipTest('not here')\n"
+            + "    def test_part_skipped_part_wrong(self):\n"
+            + "        with self.subTest('one'): self.skipTest('not here')\n"
+            + "        with self.subTest('two'): self.fail()\n",
+            "test_module.py": "import unittest\n\nraise unittest.SkipTest('later')\n",
+            "test_class.py": CASE
+            + "    @classmethod\n    def setUpClass(cls): raise unittest.SkipTest('later')\n"
+            + "    def test_never(self): ...\n",
             "test_missing.py": "import no_such_module\n",
             "test_setup.py": CASE
             + "    @classmethod\n    def setUpClass(cls): raise ValueError\n"
@@ -362,8 +372,8 @@ def test_run_tests_says_of_each_test_of_the_given_folder_whether_it_passed(
     assert fixtures.run_tests(tree, tests) == {
         "test_mixed.Case.test_right": True,
         "test_mixed.Case.test_wrong": False,
-        "test_mixed.Case.test_skipped": False,
         "test_mixed.Case.test_part_wrong": False,
+        "test_mixed.Case.test_part_skipped_part_wrong": False,
         "unittest.loader._FailedTest.test_missing": False,
         "setUpClass (test_setup.Case)": False,
     }

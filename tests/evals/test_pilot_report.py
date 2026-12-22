@@ -112,6 +112,7 @@ def test_a_public_cell_counts_what_the_run_did() -> None:
     assert (public.end, public.minutes, public.interruptions) == ("done", 2.5, 11)
     assert (public.reviews, public.implementers, public.refused_agents) == (2, 2, 2)
     assert (public.checks_passed, public.checks_total, public.regressions) == (1, 2, 1)
+    assert (public.own_tests_pass, public.process_files) == (True, 2)
     assert public.cost_share_by_role == {"implementer": 0.25, "project-manager": 0.75}
 
 
@@ -227,7 +228,9 @@ def test_both_routes_of_a_task_stand_side_by_side_with_every_field() -> None:
         "hidden checks passed": "1 of 2",
         "critical checks failed": "two",
         "regressions": "1",
+        "own tests pass": "yes",
         "files outside the task": "notes.txt",
+        "process files": "2",
         "starting tests changed or deleted": "tests/test_a.py",
         "route note": "-",
         "strategy": "not named",
@@ -289,11 +292,20 @@ def test_failed_and_missing_runs_stay_and_a_fault_is_not_a_failed_solution() -> 
     assert _rows(text, "bugfix")["minutes"] == ["1.0", "-"]
     assert _rows(text, "coupled")["solved"] == ["no verdict, a fault", "no"]
     assert _rows(text, "parallel")["solved"] == ["no verdict, a fault", "not scored"]
-    assert _rows(text, "parallel")["regressions"] == ["not scored", "not scored"]
+    for name in ("regressions", "own tests pass", "process files"):
+        assert _rows(text, "parallel")[name] == ["not scored", "not scored"]
     totals = _rows(text, "All cells")
     assert totals["cells solved"] == ["1 of 3", "0 of 3"]
     assert totals["ended in a fault"] == ["2", "0"]
     assert totals["never started"] == ["0", "1"]
+
+
+def test_tests_of_its_own_that_did_not_pass_are_said() -> None:
+    scored = replace(SCORE, own_tests_pass=False)
+
+    text = report.render([_cell("bugfix", route, scored) for route in ledger.ROUTES], {}, 7)
+
+    assert _rows(text, "bugfix")["own tests pass"] == ["no", "no"]
 
 
 def test_a_file_name_of_the_agent_s_does_not_break_the_table() -> None:

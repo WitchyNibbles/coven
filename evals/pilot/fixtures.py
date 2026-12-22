@@ -272,8 +272,8 @@ def run_tests(tree: Path, tests: Path, *, seconds: float = CHECK_SECONDS) -> dic
     """The unittest tests of the folder `tests` on a copy of `tree`: test id -> whether it passed.
 
     `tests` takes the place of the tree's own `tests/`. An id that is not in the result did not
-    pass: it is empty when `tests` is no folder or a link, and when the run does not get to its
-    end in `seconds`.
+    pass: a skipped test has none, and the result is empty when `tests` is no folder or a link,
+    and when the run does not get to its end in `seconds`.
     """
     if tests.is_symlink() or not tests.is_dir():
         return {}

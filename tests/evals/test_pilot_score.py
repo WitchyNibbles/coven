@@ -201,6 +201,15 @@ def test_a_broken_starting_test_is_a_regression_even_when_the_agent_deleted_it(
     assert not scored.solved  # also when every hidden check passes: the regression says no
 
 
+def test_a_skipped_test_of_the_agent_s_own_is_not_a_failed_one(tmp_path: Path) -> None:
+    later = "import unittest\n\n\n@unittest.skip('later')\nclass LaterTest(unittest.TestCase):\n"
+    bundle = _bundle(tmp_path, write={"tests/test_later.py": later + "    def test_it(self): ...\n"})
+
+    scored = _score(bundle)
+
+    assert (scored.own_tests_pass, scored.solved) == (True, True)
+
+
 def test_the_resume_task_s_starting_tests_come_from_its_unfinished_branch(tmp_path: Path) -> None:
     write = {"boxoffice/desk.py": "raise ImportError\n", "tests/test_holds.py": None}
 
