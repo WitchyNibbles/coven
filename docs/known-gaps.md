@@ -579,7 +579,29 @@ spliced names, short names, defaults and Grep and Glob braces). What is still op
 - Setup rewrites a settings file as JSON with 2-space indent, so a hand-made layout is not kept; the
   backup beside the file holds the original.
 - Claude Code is the main target. OpenCode 2.3.2 is partly supported through `coven opencode` (see
-  the OpenCode section below and [opencode/README.md](../opencode/README.md)); Codex is not.
+  the OpenCode section below and [opencode/README.md](../opencode/README.md)). Codex CLI 0.179.0 has
+  a development package only (see the Codex section below).
+
+## Codex
+
+`coven codex setup` installs six skills and four roles in a Codex home. The steps are in
+[codex/README.md](../codex/README.md).
+
+- There is no production guard on Codex, and no general or project managers.
+- The production guard in Claude Code does not protect the Codex home (`CODEX_HOME`, by default
+  `~/.codex`). It lets a project manager run `coven codex setup`, which writes there.
+- Role files inherit the parent's sandbox and approval settings. The explorer and the reviewer are
+  told not to edit; nothing enforces it.
+- While any other marketplace in the Codex configuration is broken, `codex plugin marketplace list`
+  fails, and so do setup, doctor and undo. Undo then points to that command.
+- Undo stops when the folder that setup recorded is now a symlink whose target is gone. Run
+  `codex plugin marketplace remove coven-native`, then undo again.
+- When `plugins/`, `plugins/cache/` or a folder below it in the Codex home is a symlink, undo keeps
+  the plugin, and the command it prints does not help. Replace the symlink with a real folder, then
+  undo again.
+- A setup killed with `kill -9` while it writes a role can leave a `coven-*` folder in the Codex
+  home. Setup and undo do not remove it; you can delete it.
+- No test runs the roles with a model.
 
 ## OpenCode
 

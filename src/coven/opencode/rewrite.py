@@ -13,6 +13,7 @@ from typing import Final
 from coven.opencode.profile import AGENT_ROLES
 
 COVEN_SKILLS: Final = (
+    "adaptive-development",
     "ceo-review",
     "clean-code",
     "manager",

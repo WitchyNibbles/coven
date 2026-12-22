@@ -11,11 +11,12 @@ every case loads and that its checks accept a right run and refuse a wrong one
 ## Run it
 
 ```sh
-uv run python evals/run.py [--case GLOB] [--runs 3] [--max-cost-usd 10] [--timeout 900] [--model NAME] [--coven DIR] [--superpowers DIR] [--token-file FILE] [--keep]
+uv run python evals/run.py [--suite roles|decisions] [--case GLOB] [--runs 3] [--max-cost-usd 10] [--timeout 900] [--model NAME] [--coven DIR] [--superpowers DIR] [--token-file FILE] [--keep]
 ```
 
+- `--suite roles|decisions`: select the [decision memory cases](../docs/decision-memory-evals.md) or the default role suite.
 - `--case GLOB`: only the cases whose folder name matches, for example `--case 'known-*'`
-  (default: all seven).
+  (default: every case of the chosen suite).
 - `--runs`: how many times each case runs (default 3). One run proves little.
 - `--max-cost-usd`: no new run starts once this much has been spent, at list price (default 10). A
   run whose cost is unknown (no total from the session and a model with no price) ends the
@@ -32,8 +33,8 @@ uv run python evals/run.py [--case GLOB] [--runs 3] [--max-cost-usd 10] [--timeo
 The session gets a throwaway home, a throwaway project folder called `work`, a throwaway memory
 store and a throwaway folder for Claude Code's own temporary files. It never reads your settings,
 your plugins or your login. Its copy of coven leaves out `evals/`, `bench/`, `tests/evals/`,
-`docs/specs/` and `docs/plans/`, which hold the cases and their pass criteria. In a case, the GM
-cannot write the store, and may say so in its answer.
+`docs/specs/`, `docs/plans/` and `docs/decision-memory-evals.md`, which hold the cases and their
+pass criteria. In a case, the GM cannot write the store, and may say so in its answer.
 
 ## Give it a token
 

@@ -1,7 +1,8 @@
 """Plays role cases in a throwaway home with a real `claude -p` session, and grades their events.
 
-    uv run python evals/run.py [--case GLOB] [--runs 3] [--max-cost-usd 10] [--timeout 900]
-        [--model NAME] [--coven DIR] [--superpowers DIR] [--token-file FILE] [--keep]
+    uv run python evals/run.py [--suite roles|decisions] [--case GLOB] [--runs 3]
+        [--max-cost-usd 10] [--timeout 900] [--model NAME] [--coven DIR] [--superpowers DIR]
+        [--token-file FILE] [--keep]
 
 Each run gets a temporary root of its own with a home, a work repo holding the case's files, a
 memory store, and copies of coven and superpowers. The session's environment is only what it needs;
@@ -66,6 +67,7 @@ from coven.proc import (
 
 REPO = Path(__file__).resolve().parents[1]
 CASES = Path(__file__).resolve().parent / "cases"
+DECISION_CASES = CASES.with_name("decision-cases")
 RESULTS = Path(__file__).resolve().parent / "results"
 
 LOGIN_VARIABLE = "CLAUDE_CODE_OAUTH_TOKEN"
@@ -105,9 +107,16 @@ GIT_OPTIONS = (
     "commit.gpgsign=false",
 )
 # Left out of coven's copy: a role that lists the plugin folder would find its own cases and the
-# cases' good and bad wordings there, and in the specs and plans their pass criteria. The rest of
-# tests/ stays: an installed coven has it too.
-NOT_COPIED = ("evals/", "bench/", "tests/evals/", "docs/specs/", "docs/plans/")
+# cases' good and bad wordings there, and in the specs, the plans and the decision suite's document
+# their pass criteria. The rest of tests/ stays: an installed coven has it too.
+NOT_COPIED = (
+    "evals/",
+    "bench/",
+    "tests/evals/",
+    "docs/specs/",
+    "docs/plans/",
+    "docs/decision-memory-evals.md",
+)
 GROUP_AND_OTHERS = 0o077
 VERSION = re.compile(r"\d+(\.\d+)*")
 
@@ -608,7 +617,10 @@ def _positive_number(text: str) -> float:
 
 def _parser() -> argparse.ArgumentParser:
     parser = _OneLineParser(description="Play role cases in a throwaway home and grade them.")
-    parser.add_argument("--case", default="*", help="glob of the case folder names")
+    parser.add_argument("--suite", choices=("roles", "decisions"), default="roles")
+    parser.add_argument(
+        "--case", default="*", help="glob of the case folder names within the suite"
+    )
     parser.add_argument("--runs", type=_positive_int, default=3, help="runs per case")
     parser.add_argument("--max-cost-usd", type=_positive_number, default=10.0)
     parser.add_argument("--timeout", type=_positive_number, default=900.0, help="seconds per run")
@@ -665,7 +677,7 @@ def _plan(argv: Sequence[str] | None) -> _Plan:
             raise _UsageError(f"{option}: {folder} is not a folder")
     token = _token(args.token_file)
     try:
-        cases = load_cases(CASES, args.case)
+        cases = load_cases(DECISION_CASES if args.suite == "decisions" else CASES, args.case)
     except CaseError as error:
         raise _UsageError(str(error)) from error
     setup = Setup(

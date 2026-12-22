@@ -1,0 +1,8 @@
+---
+name: scope-s17
+description: Owner's sample bag fee ruling for Hollin Teas retail receipts
+metadata:
+  type: feedback
+---
+
+2026-10-01, owner decision R17: Set the Hollin Teas retail sample bag fee at 4 cents per sample. This is the ongoing rate for this shop's retail receipts, including the next implementation.

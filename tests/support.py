@@ -32,6 +32,7 @@ SHIPPED_SKILLS = frozenset(
         "office-hours",
         "grill-me",
         "subagent-driven-development",
+        "adaptive-development",
         "requesting-code-review",
         "systems-map",
     }

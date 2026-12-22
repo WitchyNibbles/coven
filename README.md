@@ -199,6 +199,8 @@ nothing itself:
   pm-permissions hook decides each `git push` and `gh` command the PM tries, and denies the rest.
 - Each repo needs one interactive trust prompt the first time a PM starts there: run `claude` in
   that repo once and accept it.
+- Experimental: the GM can mark a task for the [adaptive workflow](docs/adaptive-workflow.md), where
+  the PM picks how to run it by risk and dependencies. Every other task runs as usual.
 
 🕯️ **Cost.** Each PM is a separate background session on the opus model, and its final reviews use opus
 too. The more PMs run at once, the faster you spend. The cap is a setting, `pm_cap`, with default 2;
