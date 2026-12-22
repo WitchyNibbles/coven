@@ -115,9 +115,11 @@ python3 .coven/check.py fast tests/codex tests/test_cli.py tests/test_privacy.py
 Generated files live in `codex/content/`. The tests compare the rendered
 package with committed output, validate native TOML, and check references
 to shipped skills and roles. The marketplace and skill inventory have
-also been checked on the actual installed CLI without inference. Actual
-role dispatch and review behavior need native execution probes before
-making reliability claims.
+also been checked on the actual installed CLI without inference. The
+[runtime probe](probes/README.md) checks hooks, tool denial, custom roles,
+child agents and resume on the CLI with scripted model replies. No role
+has run with a real model yet, so nothing here says how well one works or
+reviews.
 
 See [M0 capability research](../docs/research/2026-12-20-codex-native-capabilities.md)
 and [the integration design](../docs/specs/2026-12-20-codex-support-design.md)
