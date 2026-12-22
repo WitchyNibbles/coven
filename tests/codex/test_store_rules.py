@@ -78,7 +78,10 @@ def codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Codex:
 
 def _text(home: Path) -> list[str]:
     where = f"{home / 'rules/coven.rules'}; Codex reads it at its next start:"
-    return [f"To let `coven memory save` and `coven memory sync` run so, put in {where}", *TEXT]
+    return [
+        f"To let `coven memory save` and `coven memory sync` run without asking, put in {where}",
+        *TEXT,
+    ]
 
 
 def test_the_rules_text_pins_coven_to_its_path() -> None:

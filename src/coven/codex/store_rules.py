@@ -85,7 +85,7 @@ def _store_writes(
 
 def _text(home: Path, coven: Path) -> list[str]:
     return [
-        "To let `coven memory save` and `coven memory sync` run so, "
+        "To let `coven memory save` and `coven memory sync` run without asking, "
         f"put in {rules_file(home)}; Codex reads it at its next start:",
         *rules_text(coven).splitlines(),
     ]
