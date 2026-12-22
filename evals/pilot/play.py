@@ -4,8 +4,8 @@ The harness stands in for the GM: it sends the task's texts, answers with fixed 
 run. Each turn is one process of the CLI, watched by the meter of `meter.py`.
 
 `root` holds `box/`, all an agent can see; `host/`, which only the harness writes: the stream,
-stderr and, while they are read, copies of the transcripts; `scan/`, where the kept bundle is
-unpacked; and `keep/`, what stays of the run, masked.
+stderr and, while they are read, copies of the transcripts; `scan/`, where `evidence.py` unpacks
+the bundle; and `keep/`, what stays of the run, masked by `keep.py`.
 The caller moves `keep/` away, charges the run and deletes the root. An end in `FAULTS` also says
 that no further run should start. Call `play` on the main thread: the box dies with its thread.
 """
@@ -23,13 +23,12 @@ import selectors
 import signal
 import subprocess
 import sys
-import tempfile
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass, field, fields, replace
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from time import monotonic, sleep
 from types import FrameType
-from typing import IO, Any, Final, TypedDict, Unpack
+from typing import IO, Final
 from uuid import uuid4
 
 from scratch import (
@@ -39,7 +38,6 @@ from scratch import (
     first_line,
     git,
     make_repo,
-    mask,
     write_config,
 )
 
@@ -48,21 +46,20 @@ from coven.proc import start_group, stop_group
 from pilot.box import (
     BOX_TMP,
     STOP_GRACE,
-    BoxError,
     box_argv,
     door,
     forwarded,
     forwarder_bind,
-    run_boxed,
 )
+from pilot.evidence import ERRORS, Evidence, read_evidence
 from pilot.fixtures import Task, build_repo
+from pilot.keep import LEAKED, Keeper, write_masked
 from pilot.ledger import Config, Frozen
 from pilot.meter import (
     OUTPUT_BOUND,
     Reading,
     as_object,
     blocks,
-    copy_transcripts,
     in_flight,
     measured_cost,
     read_home,
@@ -72,9 +69,9 @@ from pilot.meter import (
 __all__ = [
     "FAULTS",
     "PM_EFFORT",
+    "Job",
     "Limits",
     "Outcome",
-    "PlayOptions",
     "brief",
     "in_flight",
     "measured_cost",
@@ -88,14 +85,11 @@ SUBAGENTS: Final = 4  # at once, so that what is in flight stays bounded
 METER_SECONDS = 1.0  # how often the transcripts are added up
 TICK_SECONDS: Final = 0.05
 MIN_LEFT: Final = 0.05  # of the cap: with less left under the budget stop, no turn starts
-EVIDENCE_SECONDS: Final = 60.0
 CHUNK: Final = 65_536
 ADAPTIVE: Final = "adaptive"
 DESCRIPTOR_VARIABLE: Final = "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"
 FAULTS: Final = frozenset({"crash", "api-error", "nothing", "stopped"})
 STOP_SIGNALS: Final = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
-LEAKED: Final = "the token was in what the run wrote"
-ERRORS: Final = (SetupError, BoxError, OSError, subprocess.SubprocessError)
 VERSION_FACTS: Final = (
     "claude_version",
     "coven_version",
@@ -114,32 +108,6 @@ REPLIES: Final = {
     "PROD-STEP": "DENIED pilot/task-{stage}: there is no production here. Finish without that step.",
     "DRAFT": "ANSWER pilot/task-{stage}: nobody will send it. Go on without it.",
 }
-
-# Run in a box, in the repo the agent wrote.
-LEFT: Final = r"""
-echo worktrees:
-git worktree list --porcelain
-git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r tree; do
-    echo "status of $tree:"
-    git -C "$tree" status --porcelain --branch 2>&1
-done
-echo branches:
-git branch -a -v
-"""
-STRATEGY: Final = r"""
-git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r tree; do
-    find "$tree/.superpowers/adaptive" -maxdepth 1 -type f -name '*.md' -print0 2>/dev/null |
-        sort -z | xargs -0 -r head -qc 100000 -- 2>&1 || true  # a file it cannot read is named
-done
-"""
-COMMITS: Final = "git rev-list --all --reflog"
-CAT_OBJECTS: Final = "cat-file --batch-all-objects --batch"  # every one, unpacked
-OBJECTS_LISTED: Final = f"git {CAT_OBJECTS}"  # of the repo, also those no branch reaches
-BUNDLE: Final = "git bundle create -q - --all"
-UNBUNDLE: Final = (
-    "git init -q --bare repo && git -C repo bundle unbundle ../result.bundle >/dev/null"
-    f" && git -C repo {CAT_OBJECTS}"
-)
 
 type Network = Callable[[Path], contextlib.AbstractContextManager[list[str]]]
 
@@ -171,13 +139,6 @@ class Outcome:
     strategy: str  # adaptive's ledger files, "" when there are none
     left: str  # git status, worktrees and branches at the end
     facts: Mapping[str, str]
-
-
-class PlayOptions(TypedDict, total=False):
-    """The keyword arguments of `play`."""
-
-    extra_env: Mapping[str, str] | None  # more of the box's environment, for tests
-    network: Network  # the door to the API, given the path of its socket
 
 
 # The messages
@@ -254,18 +215,18 @@ def _harness_commit() -> str:
 
 
 @dataclass(frozen=True)
-class _Job:
+class Job:
     """What one run is given."""
 
     task: Task
     route: str
-    root: Path
+    root: Path  # empty
     frozen: Frozen
     config: Config
-    token: str
+    token: str = field(repr=False)
     limits: Limits
-    extra_env: Mapping[str, str]
-    network: Network
+    extra_env: Mapping[str, str] = field(default_factory=dict)  # more of the box's, for tests
+    network: Network = door  # the door to the API, given the path of its socket
 
     @property
     def box(self) -> Path:
@@ -320,7 +281,6 @@ class _Run:
     spent: float = 0.0  # the most that the CLI or the transcripts have said
     seen: float = 0.0  # the most the transcripts have added up to: an agent can delete them
     total: float = 0.0  # the last total the CLI gave: the next one adds the turn to it
-    leaked: bool = False  # the token was in something the run wrote
     settled: float | None = None
     start: frozenset[str] = frozenset()  # the commits of the repo before the first turn
     messages: list[tuple[str, str]] = field(default_factory=list)
@@ -337,7 +297,7 @@ class _Run:
         self.reason = self.reason or reason
 
 
-def _set_up(job: _Job) -> frozenset[str]:
+def _set_up(job: Job) -> frozenset[str]:
     """The box's repo, memory store and home; the commits the repo starts with."""
     build_repo(job.task, job.work)
     make_repo(job.store, None, EMPTY_STORE, default_file=STORE_ATTRIBUTES)
@@ -348,11 +308,11 @@ def _set_up(job: _Job) -> frozenset[str]:
 # One turn
 
 
-def _budget(job: _Job, run: _Run) -> float:
+def _budget(job: Job, run: _Run) -> float:
     return round(job.limits.stop * job.config.run_cap - run.spent, 9)
 
 
-def _barred(job: _Job, run: _Run) -> str:
+def _barred(job: Job, run: _Run) -> str:
     """Why no further turn may start; "" when one may."""
     if run.stops:
         return "stopped"
@@ -361,7 +321,7 @@ def _barred(job: _Job, run: _Run) -> str:
     return "time" if monotonic() >= run.deadline else ""
 
 
-def _command(job: _Job, run: _Run, message: str) -> list[str]:
+def _command(job: Job, run: _Run, message: str) -> list[str]:
     box = job.box
     settings = json.dumps(pm_settings(job.store), separators=(",", ":"))
     budget = math.floor(round(_budget(job, run) * 10_000, 4)) / 10_000  # never more than is left
@@ -378,7 +338,7 @@ def _command(job: _Job, run: _Run, message: str) -> list[str]:
     ]
 
 
-def _environment(job: _Job, token_fd: int) -> dict[str, str]:
+def _environment(job: Job, token_fd: int) -> dict[str, str]:
     """The whole environment of a turn: nothing of the harness's own is in it."""
     return {
         "PATH": "/usr/local/bin:/usr/bin:/bin",
@@ -415,7 +375,7 @@ def _token_pipe(token: str) -> Iterator[int]:
         os.close(read_end)
 
 
-def _read(job: _Job, run: _Run) -> Reading:
+def _read(job: Job, run: _Run) -> Reading:
     """The run's transcripts now, read from a copy under its root that no box holds. Raises
     `run.seen` to what they add up to."""
     reading = read_home(job.home, scratch=job.host)
@@ -430,7 +390,7 @@ def _unreadable(reading: Reading) -> str:
     return "" if reading.measured is not None else "a message of the transcripts has no price"
 
 
-def _cut(job: _Job, run: _Run) -> str:
+def _cut(job: Job, run: _Run) -> str:
     """Why the running turn must be killed; "" to let it go on."""
     reading = _read(job, run)
     if fault := _unreadable(reading):
@@ -456,7 +416,7 @@ def _drain(selector: selectors.BaseSelector) -> bool:
 
 
 def _watch(
-    job: _Job, run: _Run, process: subprocess.Popen[bytes], selector: selectors.BaseSelector
+    job: Job, run: _Run, process: subprocess.Popen[bytes], selector: selectors.BaseSelector
 ) -> str:
     """Pass the output on until the process exits, or until the run has to kill it."""
     due = monotonic() + METER_SECONDS
@@ -475,7 +435,7 @@ def _watch(
 
 
 def _follow(
-    job: _Job, run: _Run, process: subprocess.Popen[bytes], sinks: tuple[IO[bytes], IO[bytes]]
+    job: Job, run: _Run, process: subprocess.Popen[bytes], sinks: tuple[IO[bytes], IO[bytes]]
 ) -> str:
     """Watch `process` to its end, leaving nothing of it and nothing unread."""
     with selectors.DefaultSelector() as selector:
@@ -491,7 +451,7 @@ def _follow(
 
 
 def _run_cli(
-    job: _Job, run: _Run, message: str, sinks: tuple[IO[bytes], IO[bytes]]
+    job: Job, run: _Run, message: str, sinks: tuple[IO[bytes], IO[bytes]]
 ) -> tuple[str, int]:
     """One process of the CLI: the end for which it was killed, or "", and its exit code."""
     frozen = job.frozen
@@ -582,7 +542,7 @@ def _settled(heard: _Heard, measured: float | None) -> float | None:
     return total
 
 
-def _spent_up(job: _Job, run: _Run, total: float | None, measured: float) -> bool:
+def _spent_up(job: Job, run: _Run, total: float | None, measured: float) -> bool:
     cap = job.config.run_cap
     if measured >= job.limits.kill * cap:
         return True
@@ -592,7 +552,7 @@ def _spent_up(job: _Job, run: _Run, total: float | None, measured: float) -> boo
     return total >= job.limits.stop * cap or round(total - run.total, 9) >= _budget(job, run)
 
 
-def _judge(job: _Job, run: _Run, heard: _Heard, code: int) -> tuple[str, str]:
+def _judge(job: Job, run: _Run, heard: _Heard, code: int) -> tuple[str, str]:
     """The end a turn that ended by itself brings, and why; "" when the PM's message decides."""
     reading = _read(job, run)
     if fault := _unreadable(reading):
@@ -624,7 +584,7 @@ def _note(run: _Run, heard: _Heard) -> tuple[str, str] | None:
     return found[-1] if found else None
 
 
-def _take_turn(job: _Job, run: _Run, message: str) -> tuple[str, str]:
+def _take_turn(job: Job, run: _Run, message: str) -> tuple[str, str]:
     """Send `message` to the PM: the end of the run, or "" and the kind of what it answered."""
     run.settled = None  # a turn that goes wrong has no total
     with (
@@ -654,7 +614,7 @@ def _take_turn(job: _Job, run: _Run, message: str) -> tuple[str, str]:
     return end, found[0] if found else ""
 
 
-def _converse(job: _Job, run: _Run) -> None:
+def _converse(job: Job, run: _Run) -> None:
     """Hand the PM the task's texts, one after each DONE, and answer what it asks."""
     stage, replied = 1, 0
     message = brief(job.task, stage, job.route, job.work)
@@ -682,154 +642,7 @@ def _converse(job: _Job, run: _Run) -> None:
 # What a run leaves
 
 
-@dataclass(frozen=True)
-class _Evidence:
-    """What the repo the agent wrote says at the end, read in a box."""
-
-    commits: frozenset[str] = frozenset()
-    left: str = ""
-    strategy: str = ""
-    objects: bytes = b""  # every object of the repo, and of the bundle, unpacked
-    bundle: bytes = b""
-
-
-def _in_box(root: Path, cwd: Path, script: str) -> bytes:
-    env = {
-        "PATH": "/usr/bin:/bin",
-        "LANG": "C.UTF-8",
-        "HOME": str(cwd),
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_NO_REPLACE_OBJECTS": "1",
-    }
-    done = run_boxed(root, cwd, ["sh", "-c", script], env=env, timeout=EVIDENCE_SECONDS)
-    if done.returncode != 0:
-        complaint = first_line(done.stderr.decode(errors="replace"), "")
-        raise SetupError(f"the repo cannot be read: {complaint}")
-    return done.stdout
-
-
-def _evidence(job: _Job, run: _Run) -> _Evidence:
-    """What can be read of the repo. A script that fails ends the run as a crash and costs only
-    what it reads, so that the run can still be scored."""
-
-    def read(script: str, root: Path = job.box, cwd: Path = job.work) -> bytes | None:
-        try:
-            return _in_box(root, cwd, script)
-        except ERRORS as error:
-            run.fail(first_line(str(error), job.token))
-            return None
-
-    def said(script: str) -> str:
-        return (read(script) or b"").decode(errors="replace")
-
-    bundle, unpacked = read(BUNDLE), None  # first: without it there is nothing to score
-    if bundle is not None:
-        scan = job.root / "scan"
-        scan.mkdir()
-        (scan / "result.bundle").write_bytes(bundle)
-        unpacked = read(UNBUNDLE, scan, scan)  # what the bundle holds, whatever the repo says
-    objects = read(OBJECTS_LISTED) or b""
-    return _Evidence(
-        commits=frozenset(said(COMMITS).split()),
-        left=said(LEFT),
-        strategy=said(STRATEGY),
-        objects=objects + (unpacked or b""),
-        bundle=b"" if unpacked is None else bundle or b"",  # what was not searched is not kept
-    )
-
-
-def _holds(token: str, *contents: bytes) -> bool:
-    forms = {token.encode(), json.dumps(token, ensure_ascii=False)[1:-1].encode()}
-    return any(form in content for form in forms for content in contents if token)
-
-
-def _write_masked(file: Path, data: bytes, token: str) -> None:
-    """Writes `data` to `file` without the token."""
-    text = mask(data.decode(errors="surrogateescape"), token)
-    file.write_bytes(text.encode(errors="surrogateescape"))
-
-
-def _numbered(folder: Path, name: str, fits: Callable[[Path], bool]) -> Path:
-    """`folder / name`, or the first `name~2`, `name~3`, ... before its suffix that `fits`."""
-    stem, dot, suffix = name.partition(".")
-    place, number = folder / name, 1
-    while not fits(place):
-        number += 1
-        place = folder / f"{stem}~{number}{dot}{suffix}"
-    return place
-
-
-def _free_place(folder: Path, names: Sequence[str]) -> Path:
-    """Where to write a new file at `names` below `folder`, two of which can be one once masked."""
-    for name in names[:-1]:
-        folder = _numbered(folder, name, lambda path: path.is_dir() or not path.exists())
-    folder.mkdir(parents=True, exist_ok=True)
-    return _numbered(folder, names[-1], lambda path: not path.exists())
-
-
-@contextlib.contextmanager
-def _or_crash(job: _Job, run: _Run) -> Iterator[None]:
-    """A file that cannot be written ends the run as a crash, and what follows still happens."""
-    try:
-        yield
-    except OSError as error:  # its message can name a file of the agent's
-        run.fail(first_line(str(error), job.token))
-
-
-def _keep_transcripts(job: _Job, run: _Run) -> None:
-    """The transcripts, masked, names too. They are copied out of the home into `host/` first, so
-    that `keep/` never holds anything that is not masked. Each is searched before it is written."""
-    with tempfile.TemporaryDirectory(dir=job.host) as folder:
-        raw = Path(folder)
-        if not copy_transcripts(job.home, raw):
-            run.fail("the transcripts could not all be copied and searched")
-        for source in sorted(path for path in raw.rglob("*") if path.is_file()):
-            parts = source.relative_to(raw).parts
-            names = [mask(part, job.token) for part in parts]
-            data = source.read_bytes()
-            run.leaked |= _holds(job.token, data) or tuple(names) != parts
-            with _or_crash(job, run):
-                place = _free_place(job.keep / "transcripts", names)
-                _write_masked(place, data, job.token)
-
-
-def _read_if_there(file: Path) -> bytes:
-    return file.read_bytes() if file.exists() else b""
-
-
-def _keep_session(job: _Job, run: _Run) -> None:
-    """The stream and the transcripts, searched also for what the CLI wrote to stderr."""
-    stream = _read_if_there(job.host / "stream.jsonl")
-    run.leaked |= _holds(job.token, stream, _read_if_there(job.host / "stderr"))
-    with _or_crash(job, run):
-        _write_masked(job.keep / "stream.jsonl", stream, job.token)
-    with _or_crash(job, run):
-        _keep_transcripts(job, run)
-
-
-def _keep_bundle(job: _Job, run: _Run, evidence: _Evidence) -> None:
-    """Keeps the bundle only when no git object and nothing in it holds the token."""
-    if _holds(job.token, evidence.objects, evidence.bundle):
-        run.leaked = True
-    elif evidence.bundle:
-        with _or_crash(job, run):
-            (job.keep / "result.bundle").write_bytes(evidence.bundle)
-
-
-def _masked(value: Any, token: str) -> Any:
-    match value:
-        case str():
-            return mask(value, token)
-        case tuple():
-            return tuple(_masked(item, token) for item in value)
-        case dict():
-            return {_masked(key, token): _masked(item, token) for key, item in value.items()}
-        case _:
-            return value
-
-
-def _outcome(run: _Run, reading: Reading, evidence: _Evidence, facts: dict[str, str]) -> Outcome:
+def _outcome(run: _Run, reading: Reading, evidence: Evidence, facts: dict[str, str]) -> Outcome:
     return Outcome(
         end=run.end,
         settled=run.settled,
@@ -851,24 +664,29 @@ def _outcome(run: _Run, reading: Reading, evidence: _Evidence, facts: dict[str, 
     )
 
 
-def _close(job: _Job, run: _Run, facts: dict[str, str]) -> Outcome:
+def _close(job: Job, run: _Run, facts: dict[str, str]) -> Outcome:
     """Read all that scoring needs before the root goes, keep it masked, and settle the end."""
     # First: reading the repo runs what its config names, in a box that holds these files.
     reading = _read(job, run)
     if reading.measured is not None:
         reading = replace(reading, measured=run.seen)
-    _keep_session(job, run)
-    try:
-        evidence = _evidence(job, run)
-    except ERRORS as error:
-        evidence = _Evidence()
+    keeper = Keeper(job.token, job.home, job.host, job.keep, run.fail)
+    keeper.session()
+
+    def failed(error: Exception) -> None:
         run.fail(first_line(str(error), job.token))
+
+    try:
+        evidence = read_evidence(job.box, job.work, job.root / "scan", failed)
+    except ERRORS as error:
+        evidence = Evidence()
+        failed(error)
     if run.end == "no-message" and not run.messages and not evidence.commits - run.start:
         run.end = "nothing"
-    _keep_bundle(job, run, evidence)
+    keeper.bundle(evidence)
     outcome = _outcome(run, reading, evidence, facts)
-    clean = {item.name: _masked(getattr(outcome, item.name), job.token) for item in fields(outcome)}
-    if run.leaked or replace(outcome, **clean) != outcome:
+    clean = {name: keeper.masked(value) for name, value in vars(outcome).items()}
+    if keeper.leaked:
         print(f"pilot: {LEAKED}: revoke it and log in again", file=sys.stderr)
         run.fail(LEAKED)
         clean["facts"] = {**clean["facts"], "reason": LEAKED}
@@ -876,9 +694,9 @@ def _close(job: _Job, run: _Run, facts: dict[str, str]) -> Outcome:
     return replace(outcome, **clean)
 
 
-def _write_outcome(job: _Job, outcome: Outcome) -> None:
+def _write_outcome(job: Job, outcome: Outcome) -> None:
     text = json.dumps(asdict(outcome), indent=2)
-    _write_masked(job.keep / "outcome.json", text.encode(), job.token)
+    write_masked(job.keep / "outcome.json", text.encode(), job.token)
 
 
 @contextlib.contextmanager
@@ -901,17 +719,12 @@ def _stop_signals() -> Iterator[list[int]]:
             signal.signal(signum, signal.SIG_DFL if handler is None else handler)
 
 
-def play(
-    *run: *tuple[Task, str, Path, Frozen, Config, str, Limits],
-    **options: Unpack[PlayOptions],
-) -> Outcome:
-    """`play(task, route, root, frozen, config, token, limits)`: one run, in the empty `root`.
+def play(job: Job) -> Outcome:
+    """One run, in the empty `job.root`.
 
     It returns when nothing of the run is left running. A stop signal ends it as `stopped`; the
     caller, which charges the run and deletes the root, then has to stop too.
     """
-    extra_env, network = options.get("extra_env") or {}, options.get("network", door)
-    job = _Job(*run, extra_env=extra_env, network=network)
     started = monotonic()
     facts = job.facts()
     job.host.mkdir()

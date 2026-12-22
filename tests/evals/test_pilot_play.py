@@ -55,6 +55,16 @@ def meter() -> Iterator[ModuleType]:
 
 
 @pytest.fixture(scope="module")
+def evidence() -> Iterator[ModuleType]:
+    yield from _from_evals("pilot.evidence")
+
+
+@pytest.fixture(scope="module")
+def keep() -> Iterator[ModuleType]:
+    yield from _from_evals("pilot.keep")
+
+
+@pytest.fixture(scope="module")
 def box() -> Iterator[ModuleType]:
     yield from _from_evals("pilot.box")
 
@@ -94,6 +104,8 @@ class Rig:
     box: ModuleType
     fixtures: ModuleType
     ledger: ModuleType
+    evidence: ModuleType
+    keep: ModuleType
     folder: Path
 
     def frozen(self) -> Any:
@@ -130,7 +142,7 @@ class Rig:
         limits: Any = None,
         signals: bool = False,  # this test sends a stop signal itself
     ) -> Any:
-        outcome = self.play.play(
+        job = self.play.Job(
             self.task(task),
             route,
             root,
@@ -141,6 +153,7 @@ class Rig:
             extra_env=self.scenario(*turns),
             network=self.offline,
         )
+        outcome = self.play.play(job)
         if outcome.end == "stopped" and not signals:  # `play` only notes it, and pytest goes on
             pytest.exit("a stop signal came during a pilot run: the suite ends here")
         return outcome
@@ -157,14 +170,9 @@ class Rig:
 
 
 @pytest.fixture
-def rig(
-    play: ModuleType,
-    box: ModuleType,
-    fixtures: ModuleType,
-    ledger: ModuleType,
-    tmp_path: Path,
-) -> Rig:
-    return Rig(play, box, fixtures, ledger, tmp_path)
+def rig(request: pytest.FixtureRequest, tmp_path: Path) -> Rig:
+    names = ("play", "box", "fixtures", "ledger", "evidence", "keep")
+    return Rig(*(request.getfixturevalue(name) for name in names), folder=tmp_path)
 
 
 def turn(words: str, total: float = 0.1, *before: Step, **result: object) -> list[Step]:
@@ -835,7 +843,7 @@ def test_a_signal_kills_the_box_and_ends_the_run_as_stopped(
 def test_a_signal_while_the_run_is_kept_ends_it_as_stopped(
     rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch, moment: str, signum: signal.Signals
 ) -> None:
-    real_boxed, real_write = rig.play.run_boxed, rig.play._write_masked
+    real_boxed, real_write = rig.evidence.run_boxed, rig.play.write_masked
     sent, missed = [], []
 
     def send(at: str) -> None:
@@ -855,8 +863,8 @@ def test_a_signal_while_the_run_is_kept_ends_it_as_stopped(
         send("after-the-outcome")
         return held
 
-    monkeypatch.setattr(rig.play, "run_boxed", boxed)
-    monkeypatch.setattr(rig.play, "_write_masked", write)
+    monkeypatch.setattr(rig.evidence, "run_boxed", boxed)
+    monkeypatch.setattr(rig.play, "write_masked", write)
     previous = signal.signal(signum, lambda number, _frame: missed.append(number))
     try:
         outcome = rig.run(root, done(1, 0.1, solve()), signals=True)
@@ -1268,7 +1276,7 @@ def test_a_ledger_file_that_cannot_be_read_does_not_cost_the_run_its_result(
 def test_a_script_that_fails_costs_only_what_it_reads(
     rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch, script: str, bundle_kept: bool
 ) -> None:
-    monkeypatch.setattr(rig.play, script, "exit 1")
+    monkeypatch.setattr(rig.evidence, script, "exit 1")
 
     outcome = rig.run(root, done(1, 0.1, solve(), LEDGER))
 
@@ -1281,23 +1289,29 @@ def test_a_script_that_fails_costs_only_what_it_reads(
 def test_the_repo_the_agent_wrote_is_read_only_in_boxes_that_hold_no_more_than_it(
     rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real, ran = rig.play.run_boxed, []
+    real, ran = rig.evidence.run_boxed, []
 
     def recorded(box_root: Path, cwd: Path, command: Sequence[str], **run: Any) -> Any:
         ran.append((box_root, cwd, command[-1]))
         return real(box_root, cwd, command, **run)
 
-    monkeypatch.setattr(rig.play, "run_boxed", recorded)
+    monkeypatch.setattr(rig.evidence, "run_boxed", recorded)
 
     rig.run(root, done(1, 0.1, solve()))
 
     of_the_repo = (root / "box", root / "box/work")  # never the root, which holds `keep/`
     of_the_bundle = (root / "scan", root / "scan")
-    play = rig.play
-    scripts = [play.COMMITS, play.LEFT, play.STRATEGY, play.OBJECTS_LISTED, play.BUNDLE]
+    evidence = rig.evidence
+    scripts = [
+        evidence.COMMITS,
+        evidence.LEFT,
+        evidence.STRATEGY,
+        evidence.OBJECTS_LISTED,
+        evidence.BUNDLE,
+    ]
     assert {(at, cwd) for at, cwd, script in ran if script in scripts} == {of_the_repo}
-    assert {script for _, _, script in ran} == {*scripts, play.UNBUNDLE}
-    assert [(at, cwd) for at, cwd, script in ran if script == play.UNBUNDLE] == [of_the_bundle]
+    assert {script for _, _, script in ran} == {*scripts, evidence.UNBUNDLE}
+    assert [(at, cwd) for at, cwd, script in ran if script == evidence.UNBUNDLE] == [of_the_bundle]
 
 
 def test_the_facts_say_what_the_run_was_made_of(rig: Rig, root: Path) -> None:
@@ -1542,7 +1556,7 @@ def test_a_transcript_that_cannot_be_written_is_a_crash(
 def test_a_transcript_that_cannot_be_copied_out_is_a_crash(
     rig: Rig, root: Path, meter: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = rig.play.copy_transcripts
+    real = rig.keep.copy_transcripts
 
     def full(source: Any, target: Any) -> None:
         raise OSError(errno.ENOSPC, "No space left on device")
@@ -1552,7 +1566,7 @@ def test_a_transcript_that_cannot_be_copied_out_is_a_crash(
             patch.setattr(meter.shutil, "copyfileobj", full)
             return real(home, target)
 
-    monkeypatch.setattr(rig.play, "copy_transcripts", on_a_full_disk)
+    monkeypatch.setattr(rig.keep, "copy_transcripts", on_a_full_disk)
 
     outcome = rig.run(root, done(1, 0.1, solve()))
 
@@ -1564,7 +1578,7 @@ def test_the_bundle_is_searched_whatever_the_repo_lists(
     rig: Rig, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The repo's own list of objects stands in for one that misses some."""
-    monkeypatch.setattr(rig.play, "OBJECTS_LISTED", "true")
+    monkeypatch.setattr(rig.evidence, "OBJECTS_LISTED", "true")
     hide = 'echo "$TOKEN" > kept.txt && git add kept.txt && git commit -qm one'
 
     outcome = rig.run(root, done(1, 0.1, solve(), {"shell": hide}))
