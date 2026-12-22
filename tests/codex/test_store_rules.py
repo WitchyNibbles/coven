@@ -13,6 +13,7 @@ from coven.errors import CovenError
 
 COVEN = Path("/opt/coven/bin/coven")
 PIN = "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+SEARCHED = store_rules.SEARCHED  # before a test replaces it
 WIDE = "Store writes: the rules let more than coven's two memory commands out of the sandbox"
 TEXT = [
     f'prefix_rule(pattern = ["/usr/bin/env", "{PIN}", "{COVEN}", "memory", ["save", "sync"]], '
@@ -38,6 +39,13 @@ print(json.dumps({{"matchedRules": []}} | ({{"decision": decision}} if decision 
 """
 
 
+def _program(path: Path, body: str = "exit 0") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+    return path
+
+
 class Codex:
     """The stand-in `codex`, the only program on PATH, and a Codex home and project for it."""
 
@@ -46,8 +54,11 @@ class Codex:
         self.home = root / "codex-home"
         self.user_home = root / "user-home"
         self.project = root / "project"
+        self.system = root / "system"  # stands for the folders of the rule's PATH
         for folder in (self.programs, self.home / "rules", self.project / ".codex/rules"):
             folder.mkdir(parents=True)
+        _program(self.system / "python3")
+        _program(self.system / "git")
         (self.programs / "codex").write_text(CODEX)
         (self.programs / "codex").chmod(0o755)
         self.answers({})
@@ -73,6 +84,7 @@ def codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Codex:
     fake = Codex(tmp_path)
     monkeypatch.setenv("PATH", str(fake.programs))
     monkeypatch.setenv("HOME", str(fake.user_home))
+    monkeypatch.setattr(store_rules, "SEARCHED", str(fake.system))
     monkeypatch.delenv("TMPDIR", raising=False)
     fake.rules()
     return fake
@@ -226,6 +238,43 @@ def test_the_home_folder_is_told_to_ask_from_a_project(
     assert not failed
 
 
+@pytest.mark.parametrize(
+    ("python", "git", "missing"),
+    [
+        (None, True, "python3 3.12 or later"),
+        ("exit 1", True, "python3 3.12 or later"),  # too old
+        ("exit 0", False, "git"),
+        (None, False, "python3 3.12 or later and no git"),
+    ],
+)
+def test_no_rule_is_printed_when_its_path_lacks_a_program(
+    codex: Codex, python: str | None, git: bool, missing: str
+) -> None:
+    (codex.system / "python3").unlink()
+    if python is not None:
+        _program(codex.system / "python3", python)
+    if not git:
+        (codex.system / "git").unlink()
+    codex.answers({SAVE: "allow"})
+
+    assert codex.report() == (
+        [f"Store writes: no {missing} in {codex.system}, so the rule would not run coven"],
+        False,
+    )
+
+
+def test_a_real_python_passes_the_version_check(codex: Codex) -> None:
+    (codex.system / "python3").unlink()
+    (codex.system / "python3").symlink_to(sys.executable)
+    codex.answers({SAVE: "allow"})
+
+    assert codex.report() == (["Store writes: without asking"], False)
+
+
+def test_the_programs_are_looked_for_where_the_rules_path_points() -> None:
+    assert PIN == f"PATH={SEARCHED}"
+
+
 def test_every_rules_file_is_asked_about_in_codexs_order(codex: Codex) -> None:
     later = codex.rules("z.rules")
     project = codex.rules("a.rules", of="project")
@@ -289,13 +338,6 @@ def test_a_codex_that_is_gone_is_an_error(codex: Codex) -> None:
 
     with pytest.raises(CovenError, match="codex"):
         codex.report()
-
-
-def _program(path: Path) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/bin/sh\n")
-    path.chmod(0o755)
-    return path
 
 
 def test_coven_is_the_one_on_path_without_a_shim(codex: Codex) -> None:

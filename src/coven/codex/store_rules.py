@@ -19,7 +19,9 @@ from typing import Final
 
 from coven import settings
 from coven.codex import runner
+from coven.doctor import PYTHON_MINIMUM
 from coven.errors import CovenError
+from coven.proc import run_reaped
 
 # Codex's workspace-write sandbox writes here; TMPDIR is added to it.
 TEMPORARY: tuple[str, ...] = (os.path.join(os.sep, "tmp"),)
@@ -28,6 +30,8 @@ SAVE: Final = ("memory", "save", "x")
 # The same on every machine and in every shell, so that a session and doctor build the same line
 # whatever their own PATH is.
 PINNED_PATH: Final = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+# Where the programs of that line are looked up; tests point it at stand-ins.
+SEARCHED: str = PINNED_PATH
 
 
 def pinned_coven() -> Path | None:
@@ -92,6 +96,11 @@ def _store_writes(
     if coven is None or _changeable(coven, folder):
         line, unsafe = _without_rule(coven, folder, allowed)
         return [*lines, line], wide or unsafe
+    if missing := _missing_programs():
+        *first, last = SEARCHED.split(os.pathsep)
+        folders = f"{', '.join(first)} or {last}" if first else last
+        line = f"Store writes: no {missing} in {folders}, so the rule would not run coven"
+        return [*lines, line], wide
     if wide:
         lines += _text(home, coven)
     elif allowed(*command_start(coven), *SAVE):
@@ -115,6 +124,27 @@ def _without_rule(
     if coven is not None and folder.resolve() == Path.home().resolve():
         line += "; run this from a project folder"
     return line, False
+
+
+def _missing_programs() -> str:
+    """What coven would not find under the rule's PATH, as words that follow "no"; "" when it
+    finds both."""
+    python = shutil.which("python3", path=SEARCHED)
+    missing = (
+        [] if python and _recent(python) else ["python3 {}.{} or later".format(*PYTHON_MINIMUM)]
+    )
+    if shutil.which("git", path=SEARCHED) is None:
+        missing.append("git")
+    return " and no ".join(missing)
+
+
+def _recent(python: str) -> bool:
+    check = f"import sys; raise SystemExit(sys.version_info < {PYTHON_MINIMUM})"
+    try:
+        done = run_reaped([python, "-I", "-c", check], timeout=runner.TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0
 
 
 def _text(home: Path, coven: Path) -> list[str]:

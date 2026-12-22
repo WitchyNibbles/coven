@@ -170,6 +170,12 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCodex:
     monkeypatch.setattr(setup.paths, "root", lambda: source.parent.parent)
     monkeypatch.setattr(runner, "run_reaped", fake.run)
     monkeypatch.setattr(store_rules, "pinned_coven", lambda: COVEN)
+    system = tmp_path / "system"  # stands for the folders of the rule's PATH
+    system.mkdir()
+    for name in ("python3", "git"):
+        (system / name).write_text("#!/bin/sh\n")
+        (system / name).chmod(0o755)
+    monkeypatch.setattr(store_rules, "SEARCHED", str(system))
     monkeypatch.setattr(hook_state, "app_server", fake.app_server)
     (tmp_path / "work").mkdir()
     monkeypatch.chdir(tmp_path / "work")
