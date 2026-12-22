@@ -10,8 +10,8 @@ import re
 import subprocess
 import tempfile
 import tomllib
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
@@ -27,6 +27,9 @@ PLUGIN: Final = "coven@coven-native"
 MANIFEST: Final = ".codex-plugin/plugin.json"
 ROLE_FILES: Final = frozenset(f"coven-{role}.toml" for role in ROLES)
 OWNERSHIP: Final = "coven-native-ownership.json"
+STAGE: Final = "coven-native-stage-"
+STAGE_NAME: Final = re.compile(re.escape(STAGE) + r"[a-z0-9_]{8}")
+UNNAMED: Final = re.compile(r"coven-[a-z0-9_]{8}\.tmp")  # what write_atomic renames to the role
 VERSION: Final = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 DIGEST: Final = re.compile(r"[0-9a-f]{64}")
 MINIMUM: Final = (0, 179, 0)
@@ -429,13 +432,41 @@ def _create_role(home: Path, source: Source, name: str) -> None:
         raise CovenError("native role source changed during setup")
     # Publish a fully written file without replacing an existing role. It is staged outside
     # `agents`, where a killed run would leave a role file that undo does not know.
-    with tempfile.TemporaryDirectory(prefix="coven-", dir=home) as temp:
+    with tempfile.TemporaryDirectory(prefix=STAGE, dir=home) as temp:
         stage = Path(temp) / name
         settings.write_atomic(stage, data, mode=0o600, backup=False)
         try:
             os.link(stage, folder / name)
         except FileExistsError as error:
             raise CovenError(f"{folder / name}: role appeared during setup") from error
+
+
+def _is_staged_role(path: Path, roles: Mapping[str, str]) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    digest = _hash(path.read_bytes())
+    if UNNAMED.fullmatch(path.name):
+        return digest in {_hash(b""), *roles.values()}
+    return digest == roles.get(path.name)
+
+
+def _is_stage(folder: Path, roles: Mapping[str, str]) -> bool:
+    """Whether a killed `_create_role` left this folder: its name, and at most one recorded role."""
+    if not STAGE_NAME.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
+        return False
+    staged = list(folder.iterdir())
+    return len(staged) <= 1 and all(_is_staged_role(path, roles) for path in staged)
+
+
+def _remove_stages(home: Path, roles: Mapping[str, str]) -> None:
+    """Remove the staging folders of killed runs; the lock proves that no run uses one now."""
+    for folder in list(home.glob(f"{STAGE}*")):
+        # A leftover is harmless, so one that cannot be read or removed must not stop the run.
+        with suppress(OSError):
+            if _is_stage(folder, roles):
+                for path in folder.iterdir():
+                    path.unlink()
+                folder.rmdir()
 
 
 def _lost(prior: Ownership, state: NativeState, missing: frozenset[str]) -> list[str]:
@@ -470,6 +501,7 @@ def _install(home: Path) -> None:
             f"a pre-existing resource disappeared or an unfinished undo removed it: {', '.join(lost)};"
             f" run {UNDO} until it reports no conflict, then coven codex setup --yes"
         )
+    _remove_stages(home, source.roles)
     if state.market is None:
         _run(home, "plugin", "marketplace", "add", str(source.root))
     if state.plugin_version is None:
@@ -629,6 +661,7 @@ def _undo(home: Path) -> None:
         print(NO_RECORD)
         return
     _minimum(home)
+    _remove_stages(home, owned.source.roles)
     owned, changed = _remove_roles(home, owned)
     try:
         _remove_native(home, owned)

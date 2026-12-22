@@ -110,6 +110,10 @@ then retry undo. A corrupt record requires inspection before setup or undo.
 Keep the same Codex configuration directory for setup and undo. Do not edit
 the ownership record to make an unrelated resource appear owned.
 
+A setup killed while it writes a role can leave a `coven-native-stage-*`
+folder in the Codex configuration directory. The next setup or undo removes
+it when it holds nothing but that role, unchanged, and otherwise leaves it.
+
 ## Generate and verify
 
 ```sh

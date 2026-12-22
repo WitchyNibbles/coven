@@ -1043,6 +1043,154 @@ def test_a_kill_while_a_role_is_staged_leaves_nothing_in_the_agents_folder(
     }
 
 
+def _kill_setup_at(step: str, fake: FakeCodex, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The staging folder as a setup killed when it calls `os.<step>` on a role leaves it."""
+    call = getattr(os, step)
+    kept = fake.home.with_name("kept")
+    killed: list[Path] = []
+
+    def stop(source: Path, target: Path) -> None:
+        if Path(target).name not in setup.ROLE_FILES:
+            call(source, target)
+            return
+        killed.append(Path(source).parent)
+        shutil.copytree(killed[0], kept)
+        raise OSError("killed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, step, stop)
+        assert _setup() == 1
+    [stage] = killed
+    assert not stage.exists()
+    return kept.rename(stage)
+
+
+def _leave(_stage: Path) -> None:
+    pass
+
+
+def _empty_the_file(stage: Path) -> None:
+    [staged] = stage.iterdir()
+    staged.write_bytes(b"")
+
+
+def _remove_the_file(stage: Path) -> None:
+    [staged] = stage.iterdir()
+    staged.unlink()
+
+
+@pytest.mark.parametrize("extra", [[], ["--undo"]], ids=["setup", "undo"])
+@pytest.mark.parametrize(
+    ("step", "state"),
+    [
+        ("link", _leave),
+        ("link", _remove_the_file),
+        ("replace", _leave),
+        ("replace", _empty_the_file),
+    ],
+    ids=["written", "empty-folder", "unnamed", "empty-file"],
+)
+def test_the_staging_folder_of_a_killed_setup_is_removed(
+    native: FakeCodex,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    state: Callable[[Path], None],
+    extra: list[str],
+) -> None:
+    stage = _kill_setup_at(step, native, monkeypatch)
+    state(stage)
+    assert _setup(*extra) == 0
+    assert not stage.exists()
+
+
+def _edit_the_file(stage: Path) -> None:
+    [staged] = stage.iterdir()
+    staged.write_text("user change")
+
+
+def _add_a_file(stage: Path) -> None:
+    (stage / "notes.txt").write_text("user file")
+
+
+def _add_another_role(stage: Path) -> None:
+    content = setup.paths.root() / "codex/content/agents"
+    [staged] = stage.iterdir()
+    other = next(name for name in sorted(setup.ROLE_FILES) if name != staged.name)
+    shutil.copy2(content / other, stage)
+
+
+def _rename_the_file(stage: Path) -> None:
+    [staged] = stage.iterdir()
+    staged.rename(stage / "copy.toml")
+
+
+def _link_the_file(stage: Path) -> None:
+    [staged] = stage.iterdir()
+    target = staged.rename(stage.parent / "role-elsewhere")
+    staged.symlink_to(target)
+
+
+def _link_the_folder(stage: Path) -> None:
+    stage.symlink_to(stage.rename(stage.parent / "stage-elsewhere"))
+
+
+@pytest.mark.parametrize(
+    ("step", "spoil"),
+    [
+        ("link", _edit_the_file),
+        ("replace", _edit_the_file),
+        ("link", _add_a_file),
+        ("link", _add_another_role),
+        ("link", _rename_the_file),
+        ("link", _link_the_file),
+        ("link", _link_the_folder),
+    ],
+)
+def test_a_folder_that_may_not_be_a_staging_leftover_stays(
+    native: FakeCodex,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    spoil: Callable[[Path], None],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    stage = _kill_setup_at(step, native, monkeypatch)
+    spoil(stage)
+    before = {path: path.read_bytes() for path in stage.iterdir()}
+    capsys.readouterr()
+    assert _setup() == 0
+    assert _setup("--undo") == 0
+    assert {path: path.read_bytes() for path in stage.iterdir()} == before
+    assert not capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "name", ["coven-abcd1234", "coven-native-stage-copy", "coven-native-stage"]
+)
+def test_a_folder_with_another_name_is_not_a_staging_leftover(native: FakeCodex, name: str) -> None:
+    folder = native.home / name
+    folder.mkdir()
+    shutil.copy2(native.source / "agents/coven-reviewer.toml", folder)
+    assert _setup() == 0
+    assert _setup("--undo") == 0
+    assert (folder / "coven-reviewer.toml").is_file()
+
+
+def test_a_staging_leftover_that_cannot_be_removed_does_not_stop_setup(
+    native: FakeCodex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage = _kill_setup_at("link", native, monkeypatch)
+    rmdir = Path.rmdir
+
+    def refuse(path: Path) -> None:
+        if path == stage:
+            raise PermissionError("refused")
+        rmdir(path)
+
+    monkeypatch.setattr(Path, "rmdir", refuse)
+    assert _setup() == 0
+    assert _setup("--undo") == 0
+
+
 def test_undo_dry_run_without_a_record_says_there_is_nothing_to_undo(
     native: FakeCodex, capsys: pytest.CaptureFixture[str]
 ) -> None:
