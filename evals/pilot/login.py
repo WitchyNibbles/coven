@@ -16,7 +16,7 @@ from scratch import first_line, read_token
 from coven.proc import start_group, stop_group
 from pilot.box import STOP_GRACE, box_argv, door, forwarded, forwarder_bind
 from pilot.campaign import billed, recovered
-from pilot.keep import LEAKED, Keeper
+from pilot.keep import LEAKED, Keeper, read_if_there
 from pilot.ledger import LOGIN_CHECK, PASSED, Config, Frozen
 from pilot.meter import measured_cost, records
 from pilot.play import box_environment, listen, settled, token_pipe
@@ -93,10 +93,6 @@ def _why(lines: Sequence[Mapping[str, object]], stderr: str, code: int, token: s
     return f"the session ended without a reply, exit code {code}"
 
 
-def _read_if_there(file: Path) -> bytes:
-    return file.read_bytes() if file.exists() else b""
-
-
 def login_check(state: Path, caps: Config, token_file: Path | None, *, again: bool) -> str:
     """Why the check failed; "" when a real model replied, also when the budget then ended it.
 
@@ -109,14 +105,14 @@ def login_check(state: Path, caps: Config, token_file: Path | None, *, again: bo
         with billed(campaign, state, LOGIN_CHECK, reserve, again=again) as bill:
             code = _ask(bill.root, campaign.frozen, token, reserve)
             host = bill.root / "host"
-            stream = _read_if_there(host / "stream.jsonl")
+            stream = read_if_there(host / "stream.jsonl")
             faults: list[str] = []
             keeper = Keeper(
                 token, bill.root / "box" / "home", host, bill.root / "keep", faults.append
             )
             keeper.session()
             lines = list(records(stream))
-            stderr = _read_if_there(host / "stderr").decode(errors="replace")
+            stderr = read_if_there(host / "stderr").decode(errors="replace")
             if keeper.leaked:
                 why = f"{LEAKED}: revoke it and log in again"
             elif faults:  # what was not searched may hold the token

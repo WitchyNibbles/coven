@@ -65,7 +65,7 @@ def _free_place(folder: Path, names: Sequence[str]) -> Path:
     return _numbered(folder, names[-1], lambda path: not path.exists())
 
 
-def _read_if_there(file: Path) -> bytes:
+def read_if_there(file: Path) -> bytes:
     return file.read_bytes() if file.exists() else b""
 
 
@@ -90,8 +90,8 @@ class Keeper:
 
     def session(self) -> None:
         """The stream and the transcripts, searched also for what the CLI wrote to stderr."""
-        stream = _read_if_there(self.host / "stream.jsonl")
-        self.leaked |= _holds(self.token, stream, _read_if_there(self.host / "stderr"))
+        stream = read_if_there(self.host / "stream.jsonl")
+        self.leaked |= _holds(self.token, stream, read_if_there(self.host / "stderr"))
         with self._or_crash():
             write_masked(self.keep / "stream.jsonl", stream, self.token)
         with self._or_crash():
