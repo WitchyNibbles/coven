@@ -622,6 +622,38 @@ def test_a_login_shell_that_a_session_can_change_is_a_problem(
     )
 
 
+@pytest.mark.parametrize("taken", [True, False], ids=["login shell as is", "bash from PATH"])
+def test_a_folder_of_the_home_folder_is_left_to_a_project_folder(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch, taken: bool
+) -> None:
+    """Codex started in the home folder can write all of it; started in a project folder it
+    cannot."""
+    _program(fish.system / "bash")
+    if taken:
+        _log_in_as_taken(fish, monkeypatch, "zsh")
+    entry = fish.user_home / ".local/bin"
+    _search(monkeypatch, fish, entry, fish.system)
+
+    line = _planted(entry) if taken else _chosen(entry)
+
+    assert store_rules.shell_problem(fish.user_home) == f"{line}; run this from a project folder"
+
+
+@pytest.mark.parametrize(
+    ("entry", "where"),
+    [("", "the current folder (an empty PATH entry)"), ("{scratch}/bin", "{scratch}/bin")],
+)
+def test_a_project_folder_is_not_offered_where_it_would_not_help(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, entry: str, where: str
+) -> None:
+    scratch = tmp_path / "scratch"
+    monkeypatch.setattr(store_rules, "TEMPORARY", (str(scratch),))
+    _program(fish.system / "bash")
+    _search(monkeypatch, fish, entry.format(scratch=scratch), fish.system)
+
+    assert store_rules.shell_problem(fish.user_home) == _chosen(where.format(scratch=scratch))
+
+
 # A shim written by `coven setup` in a clone starts that clone when no plugin is installed.
 
 

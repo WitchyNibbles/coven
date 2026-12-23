@@ -30,6 +30,8 @@ SAVE: Final = ("memory", "save", "x")
 # Where the programs of that line are looked up; tests point it at stand-ins.
 SEARCHED: str = pinned.PINNED_PATH
 ROOT_MARKER: str = ".git"  # what makes a folder the root of its project
+# What doctor adds where a session in the home folder could write what one in a project cannot.
+FROM_A_PROJECT: Final = "; run this from a project folder"
 # The login shells Codex 0.179.0 uses as they are (`shell-command/src/shell_detect.rs`).
 LOGIN_SHELLS: Final = ("bash", "zsh", "sh")
 
@@ -67,10 +69,10 @@ def shell_problem(folder: Path) -> str | None:
         place = Path(entry)
         # An empty or relative entry stands for the current folder, which a session writes.
         if not place.is_absolute() or _changeable(place, folder):
-            return _through(entry, shell)
+            return _through(entry, shell, folder)
         # Not `is_file`, which raises on a folder that cannot be read; Codex passes such a one over.
         if bash := shutil.which("bash", path=entry):
-            return _through(entry, shell) if _changeable(Path(bash), folder) else None
+            return _through(entry, shell, folder) if _changeable(Path(bash), folder) else None
     return None
 
 
@@ -84,7 +86,7 @@ def login_shell() -> Path | None:
     return shell if shell.stem in LOGIN_SHELLS and shell.is_file() else None
 
 
-def _through(entry: str, shell: Path | None) -> str:
+def _through(entry: str, shell: Path | None, folder: Path) -> str:
     """The line for a PATH `entry` that a session can write, with `shell` the login shell that Codex
     uses as it is; without one, the entry also chooses the `bash` that Codex starts."""
     if not entry:
@@ -97,6 +99,14 @@ def _through(entry: str, shell: Path | None) -> str:
         "start Codex from a terminal whose PATH has that folder after the first folder that holds "
         "`bash`, or not at all, and run this check in that same terminal"
     )
+    # An empty or relative entry is the current folder, a project's too.
+    place = Path(entry)
+    if (
+        _is_home(folder)
+        and place.is_absolute()
+        and place.resolve().is_relative_to(Path.home().resolve())
+    ):
+        advice += FROM_A_PROJECT
     if shell:
         return (
             f"Outside the sandbox: a session can plant a program through {where} on PATH, and your "
@@ -107,6 +117,10 @@ def _through(entry: str, shell: Path | None) -> str:
         "Outside the sandbox: a session can choose the `bash` that starts Codex's hooks and allowed "
         f"commands, through {where} on PATH; {advice}"
     )
+
+
+def _is_home(folder: Path) -> bool:
+    return folder.resolve() == Path.home().resolve()
 
 
 def rules_file(home: Path) -> Path:
@@ -167,8 +181,8 @@ def _without_rule(part: str | None, folder: Path, released: bool) -> tuple[str, 
         ), True
     line = f"Store writes: no rule for {part or 'coven'}, which Codex could change"
     # `coven setup` puts its shim under the home folder, so a project folder has a rule for it.
-    if part is not None and folder.resolve() == Path.home().resolve():
-        line += "; run this from a project folder"
+    if part is not None and _is_home(folder):
+        line += FROM_A_PROJECT
     return line, False
 
 
