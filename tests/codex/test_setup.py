@@ -172,6 +172,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCodex:
     monkeypatch.setattr(setup.paths, "root", lambda: source.parent.parent)
     monkeypatch.setattr(runner, "run_reaped", fake.run)
     monkeypatch.setattr(pinned, "pinned_coven", lambda: COVEN)
+    monkeypatch.setattr(pinned, "starts_this_version", lambda _coven: True)
     # A bash account and a PATH of system folders: what this machine has must not decide a test.
     monkeypatch.setattr(pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_shell="/bin/bash"))
     monkeypatch.setenv("PATH", os.defpath)
@@ -1485,6 +1486,21 @@ def test_doctor_fails_for_rules_that_let_out_more(
         "Store writes: the rules let more than coven's two memory commands out of the sandbox"
     ) in lines
     assert lines[-1] == UNSUPPORTED
+
+
+def test_no_rule_is_printed_and_doctor_fails_for_a_coven_of_another_version(
+    native: FakeCodex, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(pinned, "starts_this_version", lambda _coven: False)
+
+    assert _setup() == 0
+    said = capsys.readouterr().out
+    code, lines = _doctor(capsys)
+
+    assert "claude plugin update coven@coven" in said
+    assert "prefix_rule" not in said
+    assert code == 1
+    assert any("claude plugin update coven@coven" in line for line in lines)
 
 
 def test_doctor_says_when_the_rules_could_not_be_checked(

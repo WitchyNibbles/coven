@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from coven import cli, config, paths
+from coven import cli, config, paths, settings
 
 
 @pytest.fixture
@@ -500,6 +500,51 @@ def test_shim_prefers_the_user_scope_install(tmp_path: Path, store: Path):
     )
 
     assert run_shim().stdout == "user\n"
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"installPath": "{root}/one"},
+        [{"scope": "project", "installPath": "{root}/one"}],
+        [
+            {"scope": "project", "installPath": "{root}/one"},
+            {"scope": "user", "installPath": "{root}/two"},
+        ],
+        [{"scope": "user"}, "odd", {"installPath": "{root}/two"}],
+        [],
+        {"installPath": ""},
+        "odd",
+        None,
+    ],
+    ids=[
+        "one object",
+        "list",
+        "user scope",
+        "first with a path",
+        "empty",
+        "no path",
+        "text",
+        "none",
+    ],
+)
+def test_the_coven_a_shim_starts_is_told_without_running_it(
+    tmp_path: Path, store: Path, checkout: Path, entry: object
+):
+    for name in ("one", "two"):
+        install_fake_plugin(tmp_path / name, str(tmp_path / name / "bin/coven"))
+    install_fake_plugin(checkout, str(checkout / "bin/coven"))
+    assert run_setup("--yes", "--shim", "--memory-path", str(store)) == 0
+    written = json.loads(json.dumps(entry).replace("{root}", str(tmp_path)))
+    write_installed_plugins({"plugins": {"coven@coven": written} if entry is not None else {}})
+
+    told = settings.started_by_shim(shim_file().read_text())
+
+    assert run_shim().stdout == f"{told} got: \n"
+
+
+def test_a_plugin_only_shim_without_the_plugin_starts_no_coven():
+    assert settings.started_by_shim(settings.shim_text(None)) is None
 
 
 def test_shim_says_when_python3_is_missing(tmp_path: Path, store: Path):

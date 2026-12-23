@@ -155,7 +155,11 @@ What the rule still trusts:
 - The shell that starts the line, and the startup files it reads (see above).
 - The other variables of the environment Codex was started with: `HOME` chooses
   the store and coven's config, and `GIT_...` variables configure git.
-- What the line runs. The shim starts the installed plugin; a shim written from a
+- What the line runs. An older coven let python import modules from the folder a
+  session writes, so no rule is printed, and doctor exits 1, when the `coven` of the
+  line starts another `bin/coven` than the version that checks. Update the plugin
+  then (`claude plugin update coven@coven`), and leave the rule out until you have.
+  The shim starts the installed plugin; a shim written from a
   clone starts that clone when no plugin is installed. A session that can write
   the shim or what it starts can change what runs outside the sandbox. A session
   started in your home folder can, so start Codex in a project folder. Doctor
@@ -173,6 +177,7 @@ folder and its parents up to the repo's root. It prints what they do:
 | `Store writes: the rules let more than coven's two memory commands out of the sandbox` | a rule is too wide, for example one for a bare `coven`; doctor exits 1 |
 | `Store writes: a rule lets a program that Codex can change run outside the sandbox: <coven>` | `coven` is in the current or a temporary folder, or the clone it starts is within reach of a session here, and the line says `the clone ... that <coven> starts`; doctor exits 1 |
 | `Store writes: no rule for <coven>, which Codex could change` | `coven` is missing, or in the current or a temporary folder, or the clone it starts is within reach, and the line names that clone; from your home folder, run it in a project instead |
+| `Store writes: no rule, <coven> starts <program>, not this version of coven, ...` | the line would run an older or another coven, most often the installed plugin; doctor exits 1 until it is updated |
 | `Store writes: the first python3 in ... is not 3.12 or later, or there is none, so the rule would not run coven` | no rule is printed; without `git` there the line says `no git in ...` |
 | `Store writes: unknown, Codex cannot read <file>: ...` | a rules file does not parse; doctor exits 1 |
 | `Store writes: unknown; <reason>` | the rules could not be checked; doctor exits 1 |

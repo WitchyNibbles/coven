@@ -12,7 +12,7 @@ import shutil
 from pathlib import Path
 from typing import Final
 
-from coven import settings
+from coven import paths, settings
 
 # The same on every machine and in every shell, so that a session and doctor build the same line
 # whatever their own PATH is.
@@ -31,3 +31,25 @@ def pinned_coven() -> Path | None:
 def command_start(coven: Path) -> tuple[str, str, str]:
     """What runs `coven` outside the sandbox when the rule is there; its arguments follow."""
     return ("/usr/bin/env", f"PATH={PINNED_PATH}", str(coven))
+
+
+def started_coven(coven: Path) -> Path | None:
+    """The program behind `coven`: the `bin/coven` its shim starts (None when it starts none), or
+    `coven` itself when that is no shim."""
+    try:
+        text = coven.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return coven
+    return settings.started_by_shim(text) if settings.is_coven_shim(text) else coven
+
+
+def starts_this_version(coven: Path) -> bool:
+    """Whether the line runs a `bin/coven` that holds what this version's does. The shim starts
+    the installed plugin, also when a newer clone asks, and an older `bin/coven` lets python import
+    from the folder a session writes."""
+    started = started_coven(coven)
+    try:
+        ours = (paths.root() / "bin" / "coven").read_bytes()
+        return started is not None and started.read_bytes() == ours
+    except OSError:
+        return False

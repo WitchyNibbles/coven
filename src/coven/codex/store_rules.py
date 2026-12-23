@@ -157,10 +157,13 @@ def _store_writes(
         else []
     )
     released = coven is not None and allowed(*pinned.command_start(coven), *SAVE)
+    other = None if coven is None else _other_version(home, coven)
     open_part = None if coven is None else _changeable_part(coven, folder)
     if coven is None or open_part:
         line, unsafe = _without_rule(open_part, folder, released)
-        return [*lines, line], wide or unsafe
+        return [*lines, line, *filter(None, [other])], wide or unsafe or other is not None
+    if other:
+        return [*lines, other], True
     if why := _missing_programs():
         return [*lines, f"Store writes: {why}, so the rule would not run coven"], wide
     if wide:
@@ -185,6 +188,18 @@ def _without_rule(part: str | None, folder: Path, released: bool) -> tuple[str, 
     if part is not None and _is_home(folder):
         line += FROM_A_PROJECT
     return line, False
+
+
+def _other_version(home: Path, coven: Path) -> str | None:
+    """What to say of a `coven` whose line would start another version of it; None for this one."""
+    if pinned.starts_this_version(coven):
+        return None
+    return (
+        f"Store writes: no rule, {coven} starts {pinned.started_coven(coven) or 'nothing'}, not this "
+        "version of coven, and that may run a project's files outside the sandbox; update it, for "
+        "the plugin with `claude plugin update coven@coven`, and until then keep a rule for it out "
+        f"of {rules_file(home)}"
+    )
 
 
 def _changeable_part(coven: Path, folder: Path) -> str | None:

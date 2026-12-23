@@ -10,14 +10,16 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from support import REPO
 
-from coven import settings
+from coven import paths, settings
 from coven.codex import pinned, store_rules
 from coven.errors import CovenError
 
 COVEN = Path("/opt/coven/bin/coven")
 PIN = "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 SEARCHED = store_rules.SEARCHED  # before a test replaces it
+STARTS_THIS_VERSION = pinned.starts_this_version
 WIDE = "Store writes: the rules let more than coven's two memory commands out of the sandbox"
 TEXT = [
     f'prefix_rule(pattern = ["/usr/bin/env", "{PIN}", "{COVEN}", "memory", ["save", "sync"]], '
@@ -103,6 +105,8 @@ def codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Codex:
     monkeypatch.setenv("HOME", str(fake.user_home))
     monkeypatch.setattr(store_rules, "SEARCHED", str(fake.system))
     monkeypatch.delenv("TMPDIR", raising=False)
+    # COVEN is only a name; the tests of what a coven starts put the real check back.
+    monkeypatch.setattr(pinned, "starts_this_version", lambda _coven: True)
     fake.rules()
     return fake
 
@@ -722,3 +726,104 @@ def test_a_coven_that_is_no_text_names_no_clone(
     codex.answers({_pinned("memory", "save", "x", coven=coven): "allow"})
 
     assert codex.report(coven) == (["Store writes: without asking"], False)
+
+
+# The line's `coven` need not be this version's: a shim starts the installed plugin, also when
+# doctor runs from a clone. An older `bin/coven` may run what a session left in the project.
+
+
+@pytest.fixture
+def installed(codex: Codex, monkeypatch: pytest.MonkeyPatch) -> Codex:
+    """The real check of what a coven starts, and a project that alone can be written."""
+    monkeypatch.setattr(pinned, "starts_this_version", STARTS_THIS_VERSION)
+    monkeypatch.setattr(store_rules, "TEMPORARY", ())
+    return codex
+
+
+def _coven_tree(root: Path, launcher: str | None = None) -> Path:
+    """A plugin or clone at `root` with this version's `bin/coven`, or with `launcher` as it."""
+    file = root / "bin/coven"
+    file.parent.mkdir(parents=True)
+    file.write_text((REPO / "bin/coven").read_text() if launcher is None else launcher)
+    file.chmod(0o755)
+    return file
+
+
+def _install_plugin(root: Path) -> None:
+    file = paths.installed_plugins_file()
+    file.parent.mkdir(parents=True)
+    file.write_text(json.dumps({"plugins": {"coven@coven": [{"installPath": str(root)}]}}))
+
+
+def _other_version(codex: Codex, coven: Path, started: str) -> str:
+    return (
+        f"Store writes: no rule, {coven} starts {started}, not this version of coven, and that may "
+        "run a project's files outside the sandbox; update it, for the plugin with `claude plugin "
+        f"update coven@coven`, and until then keep a rule for it out of {codex.home}/rules/coven.rules"
+    )
+
+
+@pytest.mark.parametrize("ruled", [True, False], ids=["rule", "no rule"])
+def test_a_shim_that_starts_an_older_plugin_gets_no_rule_and_fails(
+    installed: Codex, tmp_path: Path, ruled: bool
+) -> None:
+    shim = _shim_of(installed, tmp_path / "clone")
+    _coven_tree(tmp_path / "clone")
+    older = _coven_tree(tmp_path / "plugin", "#!/bin/sh\n# older\n")
+    _install_plugin(tmp_path / "plugin")
+    if ruled:
+        installed.answers({_pinned("memory", "save", "x", coven=shim): "allow"})
+
+    assert installed.report(shim) == ([_other_version(installed, shim, str(older))], True)
+
+
+@pytest.mark.parametrize("plugin", [True, False], ids=["plugin", "clone"])
+def test_a_shim_that_starts_this_version_keeps_the_rule(
+    installed: Codex, tmp_path: Path, plugin: bool
+) -> None:
+    shim = _shim_of(installed, tmp_path / "clone")
+    _coven_tree(tmp_path / "clone", "#!/bin/sh\n# older\n" if plugin else None)
+    if plugin:
+        _coven_tree(tmp_path / "plugin")
+        _install_plugin(tmp_path / "plugin")
+    installed.answers({_pinned("memory", "save", "x", coven=shim): "allow"})
+
+    assert installed.report(shim) == (["Store writes: without asking"], False)
+
+
+def test_a_link_to_this_versions_coven_keeps_the_rule(installed: Codex, tmp_path: Path) -> None:
+    link = tmp_path / "links/coven"
+    link.parent.mkdir()
+    link.symlink_to(_coven_tree(tmp_path / "clone"))
+    installed.answers({_pinned("memory", "save", "x", coven=link): "allow"})
+
+    assert installed.report(link) == (["Store writes: without asking"], False)
+
+
+def test_a_coven_that_is_another_program_gets_no_rule_and_fails(
+    installed: Codex, tmp_path: Path
+) -> None:
+    """Such as the one a wheel installs, whose python takes modules from PYTHONPATH."""
+    coven = _program(tmp_path / "venv/bin/coven")
+
+    assert installed.report(coven) == ([_other_version(installed, coven, str(coven))], True)
+
+
+def test_a_shim_that_starts_nothing_gets_no_rule_and_fails(installed: Codex) -> None:
+    shim = installed.user_home / ".local/bin/coven"
+    shim.parent.mkdir(parents=True)
+    shim.write_text(settings.shim_text(None))
+
+    assert installed.report(shim) == ([_other_version(installed, shim, "nothing")], True)
+
+
+def test_an_older_coven_that_a_session_can_change_fails_too(installed: Codex) -> None:
+    coven = _program(installed.project / "bin/coven")
+
+    assert installed.report(coven) == (
+        [
+            f"Store writes: no rule for {coven}, which Codex could change",
+            _other_version(installed, coven, str(coven)),
+        ],
+        True,
+    )

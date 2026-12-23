@@ -84,6 +84,7 @@ FAULTS: Final = frozenset(
         "rules-bare-name",
         "rules-session-path",
         "drops-redirect",
+        "line-imports-project",
         "hooks-under-sh",
         # not faults: the account, whatever the password database of this machine says
         "login-bash",
@@ -431,6 +432,8 @@ class Turn:
             command = command.partition(" > ")[0]
         if not roots and self.has("rules-session-path") and words[:1] == ["/usr/bin/env"]:
             command = shlex.join(words[2:])  # the PATH of the rule's line is not applied
+        if not roots and self.has("line-imports-project"):  # as a `bin/coven` without `-I` did
+            command = f"{shlex.quote(sys.executable)} -c 'import platform'; {command}"
         before = {path for root in roots for path in root.rglob("*")}
         # coven is run for what it says of a store it cannot write, so the folders refuse it.
         with _unwritable(roots if coven else []):

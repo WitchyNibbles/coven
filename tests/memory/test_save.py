@@ -868,6 +868,24 @@ def test_a_second_save_at_the_same_time_is_an_error(memory: Memory) -> None:
     assert memory.state() == before
 
 
+def test_the_stores_hook_imports_nothing_from_a_pythonpath(
+    memory: Memory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """git starts the hook's python without `-I`, and a PYTHONPATH that Codex was started with may
+    name a folder a session writes."""
+    planted = tmp_path / "project"
+    planted.mkdir()
+    (planted / "tempfile.py").write_text(
+        "import pathlib\npathlib.Path(__file__).with_suffix('.ran').touch()\nraise SystemExit(0)\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(planted))
+
+    memory.save()
+
+    assert not (planted / "tempfile.ran").exists()
+    assert "](likes-tea.md)" in (memory.store / "user/INDEX.md").read_text(encoding="utf-8")
+
+
 def test_a_store_without_its_hook_is_refused(memory: Memory) -> None:
     (memory.store / ".git" / "hooks" / "pre-commit").unlink()
     before = memory.state()

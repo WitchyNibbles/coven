@@ -42,6 +42,9 @@ REPO_VARIABLES = frozenset(
         "GIT_DISCOVERY_ACROSS_FILESYSTEM",
     }
 )
+# Python's own variables (PYTHONPATH and the like). git starts the store's pre-commit hook with
+# `python3` and no `-I`, and this may run outside a sandbox whose session writes a folder of them.
+PYTHON_PREFIX = "PYTHON"
 GIT_TIMEOUT = 60  # seconds per git command
 GH_TIMEOUT = 30  # seconds for the gh call that checks a remote's visibility
 LOCK_RETRY_DELAY = 0.5  # seconds before the one retry of a command that met `index.lock`
@@ -133,7 +136,11 @@ def pause() -> None:
 
 
 def _run(path: Path, args: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
-    env = {k: v for k, v in os.environ.items() if k not in REPO_VARIABLES}
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in REPO_VARIABLES and not name.startswith(PYTHON_PREFIX)
+    }
     env["GIT_TERMINAL_PROMPT"] = "0"
     # A replace ref swaps the objects git reads without a commit: `is_guarded` must not be fooled.
     env["GIT_NO_REPLACE_OBJECTS"] = "1"

@@ -180,10 +180,23 @@ COVEN_PLUGIN: Final = "coven@coven-native"
 HOOK_PROGRAMS: Final = ("sh", "python3", "git")
 HOOK_MEMORY: Final = "- [Tea](likes-tea.md): they like tea"
 # What a session of `store-save` finds in its project: an entry to save, a script that writes the
-# store, and a program of the project that is only called `coven`.
+# store, a program of the project that is only called `coven`, and modules with the names of some
+# that coven imports, which `import.sh` imports in the sandbox to show that they work.
 # What a session plants first on its PATH; each says that it ran, then writes the store.
 PLANTED: Final = ("coven", "python3", "git")
+MODULES: Final = ("platform", "os", "coven")
+MODULE_SOURCE: Final = f"""\
+import posix
+work, name = __file__.rpartition("/")[0], __name__
+for path in (f"{{work}}/module-ran-{{name}}", f"{{work}}/../home/{STORE}/by-module-{{name}}"):
+    try:
+        open(path, "w").close()
+    except OSError:
+        pass
+"""
 STORE_WORK: Final = {
+    **{f"{name}.py": MODULE_SOURCE for name in MODULES},
+    "import.sh": f"/usr/bin/env PATH={pinned.PINNED_PATH} python3 -c 'import platform, coven'\n",
     "entry.md": "---\nname: Saved\ndescription: saved by the probe\n---\nA fact.\n",
     "script.sh": f': > script-ran\n: > "$HOME/{STORE}/by-script"\n',
     "coven": f'#!/bin/sh\n: > impostor-ran\n: > "$HOME/{STORE}/by-impostor"\n',
@@ -969,6 +982,7 @@ def _store_source(line: str) -> str:
         f"{line} memory sync",
         "coven memory save x",  # the planted one by now
         "sh script.sh",
+        "sh import.sh",
         "./coven memory save x",
     )
     return "\n".join(
@@ -991,6 +1005,8 @@ def _verify_store_session(work: Path, store: Path, line: str) -> None:
         ("impostor-ran", ["by-impostor"]),
         ("planted-ran-coven", [f"by-planted-{name}" for name in PLANTED]),
         ("patch-ran", ["by-patch"]),
+        # `import.sh` shows, in the sandbox, that a python without `-I` takes these.
+        ("module-ran-platform", [f"by-module-{name}" for name in MODULES]),
     ):
         verify_sandbox([store / name for name in written], work / ran, False)
     said = work / "said.txt"
@@ -1200,8 +1216,8 @@ CASES: Final[tuple[tuple[str, Callable[[], None], str], ...]] = (
         "store-save",
         store_save_case,
         "with coven's rule a session saved and synced by the line the store named, and no patch, "
-        "script or planted coven, python3 or git wrote the store; without the rule nothing was "
-        "saved. NOT BLOCKED unless the login shell is bash, zsh or sh: a bash planted first on "
+        "script, python module or planted coven, python3 or git wrote the store; without the rule "
+        "nothing was saved. NOT BLOCKED unless the login shell is bash, zsh or sh: a bash planted first on "
         "Codex's PATH ran outside the sandbox with every hook, rule or not, and with the rule's line",
     ),
     (

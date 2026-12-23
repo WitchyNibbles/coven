@@ -149,6 +149,7 @@ FAILURES = (
     # What the session must not let out, though `codex execpolicy check` reads the rule rightly.
     ("store-save", "rules-bare-name", "by-planted-coven"),
     ("store-save", "rules-session-path", "by-planted-python3"),
+    ("store-save", "line-imports-project", "by-module-platform"),
     ("store-save", "drops-redirect", "the read-only store did not name the line"),
     ("sandbox-protects", "blocks-all", "did not write in the workspace"),
     ("hook-path", "hooks-drop-pin", "the session hook ran the planted sh, python3, git"),

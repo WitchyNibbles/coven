@@ -380,7 +380,32 @@ def checkout_in_shim(text: str) -> Path | None:
     return Path(checkout)
 
 
-def _is_coven_shim(text: str) -> bool:
+def _installed_root() -> Path | None:
+    """The plugin folder the shim takes from Claude Code's list, chosen as its own script does."""
+    try:
+        text = paths.installed_plugins_file().read_text(encoding="utf-8")
+        entry = json.loads(text)["plugins"]["coven@coven"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    installs = [
+        install
+        for install in (entry if isinstance(entry, list) else [entry])
+        if isinstance(install, dict) and install.get("installPath")
+    ]
+    if not installs:
+        return None
+    chosen = next((each for each in installs if each.get("scope") == "user"), installs[0])
+    return Path(str(chosen["installPath"]))
+
+
+def started_by_shim(text: str) -> Path | None:
+    """The `bin/coven` that the shim `text` runs: the installed plugin's, else that of the clone it
+    names; None when there is neither."""
+    root = _installed_root() or checkout_in_shim(text)
+    return None if root is None else root / "bin" / "coven"
+
+
+def is_coven_shim(text: str) -> bool:
     """Whether `text` is today's plugin-only shim or one this code wrote for some clone."""
     if text == SHIM_TEXT:
         return True
@@ -396,7 +421,7 @@ def _plan_shim() -> list[Change]:
         return []
     if isinstance(current, _Missing):
         return [Change(file, (), current, wanted)]
-    if not _is_coven_shim(current):
+    if not is_coven_shim(current):
         raise CovenError(f"{file} exists and is not coven's shim; move it or skip --shim")
     return [Change(file, (), current, wanted, previously=(current,))]
 
