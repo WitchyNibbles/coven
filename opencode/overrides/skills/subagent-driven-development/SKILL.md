@@ -1,4 +1,4 @@
-<!-- opencode override of skills/subagent-driven-development/SKILL.md sha256:dea23565c54667dd69d206d62aa52153150892469122df8e13f5e2e99381341b -->
+<!-- opencode override of skills/subagent-driven-development/SKILL.md sha256:6df4fe46cb705e0746764db99b14802a73cefa0f2346c8d65962416db5e362aa -->
 ---
 name: subagent-driven-development
 description: Use when executing implementation plans with independent tasks in the current session
@@ -32,6 +32,10 @@ operation; a security-sensitive action; a side effect outside this worktree
 that norms say you ask about first (a merge, a push to a shared branch, a
 publish); and a plan so broken that every path forward is a guess. For those,
 stop and ask.
+
+In a project manager session, the `Decisions` steps of the project-manager role
+win over this section: what they make a `QUESTION` is asked, and only the work
+that needs the answer waits.
 
 ## When to Use
 
@@ -302,7 +306,8 @@ and fix-round diffs need it.
 - **Report file:** name the implementer's report file after the brief
   (brief `…/task-N-brief.md` → report `…/task-N-report.md`) and put it in
   the dispatch prompt. The implementer writes the full report there and
-  returns only status, commits, a one-line test summary, and concerns.
+  returns only status, commits, a one-line test summary, the choices the brief left open,
+  and concerns.
 - A dispatch prompt describes one task, not the session's history. Do not
   paste accumulated prior-task summaries ("state after Tasks 1-3") into
   later dispatches — a real session's dispatch hit 42k chars of which 99%
@@ -320,11 +325,18 @@ and fix-round diffs need it.
 - Record the implementer's `sessionID` from the dispatch result in the
   ledger — fix-loop rounds 1-3 resume this child by passing it to `subagent`
   as `sessionID`.
-- Never dispatch multiple implementation subagents in parallel (conflicts).
+- Dispatch implementers in parallel only for independent tasks, each with its own files or its own
+  worktree; otherwise one at a time. With a worktree each, review each branch, then bring its commits
+  into this one and run the fast check on the result. In a shared worktree, commits mix and another
+  task's open edits make a check `dirty=yes`: wait until all have reported, have each check run
+  again, and review the tasks as one package with every brief.
 
 Template: [implementer-prompt.md](implementer-prompt.md)
 
 ### 2. Handle the report
+
+Read the choices the report lists; one about behaviour goes through the same rule as your own (in a
+project manager session, the `Decisions` steps), before the review.
 
 Implementer subagents report one of four statuses. Handle each appropriately:
 
@@ -574,9 +586,13 @@ Task 1: Hook installation script
 
 [Run task-brief for Task 1; dispatch the implementer (`subagent`, `agent: "implementer"`) with brief + report paths + context; ledger its `sessionID`; `await_agents` on it]
 
-Implementer: "Before I begin - should the hook be installed at user or system level?"
+Implementer: NEEDS_CONTEXT - the brief says to install the hook in ~/.config/example-tool/hooks/,
+  but the code only loads hooks from ~/.local/share/example-tool/hooks/. Following the brief
+  builds a hook that never runs.
 
-You: "User level (~/.config/example-tool/hooks/)"
+[Ledger: Ruling: install where the code loads hooks — the spec asks for a hook that runs —
+  one path to change if wrong]
+You: "Use ~/.local/share/example-tool/hooks/." [`subagent` with its `sessionID`; `await_agents` on it]
 
 Implementer: [Later]
   - Implemented install-hook command

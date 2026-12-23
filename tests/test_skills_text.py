@@ -2113,3 +2113,203 @@ def test_the_gm_never_has_an_approved_call_reworded() -> None:
         "Never tell the PM to reword or reroute a refused call: it was an approved call, so its"
         " text is exact."
     ) in flat(MANAGER_SOURCES["claude"])
+
+
+# --- the development skill: who runs side by side, who decides, when a role stops ----------------
+
+PARALLEL_IMPLEMENTERS = (
+    "- Dispatch implementers in parallel only for independent tasks, each with its own files or its"
+    " own worktree; otherwise one at a time. With a worktree each, review each branch, then bring"
+    " its commits into this one and run the fast check on the result. In a shared worktree, commits"
+    " mix and another task's open edits make a check `dirty=yes`: wait until all have reported,"
+    " have each check run again, and review the tasks as one package with every brief."
+)
+
+
+@HARNESSES
+def test_implementers_run_side_by_side_only_when_they_cannot_mix(harness: str) -> None:
+    path = SDD_SOURCES[harness]
+    dispatch = section(path, "### 1. Dispatch the implementer", "### 2. Handle the report")
+    assert PARALLEL_IMPLEMENTERS in dispatch
+    assert "Never dispatch multiple implementation subagents" not in flat(path)
+
+
+@HARNESSES
+def test_in_a_pm_session_the_roles_decisions_win_over_rulings_not_stalls(harness: str) -> None:
+    rulings = section(SDD_SOURCES[harness], "**Rulings, not stalls.**", "## When to Use")
+    assert (
+        "For those, stop and ask. In a project manager session, the `Decisions` steps of the"
+        " project-manager role win over this section: what they make a `QUESTION` is asked, and"
+        " only the work that needs the answer waits."
+    ) in rulings
+
+
+@HARNESSES
+def test_the_controller_checks_the_choices_before_it_reads_the_status(harness: str) -> None:
+    before = section(SDD_SOURCES[harness], "### 2. Handle the report", "**DONE:**")
+    assert (
+        "Read the choices the report lists; one about behaviour goes through the same rule as your"
+        " own (in a project manager session, the `Decisions` steps), before the review."
+    ) in before
+
+
+@HARNESSES
+def test_the_implementer_returns_its_choices_with_the_short_reply(harness: str) -> None:
+    assert (
+        "returns only status, commits, a one-line test summary, the choices the brief left open,"
+        " and concerns."
+    ) in flat(SDD_SOURCES[harness])
+
+
+@HARNESSES
+def test_the_worked_example_stops_on_a_contradiction(harness: str) -> None:
+    example = section(SDD_SOURCES[harness], "## Example Workflow", "Task 2: Recovery modes")
+    assert (
+        "Implementer: NEEDS_CONTEXT - the brief says to install the hook in"
+        " ~/.config/example-tool/hooks/, but the code only loads hooks from"
+        " ~/.local/share/example-tool/hooks/. Following the brief builds a hook that never runs."
+    ) in example
+    assert "user or system level" not in example
+
+
+TWO_REASONS_TO_STOP = (
+    "## Before You Begin Read the brief against the code. Two things stop you:"
+    " - The brief contradicts the code or itself, so that following it would build the wrong thing."
+    " - The next step is hard to undo: it deletes data, touches production or sends something"
+    " outside this machine."
+    " For anything else that is unclear, choose the most sensible option, keep going, and say in"
+    " your report what you chose and why."
+    " **How to escalate:** Report back with status BLOCKED or NEEDS_CONTEXT."
+)
+
+STOP_WHEN_UNSURE = (
+    "Ask them now",
+    "Don't guess or make assumptions",
+    "pause and clarify",
+    "When You're in Over Your Head",
+    "STOP and escalate when",
+    "uncertain about whether your approach",
+    "Once you're clear on requirements",
+    "stop and report it as",
+    "work you're unsure about",
+)
+
+
+@HARNESSES
+def test_the_implementer_has_two_reasons_to_stop(harness: str) -> None:
+    path = TEMPLATE_FOLDERS[harness] / "implementer-prompt.md"
+    assert TWO_REASONS_TO_STOP in section(path, "## Before You Begin", "## Your Job")
+    text = flat(path).lower()
+    for phrase in STOP_WHEN_UNSURE:
+        assert phrase.lower() not in text, phrase
+
+
+CHOICES_LINE = (
+    "- Choices you made that the brief left open, one line each with the reason, the ones that"
+    " change behaviour first"
+)
+
+
+@HARNESSES
+def test_the_implementer_lists_its_choices_in_the_report_and_the_reply(harness: str) -> None:
+    path = TEMPLATE_FOLDERS[harness] / "implementer-prompt.md"
+    report = section(path, "## Report Format", "Then report back with ONLY")
+    assert f"{CHOICES_LINE} - Any issues or concerns" in report
+    reply = section(path, "Then report back with ONLY", "If BLOCKED or NEEDS_CONTEXT, put")
+    assert f"{CHOICES_LINE} - Your concerns, if any" in reply
+    assert "**Status:** DONE | DONE_WITH_CONCERNS | BLOCKED | NEEDS_CONTEXT" in reply
+    assert "Never leave out a choice you are unsure about." in flat(path)
+
+
+# --- the reviewers look as far as a named risk takes them ---------------------------------------
+
+READ_ONLY_REVIEW = (
+    "Your review is read-only on this checkout. Do not mutate the working tree, the index, HEAD,"
+    " or branch state in any way."
+)
+
+
+@HARNESSES
+def test_the_task_reviewer_reads_the_diff_once_and_checks_each_named_risk(harness: str) -> None:
+    path = TEMPLATE_FOLDERS[harness] / "task-reviewer-prompt.md"
+    diff = section(path, "## Diff Under Review", "## You Do Not Dispatch Subagents")
+    assert (
+        "Read the diff file once — it contains the commit list, a stat summary, and the full diff"
+        " with surrounding context. If the diff file is missing, fetch the diff yourself:"
+        " `git diff --stat [BASE_SHA]..[HEAD_SHA]` and `git diff [BASE_SHA]..[HEAD_SHA]`."
+    ) in diff
+    assert (
+        "For a concrete risk you can name, inspect code outside the diff — one focused check per"
+        " named risk, and name both the risk and what you checked in your report. Cross-cutting"
+        " changes are legitimate named risks: if the diff changes lock ordering, a function or API"
+        " contract, or shared mutable state, checking the call sites is the right method. So are a"
+        " duplicate of something the repo already has and the same mistake elsewhere."
+    ) in diff
+    assert READ_ONLY_REVIEW in diff
+    assert (
+        "If a requirement lives in unchanged code or spans tasks, report it as a ⚠️ item when the"
+        " diff and a focused check do not settle it."
+    ) in flat(path)
+
+
+@HARNESSES
+def test_the_re_reviewer_reads_the_fix_diff_and_stays_read_only(harness: str) -> None:
+    path = TEMPLATE_FOLDERS[harness] / "re-review-prompt.md"
+    fix = section(path, "## The Fix", "## You Do Not Dispatch Subagents")
+    assert (
+        "Read the diff file once — it contains the fix commits, a stat summary, and the fix diff"
+        " with surrounding context. If the diff file is missing, fetch the diff yourself:"
+    ) in fix
+    assert READ_ONLY_REVIEW in fix
+
+
+def test_no_reviewer_template_forbids_a_look_around() -> None:
+    bans = re.compile(
+        r"do not (read a changed|re-run git|run git|crawl|open)|your view of the change|"
+        r"broadening your search|the diff alone, and what",
+        re.IGNORECASE,
+    )
+    folders = [
+        SDD,
+        SKILLS / "requesting-code-review",
+        TEMPLATE_FOLDERS["opencode"],
+        CONTENT / "skills" / "coven-requesting-code-review",
+    ]
+    for folder in folders:
+        for path in sorted(folder.glob("*.md")):
+            found = bans.search(flat(path))
+            assert found is None, f"{path.relative_to(REPO)}: {found and found.group(0)}"
+
+
+# --- a review starts where the task started ------------------------------------------------------
+
+REVIEW_SKILLS = {
+    "claude": SKILLS / "requesting-code-review" / "SKILL.md",
+    "opencode": CONTENT / "skills" / "coven-requesting-code-review" / "SKILL.md",
+}
+HEAD_PARENT_AS_A_BASE = re.compile(
+    r"(?:=\s*\$\(|rev-parse|git (?:diff|log)|review-package)[^\n`]*HEAD[~^]"
+)
+
+
+@HARNESSES
+def test_a_review_starts_at_the_merge_base_or_the_commit_before_the_task(harness: str) -> None:
+    text = flat(REVIEW_SKILLS[harness])
+    assert (
+        "BASE_SHA=$(git merge-base origin/main HEAD) # for one task: the commit recorded before"
+        " the task HEAD_SHA=$(git rev-parse HEAD)"
+    ) in text
+    assert "BASE_SHA=a7981ec # the commit recorded before Task 2 HEAD_SHA=" in text
+
+
+def test_no_text_offers_a_parent_of_head_as_the_start_of_a_range() -> None:
+    texts = [*coven_texts(), *(REPO / "instructions").glob("*.md"), *CONTENT.rglob("*.md")]
+    for path in texts:
+        found = HEAD_PARENT_AS_A_BASE.search(path.read_text(encoding="utf-8"))
+        assert found is None, f"{path.relative_to(REPO)}: {found and found.group(0)}"
+
+
+def test_the_parent_of_head_is_seen_as_an_offered_base_and_not_in_a_warning() -> None:
+    assert HEAD_PARENT_AS_A_BASE.search("BASE_SHA=$(git rev-parse HEAD~1)  # or: merge base")
+    assert HEAD_PARENT_AS_A_BASE.search("git diff HEAD^..HEAD")
+    assert not HEAD_PARENT_AS_A_BASE.search("never `HEAD~1`, which drops commits")

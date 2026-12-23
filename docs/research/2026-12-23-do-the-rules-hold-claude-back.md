@@ -1,6 +1,7 @@
 # Do coven's rules hold Claude back?
 
-Status: report, 2026-12-23. Nothing in coven was changed.
+Status: report, 2026-12-23. Nothing in coven had been changed when it was written; the pull request
+that carries it fixes findings 2 to 8.
 
 **Answer:** in two places, yes. The command guard refuses a lot of harmless work, and the full
 build pipeline costs more than small tasks need. Most other rules either protect something or are

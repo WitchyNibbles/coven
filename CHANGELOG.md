@@ -28,6 +28,11 @@
   to the same effect, it takes that way once. Its rules for decisions now win by name over "Rulings,
   not stalls" in `coven:subagent-driven-development`, and parallel implementers each get their own
   files or worktree.
+- An implementer of `coven:subagent-driven-development` now stops for two things only: a brief that
+  contradicts the code or itself, and a step that is hard to undo. For anything else it chooses,
+  goes on and lists the choice, which the controller checks before the review. A task reviewer may
+  look past the diff with one focused check per named risk, and `coven:requesting-code-review` no
+  longer offers `HEAD~1` as the start of the range.
 - `coven codex setup --yes` installs coven's development skills and roles in Codex CLI 0.179.0 or
   later on Linux, through Codex's own plugin commands. Without `--yes` it lists what it would
   install. `coven codex doctor` checks the result. `coven codex setup --undo --yes` removes what
