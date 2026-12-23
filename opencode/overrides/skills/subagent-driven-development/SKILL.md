@@ -1,4 +1,4 @@
-<!-- opencode override of skills/subagent-driven-development/SKILL.md sha256:1e8b927a175d0a6dd3b980deb7b2b193c9e8b1c02260fd15d42ceb2e945255d4 -->
+<!-- opencode override of skills/subagent-driven-development/SKILL.md sha256:525793df9f9cd0fb5b7dbdf1593761e1438b751c371cd4965706f9b4030f35fc -->
 ---
 name: subagent-driven-development
 description: Use when executing implementation plans with independent tasks in the current session
@@ -327,16 +327,18 @@ and fix-round diffs need it.
   as `sessionID`.
 - Dispatch implementers in parallel only for independent tasks, each with its own files or its own
   worktree; otherwise one at a time. With a worktree each, review each branch, then bring its commits
-  into this one and run the fast check on the result. In a shared worktree, commits mix and another
-  task's open edits make a check `dirty=yes`: wait until all have reported, have each check run
-  again, and review the tasks as one package with every brief.
+  into this one with `git cherry-pick` and run the fast check on the result. In a shared worktree,
+  commits mix and another task's open edits make a check `dirty=yes`: wait until all have reported,
+  resume each implementer to run its check again and append the receipt, and review the tasks as one
+  package with every brief and every report.
 
 Template: [implementer-prompt.md](implementer-prompt.md)
 
 ### 2. Handle the report
 
-Read the choices the report lists; one about behaviour goes through the same rule as your own (in a
-project manager session, the `Decisions` steps), before the review.
+Read the choices the report lists, after a fix round too. One about behaviour, or a question about
+permissions, security or secrets, goes through the same rule as your own (in a project manager
+session, the `Decisions` steps), before the review.
 
 Implementer subagents report one of four statuses. Handle each appropriately:
 
@@ -381,7 +383,8 @@ needed.
   dispatch a task reviewer without a diff file.
 - **Reviewer inputs:** the task reviewer gets three paths — the same brief
   file, the report file, and the review package — plus the global constraints
-  that bind the task and the `## Known traps` lines its implementer got.
+  that bind the task and the `## Known traps` lines its implementer got. When several tasks are
+  reviewed as one package, it gets one brief path and one report path per task.
 - The global-constraints block you hand the reviewer is its attention
   lens. Copy the binding requirements verbatim from the plan's Global
   Constraints section or the spec: exact values, exact formats, and the

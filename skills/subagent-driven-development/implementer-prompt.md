@@ -26,10 +26,11 @@ Subagent (coven:implementer):
 
     ## Before You Begin
 
-    Read the brief against the code. Two things stop you:
+    Read the brief against the code. Three things stop you:
     - The brief contradicts the code or itself, so that following it would build the wrong thing.
     - The next step is hard to undo: it deletes data, touches production or sends something outside
       this machine.
+    - The brief leaves open a choice about permissions, security or secrets.
 
     For anything else that is unclear, choose the most sensible option, keep going, and say in your
     report what you chose and why.
@@ -56,6 +57,10 @@ Subagent (coven:implementer):
     reviewer re-runs it and expects `dirty=no` and `sha=` equal to your HEAD.
     In a repo without `.coven/`, run the repo's own test command for those
     tests. The full suite runs only when preparing the PR.
+
+    Commit only your own files, by path. When files that are not yours show as
+    changed, another implementer shares this worktree: leave them as they are,
+    never stash, reset or check them out, and report `dirty=yes` as it is.
 
     ## You Do Not Dispatch Subagents
 
@@ -137,8 +142,8 @@ Subagent (coven:implementer):
       ones that change behaviour first
     - Any issues or concerns
 
-    Then report back with ONLY (under 15 lines — the detail lives in the
-    report file):
+    Then report back with ONLY (under 15 lines, not counting the choices — the
+    detail lives in the report file):
     - **Status:** DONE | DONE_WITH_CONCERNS | BLOCKED | NEEDS_CONTEXT
     - Commits created (short SHA + subject)
     - One-line test summary (e.g. "14/14 passing, output pristine")
@@ -151,6 +156,7 @@ Subagent (coven:implementer):
     itself — the controller acts on it directly.
 
     Use DONE_WITH_CONCERNS if you completed the work but have doubts about correctness.
-    Use BLOCKED if you cannot complete the task. Use NEEDS_CONTEXT if you need
-    information that wasn't provided. Never leave out a choice you are unsure about.
+    Use BLOCKED if you cannot complete the task. Use NEEDS_CONTEXT when one of
+    the three things that stop you needs an answer. Never leave out a choice you
+    are unsure about.
 ```

@@ -301,16 +301,18 @@ and fix-round diffs need it.
   fix-loop rounds 1-3 resume this agent.
 - Dispatch implementers in parallel only for independent tasks, each with its own files or its own
   worktree; otherwise one at a time. With a worktree each, review each branch, then bring its commits
-  into this one and run the fast check on the result. In a shared worktree, commits mix and another
-  task's open edits make a check `dirty=yes`: wait until all have reported, have each check run
-  again, and review the tasks as one package with every brief.
+  into this one with `git cherry-pick` and run the fast check on the result. In a shared worktree,
+  commits mix and another task's open edits make a check `dirty=yes`: wait until all have reported,
+  resume each implementer to run its check again and append the receipt, and review the tasks as one
+  package with every brief and every report.
 
 Template: [implementer-prompt.md](implementer-prompt.md)
 
 ### 2. Handle the report
 
-Read the choices the report lists; one about behaviour goes through the same rule as your own (in a
-project manager session, the `Decisions` steps), before the review.
+Read the choices the report lists, after a fix round too. One about behaviour, or a question about
+permissions, security or secrets, goes through the same rule as your own (in a project manager
+session, the `Decisions` steps), before the review.
 
 Implementer subagents report one of four statuses. Handle each appropriately:
 
@@ -355,7 +357,8 @@ needed.
   dispatch a task reviewer without a diff file.
 - **Reviewer inputs:** the task reviewer gets three paths — the same brief
   file, the report file, and the review package — plus the global constraints
-  that bind the task and the `## Known traps` lines its implementer got.
+  that bind the task and the `## Known traps` lines its implementer got. When several tasks are
+  reviewed as one package, it gets one brief path and one report path per task.
 - The global-constraints block you hand the reviewer is its attention
   lens. Copy the binding requirements verbatim from the plan's Global
   Constraints section or the spec: exact values, exact formats, and the

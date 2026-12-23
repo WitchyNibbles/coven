@@ -2120,9 +2120,10 @@ def test_the_gm_never_has_an_approved_call_reworded() -> None:
 PARALLEL_IMPLEMENTERS = (
     "- Dispatch implementers in parallel only for independent tasks, each with its own files or its"
     " own worktree; otherwise one at a time. With a worktree each, review each branch, then bring"
-    " its commits into this one and run the fast check on the result. In a shared worktree, commits"
-    " mix and another task's open edits make a check `dirty=yes`: wait until all have reported,"
-    " have each check run again, and review the tasks as one package with every brief."
+    " its commits into this one with `git cherry-pick` and run the fast check on the result. In a"
+    " shared worktree, commits mix and another task's open edits make a check `dirty=yes`: wait"
+    " until all have reported, resume each implementer to run its check again and append the"
+    " receipt, and review the tasks as one package with every brief and every report."
 )
 
 
@@ -2148,9 +2149,28 @@ def test_in_a_pm_session_the_roles_decisions_win_over_rulings_not_stalls(harness
 def test_the_controller_checks_the_choices_before_it_reads_the_status(harness: str) -> None:
     before = section(SDD_SOURCES[harness], "### 2. Handle the report", "**DONE:**")
     assert (
-        "Read the choices the report lists; one about behaviour goes through the same rule as your"
-        " own (in a project manager session, the `Decisions` steps), before the review."
+        "Read the choices the report lists, after a fix round too. One about behaviour, or a"
+        " question about permissions, security or secrets, goes through the same rule as your own"
+        " (in a project manager session, the `Decisions` steps), before the review."
     ) in before
+
+
+@HARNESSES
+def test_a_shared_package_gives_the_reviewer_every_brief_and_report(harness: str) -> None:
+    review = section(SDD_SOURCES[harness], "### 3. Review the task", "### 4. The fix loop")
+    assert (
+        "and the `## Known traps` lines its implementer got. When several tasks are reviewed as one"
+        " package, it gets one brief path and one report path per task."
+    ) in review
+    template = TEMPLATE_FOLDERS[harness] / "task-reviewer-prompt.md"
+    notes = flat(template).split("**Placeholders:**", 1)[1]
+    several = "one path per task when several tasks are reviewed as one package"
+    assert f"same file the implementer worked from); {several}" in notes
+    assert f"the file the implementer wrote its detailed report to; {several}" in notes
+    assert (
+        "command line the implementer pasted in its report next to its receipt; with several"
+        " reports, do this for the last receipt of each."
+    ) in section(template, "## Tests", "## Part 1: Spec Compliance")
 
 
 @HARNESSES
@@ -2161,22 +2181,35 @@ def test_the_implementer_returns_its_choices_with_the_short_reply(harness: str) 
     ) in flat(SDD_SOURCES[harness])
 
 
-@HARNESSES
-def test_the_worked_example_stops_on_a_contradiction(harness: str) -> None:
+@pytest.mark.parametrize(
+    ("harness", "redispatch"),
+    [
+        ("claude", "[Re-dispatch with the ruling]"),
+        (
+            "opencode",
+            "[Re-dispatch with the ruling (`subagent` with its `sessionID`); `await_agents` on it]",
+        ),
+    ],
+)
+def test_the_worked_example_stops_on_a_contradiction(harness: str, redispatch: str) -> None:
     example = section(SDD_SOURCES[harness], "## Example Workflow", "Task 2: Recovery modes")
     assert (
         "Implementer: NEEDS_CONTEXT - the brief says to install the hook in"
         " ~/.config/example-tool/hooks/, but the code only loads hooks from"
         " ~/.local/share/example-tool/hooks/. Following the brief builds a hook that never runs."
+        " [Ledger: Ruling: install where the code loads hooks — the spec asks for a hook that runs"
+        " — one path to change if wrong]"
+        f' You: "Use ~/.local/share/example-tool/hooks/." {redispatch} Implementer: [Later]'
     ) in example
     assert "user or system level" not in example
 
 
-TWO_REASONS_TO_STOP = (
-    "## Before You Begin Read the brief against the code. Two things stop you:"
+THREE_REASONS_TO_STOP = (
+    "## Before You Begin Read the brief against the code. Three things stop you:"
     " - The brief contradicts the code or itself, so that following it would build the wrong thing."
     " - The next step is hard to undo: it deletes data, touches production or sends something"
     " outside this machine."
+    " - The brief leaves open a choice about permissions, security or secrets."
     " For anything else that is unclear, choose the most sensible option, keep going, and say in"
     " your report what you chose and why."
     " **How to escalate:** Report back with status BLOCKED or NEEDS_CONTEXT."
@@ -2192,16 +2225,31 @@ STOP_WHEN_UNSURE = (
     "Once you're clear on requirements",
     "stop and report it as",
     "work you're unsure about",
+    "two things",
 )
 
 
 @HARNESSES
-def test_the_implementer_has_two_reasons_to_stop(harness: str) -> None:
+def test_the_implementer_has_three_reasons_to_stop(harness: str) -> None:
     path = TEMPLATE_FOLDERS[harness] / "implementer-prompt.md"
-    assert TWO_REASONS_TO_STOP in section(path, "## Before You Begin", "## Your Job")
+    assert THREE_REASONS_TO_STOP in section(path, "## Before You Begin", "## Your Job")
+    assert (
+        "Use BLOCKED if you cannot complete the task. Use NEEDS_CONTEXT when one of the three"
+        " things that stop you needs an answer. Never leave out a choice you are unsure about."
+    ) in flat(path)
     text = flat(path).lower()
     for phrase in STOP_WHEN_UNSURE:
         assert phrase.lower() not in text, phrase
+
+
+@HARNESSES
+def test_an_implementer_in_a_shared_worktree_keeps_to_its_own_files(harness: str) -> None:
+    path = TEMPLATE_FOLDERS[harness] / "implementer-prompt.md"
+    assert (
+        "Commit only your own files, by path. When files that are not yours show as changed,"
+        " another implementer shares this worktree: leave them as they are, never stash, reset or"
+        " check them out, and report `dirty=yes` as it is."
+    ) in section(path, "## Your Job", "## You Do Not Dispatch Subagents")
 
 
 CHOICES_LINE = (
@@ -2218,7 +2266,10 @@ def test_the_implementer_lists_its_choices_in_the_report_and_the_reply(harness: 
     reply = section(path, "Then report back with ONLY", "If BLOCKED or NEEDS_CONTEXT, put")
     assert f"{CHOICES_LINE} - Your concerns, if any" in reply
     assert "**Status:** DONE | DONE_WITH_CONCERNS | BLOCKED | NEEDS_CONTEXT" in reply
-    assert "Never leave out a choice you are unsure about." in flat(path)
+    assert (
+        "Then report back with ONLY (under 15 lines, not counting the choices — the detail lives"
+        " in the report file):"
+    ) in reply
 
 
 # --- the reviewers look as far as a named risk takes them ---------------------------------------

@@ -79,7 +79,8 @@ subagent (agent: reviewer):
 
     Do not trust the implementer's test claims. Run the exact
     `python3 .coven/check.py fast …` command line the implementer pasted
-    in its report next to its receipt. Your receipt must show `exit=0`,
+    in its report next to its receipt; with several reports, do this for the
+    last receipt of each. Your receipt must show `exit=0`,
     `dirty=no`, `runner=uv`, and `sha=` equal to the reviewed HEAD
     ([HEAD_SHA], 7 chars). The implementer's pasted receipt must match yours
     on `exit=`, `format=`, `lint=`, `types=`, `tests=` and `coverage=`, and
@@ -213,13 +214,14 @@ subagent (agent: reviewer):
   whole-branch review is not dispatched from this template: it uses the
   `final-reviewer` role and names no model
 - `[BRIEF_FILE]` — REQUIRED: the task brief file (the path the controller gives you; same
-  file the implementer worked from)
+  file the implementer worked from); one path per task when several tasks are reviewed as one
+  package
 - `[GLOBAL_CONSTRAINTS]` — the binding requirements copied verbatim from
   the plan's Global Constraints section or the spec: exact values, formats,
   and stated relationships between components (not process rules — those
   are already in this template)
 - `[REPORT_FILE]` — REQUIRED: the file the implementer wrote its detailed
-  report to
+  report to; one path per task when several tasks are reviewed as one package
 - `[BASE_SHA]` — commit before this task
 - `[HEAD_SHA]` — current commit
 - `[DIFF_FILE]` — REQUIRED: the path the controller gives you for the review package it
