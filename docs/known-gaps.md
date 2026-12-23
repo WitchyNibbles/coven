@@ -584,14 +584,82 @@ spliced names, short names, defaults and Grep and Glob braces). What is still op
 
 ## Codex
 
-`coven codex setup` installs seven skills, four roles and a session-start hook for the shared
-memory in a Codex home. The steps are in [codex/README.md](../codex/README.md).
+`coven codex setup` installs seven skills, four roles and two hooks in a Codex home: one gives a
+session the shared memory, the other is the production guard. A person can also install a copy of the
+guard hook that belongs to root. The steps are in [codex/README.md](../codex/README.md). There are no
+general or project managers on Codex.
 
-- There is no production guard on Codex, and no general or project managers.
-- The memory hook does nothing until you review it with `/hooks`, and sessions already open stay as
-  they were. A change to any file of the plugin asks for the review again.
-- A trusted project can switch hooks or plugins off in its own config, and the session says nothing.
-  `coven codex doctor` names it only when you run it in that folder.
+### The guard hook of the plugin
+
+It holds in a session that means no harm. Codex runs without it, and says nothing, after any of
+these:
+
+- A flag or a profile: `--disable hooks`, `--ignore-user-config`, `-p`.
+- The config of a trusted project, which can switch hooks or plugins off. `coven codex doctor` names
+  that only when you run it in the project's folder.
+- The plugin removed or switched off.
+- A missing review. Nothing is guarded until you review the hooks with `/hooks`: after the first
+  install, and after each release that adds a hook.
+- A session that was open before the review. It stays as it was.
+
+After an update of coven that changes a file of the plugin, Codex skips the hook or refuses the call
+until you review it again, and doctor fails until then.
+
+Text typed into a running terminal reaches no hook. A command that starts a shell is judged, and what
+the session then types into it is not.
+
+### The managed guard hook
+
+The copy in `/etc/codex` runs in every session of every user of the machine, whatever the session's
+flags and config say, and it switches terminals off, so nothing can be typed into a running command.
+With it doctor says `best effort`, because this stays open:
+
+- Sessions, app-servers and daemons that were running before the copy was installed.
+- A session that can become root: passwordless `sudo`, or a `docker` group.
+- Another Codex version, or another build of it, that treats `/etc/codex/requirements.toml` in
+  another way. The checks are from Codex CLI 0.179.0.
+- A private mount namespace (`bwrap`, `unshare`), in which a session starts a Codex that sees another
+  `/etc`.
+- coven's config, the memory store with its `guard.json` and approvals, and the role records. They
+  are your files, and a session outside the sandbox can write them.
+- The checkout that prints the install command. The command holds the hashes of that checkout's
+  files, so it proves that nothing changed after doctor read them, not that they were good. Run
+  doctor from a coven you trust.
+- The libraries of `/usr/bin/python3`. Doctor checks the interpreter and the folders above it, not
+  the folders it imports from. Where a group may write one of those (`/usr/local/lib` belongs to
+  `staff` on Debian), a member can add code that runs in the hook.
+- The shell that starts the hook: see "What runs outside the sandbox" below.
+
+An older copy keeps its older rules, so doctor reports `Guarded production: unsupported` and fails
+until the copy has the files of the coven that runs. Without the folder `/etc/codex/coven`, the
+requirements file makes Codex refuse every call of every user: remove the file first.
+
+### What neither hook sees or stops
+
+- Another hook that runs before a call can return a changed one. That one runs, and the guard judged
+  the first. Doctor names those hooks and does not fail for them.
+- `shell_environment_policy.set` gives commands other variables than the guard's own, `PATH` and
+  `HOME` included. Doctor names the variables, never their values.
+- An MCP tool counts as production only by the name in `guard.json`. A server that is registered in
+  Codex under another name than there is not recognised. That includes a name Claude Code gives a
+  plugin's server, `mcp__plugin_<plugin>_<server>__<tool>`: add the name that Codex uses.
+- Hosted web search, MCP Apps calls and MCP resources raise no hook. That was read, not tried.
+- A patch is read when it is the call, or when nothing but a `cd` stands before it in the command
+  line. These pass as plain commands, and their files are not checked: a call that shows one good
+  patch and also runs `apply_patch < other.patch`, `find -exec apply_patch`, `$(which apply_patch)`,
+  and a patch started from python's `subprocess`.
+- A command line of about 128 KiB can be refused though it is harmless: the guard stops after 20
+  seconds.
+- With `danger-full-access` nothing keeps a session from writing the store, coven's config, the
+  Codex home or the hook of the plugin. The guard still judges the calls it sees.
+- A session started with `COVEN_SESSION_ROLE=pm` may still run these, and a later release closes them:
+  `codex exec --disable hooks`, `codex features disable hooks`, `codex plugin remove`,
+  `codex plugin marketplace remove`, `codex mcp add`, `codex queue`, and a write to a project's
+  `.codex/config.toml` or to `/etc/codex`. In any session, a read of `$CODEX_HOME/auth.json` is let
+  through too.
+
+### What runs outside the sandbox
+
 - Codex runs outside its sandbox, without asking, the hooks you reviewed, coven's included, and the
   commands a rule allows. coven's hook and the line of its rule take their programs from fixed
   system folders. What starts them does not: with a login shell other than bash, zsh or sh (fish,
@@ -606,9 +674,9 @@ memory in a Codex home. The steps are in [codex/README.md](../codex/README.md).
   Doctor checks the `PATH` folders up to the first one that holds `bash`, for the terminal you run
   it in; it does not see a program that `PATH` finds only in a later folder, or what your startup
   files themselves run.
-- For the production guard that is planned: a planted `bash` could also skip a guard hook or answer
-  for it (inferred, not run). The guard on Codex will need its hooks started with the fixed `PATH`,
-  and doctor's `bash` check passing.
+- A planted `bash` also skips the guard hook or answers for it, the managed one too. The
+  [probe](../codex/probes/README.md) has both cases. So doctor calls neither hook active while its
+  check of that `bash` fails or cannot be made.
 - Doctor counts as writable the current folder, `/tmp`, `TMPDIR` and the `writable_roots` of
   `[sandbox_workspace_write]` in your Codex `config.toml`. It does not see folders added by
   `--add-dir`, by a profile or `-c` given at start, by a permission profile (`default_permissions`)
@@ -635,7 +703,11 @@ memory in a Codex home. The steps are in [codex/README.md](../codex/README.md).
   an interpreter by its full path.
 - Doctor also reads the `.codex/rules` of the folder and its parents up to the repo's root when Codex
   does not trust the project and so ignores them: `Store writes: without asking` can then be wrong.
-- `coven codex setup --undo` leaves the rules file, and Codex's trust entries in `config.toml`.
+
+### Setup and roles
+
+- `coven codex setup --undo` leaves the rules file, the managed copy, and Codex's trust entries in
+  `config.toml`. It prints how to remove the first two.
 - The production guard in Claude Code does not protect the Codex home (`CODEX_HOME`, by default
   `~/.codex`). It refuses `coven codex setup` to a project manager, not other writes there.
 - Role files inherit the parent's sandbox and approval settings. The explorer and the reviewer are

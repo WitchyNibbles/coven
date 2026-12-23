@@ -25,7 +25,17 @@
   later on Linux, through Codex's own plugin commands. Without `--yes` it lists what it would
   install. `coven codex doctor` checks the result. `coven codex setup --undo --yes` removes what
   coven installed and keeps what was changed since. It works from any copy of coven, also when the
-  one that installed it is gone. There is no production guard on Codex. See [codex/README.md](codex/README.md).
+  one that installed it is gone. See [codex/README.md](codex/README.md).
+- The production guard runs on Codex. A second hook of the package judges each command, patch and MCP
+  call by the rules and approvals that Claude Code uses, and a session started with
+  `COVEN_SESSION_ROLE=pm codex --no-daemon` gets a project manager's limits. A session is **not
+  guarded until reviewed**: open Codex, run `/hooks` and review coven's hooks, after the first
+  install and after each release that adds a hook.
+- A flag, a trusted project's config or text typed into a terminal gets past the plugin's hook, so
+  `coven codex doctor` also prints a command that installs a copy of it in `/etc/codex`, for you to
+  run as root. Codex then runs it in every session. Doctor checks that copy on each run and exits 1
+  when it is not this version's or others than root can write it. Only with a right copy does it say
+  `Guarded production: best effort`; [known gaps](docs/known-gaps.md#codex) lists what stays open.
 - A Codex session can read the shared memory: the package now has the `shared-memory` skill and a
   session-start hook that gives the model the store's indexes. The hook does nothing until you
   review it in Codex with `/hooks`. The hook takes the programs it runs from system folders, so the
