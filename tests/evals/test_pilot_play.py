@@ -272,6 +272,30 @@ def test_the_first_message_is_the_planned_one(rig: Rig) -> None:
     )
 
 
+def test_the_default_arm_asks_for_the_full_pipeline_where_the_other_has_its_marker(
+    rig: Rig,
+) -> None:
+    task = rig.task("bugfix")
+
+    default = rig.play.brief(task, 1, "default", Path("/work"))
+    adaptive = rig.play.brief(task, 1, "adaptive", Path("/work"))
+
+    line = "\n\nRun task 1 with the full pipeline.\n\nTasks, word for word:\n"
+    assert line in default
+    assert default == adaptive.replace(
+        "Execution strategy: adaptive (task 1)", "Run task 1 with the full pipeline."
+    )
+
+
+def test_a_later_text_of_the_default_arm_asks_for_the_full_pipeline(rig: Rig) -> None:
+    task = rig.task("maintenance")
+
+    assert rig.play.brief(task, 2, "default", Path("/work")) == (
+        "TASK pilot/task-2: a new task for this project, on the same branch and with the same"
+        f" rules.\n\nRun task 2 with the full pipeline.\n\n{task.texts[1]}"
+    )
+
+
 def test_a_later_text_starts_with_task_and_its_own_number(rig: Rig, root: Path) -> None:
     texts = rig.task("maintenance").texts
 
@@ -354,9 +378,10 @@ def test_the_two_routes_differ_only_in_the_marker_line(rig: Rig) -> None:
         for root in roots:
             shutil.rmtree(root, ignore_errors=True)
 
-    marker = re.compile(r"Execution strategy: adaptive \(task \d\)\\n\\n")
+    marker = re.compile(r"Execution strategy: adaptive \(task (\d)\)")
     assert [len(marker.findall(start)) for start in adaptive] == [1, 1, 1]
-    assert [marker.sub("", start) for start in adaptive] == default
+    asked = [marker.sub(r"Run task \1 with the full pipeline.", start) for start in adaptive]
+    assert asked == default
 
 
 def test_a_box_with_an_agent_binds_nothing_from_evals_but_the_forwarder(

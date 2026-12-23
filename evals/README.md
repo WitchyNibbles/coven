@@ -199,10 +199,11 @@ puts in every answer.
 
 ## The adaptive pilot
 
-Six invented coding tasks, each played once on each of two routes: coven as shipped, and coven with
-the line `Execution strategy: adaptive` in the hand-over. That is twelve runs, and each of them
-spends money. Hidden checks score what a run leaves, and one person reads the twelve diffs without
-knowing which route made which.
+Six invented coding tasks, each played once on each of two routes: coven's default pipeline, and coven
+with the line `Execution strategy: adaptive` in the hand-over. Where the second has that line, the
+first says `Run task N with the full pipeline.`, because a PM may otherwise choose the adaptive route
+itself for a small task. That is twelve runs, and each of them spends money. Hidden checks score what a
+run leaves, and one person reads the twelve diffs without knowing which route made which.
 
 ### Before you start
 
