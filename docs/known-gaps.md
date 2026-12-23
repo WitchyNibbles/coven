@@ -579,8 +579,9 @@ spliced names, short names, defaults and Grep and Glob braces). What is still op
 - Setup rewrites a settings file as JSON with 2-space indent, so a hand-made layout is not kept; the
   backup beside the file holds the original.
 - Claude Code is the main target. OpenCode 2.3.2 is partly supported through `coven opencode` (see
-  the OpenCode section below and [opencode/README.md](../opencode/README.md)). Codex CLI 0.179.0 has
-  a development package only (see the Codex section below).
+  the OpenCode section below and [opencode/README.md](../opencode/README.md)). On Codex CLI 0.179.0
+  coven has skills, roles, the shared memory and a production guard, and no managers (see the Codex
+  section below).
 
 ## Codex
 

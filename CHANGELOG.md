@@ -34,8 +34,9 @@
 - A flag, a trusted project's config or text typed into a terminal gets past the plugin's hook, so
   `coven codex doctor` also prints a command that installs a copy of it in `/etc/codex`, for you to
   run as root. Codex then runs it in every session. Doctor checks that copy on each run and exits 1
-  when it is not this version's or others than root can write it. Only with a right copy does it say
-  `Guarded production: best effort`; [known gaps](docs/known-gaps.md#codex) lists what stays open.
+  when it is not this version's, others than root can write it, or Codex does not start it. Only with
+  a right copy does it say `Guarded production: best effort`;
+  [known gaps](docs/known-gaps.md#codex) lists what stays open.
 - A Codex session can read the shared memory: the package now has the `shared-memory` skill and a
   session-start hook that gives the model the store's indexes. The hook does nothing until you
   review it in Codex with `/hooks`. The hook takes the programs it runs from system folders, so the

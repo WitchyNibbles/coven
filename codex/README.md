@@ -109,22 +109,24 @@ The hook comes in two forms:
 
 coven never runs `sudo`. `coven codex doctor` prints the command that installs the
 managed copy, with the hashes of the files in it. Read it and run it yourself. It
-stops at the first failure and leaves the copy that was there alone. After an update
+stops at the first failure and leaves the copy that was there alone. It also stops when
+`requirements.toml` got another text since doctor looked. After an update
 of coven doctor prints a new command: run that one too. It needs Linux and Python
 3.12 or later as `/usr/bin/python3`.
 
 When `/etc/codex/requirements.toml` already holds other text, the command leaves
-the file alone and doctor prints the text to merge into it. Take care there: a file
+the file alone and doctor prints the text to merge into it. Until you add it doctor
+fails, because nothing starts the copy yet. Take care there: a file
 that does not parse stops Codex for every user.
 
 | Doctor prints | Meaning |
 | --- | --- |
 | `Guard hook: not active` | the reasons follow; doctor exits 1 |
 | `Guard hook: active in sessions started from now on, but it can be skipped` | the plugin's hook runs; the next line says what skips it |
-| `Managed guard hook: not installed` | the install command follows, unless `/usr/bin/python3` is missing or too old: the hook would then block every user |
-| `Managed guard hook: has problems` | Codex reports another hook than coven's, the files are not this version's, or others than root can write them; doctor exits 1 |
+| `Managed guard hook: not installed` | Codex reports no managed hook of coven's, and `/etc/codex` holds none; the install command follows, unless `/usr/bin/python3` is missing or too old: the hook would then block every user |
+| `Managed guard hook: has problems` | Codex does not start the copy that is in `/etc/codex`, or reports another hook than coven's, the files are not this version's, or others than root can write them; doctor exits 1 |
 | `Managed guard hook: active in sessions started from now on` | it is right |
-| `Managed guard hook: unknown` | Codex did not answer; doctor exits 1 |
+| `Managed guard hook: unknown` | Codex did not answer, or you may not read `/etc/codex`; doctor exits 1 |
 | `Guarded production: unsupported` | there is no managed copy to rely on |
 | `Guarded production: best effort, see docs/known-gaps.md` | the managed copy is right, and a session cannot choose the shell that starts it |
 | `<hook> can change a call after coven judged it` | another hook of yours can return a changed call, which the guard does not see |
@@ -134,8 +136,8 @@ To remove the managed copy, first remove the file, or only coven's lines in it.
 Without the folder the file blocks every call. Then remove the folder:
 
 ```sh
-sudo rm /etc/codex/requirements.toml
-sudo rm -r /etc/codex/coven /etc/codex/coven.*
+sudo /bin/rm /etc/codex/requirements.toml
+sudo /bin/rm -r /etc/codex/coven /etc/codex/coven-managed-copy.*
 ```
 
 [Known gaps](../docs/known-gaps.md#codex) lists what the guard on Codex does not
