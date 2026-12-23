@@ -1,0 +1,270 @@
+"""The root-owned copy of coven's Codex guard hook, which `/etc/codex/requirements.toml` makes
+mandatory.
+
+A flag, a project's config or a missing review switches the plugin's hook off; nothing short of root
+does that to this one. coven prints the commands that make and remove the copy and never runs them:
+it only checks what is there.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import shlex
+import stat
+import subprocess
+from collections.abc import Iterator, Mapping, Sequence
+from pathlib import Path
+from typing import Final
+
+from coven.codex import runner
+from coven.codex.content import HOOK_FILES
+from coven.codex.pinned import PINNED_PATH
+from coven.doctor import PYTHON_MINIMUM
+from coven.proc import run_reaped
+from coven.text import one_line
+
+ROOT: Final = Path("/etc/codex")
+FILE: Final = "requirements.toml"
+COPY: Final = "coven"  # a link to the folder that holds the copy
+ENV: Final = Path("/usr/bin/env")
+PYTHON: Final = Path("/usr/bin/python3")
+COMMAND: Final = (
+    f"/usr/bin/env PATH={PINNED_PATH} /usr/bin/python3 -I /etc/codex/coven/codex_tool_gate.py"
+)
+TIMEOUT: Final = 60
+REQUIREMENTS: Final = f"""\
+[features]
+hooks = true
+unified_exec_tty = false
+[hooks]
+managed_dir = "/etc/codex/coven"
+[[hooks.PreToolUse]]
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "{COMMAND}"
+timeout = {TIMEOUT}
+onFailure = "block"
+"""
+# The same, as `configRequirements/read` of Codex 0.179.0 reports it.
+HANDLER: Final[Mapping[str, object]] = {
+    "type": "command",
+    "command": COMMAND,
+    "timeoutSec": TIMEOUT,
+    "onFailure": "block",
+    "async": False,
+}
+PINS: Final[Mapping[str, bool]] = {"hooks": True, "unified_exec_tty": False}
+NAMES: Final = tuple(name for name in HOOK_FILES if name.endswith(".py"))
+BYTECODE: Final = "__pycache__"
+SHOWN: Final = 3  # the names one line of doctor gives
+
+
+def python_problem() -> str | None:
+    """Why the interpreter of the managed hook will not do; None when it will. The hook would then
+    refuse every call of every user."""
+    check = f"import sys; raise SystemExit(sys.version_info < {PYTHON_MINIMUM})"
+    try:
+        done = run_reaped([str(PYTHON), "-I", "-c", check], timeout=runner.TIMEOUT)
+        recent = done.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        recent = False
+    if recent:
+        return None
+    needed = "{}.{}".format(*PYTHON_MINIMUM)
+    return (
+        f"{PYTHON} is not Python {needed} or later, or it is missing: with it the managed guard "
+        "hook would refuse every call of every user"
+    )
+
+
+# -- the commands coven prints ----------------------------------------------------------------------
+
+
+def install_command(package: Path, *, write_file: bool) -> str:
+    """What a person runs as root to install the copy, or to update it. It holds the hashes of
+    `package`, so a file that changes before it runs stops it, with the live copy untouched.
+
+    Without `write_file` it leaves `requirements.toml`, which holds another text, alone."""
+    sums = "".join(
+        f"{hashlib.sha256((package / 'hooks' / name).read_bytes()).hexdigest()}  {name}\n"
+        for name in NAMES
+    )
+    write = f"cat >{FILE} <<END\n{REQUIREMENTS}END\n" if write_file else ""
+    # Last: without the folder, the file blocks every call.
+    publish = f"mv {FILE} /etc/codex\n" if write_file else ""
+    return f"""\
+sudo sh -euc '
+umask 022
+mkdir -p /etc/codex
+old=$(readlink /etc/codex/coven || true)
+for d in /etc/codex/coven.??????; do [ "$d" = "$old" ] || rm -rf "$d"; done
+new=$(mktemp -d /etc/codex/coven.XXXXXX)
+cd $new
+for f in {" ".join(NAMES)}; do install -m 644 "$1/hooks/$f" .; done
+sha256sum --quiet --strict -c <<END
+{sums}END
+{write}/usr/bin/python3 -I -m compileall -q .
+chmod 755 .
+ln -sfn $new /etc/codex/coven.next
+mv -T /etc/codex/coven.next /etc/codex/coven
+{publish}' sh {shlex.quote(str(package))}"""
+
+
+def removal_commands() -> list[str]:
+    """In this order: without the folder, the file blocks every call."""
+    return [
+        "sudo rm /etc/codex/requirements.toml",
+        "sudo rm -r /etc/codex/coven /etc/codex/coven.*",
+    ]
+
+
+def is_on_disk(root: Path = ROOT) -> bool:
+    """Whether there is something of the copy to remove, whatever Codex makes of it."""
+    file = root / FILE
+    return os.path.lexists(root / COPY) or (file.exists() and not holds_other_text(root))
+
+
+def holds_other_text(root: Path = ROOT) -> bool:
+    """Whether the requirements file is there with a text that is not coven's alone, or cannot be
+    read: then it is the owner's to change."""
+    file = root / FILE
+    if not os.path.lexists(file):
+        return False
+    try:
+        return file.read_bytes() != REQUIREMENTS.encode()
+    except OSError:
+        return True
+
+
+# -- what is there ----------------------------------------------------------------------------------
+
+
+def is_installed(requirements: Mapping[str, object] | None) -> bool:
+    """Whether Codex starts a hook from the folder of the copy: coven's, an older or a changed
+    one."""
+    return requirements is not None and any(
+        "/etc/codex/coven/" in str(handler.get("command"))
+        for group in _groups(requirements)
+        for handler in _records(group.get("hooks"))
+    )
+
+
+def problems(
+    requirements: Mapping[str, object] | None, package: Path, root: Path = ROOT
+) -> list[str]:
+    """Why the managed hook does not do, for every session, what the plugin's hook of `package` does,
+    one line per reason. `requirements` is what Codex reports of the file."""
+    if requirements is None:
+        return [f"Codex reads no {root / FILE}"]
+    found = [
+        _handler_problem(requirements, root),
+        _pin_problem(requirements, root),
+        _copy_problem(package, root / COPY),
+        _owner_problem(root),
+    ]
+    return [problem for problem in found if problem is not None]
+
+
+def _records(raw: object) -> list[dict[str, object]]:
+    return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
+
+
+def _groups(requirements: Mapping[str, object]) -> list[dict[str, object]]:
+    hooks = requirements.get("hooks")
+    return _records(hooks.get("PreToolUse")) if isinstance(hooks, dict) else []
+
+
+def _handler_problem(requirements: Mapping[str, object], root: Path) -> str | None:
+    for group in _groups(requirements):
+        for handler in _records(group.get("hooks")):
+            reported = {name: handler.get(name) for name in HANDLER}
+            if group.get("matcher") is None and reported == HANDLER:
+                return None
+    return (
+        f"Codex does not report coven's hook from {root / FILE}: a PreToolUse hook without a "
+        "matcher, with coven's command, timeout and onFailure"
+    )
+
+
+def _pin_problem(requirements: Mapping[str, object], root: Path) -> str | None:
+    reported = requirements.get("featureRequirements")
+    pinned = reported if isinstance(reported, dict) else {}
+    missing = [
+        f"{name} = {str(value).lower()}"
+        for name, value in PINS.items()
+        if pinned.get(name) is not value
+    ]
+    if not missing:
+        return None
+    return f"{root / FILE}: [features] does not pin {', '.join(missing)}"
+
+
+def _copy_problem(package: Path, copy: Path) -> str | None:
+    """How the files of the copy differ from those of `package`. Whatever else lies there counts,
+    since python could import it in the place of a module; not its own bytecode."""
+    try:
+        held = {path.name for path in copy.iterdir()} - {BYTECODE}
+        changed = [
+            name
+            for name in NAMES
+            if name in held and not _same_file(copy / name, package / "hooks" / name)
+        ]
+    except OSError as error:
+        return f"{copy} cannot be read: {error.strerror}"
+    differences = (
+        ("missing", sorted(set(NAMES) - held)),
+        ("changed", changed),
+        ("unknown", sorted(held - set(NAMES))),
+    )
+    said = [f"{what} {_shown(names)}" for what, names in differences if names]
+    return f"{copy} is not this version of coven's: {'; '.join(said)}" if said else None
+
+
+def _same_file(path: Path, shipped: Path) -> bool:
+    regular = path.is_file() and not path.is_symlink()
+    return regular and path.read_bytes() == shipped.read_bytes()
+
+
+def _shown(names: Sequence[str]) -> str:
+    shown = ", ".join(one_line(name) for name in names[:SHOWN])
+    return f"{shown} and {len(names) - SHOWN} more" if len(names) > SHOWN else shown
+
+
+# -- who can write it -------------------------------------------------------------------------------
+
+
+def _owner_problem(root: Path) -> str | None:
+    """Which of the files that decide what the hook does, or of the links and folders on the way to
+    them, somebody other than root can write."""
+    try:
+        copy = (root / COPY).resolve()
+        ends = [root / FILE, root / COPY, *copy.rglob("*"), PYTHON, ENV]
+        passed = dict.fromkeys(place for end in ends for place in _passed(end))
+        loose = [str(place) for place in passed if _others_can_write(place)]
+    except OSError as error:
+        return f"{one_line(str(error.filename))} cannot be checked: {error.strerror}"
+    return f"others than root can write {_shown(loose)}" if loose else None
+
+
+def _passed(path: Path) -> Iterator[Path]:
+    """`path`, what it leads to, and every folder and link on the way there."""
+    path.stat()  # raises for a loop of links, which would never end below
+    ahead, seen = [path], set[Path]()
+    while ahead:
+        place = ahead.pop()
+        if place in seen:
+            continue
+        seen.add(place)
+        yield place
+        ahead.append(place.parent)
+        if place.is_symlink():
+            ahead.append(place.parent / place.readlink())
+
+
+def _others_can_write(path: Path) -> bool:
+    """The mode's group bits also show an access list that lets somebody write. A link has no mode
+    of its own: its folder decides who replaces it."""
+    status = path.lstat()
+    closed = stat.S_ISLNK(status.st_mode) or not status.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+    return status.st_uid != 0 or not closed

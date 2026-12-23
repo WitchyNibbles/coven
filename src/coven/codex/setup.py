@@ -18,11 +18,12 @@ from pathlib import Path
 from typing import Final
 
 from coven import paths, settings
-from coven.codex import hook_state, pinned, runner, store_rules
+from coven.codex import hook_state, managed, pinned, runner, store_rules
 from coven.codex.content import PACKAGE, ROLES, SKILLS
-from coven.codex.hook_state import PLUGIN
+from coven.codex.hook_state import PLUGIN, HookState
 from coven.content import split_frontmatter
 from coven.errors import CovenError
+from coven.text import one_line
 
 MARKET: Final = "coven-native"
 MANIFEST: Final = ".codex-plugin/plugin.json"
@@ -36,6 +37,16 @@ DIGEST: Final = re.compile(r"[0-9a-f]{64}")
 MINIMUM: Final = (0, 179, 0)
 UNDO: Final = "coven codex setup --undo --yes"
 NO_RECORD: Final = "No Coven native Codex ownership record; nothing to undo"
+GUARD_EVENT: Final = ":pre_tool_use:"  # in the key of the hook that judges a call
+UNGUARDED: Final = "Guarded production: unsupported"
+GUARD_SKIPPED_BY: Final = (
+    "what skips it: a flag or a profile, a trusted project's config, the plugin removed, a missing "
+    "review, text typed into a terminal, a session open since before the review"
+)
+OPEN_SHELL: Final = (
+    "a session may be able to choose or change the shell that starts this hook, and so skip it; see "
+    "the lines on the sandbox and the store above"
+)
 
 
 class CodexFailure(CovenError):
@@ -705,41 +716,131 @@ def _undo_preview(home: Path) -> list[str]:
     ]
 
 
-def _sandbox_report(home: Path) -> tuple[list[str], bool]:
+@dataclass(frozen=True)
+class _Sandbox:
     """What gets out of the sandbox of a session here, and whether doctor fails for it."""
+
+    lines: list[str]
+    failed: bool
+    shell_is_safe: bool  # no session chooses or changes what starts the hooks; False if unknown
+
+
+def _sandbox_report(home: Path) -> _Sandbox:
     folder = Path.cwd()
-    shell = None
+    shell, checked = None, False
     try:
         # coven's plugin is installed, so Codex may run its hook, rule or no rule.
         shell = store_rules.shell_problem(home, folder)
+        checked = True
         lines, failed = store_rules.report(home, folder, pinned.pinned_coven())
     except CovenError as error:
         lines, failed = [f"Store writes: unknown; {error}"], True
-    return ([shell, *lines], True) if shell else (lines, failed)
+    if shell:
+        return _Sandbox([shell, *lines], failed=True, shell_is_safe=False)
+    return _Sandbox(lines, failed, shell_is_safe=checked)
 
 
-def _hook_problems(home: Path, source: Source) -> list[str]:
-    """Why sessions would not get the shared memory, one line per reason."""
-    found = []
-    if python := store_rules.python_problem():  # the hook starts with the pinned PATH
+@dataclass(frozen=True)
+class _Hooks:
+    """Why sessions would not get what each hook of the plugin gives, one line per reason."""
+
+    memory: list[str]
+    guard: list[str]
+    state: HookState | None  # None when Codex did not say
+
+
+def _plugin_hooks(home: Path, package: Path) -> _Hooks:
+    memory, guard = [], []
+    if python := store_rules.python_problem():  # the hooks start with the pinned PATH
         until = f"until the first one there is {store_rules.PYTHON_NEEDED}"
-        found.append(f"{python}; the hook skips the memory block {until}")
+        memory.append(f"{python}; the hook skips the memory block {until}")
+        guard.append(f"{python}; the guard hook refuses every call {until}")
     try:
-        expected = hook_state.expected_keys(source.root / PACKAGE)
+        expected = hook_state.expected_keys(package)
         state = hook_state.load(home, (home, Path.cwd()))
     except CovenError as error:
-        return [*found, f"Codex did not say which hooks it runs: {error}"]
-    return found + hook_state.problems(state, expected)
+        silent = f"Codex did not say which hooks it runs: {error}"
+        return _Hooks([*memory, silent], [*guard, silent], None)
+    guards = [key for key in expected if GUARD_EVENT in key]
+    others = [key for key in expected if GUARD_EVENT not in key]
+    memory += hook_state.problems(state, others)
+    guard += hook_state.problems(state, guards)
+    return _Hooks(memory, guard, state)
+
+
+def _guard_report(hooks: _Hooks, package: Path, *, shell_is_safe: bool) -> tuple[list[str], bool]:
+    """What stands between a session and production, and whether doctor fails for it."""
+    shell = [] if shell_is_safe else [OPEN_SHELL]
+    if plugin := [*hooks.guard, *shell]:
+        lines = ["Guard hook: not active", *plugin]
+    else:
+        lines = [
+            "Guard hook: active in sessions started from now on, but it can be skipped",
+            GUARD_SKIPPED_BY,
+        ]
+    if hooks.state is None:
+        return [*lines, "Managed guard hook: unknown", UNGUARDED], True
+    copy, failed = _managed_report(hooks.state.requirements, package, shell)
+    return [*lines, *copy, *_changed_calls(hooks.state)], bool(plugin) or failed
+
+
+def _managed_report(
+    requirements: Mapping[str, object] | None, package: Path, shell: list[str]
+) -> tuple[list[str], bool]:
+    installed = managed.is_installed(requirements)
+    differs = managed.problems(requirements, package, managed.ROOT) if installed else []
+    python = managed.python_problem()
+    found = [*([python] if python else []), *differs, *(shell if installed else [])]
+    if installed and not found:
+        return [
+            "Managed guard hook: active in sessions started from now on",
+            "Guarded production: best effort, see docs/known-gaps.md",
+        ], False
+    lines = [f"Managed guard hook: {'has problems' if installed else 'not installed'}", *found]
+    if python is None and (differs or not installed):
+        lines += _install_managed(package)
+    return [*lines, UNGUARDED], installed
+
+
+def _install_managed(package: Path) -> list[str]:
+    """How a person installs the managed copy or brings it up to date; coven never runs this."""
+    theirs = managed.holds_other_text(managed.ROOT)
+    lines = [
+        "To install or update it, read this command and run it:",
+        managed.install_command(package, write_file=not theirs),
+    ]
+    if theirs:
+        lines += [
+            f"{managed.ROOT / managed.FILE} holds another text, which that command leaves alone. "
+            "After the command, merge this into it:",
+            managed.REQUIREMENTS.removesuffix("\n"),
+            "Take care: a file that does not parse stops Codex for every user.",
+        ]
+    return lines
+
+
+def _changed_calls(state: HookState) -> list[str]:
+    """What can make a call do something else than the call the guard judged."""
+    keys = dict.fromkeys(key for keys in state.rewriters.values() for key in keys)
+    return [
+        *(f"{one_line(key)} can change a call after coven judged it" for key in keys),
+        *(
+            f"commands in {one_line(str(folder))} get their own {one_line(', '.join(names))}"
+            for folder, names in state.variables.items()
+            if names
+        ),
+    ]
 
 
 def _after_install(home: Path) -> None:
     print(
-        "Codex runs coven's hooks only after you review them: open codex, run /hooks and review "
-        "coven's hooks. Sessions already open stay as they are."
+        "Codex runs coven's hooks only after you review them, so sessions are not guarded until "
+        "reviewed: open codex, run /hooks and review coven's hooks. Sessions already open stay as "
+        "they are."
     )
     # The install has worked by now: a report that cannot be made must not read as a failed setup.
     try:
-        lines = _sandbox_report(home)[0]
+        lines = _sandbox_report(home).lines
     except (OSError, UnicodeDecodeError) as error:
         lines = [f"Store writes: unknown; {error}"]
     print("\n".join(lines))
@@ -749,6 +850,12 @@ def _after_undo(home: Path) -> None:
     rules = store_rules.rules_file(home)
     if rules.exists():
         print(f"The rules file is yours; to remove it: rm {shlex.quote(str(rules))}")
+    if managed.is_on_disk(managed.ROOT):
+        remove_file, remove_copy = managed.removal_commands()
+        if managed.holds_other_text(managed.ROOT):
+            remove_file = f"take coven's lines out of {managed.ROOT / managed.FILE}"
+        print("The managed guard hook is root's and stays; to remove it, in this order:")
+        print(f"{remove_file}\n{remove_copy}")
 
 
 def setup(*, yes: bool, undo: bool) -> int:
@@ -788,8 +895,10 @@ def doctor() -> int:
         _minimum(home)
         _ready(home, source, owns_plugin=owned is not None and owned.plugin)
         print("Coven native Codex local development configuration ready")
-        if problems := _hook_problems(home, source):
-            print("\n".join(["Shared memory: not active", *problems]))
+        package = source.root / PACKAGE
+        hooks = _plugin_hooks(home, package)
+        if hooks.memory:
+            print("\n".join(["Shared memory: not active", *hooks.memory]))
         else:
             print("Shared memory: active in sessions started from now on")
         if not store_rules.has_git():  # the hook still gives the memory, under another name
@@ -797,9 +906,10 @@ def doctor() -> int:
                 f"no git in {store_rules.SEARCHED}, so the memory block names the project by its "
                 "folder"
             )
-        report, unsafe = _sandbox_report(home)
-        print("\n".join(report))
+        sandbox = _sandbox_report(home)
+        guard, unguarded = _guard_report(hooks, package, shell_is_safe=sandbox.shell_is_safe)
+        print("\n".join([*sandbox.lines, *guard]))
     except (OSError, UnicodeDecodeError) as error:
         raise CovenError(f"native Codex doctor failed: {error}") from error
-    print("Guarded production and persistent GM/PM: unsupported")
-    return 1 if problems or unsafe else 0
+    print("Persistent GM/PM: unsupported")
+    return 1 if hooks.memory or sandbox.failed or unguarded else 0

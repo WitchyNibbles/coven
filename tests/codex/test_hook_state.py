@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from coven.codex import hook_state
+from coven.codex import hook_state, managed
 from coven.codex.app_server import AppServerError
 from coven.codex.hook_state import HookState, ListedHook
 from coven.errors import CovenError
@@ -22,7 +22,7 @@ PROJECT = Path("/scratch/project")
 
 
 def _state(*hooks: ListedHook, folder: Path = HOME) -> HookState:
-    return HookState({folder: hooks})
+    return HookState({folder: hooks}, requirements=None, rewriters={}, variables={})
 
 
 def _hook(*, enabled: bool = True, trust: str = "trusted") -> ListedHook:
@@ -67,7 +67,10 @@ def test_a_hook_that_will_not_run_is_a_problem(hook: ListedHook, said: str) -> N
 
 
 def test_the_same_problem_in_two_folders_is_said_once() -> None:
-    state = HookState({HOME: (_hook(trust="modified"),), PROJECT: (_hook(trust="modified"),)})
+    modified = (_hook(trust="modified"),)
+    state = HookState(
+        {HOME: modified, PROJECT: modified}, requirements=None, rewriters={}, variables={}
+    )
 
     assert len(hook_state.problems(state, [KEY])) == 1
 
@@ -105,10 +108,15 @@ def test_keys_count_every_group_and_handler(tmp_path: Path) -> None:
 
 @dataclass
 class FakeServer:
-    """`hooks/list` as Codex 0.179.0 answers it: one entry per folder asked, echoed as sent."""
+    """What Codex 0.179.0 answers: `hooks/list` with one entry per folder asked, echoed as sent,
+    `configRequirements/read`, and `config/read` for one folder."""
 
     listed: dict[str, list[dict[str, object]]] = field(default_factory=dict)
-    answer: dict[str, object] | None = None
+    policies: dict[str, object] = field(default_factory=dict)  # a folder's shell_environment_policy
+    requirements: dict[str, object] | None = None
+    answers: dict[str, dict[str, object]] = field(
+        default_factory=dict
+    )  # in place of the right ones
     started: list[tuple[list[str], Path, str]] = field(default_factory=list)
     asked: list[object] = field(default_factory=list)
 
@@ -119,22 +127,40 @@ class FakeServer:
         self.started.append((list(argv), cwd, env["CODEX_HOME"]))
         yield self
 
-    def call(self, method: str, params: Mapping[str, object]) -> dict[str, object]:
+    def call(self, method: str, params: Mapping[str, object] | None = None) -> dict[str, object]:
+        if method in self.answers:
+            return self.answers[method]
+        if method == "configRequirements/read":
+            assert params is None
+            return {"supportsIndependentSpeedModes": True, "requirements": self.requirements}
+        assert params is not None
+        if method == "config/read":
+            return {"config": self.config(str(params["cwd"])), "origins": {}}
         assert method == "hooks/list"
         folders = params["cwds"]
         assert isinstance(folders, list)
         self.asked.append(folders)
-        if self.answer is not None:
-            return self.answer
         data = [
             {"cwd": folder, "hooks": self.listed.get(folder, []), "warnings": [], "errors": []}
             for folder in folders
         ]
         return {"data": data}
 
+    def config(self, folder: str) -> dict[str, object]:
+        unset = {"inherit": None, "set": None}
+        return {"model": None, "shell_environment_policy": self.policies.get(folder, unset)}
+
 
 def _listed(trust: str = "trusted") -> dict[str, object]:
     return {"key": KEY, "enabled": True, "trustStatus": trust, "eventName": "sessionStart"}
+
+
+def _before_tool(
+    key: str, trust: str = "trusted", *, enabled: bool = True, command: str = "/usr/bin/true"
+) -> dict[str, object]:
+    return {"key": key, "enabled": enabled, "trustStatus": trust, "eventName": "preToolUse"} | {
+        "command": command
+    }
 
 
 @pytest.fixture
@@ -188,7 +214,7 @@ def test_a_project_that_turns_hooks_off_is_named(server: FakeServer) -> None:
 def test_an_answer_with_a_missing_field_is_an_error_that_names_it(
     server: FakeServer, answer: dict[str, object], named: str
 ) -> None:
-    server.answer = answer
+    server.answers = {"hooks/list": answer}
 
     with pytest.raises(CovenError, match=f"hooks/list.*{named}"):
         hook_state.load(HOME, [HOME])
@@ -206,3 +232,98 @@ def test_an_app_server_that_fails_is_not_hidden(monkeypatch: pytest.MonkeyPatch)
 
     with pytest.raises(AppServerError, match="exit status 3"):
         hook_state.load(HOME, [HOME])
+
+
+def test_load_gives_what_codex_reads_of_the_requirements(server: FakeServer) -> None:
+    assert hook_state.load(HOME, [HOME]).requirements is None
+
+    server.requirements = {"featureRequirements": {"hooks": True}}
+
+    assert hook_state.load(HOME, [HOME]).requirements == server.requirements
+
+
+GATE_KEY = "coven@coven-native:hooks/hooks.json:pre_tool_use:0:0"
+MANAGED_KEY = "/etc/codex/coven:pre_tool_use:{}:0"
+
+
+def test_the_other_hooks_that_can_rewrite_a_call_are_named_per_folder(server: FakeServer) -> None:
+    mine = "/scratch/codex/hooks.json:pre_tool_use:0:0"
+    server.listed = {
+        str(HOME): [
+            _listed(),
+            _before_tool(GATE_KEY),
+            _before_tool(MANAGED_KEY.format(0), "managed", command=managed.COMMAND),
+            _before_tool(mine),
+        ],
+        # The key of a managed hook holds the folder of the file, also when it is not coven's.
+        str(PROJECT): [_before_tool(MANAGED_KEY.format(1), "managed")],
+    }
+
+    state = hook_state.load(HOME, [HOME, PROJECT])
+
+    assert state.rewriters == {HOME: (mine,), PROJECT: (MANAGED_KEY.format(1),)}
+
+
+@pytest.mark.parametrize(
+    "hook",
+    [
+        _before_tool("mine:pre_tool_use:0:0", "untrusted"),
+        _before_tool("mine:pre_tool_use:0:0", "modified"),
+        _before_tool("mine:pre_tool_use:0:0", enabled=False),
+        _before_tool("mine:post_tool_use:0:0") | {"eventName": "postToolUse"},
+    ],
+    ids=["untrusted", "modified", "off", "another event"],
+)
+def test_a_hook_that_does_not_run_before_a_call_rewrites_none(
+    server: FakeServer, hook: dict[str, object]
+) -> None:
+    server.listed = {str(HOME): [hook]}
+
+    assert hook_state.load(HOME, [HOME]).rewriters == {HOME: ()}
+
+
+def test_a_hook_of_a_user_with_the_managed_command_is_not_coven_s(server: FakeServer) -> None:
+    """It is trusted by its command line alone, and could be another file by then."""
+    server.listed = {str(HOME): [_before_tool("mine:pre_tool_use:0:0", command=managed.COMMAND)]}
+
+    assert hook_state.load(HOME, [HOME]).rewriters == {HOME: ("mine:pre_tool_use:0:0",)}
+
+
+def test_only_the_names_of_a_folder_s_own_variables_are_kept(server: FakeServer) -> None:
+    server.policies = {
+        str(HOME): {"inherit": "core", "set": None},
+        str(PROJECT): {"set": {"PATH": "/secret-1", "HOME": "/secret-2"}},
+    }
+
+    state = hook_state.load(HOME, [HOME, PROJECT])
+
+    assert state.variables == {HOME: (), PROJECT: ("HOME", "PATH")}
+    assert "secret" not in repr(state)
+
+
+@pytest.mark.parametrize(
+    ("method", "answer", "named"),
+    [
+        ("configRequirements/read", {}, "requirements"),
+        ("configRequirements/read", {"requirements": []}, "requirements"),
+        ("config/read", {}, "config"),
+        ("config/read", {"config": {}}, "shell_environment_policy"),
+        ("config/read", {"config": {"shell_environment_policy": "x"}}, "shell_environment_policy"),
+        ("config/read", {"config": {"shell_environment_policy": {}}}, "set"),
+        ("config/read", {"config": {"shell_environment_policy": {"set": ["hush"]}}}, "set"),
+        (
+            "hooks/list",
+            {"data": [{"cwd": str(HOME), "hooks": [_listed() | {"eventName": 1}]}]},
+            "e",
+        ),
+    ],
+)
+def test_an_answer_that_cannot_be_read_is_an_error_without_its_values(
+    server: FakeServer, method: str, answer: dict[str, object], named: str
+) -> None:
+    server.answers = {method: answer}
+
+    with pytest.raises(CovenError, match=f"{method} gave no usable `{named}") as raised:
+        hook_state.load(HOME, [HOME])
+
+    assert "hush" not in str(raised.value)

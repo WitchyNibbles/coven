@@ -1,4 +1,4 @@
-"""Which of coven's hooks Codex will run, as `hooks/list` of its app-server reports them."""
+"""Which hooks Codex will run and what else decides about a call, as its app-server reports it."""
 
 from __future__ import annotations
 
@@ -9,13 +9,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from coven.codex import runner
+from coven.codex import managed, runner
 from coven.codex.app_server import app_server
 from coven.codex.content import HOOKS
 from coven.errors import CovenError
 
 PLUGIN: Final = "coven@coven-native"
 ARGV: Final = ("codex", "app-server", "--stdio")
+LIST: Final = "hooks/list"
+REQUIREMENTS: Final = "configRequirements/read"
+CONFIG: Final = "config/read"
+RUNS: Final = ("trusted", "managed")  # the trust of a hook that Codex does run
 
 
 @dataclass(frozen=True)
@@ -27,7 +31,10 @@ class ListedHook:
 
 @dataclass(frozen=True)
 class HookState:
-    hooks: Mapping[Path, tuple[ListedHook, ...]]  # per folder asked about
+    hooks: Mapping[Path, tuple[ListedHook, ...]]  # per folder asked about, like the two below
+    requirements: Mapping[str, object] | None  # of the machine's file; None without one
+    rewriters: Mapping[Path, tuple[str, ...]]  # keys of the hooks that can change a call
+    variables: Mapping[Path, tuple[str, ...]]  # names Codex sets for commands, never their values
 
 
 def expected_keys(package: Path) -> tuple[str, ...]:
@@ -46,18 +53,46 @@ def _snake(event: str) -> str:
 
 
 def load(home: Path, folders: Sequence[Path]) -> HookState:
-    """Ask the Codex of `home` which hooks a session started in each folder would have."""
+    """Ask the Codex of `home` what a session started in each folder would have."""
     asked = tuple(dict.fromkeys(folders))
     env = runner.environment(home)
     with app_server(ARGV, cwd=home, env=env, timeout=runner.TIMEOUT) as server:
-        answer = server.call("hooks/list", {"cwds": [str(folder) for folder in asked]})
+        answer = server.call(LIST, {"cwds": [str(folder) for folder in asked]})
+        limits = server.call(REQUIREMENTS)
+        configs = {folder: server.call(CONFIG, {"cwd": str(folder)}) for folder in asked}
     listed = {
-        _field(entry, "cwd", str): tuple(map(_hook, _records(entry, "hooks")))
-        for entry in _records(answer, "data")
+        _field(entry, "cwd", str): _records(entry, "hooks") for entry in _records(answer, "data")
     }
     if unanswered := [str(folder) for folder in asked if str(folder) not in listed]:
         raise CovenError(f"codex app-server hooks/list did not answer for {unanswered[0]}")
-    return HookState({folder: listed[str(folder)] for folder in asked})
+    records = {folder: listed[str(folder)] for folder in asked}
+    return HookState(
+        hooks={folder: tuple(map(_hook, found)) for folder, found in records.items()},
+        requirements=_optional(limits, "requirements", REQUIREMENTS),
+        rewriters={
+            folder: tuple(_hook(record).key for record in found if _can_rewrite(record))
+            for folder, found in records.items()
+        },
+        variables={folder: _variable_names(config) for folder, config in configs.items()},
+    )
+
+
+def _can_rewrite(record: Mapping[str, object]) -> bool:
+    """Whether a hook that is not coven's runs before a call: what it returns replaces the call
+    that coven's guard judged."""
+    hook = _hook(record)
+    if _field(record, "eventName", str) != "preToolUse":
+        return False
+    from_coven = hook.key.startswith(f"{PLUGIN}:") or (
+        hook.trust == "managed" and record.get("command") == managed.COMMAND
+    )
+    return hook.enabled and hook.trust in RUNS and not from_coven
+
+
+def _variable_names(answer: Mapping[str, object]) -> tuple[str, ...]:
+    config = _field(answer, "config", dict, CONFIG)
+    policy = _field(config, "shell_environment_policy", dict, CONFIG)
+    return tuple(sorted(_optional(policy, "set", CONFIG) or {}))
 
 
 def _hook(record: Mapping[str, object]) -> ListedHook:
@@ -68,12 +103,19 @@ def _hook(record: Mapping[str, object]) -> ListedHook:
     )
 
 
-def _field[T](record: Mapping[str, object], name: str, kind: type[T]) -> T:
-    return runner.as_type(record.get(name), kind, _unusable(name))
+def _field[T](record: Mapping[str, object], name: str, kind: type[T], method: str = LIST) -> T:
+    return runner.as_type(record.get(name), kind, _unusable(name, method))
 
 
-def _unusable(name: str) -> str:
-    return f"codex app-server hooks/list gave no usable `{name}`"
+def _optional(record: Mapping[str, object], name: str, method: str) -> dict[str, object] | None:
+    """An object, or None where Codex answers null. An answer without the field is no answer."""
+    if name in record and record[name] is None:
+        return None
+    return _field(record, name, dict, method)
+
+
+def _unusable(name: str, method: str = LIST) -> str:
+    return f"codex app-server {method} gave no usable `{name}`"
 
 
 def _records(record: Mapping[str, object], name: str) -> list[dict[str, object]]:
