@@ -311,7 +311,8 @@ and fix-round diffs need it.
   paste accumulated prior-task summaries ("state after Tasks 1-3") into
   later dispatches — a real session's dispatch hit 42k chars of which 99%
   was pasted history. A fresh subagent needs its task, its known traps, the
-  interfaces it touches, and the global constraints. Nothing else.
+  refused-calls rule in a project manager session, the interfaces it touches,
+  and the global constraints. Nothing else.
 - The dispatch carries the no-subagents contract (it is in the
   implementer template): the implementer never dispatches subagents —
   not helpers, and never a reviewer. Review arrives from you, after the
@@ -325,19 +326,19 @@ and fix-round diffs need it.
   ledger — fix-loop rounds 1-3 resume this child by passing it to `subagent`
   as `sessionID`.
 - Dispatch implementers in parallel only for independent tasks, each with its own files or its own
-  worktree; otherwise one at a time. With a worktree each, review each branch, then bring its commits
-  into this one with `git cherry-pick` and run the fast check on the result. In a shared worktree,
-  commits mix and another task's open edits make a check `dirty=yes`: wait until all have reported,
-  resume each implementer to run its check again and append the receipt, and review the tasks as one
-  package with every brief and every report.
+  worktree, made from this branch's HEAD; otherwise one at a time. With a worktree each, review each
+  branch, then bring its commits into this one with `git cherry-pick` and run the fast check on the
+  result. In a shared worktree, commits mix and another task's open edits make a check `dirty=yes`:
+  wait until all have reported, resume each implementer to run its check again and append the
+  receipt, and review the tasks as one package with every brief and every report.
 
 Template: [implementer-prompt.md](implementer-prompt.md)
 
 ### 2. Handle the report
 
-Read the choices the report lists, after a fix round too. One about behaviour, or a question about
-permissions, security or secrets, goes through the same rule as your own (in a project manager
-session, the `Decisions` steps), before the review.
+Read the choices the report lists, after a fix round too. One about behaviour, permissions, security
+or secrets, and any question, goes through the same rule as your own (in a project manager session,
+the `Decisions` steps), before the review.
 
 Implementer subagents report one of four statuses. Handle each appropriately:
 

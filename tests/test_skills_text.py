@@ -401,12 +401,17 @@ def test_manager_reads_the_doctor_refusals_and_the_hook_note() -> None:
     text = body("manager")
     for needle in (
         "guard refusals",
-        "has no `BLOCKED`",
         "coven memory init",
         "coven approve --revoke <id>",
         "pre-commit hook is older than coven's",
     ):
         assert needle in text, needle
+    assert (
+        "A refusal is the guard working, not a problem. One about a command's form never comes back"
+        " to you. One about the action (a production target, a secret, a write to a protected place)"
+        " that has no `BLOCKED`, `QUESTION` or `PROD-STEP` from its PM may be a PM that went around"
+        " it: ask that PM about it (`coven guard explain` shows the rule that refused it)."
+    ) in flat(MANAGER_SOURCES["claude"])
 
 
 def section_of(text: str, start: str, end: str) -> str:
@@ -1619,7 +1624,10 @@ def test_the_development_skill_searches_for_traps_before_it_dispatches(harness: 
     assert "at most 5 lines, each the trap and how to avoid it" in dispatch
     assert "With none, leave the part out" in dispatch
     # The rule that a dispatch holds nothing else has to let the traps through.
-    assert "A fresh subagent needs its task, its known traps," in dispatch
+    assert (
+        "A fresh subagent needs its task, its known traps, the refused-calls rule in a project"
+        " manager session, the interfaces it touches, and the global constraints. Nothing else."
+    ) in dispatch
     review = section(path, "### 3. Review the task", "### 4. The fix loop")
     assert "the `## Known traps` lines its implementer got" in review
 
@@ -1636,9 +1644,9 @@ def test_the_implementer_template_has_the_optional_traps_after_the_context(harne
 def test_the_implementer_template_has_a_place_for_the_two_kinds_of_refusal(harness: str) -> None:
     path = TEMPLATE_FOLDERS[harness] / "implementer-prompt.md"
     assert (
-        '## Refused Calls [In a project manager session: both kinds of the role\'s "Refused calls"'
-        ' part, word for word, with "report it as BLOCKED" for sending it to the GM. Else leave this'
-        " part out]"
+        '## Refused Calls [In a project manager session: the role\'s "Refused calls" part word for'
+        ' word, from "The hook\'s message" to the end of the second kind, with "report it as BLOCKED"'
+        " for sending it to the GM. Else leave this part out]"
     ) in section(path, "## Known traps", "## Before You Begin")
 
 
@@ -2014,8 +2022,8 @@ FORM_REFUSAL = (
     " refuses, and a second refusal, are the first kind."
 )
 ROLE_AGENTS_REFUSAL = (
-    "Your role agents follow the same rule: put both kinds in their prompts, and a refusal of the"
-    " first kind comes back to you."
+    "Your role agents follow the same rule: put the doubt rule and both kinds in every prompt, a"
+    " reviewer's or explorer's too, and a refusal of the first kind comes back to you."
 )
 
 
@@ -2115,11 +2123,12 @@ def test_the_gm_never_has_an_approved_call_reworded() -> None:
 
 PARALLEL_IMPLEMENTERS = (
     "- Dispatch implementers in parallel only for independent tasks, each with its own files or its"
-    " own worktree; otherwise one at a time. With a worktree each, review each branch, then bring"
-    " its commits into this one with `git cherry-pick` and run the fast check on the result. In a"
-    " shared worktree, commits mix and another task's open edits make a check `dirty=yes`: wait"
-    " until all have reported, resume each implementer to run its check again and append the"
-    " receipt, and review the tasks as one package with every brief and every report."
+    " own worktree, made from this branch's HEAD; otherwise one at a time. With a worktree each,"
+    " review each branch, then bring its commits into this one with `git cherry-pick` and run the"
+    " fast check on the result. In a shared worktree, commits mix and another task's open edits make"
+    " a check `dirty=yes`: wait until all have reported, resume each implementer to run its check"
+    " again and append the receipt, and review the tasks as one package with every brief and every"
+    " report."
 )
 
 
@@ -2145,8 +2154,8 @@ def test_in_a_pm_session_the_roles_decisions_win_over_rulings_not_stalls(harness
 def test_the_controller_checks_the_choices_before_it_reads_the_status(harness: str) -> None:
     before = section(SDD_SOURCES[harness], "### 2. Handle the report", "**DONE:**")
     assert (
-        "Read the choices the report lists, after a fix round too. One about behaviour, or a"
-        " question about permissions, security or secrets, goes through the same rule as your own"
+        "Read the choices the report lists, after a fix round too. One about behaviour,"
+        " permissions, security or secrets, and any question, goes through the same rule as your own"
         " (in a project manager session, the `Decisions` steps), before the review."
     ) in before
 

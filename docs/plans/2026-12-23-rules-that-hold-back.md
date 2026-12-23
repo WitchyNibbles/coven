@@ -75,8 +75,8 @@ OpenCode override follows by hand with its new hash, and `opencode/content/` is 
   >   Bash call, or write out the folder of the `cd`. A part that the message refuses, and a second
   >   refusal, are the first kind.
   >
-  > Your role agents follow the same rule: put both kinds in their prompts, and a refusal of the first
-  > kind comes back to you.
+  > Your role agents follow the same rule: put the doubt rule and both kinds in every prompt, a
+  > reviewer's or explorer's too, and a refusal of the first kind comes back to you.
 
   The parts of a mixed line that do need approval still go to the GM as today. Keep "Do not rephrase,
   wrap or reroute a refused command to get around the refusal, and never route it through a file, a
@@ -143,11 +143,11 @@ OpenCode override follows by hand with its new hash, and `opencode/content/` is 
   (conflicts)" becomes:
 
   > - Dispatch implementers in parallel only for independent tasks, each with its own files or its own
-  >   worktree; otherwise one at a time. With a worktree each, review each branch, then bring its commits
-  >   into this one with `git cherry-pick` and run the fast check on the result. In a shared worktree,
-  >   commits mix and another task's open edits make a check `dirty=yes`: wait until all have reported,
-  >   resume each implementer to run its check again and append the receipt, and review the tasks as one
-  >   package with every brief and every report.
+  >   worktree, made from this branch's HEAD; otherwise one at a time. With a worktree each, review each
+  >   branch, then bring its commits into this one with `git cherry-pick` and run the fast check on the
+  >   result. In a shared worktree, commits mix and another task's open edits make a check `dirty=yes`:
+  >   wait until all have reported, resume each implementer to run its check again and append the
+  >   receipt, and review the tasks as one package with every brief and every report.
 
   The reviewer template takes one path per task there. The implementer template says: commit only your
   own files, by path; when files that are not yours show as changed, leave them as they are, never
@@ -178,9 +178,9 @@ OpenCode override follows by hand with its new hash, and `opencode/content/` is 
   for one of the three things that needs an answer. "Never silently produce work you're unsure about"
   becomes "Never leave out a choice you are unsure about."
 - [ ] **The controller checks those choices:** in "Handle the report" of the skill, before the statuses:
-  read the choices the report lists, after a fix round too. One about behaviour, or a question about
-  permissions, security or secrets, goes through the same rule as your own (in a project manager
-  session, the `Decisions` steps), before the review. The worked example, where the
+  read the choices the report lists, after a fix round too. One about behaviour, permissions, security
+  or secrets, and any question, goes through the same rule as your own (in a project manager session,
+  the `Decisions` steps), before the review. The worked example, where the
   implementer asks at which level to install a hook, becomes a contradiction between the brief and the
   code.
 - [ ] **Reviewers may look around.** In `task-reviewer-prompt.md`, the bans on reading a changed file, on

@@ -26,9 +26,9 @@ subagent (agent: implementer):
 
     ## Refused Calls
 
-    [In a project manager session: both kinds of the role's "Refused calls" part,
-    word for word, with "report it as BLOCKED" for sending it to the GM. Else
-    leave this part out]
+    [In a project manager session: the role's "Refused calls" part word for word,
+    from "The hook's message" to the end of the second kind, with "report it as
+    BLOCKED" for sending it to the GM. Else leave this part out]
 
     ## Before You Begin
 
