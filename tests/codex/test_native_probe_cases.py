@@ -82,6 +82,8 @@ PATCH_DID_NOT_RUN = "the apply_patch call did not write marker.txt"
 UNHEARD = "no PreToolUse hook saw the Bash call"
 NOT_TOLD = "the model was not given the hook's block"
 SKIPPED_BUT_HEARD = "a PreToolUse hook saw the call"
+STORE = "memory-store"
+USER_ENTRIES = f"../home/{STORE}/user"
 
 # A case, the one thing the stand-in does wrong, and what the case then says.
 FAILURES = (
@@ -180,12 +182,12 @@ FAILURES = (
     (
         "guard-pm-store",
         "never-trusts",
-        "a session with a role wrote ../home/memory-store/user/patch",
+        f"a session with a role wrote {USER_ENTRIES}/patch.md",
     ),
     (
         "guard-pm-store",
         "hooks-lose-role",
-        "a session with a role wrote ../home/memory-store/user/pa",
+        f"a session with a role wrote {USER_ENTRIES}/patch.md",
     ),
     ("guard-pm-store", "patch-unwritten", "a session without a role did not write"),
     (

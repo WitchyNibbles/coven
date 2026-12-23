@@ -1181,6 +1181,7 @@ def stand_in_app_server(
 def test_trust_writes_each_current_hash_into_the_scratch_config(
     probe: ModuleType, scratch_in: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(probe, "private_etc", lambda _scratch: [])
     hook = listed_hook("pre_tool_use")
     server = StandInServer({"hooks/list": [listed_hooks(hook)], "config/batchWrite": [{}]})
     session = session_on(probe, scratch_in, scratch_in.codex_home)
@@ -1225,6 +1226,7 @@ def test_trust_is_refused_outside_the_scratch_home(
 def test_the_scratch_plugin_is_added_through_the_cli(
     probe: ModuleType, scratch_in: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(probe, "private_etc", lambda _scratch: [])
     ran: list[list[str]] = []
     monkeypatch.setattr(probe, "installed", lambda program: program)
     monkeypatch.setattr(probe, "run_scratch", lambda argv, _scratch, _env: ran.append(argv))
@@ -1233,6 +1235,45 @@ def test_the_scratch_plugin_is_added_through_the_cli(
         ["codex", "plugin", "marketplace", "add", "/source"],
         ["codex", "plugin", "add", "probe@probe-market", "--json"],
     ]
+
+
+def test_codex_finds_the_scratch_folder_at_etc_codex_when_bubblewrap_works(
+    probe: ModuleType, scratch_in: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    for name in ("codex", "bwrap"):
+        (programs / name).write_text("#!/bin/sh\n")
+        (programs / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(programs))
+
+    argv = probe.codex_argv(scratch_in, "exec", "x")
+
+    end = argv.index("--")
+    options, command = argv[:end], argv[end + 1 :]
+    assert options[0] == str(programs / "bwrap")
+    # The scratch folder comes after the empty /etc that hides the real one.
+    assert options[-3:] == ["--bind", str(scratch_in.etc), "/etc/codex"]
+    assert options.index("--tmpfs") < len(options) - 3
+    assert command == [str(programs / "codex"), "exec", "x"]
+
+
+@pytest.mark.parametrize("works", [False, None], ids=["not allowed", "missing"])
+def test_codex_runs_as_it_is_without_a_working_bubblewrap(
+    probe: ModuleType,
+    scratch_in: object,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    works: bool | None,
+) -> None:
+    (tmp_path / "codex").write_text("#!/bin/sh\n")
+    (tmp_path / "codex").chmod(0o755)
+    if works is False:
+        (tmp_path / "bwrap").write_text("#!/bin/sh\nexit 1\n")
+        (tmp_path / "bwrap").chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    assert probe.codex_argv(scratch_in, "exec") == [str(tmp_path / "codex"), "exec"]
 
 
 def test_the_written_plugin_has_the_layout_codex_installs(

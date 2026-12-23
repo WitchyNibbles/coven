@@ -2016,7 +2016,7 @@ def test_doctor_names_the_hooks_that_can_change_a_judged_call(
     native: FakeCodex, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert _setup() == 0
-    key = "/home/me/.codex/hooks.json:pre_tool_use:0:0\n\x1b[2J"
+    key = "/scratch/codex/hooks.json:pre_tool_use:0:0\n\x1b[2J"
     native.other_hooks = [
         {"key": key, "enabled": True, "eventName": "preToolUse"}
         | {"trustStatus": "trusted", "command": "/usr/bin/true"}
@@ -2026,7 +2026,7 @@ def test_doctor_names_the_hooks_that_can_change_a_judged_call(
 
     assert code == 0
     (line,) = [line for line in lines if "can change a call after coven judged it" in line]
-    assert line.startswith("/home/me/.codex/hooks.json:pre_tool_use:0:0")
+    assert line.startswith("/scratch/codex/hooks.json:pre_tool_use:0:0")
     assert line.isprintable()
 
 
