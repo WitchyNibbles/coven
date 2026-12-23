@@ -120,6 +120,16 @@ def hook_version(text: str) -> int | None:
     return int(found.group(1)) if found else None
 
 
+def global_git_configs() -> list[Path]:
+    """The user's git config files, there or not: the one GIT_CONFIG_GLOBAL names, else both that
+    git reads (git-config(1), FILES)."""
+    if (named := os.environ.get("GIT_CONFIG_GLOBAL")) is not None:
+        return [Path(named)] if named else []
+    configured = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(configured) if configured else Path.home() / ".config"
+    return [base / "git" / "config", Path.home() / ".gitconfig"]
+
+
 def is_store(path: Path) -> bool:
     """A git repo whose `.gitattributes` has the INDEX.md union rule `init` writes."""
     try:
@@ -162,6 +172,7 @@ def _run(path: Path, args: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
         for name, value in os.environ.items()
         if name not in REPO_VARIABLES and not name.startswith(PYTHON_PREFIX)
     }
+    env["PYTHONNOUSERSITE"] = "1"  # the same, for the user's own site-packages folder
     env["GIT_TERMINAL_PROMPT"] = "0"
     # A replace ref swaps the objects git reads without a commit: `is_guarded` must not be fooled.
     env["GIT_NO_REPLACE_OBJECTS"] = "1"

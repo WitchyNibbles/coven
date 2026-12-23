@@ -18,10 +18,12 @@ from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Final
 
-from coven import settings
+from coven import paths, settings
 from coven.codex import pinned, runner
+from coven.config import config_file, load_config
 from coven.doctor import PYTHON_MINIMUM
 from coven.errors import CovenError
+from coven.memory import store
 from coven.proc import run_reaped
 
 # Codex's workspace-write sandbox writes here; TMPDIR is added to it.
@@ -38,6 +40,12 @@ PYTHON_NEEDED: Final = "{}.{} or later".format(*PYTHON_MINIMUM)
 LOGIN_SHELLS: Final = ("bash", "zsh", "sh")
 # What coven's hook and the pinned line look up on the pinned PATH, outside the sandbox.
 PINNED_PROGRAMS: Final = ("python3", "git")
+# What a login shell reads before the line (bash(1) INVOCATION, zsh(1) STARTUP/SHUTDOWN FILES),
+# `.bashrc`, which the first of them mostly reads, and the config by which `sync`'s ssh may start a
+# program (`ProxyCommand`).
+HOME_FILES: Final = (".bash_profile", ".bash_login", ".profile", ".bashrc", ".ssh/config")
+ZSH_STARTUP: Final = (".zshenv", ".zprofile", ".zlogin")
+SHOWN: Final = 3  # the files one line of doctor names
 MAX_LINKS: Final = 40  # what Linux follows in one path
 
 
@@ -169,6 +177,14 @@ def _store_writes(
             "two memory commands run there; move it to where no session writes, or start Codex in a "
             "folder that does not hold it"
         )
+    if deciding := _changeable_deciding(coven, roots):
+        shown = ", ".join(map(str, deciding[:SHOWN]))
+        more = f" and {len(deciding) - SHOWN} more" if len(deciding) > SHOWN else ""
+        lines.append(
+            "Outside the sandbox: a session can change what decides which code coven's two memory "
+            f"commands run there: {shown}{more}; keep it out of `writable_roots`, and start Codex in "
+            "a folder that does not hold it"
+        )
     failed = bool(lines)
     released = coven is not None and allowed(*pinned.command_start(coven), *SAVE)
     other = None if coven is None else _other_version(home, coven)
@@ -178,7 +194,7 @@ def _store_writes(
         return [*lines, line, *filter(None, [other])], failed or unsafe or other is not None
     if other:
         return [*lines, other], True
-    if program:
+    if program or deciding:
         return lines, True
     if why := _missing_programs():
         return [*lines, f"Store writes: {why}, so the rule would not run coven"], wide
@@ -259,6 +275,27 @@ def _changeable_program(roots: Sequence[Path]) -> Path | None:
             if shutil.which(name, path=entry):
                 break
     return None
+
+
+def _changeable_deciding(coven: Path | None, roots: Sequence[Path]) -> list[Path]:
+    """What a session that writes `roots` could change, or create, of the files that decide what
+    the pinned line runs: the memory store, whose `.git` holds the hook and git's config, and the
+    configs that name the store, the plugin and what git and the login shell start."""
+    memory = load_config().memory_path
+    # A shim starts the plugin of this list, or would once there is one; another `coven` does not.
+    is_shim = coven is not None and pinned.started_coven(coven) != coven
+    zsh = Path(os.environ.get("ZDOTDIR") or Path.home())
+    files = [
+        *([paths.installed_plugins_file()] if is_shim else []),
+        *store.global_git_configs(),
+        *(Path.home() / name for name in HOME_FILES),
+        *(zsh / name for name in ZSH_STARTUP),
+    ]
+    return [
+        *([config_file()] if _changeable(config_file(), roots) else []),
+        *([memory] if _holds_or_is_in(memory, roots) else []),
+        *(file for file in files if _changeable(file, roots)),
+    ]
 
 
 def python_problem() -> str | None:

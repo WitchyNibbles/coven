@@ -282,11 +282,11 @@ def test_the_home_folder_is_told_to_ask_from_a_project(
 
     lines, failed = store_rules.report(codex.home, codex.user_home, shim)
 
-    assert lines == [
+    assert lines[-1] == (
         f"Store writes: no rule for {shim}, which Codex could change; "
         "start Codex in a project folder, and run this check there"
-    ]
-    assert not failed
+    )
+    assert failed  # it can also change coven's config, git's and the store
 
 
 OLD_PYTHON = "the first python3 in {0} is not 3.12 or later, or there is none"
@@ -508,6 +508,117 @@ def test_a_config_that_is_a_folder_is_said(codex: Codex) -> None:
 
     with pytest.raises(CovenError, match="Is a directory"):
         codex.report()
+
+
+# More than programs decides what the line runs: configs, the plugin list and the store itself.
+
+
+@pytest.fixture
+def at_home(codex: Codex, monkeypatch: pytest.MonkeyPatch) -> Codex:
+    """Every config in its default place under the user's home."""
+    for name in ("XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "GIT_CONFIG_GLOBAL", "ZDOTDIR"):
+        monkeypatch.delenv(name, raising=False)
+    return codex
+
+
+def _deciding(*places: Path) -> str:
+    return (
+        "Outside the sandbox: a session can change what decides which code coven's two memory "
+        f"commands run there: {', '.join(map(str, places))}; keep it out of `writable_roots`, and "
+        "start Codex in a folder that does not hold it"
+    )
+
+
+@pytest.mark.parametrize("ruled", [True, False], ids=["rule", "no rule"])
+@pytest.mark.parametrize(
+    ("root", "places"),
+    [
+        ("~/.config", [".config/coven/config.json", ".config/git/config"]),
+        ("~/.config/coven", [".config/coven/config.json"]),
+        ("~/.gitconfig", [".gitconfig"]),
+        ("~/.claude", [".claude/plugins/installed_plugins.json"]),
+        ("~/coven-memory", ["coven-memory"]),
+        ("~/coven-memory/.git", ["coven-memory"]),
+        ("~/.bash_profile", [".bash_profile"]),
+        ("~/.zshenv", [".zshenv"]),
+        ("~/.ssh", [".ssh/config"]),
+    ],
+)
+def test_what_decides_what_the_line_runs_must_be_out_of_reach(
+    at_home: Codex, tmp_path: Path, root: str, places: list[str], ruled: bool
+) -> None:
+    """None of these files exists: a session could create it."""
+    shim = _shim_of(at_home, tmp_path / "clone")
+    _writable(at_home, root)
+    at_home.answers({_pinned("memory", "save", "x", coven=shim): "allow"} if ruled else {})
+
+    line = _deciding(*(at_home.user_home / place for place in places))
+    assert at_home.report(shim) == ([line], True)
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "place"),
+    [
+        ("XDG_CONFIG_HOME", "{tools}", "{tools}/git/config"),
+        ("GIT_CONFIG_GLOBAL", "{tools}/gitconfig", "{tools}/gitconfig"),
+        ("CLAUDE_CONFIG_DIR", "{tools}", "{tools}/plugins/installed_plugins.json"),
+        ("CLAUDE_CODE_PLUGIN_CACHE_DIR", "{tools}", "{tools}/installed_plugins.json"),
+        ("ZDOTDIR", "{tools}", "{tools}/.zshenv, {tools}/.zprofile, {tools}/.zlogin"),
+    ],
+)
+def test_a_variable_moves_the_files_that_decide(
+    at_home: Codex, monkeypatch: pytest.MonkeyPatch, name: str, value: str, place: str
+) -> None:
+    tools = at_home.project / "tools"
+    shim = _shim_of(at_home, Path("/opt/clone"))
+    monkeypatch.setenv(name, value.format(tools=tools))
+
+    assert at_home.report(shim) == ([_deciding(Path(place.format(tools=tools)))], True)
+
+
+def test_git_reads_one_global_config_when_a_variable_names_it(
+    at_home: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    _writable(at_home, "~/.gitconfig")
+    at_home.answers({SAVE: "allow"})
+
+    assert at_home.report() == (["Store writes: without asking"], False)
+
+
+def test_the_store_that_covens_config_names_must_be_out_of_reach(at_home: Codex) -> None:
+    config = at_home.user_home / ".config/coven/config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"memory_path": str(at_home.project / "store")}))
+
+    assert at_home.report() == ([_deciding(at_home.project / "store")], True)
+
+
+def test_a_git_config_that_is_a_link_into_the_project_decides(at_home: Codex) -> None:
+    link = at_home.user_home / ".gitconfig"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(at_home.project / "gitconfig")
+
+    assert at_home.report() == ([_deciding(link)], True)
+
+
+@pytest.mark.parametrize("root", ["~/.claude", "~/.local/lib"])
+def test_a_folder_that_decides_nothing_keeps_the_rule(at_home: Codex, root: str) -> None:
+    """COVEN is no shim, so it reads no plugin list; no python of the line has a user site."""
+    _writable(at_home, root)
+    at_home.answers({SAVE: "allow"})
+
+    assert at_home.report() == (["Store writes: without asking"], False)
+
+
+def test_a_session_in_the_home_folder_gets_a_short_list(at_home: Codex) -> None:
+    lines, failed = store_rules.report(at_home.home, at_home.user_home, COVEN)
+
+    home = at_home.user_home
+    first = f"{home}/.config/coven/config.json, {home}/coven-memory, {home}/.config/git/config"
+    assert f" run there: {first} and " in lines[0]
+    assert len(lines) == 1
+    assert failed
 
 
 def test_a_changeable_program_is_said_without_a_coven_too(codex: Codex) -> None:

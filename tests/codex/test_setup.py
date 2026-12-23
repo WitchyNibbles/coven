@@ -1578,6 +1578,23 @@ def test_doctor_fails_when_a_session_can_change_the_pinned_python(
     assert not any("prefix_rule" in line for line in lines)
 
 
+def test_no_rule_is_printed_and_doctor_fails_for_a_store_that_a_session_writes(
+    native: FakeCodex, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = Path(os.environ["HOME"]) / ".config/coven/config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"memory_path": str(tmp_path / "work/store")}))
+
+    assert _setup() == 0
+    assert "prefix_rule" not in capsys.readouterr().out
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert any(f"run there: {tmp_path / 'work/store'};" in line for line in lines)
+    assert not any("prefix_rule" in line for line in lines)
+
+
 def test_doctor_fails_when_the_codex_config_cannot_be_read(
     native: FakeCodex, capsys: pytest.CaptureFixture[str]
 ) -> None:

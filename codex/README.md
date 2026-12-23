@@ -174,6 +174,14 @@ What the rule still trusts:
   clone a shim was written from even when the shim would start the plugin: with
   the rule, a session in that clone, in a folder of it or in a worktree inside it
   makes doctor fail.
+- The files that decide what the line runs and where it writes: the memory store
+  with its `.git`, coven's config, Claude Code's list of installed plugins (for the
+  shim), your global git config, `~/.ssh/config` and the startup files of bash and
+  zsh. Doctor exits 1 and prints no rule when a session here could change or create
+  one. So keep them out of `writable_roots`, the store too: the rule is what saves
+  without a prompt. Doctor does not see the files and programs those configs name
+  (git's `include.path`, ssh's `Include`, what a startup file sources, gpg's own
+  config), the libraries of `python3` and `git`, or the machine's config in `/etc`.
 
 Doctor reads the rules of your Codex home and of `.codex/rules` in the current
 folder and its parents up to the repo's root. It prints what they do:
@@ -187,6 +195,7 @@ folder and its parents up to the repo's root. It prints what they do:
 | `Store writes: no rule for <coven>, which Codex could change` | `coven` is missing, or in a folder a session here writes, or the plugin or clone it starts is within reach, and the line names that folder; from your home folder the line ends with what to do: start Codex in a project folder and check there |
 | `Store writes: no rule, <coven> starts <program>, not this version of coven, ...` | the line would run an older or another coven, most often the installed plugin; doctor exits 1 until it is updated |
 | `Outside the sandbox: a session can change <python3 or git>, which coven's memory hook and its two memory commands run there; ...` | the program the fixed `PATH` finds is, or links to, one that a session here can write; doctor exits 1 and prints no rule |
+| `Outside the sandbox: a session can change what decides which code coven's two memory commands run there: <files>; ...` | a session here can write or create a file of the last point above; doctor exits 1 and prints no rule. In your home folder it always says this: check from a project folder |
 | `Store writes: the first python3 in ... is not 3.12 or later, or there is none, so the rule would not run coven` | no rule is printed; without `git` there the line says `no git in ...` |
 | `Store writes: unknown, Codex cannot read <file>: ...` | a rules file does not parse; doctor exits 1 |
 | `Store writes: unknown; <reason>` | the rules could not be checked; doctor exits 1 |

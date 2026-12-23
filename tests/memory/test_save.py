@@ -9,6 +9,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import NamedTuple
@@ -893,6 +894,29 @@ def test_the_stores_hook_imports_nothing_from_a_pythonpath(
     memory.save()
 
     assert not (planted / "tempfile.ran").exists()
+    assert "](likes-tea.md)" in (memory.store / "user/INDEX.md").read_text(encoding="utf-8")
+
+
+def test_the_stores_hook_runs_nothing_from_the_user_site_folder(
+    memory: Memory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session may write there when the user makes it a writable folder of Codex."""
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    # The python of a virtual environment, which may run the tests, has no user site folder.
+    (programs / "python3").symlink_to(Path(sys.base_prefix) / "bin/python3")
+    monkeypatch.setenv("PATH", f"{programs}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.delenv("PYTHONNOUSERSITE", raising=False)
+    asked = [str(programs / "python3"), "-c", "import site; print(site.getusersitepackages())"]
+    site = Path(subprocess.run(asked, check=True, capture_output=True, text=True).stdout.strip())
+    assert site.is_relative_to(tmp_path)
+    site.mkdir(parents=True)
+    ran = tmp_path / "ran"
+    (site / "usercustomize.py").write_text(f"open({str(ran)!r}, 'w').close()\n")
+
+    memory.save()
+
+    assert not ran.exists()
     assert "](likes-tea.md)" in (memory.store / "user/INDEX.md").read_text(encoding="utf-8")
 
 

@@ -621,7 +621,11 @@ memory in a Codex home. The steps are in [codex/README.md](../codex/README.md).
 - A session that can write what the line runs can change what runs outside the sandbox: one started
   in your home folder can rewrite the shim in `~/.local/bin`. Doctor looks at the path of the shim
   or `coven` it names, at the plugin or clone that starts from there, and at the clone a shim was
-  written from. It does not see a change made before you run it, except to `bin/coven` itself.
+  written from. It also looks at the memory store, coven's config, the list of installed plugins,
+  your global git config, `~/.ssh/config` and the startup files of bash and zsh. It does not see a
+  change made before you run it, except to `bin/coven` itself, or the files and programs those
+  configs name (git's `include.path`, ssh's `Include`, what a startup file sources, gpg's own
+  config), the libraries of `python3` and `git`, or the machine's config in `/etc`.
 - A rule that allows an interpreter (`python3`, `bash`, `sh`, `node`) lets a script write the store
   in any session the rule applies to.
 - `coven codex doctor` asks Codex about a few commands, not about every one. A rules file can let
