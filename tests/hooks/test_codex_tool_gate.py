@@ -459,6 +459,7 @@ GOOD = add_file("src/a.py")
         "bash -c 'apply_patch<change.patch'",
         "echo 'apply_patch<change.patch' | sh>/dev/null",
         "codex --codex-run-as-apply-patch<change.patch",
+        "<'my change.patch' apply_patch",
         "codex<change.patch --codex-run-as-apply-patch",
         "codex 2>/dev/null --codex-run-as-apply-patch x",
     ],

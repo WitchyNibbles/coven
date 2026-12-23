@@ -4270,6 +4270,31 @@ def test_pm_may_name_claude_as_data_beside_a_redirect(run: Run, store: Path, com
     assert proc.returncode == 0, proc.stderr
 
 
+# The file of a redirect in front of the command is one word, whatever blanks its quotes hold.
+FILES_WITH_A_BLANK = [
+    "<'my file'",
+    '< "my file"',
+    "2>'a b'c",
+    ">|a\\ b",
+    ">out <\"it's my\"' file'",
+]
+
+
+@pytest.mark.parametrize("redirect", FILES_WITH_A_BLANK)
+def test_a_command_behind_a_file_with_a_blank_is_seen(redirect: str) -> None:
+    assert pg._starts_claude(f"{redirect} claude")
+    assert pg._coven_writer(f"cd x && {redirect} coven approve x") == "approve"
+    assert ("tool", "--mode") in pg.programs(f"{redirect} tool {redirect} --mode")
+
+
+@pytest.mark.parametrize("redirect", FILES_WITH_A_BLANK)
+def test_a_name_in_such_a_file_or_behind_another_command_is_data(redirect: str) -> None:
+    command = f"{redirect} rg 'coven approve' tool claude {redirect} >'x claude coven setup tool'"
+    assert not pg._starts_claude(command)
+    assert pg._coven_writer(command) is None
+    assert "tool" not in {word for word, *_after in pg.programs(command)}
+
+
 WRITER_BESIDE_A_REDIRECT = [
     "coven approve<f x",
     "coven approve <f x",
@@ -4361,7 +4386,7 @@ def test_the_added_reads_are_linear_on_a_long_line(shape: str) -> None:
     assert large < 8 * small + 0.05, f"{shape}: {small:.2f} s for {SMALL} words, {large:.2f} s"
 
 
-@pytest.mark.parametrize("word", ["<f", "<f ", "A=1 "])
+@pytest.mark.parametrize("word", ["<f", "<f ", "A=1 ", "<'", "<'a b' "])
 def test_the_coven_writer_check_is_linear_on_a_long_line(word: str) -> None:
     small = best_time(lambda: pg._coven_writer(word * SMALL), 3)
     large = best_time(lambda: pg._coven_writer(word * LARGE), 3)
