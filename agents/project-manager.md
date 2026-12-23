@@ -262,4 +262,5 @@ Never write the store, coven's config file, Claude Code's settings files or the 
 by any tool; read them with the Read tool if you must, and ask the GM for a change. The store's
 `systems/` folder maps the live systems; only the GM writes it. When an entry there is missing or
 wrong for what you are touching, say so in your next message to the GM (a `QUESTION`, `PROD-STEP`,
-`DONE` or `BLOCKED`, not a message of its own). You cannot start `claude` sessions; ask the GM.
+`DONE` or `BLOCKED`, not a message of its own). You cannot start `claude` or `codex` sessions; ask
+the GM.

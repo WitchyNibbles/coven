@@ -2891,6 +2891,85 @@ def test_pm_may_mention_claude_code_as_data(run: Run, store: Path, command: str)
 @pytest.mark.parametrize(
     "command",
     [
+        "codex",
+        "codex exec hi",
+        "codex exec --disable hooks hi",
+        "codex features disable hooks",
+        "codex plugin remove coven",
+        "codex mcp add x -- y",
+        "codex app-server",
+        "codex -V",
+        "codex --version; codex exec hi",
+        "echo $(codex --version)",
+        "codex --version 2>&1",
+        "CODEX_HOME=/tmp/x codex exec hi",
+        "HOME=/tmp/x codex exec hi",
+        "~/.local/bin/codex exec hi",
+        "timeout 5 codex exec hi",
+        "npx codex",
+        "sh -c 'codex exec hi'",
+        'cod"ex" exec hi',
+        "echo 'codex exec hi' | sh",
+        "$(which codex) exec hi",
+        # no plugin check is excepted for codex, as `claude plugin validate` is
+        "codex plugin validate x",
+    ],
+)
+def test_pm_cannot_start_codex(run: Run, store: Path, command: str) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    refusal = "a 'pm' session cannot start codex sessions; ask the GM to start one"
+    assert f"coven prod-guard: {refusal}" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npx @openai/codex exec hi",
+        "npm i -g @openai/codex@latest",
+        'npx @openai/co"dex"',
+        "bunx @openai/codex-linux-x64",
+    ],
+)
+def test_pm_cannot_run_the_codex_package(run: Run, store: Path, command: str) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "coven prod-guard: a 'pm' session cannot run @openai/codex; ask the GM" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "codex --version",
+        "which codex",
+        "command -v codex && git status",
+        "coven codex doctor",
+        "uv run coven codex doctor",
+        "cd codex && ls",
+        "ls codex | xargs wc -l",
+        "python3 codex/probes/x.py",
+        "uv run python -m coven.codex.content",
+        "git checkout -b feat/codex",
+        "git commit -m 'feat(codex): run codex exec'",
+        "rg -n 'codex exec' docs",
+        "for d in codex opencode; do ls $d; done",
+        "diff -r hooks codex/content/plugins/coven/hooks",
+        "cat > notes.md <<'EOF'\ncodex exec hi\nEOF",
+    ],
+)
+def test_pm_may_name_codex(run: Run, store: Path, command: str) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_a_plain_session_may_start_codex(run: Run, store: Path) -> None:
+    proc = run(bash("codex exec hi"))
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "cat /home/user/apps/claude-code-guard.js",
         "diff a/claude-code-guard.js b/claude-code-guard.js",
         "grep -n x opencode/.opencode/plugins/claude-code-guard.ts",
@@ -4282,7 +4361,7 @@ FILES_WITH_A_BLANK = [
 
 @pytest.mark.parametrize("redirect", FILES_WITH_A_BLANK)
 def test_a_command_behind_a_file_with_a_blank_is_seen(redirect: str) -> None:
-    assert pg._starts_claude(f"{redirect} claude")
+    assert pg._starts(f"{redirect} claude", "claude")
     assert pg._coven_writer(f"cd x && {redirect} coven approve x") == "approve"
     assert ("tool", "--mode") in pg.programs(f"{redirect} tool {redirect} --mode")
 
@@ -4290,7 +4369,7 @@ def test_a_command_behind_a_file_with_a_blank_is_seen(redirect: str) -> None:
 @pytest.mark.parametrize("redirect", FILES_WITH_A_BLANK)
 def test_a_name_in_such_a_file_or_behind_another_command_is_data(redirect: str) -> None:
     command = f"{redirect} rg 'coven approve' tool claude {redirect} >'x claude coven setup tool'"
-    assert not pg._starts_claude(command)
+    assert not pg._starts(command, "claude")
     assert pg._coven_writer(command) is None
     assert "tool" not in {word for word, *_after in pg.programs(command)}
 
@@ -4376,7 +4455,7 @@ LINE_SHAPES = {
 
 
 def best_decision_time(line: str, runs: int = 3) -> float:
-    return best_time(lambda: pg._starts_claude(line), runs)
+    return best_time(lambda: pg._starts(line, "claude"), runs)
 
 
 @pytest.mark.parametrize("shape", LINE_SHAPES)
@@ -9675,6 +9754,9 @@ RULE_CALLS = {
     "role-change": bash("unset COVEN_SESSION_ROLE"),
     "installer": bash("npx claude-code --version"),
     "claude-start": bash("claude -p hi"),
+    "codex-start": bash("codex exec hi"),
+    # a second call of the `installer` rule: what follows the `/` only tells the rows apart
+    "installer/codex": bash("npx @openai/codex"),
     "remote-host": bash("ssh $DB_HOST"),
     "coven-write": bash("coven approve step-1"),
     "store-write": tool("Write", file_path="~/coven-memory/user/note.md"),
@@ -9689,7 +9771,7 @@ def test_a_restricted_refusal_names_its_rule_as_the_system(store: Path, name: st
     payload = json.loads(json.dumps(RULE_CALLS[name]).replace("~", str(home())))
     found = explanation(payload, store, "pm")
     assert found.message is not None
-    assert found.system == name
+    assert found.system == name.partition("/")[0]
 
 
 def test_a_target_refusal_names_the_target_system(store: Path) -> None:
@@ -9736,7 +9818,7 @@ def test_the_log_holds_the_rule_name_of_a_refusal(run: Run, store: Path, name: s
     payload = json.loads(json.dumps(RULE_CALLS[name]).replace("~", str(home())))
     assert run(payload, role="pm").returncode == 2
     (record,) = read_log()
-    assert (record["decision"], record["system"]) == ("deny", name)
+    assert (record["decision"], record["system"]) == ("deny", name.partition("/")[0])
 
 
 def test_the_log_holds_the_target_system_of_a_refusal(run: Run, store: Path) -> None:

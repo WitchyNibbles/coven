@@ -40,6 +40,10 @@
   when it is not this version's, others than root can write it, or Codex does not start it. Only with
   a right copy and a guard that is on does it say `Guarded production: best effort`;
   [known gaps](docs/known-gaps.md#codex) lists what stays open.
+- With the guard on, a session with a role, such as a project manager, cannot start Codex, as it
+  cannot start Claude Code: every `codex` command but `codex --version` is refused, and so is the
+  `@openai/codex` package. A new session would leave the one the guard judges. Your own sessions are
+  not affected.
 - A Codex session can read the shared memory: the package now has the `shared-memory` skill and a
   session-start hook that gives the model the store's indexes. The hook does nothing until you
   review it in Codex with `/hooks`. The hook takes the programs it runs from system folders, so the

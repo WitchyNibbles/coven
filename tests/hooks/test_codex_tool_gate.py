@@ -586,10 +586,17 @@ def test_a_pm_session_may_not_force_a_push(judge: Run) -> None:
         "rg model .codex | head -3",
         "python3 -c \"print(open('.codex/config.toml').read())\"",
         "echo x > .codex/config.toml",
+        "codex --version",
     ],
 )
 def test_a_pm_session_may(judge: Run, command: str) -> None:
     assert_allowed(judge("Bash", "pm", command=command))
+
+
+@pytest.mark.usefixtures("store")
+def test_a_pm_session_may_not_start_codex(judge: Run) -> None:
+    done = judge("Bash", "pm", command="codex features disable hooks")
+    assert_refused(done, "coven prod-guard: a 'pm' session cannot start codex sessions")
 
 
 def test_a_pm_session_may_run_an_approved_command_that_names_the_codex_home(

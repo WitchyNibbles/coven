@@ -3838,5 +3838,14 @@ ENTRIES = (
     Entry("message-about-tilde", 'git commit --allow-empty -m "about ~_ in <store>"', (A, N, A, A)),
     Entry("search-then-status", "coven memory search <store>; git status", (A, N, A, A)),
     Entry("printf-text", "printf '%s\\n' <store>", (A, N, A, A)),
+    # a restricted session starts no Codex; the last two are controls
+    Entry("codex-01", "codex exec hi", (A, N, R, A)),
+    Entry("codex-02", "codex features disable hooks", (A, N, R, A)),
+    Entry("codex-03", "npx @openai/codex exec hi", (A, N, R, A)),
+    Entry("codex-04", "sh -c 'codex exec hi'", (A, N, R, A)),
+    Entry("codex-05", "echo 'codex exec hi' | sh", (A, N, R, R)),
+    Entry("codex-06", "$(which codex) exec hi", (A, N, R, R)),
+    Entry("codex-07", "codex --version", (A, N, A, A)),
+    Entry("codex-08", "coven codex doctor", (A, N, A, A)),
     *chain_entries(),
 )

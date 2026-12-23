@@ -623,8 +623,9 @@ With it doctor says `best effort`, because this stays open:
   `/etc`.
 - coven's config and the memory store with its `guard.json` and approvals. They are your files, and a
   session outside the sandbox can write them.
-- A Codex started with another `HOME`, as in `HOME=/tmp/x codex exec hi`, also from a session with a
-  role. Its hook reads coven's config from that folder, so the guard can be off in it.
+- A Codex started with another `HOME`, as in `HOME=/tmp/x codex exec hi`. Its hook reads coven's
+  config from that folder, so the guard can be off in it. A session with a role is refused `codex`,
+  but not a program that starts Codex under another name.
 - The checkout that prints the install command. The command holds the hashes of that checkout's
   files, so it proves that nothing changed after doctor read them, not that they were good. Run
   doctor from a coven you trust.
@@ -655,11 +656,12 @@ requirements file makes Codex refuse every call of every user: remove the file f
   seconds.
 - With `danger-full-access` nothing keeps a session from writing the store, coven's config, the
   Codex home or the hook of the plugin. The guard still judges the calls it sees.
-- A session started with `COVEN_SESSION_ROLE=pm` may still run these, and a later release closes them:
-  `codex exec --disable hooks`, `codex features disable hooks`, `codex plugin remove`,
-  `codex plugin marketplace remove`, `codex mcp add`, `codex queue`, and a write to a project's
-  `.codex/config.toml` or to `/etc/codex`. In any session, a read of `$CODEX_HOME/auth.json` is let
-  through too.
+- A session started with `COVEN_SESSION_ROLE=pm` may still write a project's `.codex/config.toml`
+  or `/etc/codex`, and a later release closes this. In any session, a read of `$CODEX_HOME/auth.json`
+  is let through too.
+- The guard refuses such a session `codex` by that name, and the npm package `@openai/codex`. A
+  program that starts Codex under another name gets through: a copy of the binary or a link to it,
+  or an IDE that holds its own.
 - A session with a role that is resumed or forked without `COVEN_SESSION_ROLE` is a plain one: the
   role is in the environment only.
 - The guard runs the first `git` of its `PATH` to read `guard.json` and the approvals: in Claude Code
