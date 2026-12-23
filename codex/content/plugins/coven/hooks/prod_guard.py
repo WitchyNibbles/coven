@@ -39,8 +39,9 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   words at a fixed place. The user folder has no token (a `.claude` token would refuse writes in a
   repo's own `.claude/worktrees/`, where Claude Code keeps its worktrees); it is found by path,
   glob, a `cd` into it or a holder write (`rm -rf ~`), and it is checked last, so a settings or
-  plugins refusal names its own zone. In Bash the `plugins/` folder and the user folder may be read
-  and their scripts run (READ_COMMANDS, `find` without actions, a printing `sed` and its operands by
+  plugins refusal names its own zone. In Bash the `plugins/` folder, the user folder and the two
+  Codex places below may be read and their scripts run (READ_COMMANDS, `find` without actions, a
+  printing `sed` and its operands by
   a folder variable bound at the start of the line, `bash` or python with a script, a program by its
   path, `~/...` included, a lone `S=<dir>` used only there, a pipe into PIPE_FILTERS or a sed that
   only prints, and a read at the end of a pipeline whatever feeds it); any other use of it counts
@@ -82,6 +83,12 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   folder beside the payload's transcript, but not that one's `subagents/`, nor the folders
   themselves, nor a copy or unpacking into the session folder itself. Read, Grep and Glob stay
   allowed;
+- write Codex's settings (`config.toml` and `hooks.json` in CODEX_HOME or `~/.codex`, and in any
+  folder's `.codex/`) or anything under `/etc/codex`, the managed hook's folder: the first can switch
+  hooks off in the next session. The same tools and Bash texts count as above, but Bash may read
+  both (`cat`, `ls`, `grep`): Codex has no Read tool. Any other program that names one is refused,
+  also when it only reads. A plain name after a `cd` is read as the second when a word written
+  from `/` names `/etc` (`cd /etc`, `env -C /etc`), so `codex/etc` in a project is not;
 - change COVEN_SESSION_ROLE: set, unset, export or declare it, or read into it. Reading it is
   allowed, but only a read that expands to the value, never to the name: a `printenv` word,
   `$NAME`, `${NAME}`, `${#NAME}`, `${NAME:-x}` and the other defaults, trims, replacements, case
@@ -146,8 +153,8 @@ A write into a folder that holds a zone (`rm -rf ~/.claude`, `rsync -a x/ ~/`, `
 `cp -r x/coven ~/.config/`, `cd ~ && cp -r x/.claude .`) is refused as a write to the zone: it can
 replace the hooks as well as an edit can. A zone named only as the source of a copy, or listed, is
 a read and stays allowed. The zone variables (`$HOME`, `$CLAUDE_CONFIG_DIR`, `$XDG_CONFIG_HOME`,
-`$CLAUDE_PLUGIN_ROOT`, plain, quoted or braced) are read with the hook's value and with their
-default, since the command may run under others.
+`$CLAUDE_PLUGIN_ROOT`, `$CODEX_HOME`, plain, quoted or braced) are read with the hook's value and
+with their default, since the command may run under others.
 
 Known limits of the restricted rules: a path built in code (`python3 -c "...'~/cov'+'en-memory'"`)
 is not read; in the user folder's zone a written `${...}`, `$X` or `$(...)` that may lead there
@@ -645,6 +652,12 @@ CLAUDE_FOLDER = ".claude"
 SETTINGS_FILES = ("settings.json", "settings.local.json")
 PLUGINS_FOLDER = "plugins"
 PLUGIN_ENTRIES = ("cache", "marketplaces", "data", "installed_plugins.json")
+# Codex's home, the settings files it reads there and in every project, and the machine folder
+# that holds coven's managed hook, with what coven puts at its top.
+CODEX_FOLDER = ".codex"
+CODEX_SETTINGS_FILES = ("config.toml", "hooks.json")
+CODEX_MANAGED = Path("/etc/codex")
+CODEX_MANAGED_ENTRIES = ("requirements.toml", "coven")
 # Claude Code's user folder as a whole, and its state file in the home folder: what sits at the top
 # of the folder, for a bare `*` before one after a cd.
 CLAUDE_JSON = ".claude.json"
@@ -835,7 +848,10 @@ LOOP_SETTERS = NAME_SETTERS | {
 }
 # Variables that can name a zone, and what a session may have set them to instead of the hook's
 # own value: the default of each (the plugin root is a folder under the plugins folder).
-ZONE_VARIABLES = ("HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT", "XDG_CONFIG_HOME")
+ZONE_VARIABLES = (
+    *("HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT", "XDG_CONFIG_HOME"),
+    "CODEX_HOME",
+)
 # Expansions in a written word whose value is a folder the guard cannot pin: the current folder
 # where it does not know it, the last one, the directory stack (`~-`, `~1`), and a zone variable
 # or CLAUDE_JOB_DIR read with an operator (`${HOME%/}`, `${CLAUDE_JOB_DIR:-x}`). A plain zone
@@ -2734,6 +2750,45 @@ def _settings_zone() -> _Zone:
     )
 
 
+def codex_home() -> Path:
+    """Codex's home folder: CODEX_HOME, or `~/.codex`."""
+    configured = os.environ.get("CODEX_HOME")
+    return Path(os.path.abspath(configured)) if configured else Path.home() / CODEX_FOLDER
+
+
+def _codex_settings_zone() -> _Zone:
+    """Codex's settings files, the user's and any project's: they can switch its hooks off. Codex
+    has no Read tool, so Bash may read them (`cat`); any other program that names one is
+    refused."""
+    folders = tuple(dict.fromkeys((codex_home(), Path.home() / CODEX_FOLDER)))
+    return _Zone(
+        tuple(folder / name for folder in folders for name in CODEX_SETTINGS_FILES),
+        "Codex's settings files",
+        "codex-settings",
+        frozenset(f"{CODEX_FOLDER}/{name}" for name in CODEX_SETTINGS_FILES),
+        frozenset(CODEX_SETTINGS_FILES),
+        (),
+        (CODEX_FOLDER, *(folder.name for folder in folders)),
+        tuple((CODEX_FOLDER, name) for name in CODEX_SETTINGS_FILES),
+        writes_only=True,
+    )
+
+
+def _codex_managed_zone() -> _Zone:
+    """The folder of the managed hook, which belongs to root and runs in every Codex session. Bash
+    may read it: doctor tells a person to look there."""
+    return _Zone(
+        (CODEX_MANAGED,),
+        f"Codex's managed hooks ({CODEX_MANAGED})",
+        "codex-managed",
+        frozenset({str(CODEX_MANAGED)}),
+        frozenset({CODEX_MANAGED.name}),
+        CODEX_MANAGED_ENTRIES,
+        (str(CODEX_MANAGED.parent),),
+        writes_only=True,
+    )
+
+
 def _plugins_zone() -> _Zone:
     """Claude Code's plugins folder: it holds the installed hooks themselves, and the skills'
     own scripts, which a session runs by path. Bash may read and run what it holds."""
@@ -3016,6 +3071,8 @@ def _zones(store: Path) -> tuple[_Zone, ...]:
         _store_zone(store),
         _config_zone(),
         _settings_zone(),
+        _codex_settings_zone(),
+        _codex_managed_zone(),
         _plugins_zone(),
         _claude_folder_zone(),
     )
@@ -3067,13 +3124,18 @@ def _part_names_zone(
 
 def _names_parent(words: Iterable[str], zone: _Zone) -> bool:
     """Whether some word of the text can name a folder that holds the zone (`~/.config`)."""
-    return any(
-        fnmatch.fnmatchcase(parent, part)
-        for word in words
-        for part in word.split("/")
-        if part
-        for parent in zone.parents
-    )
+    return any(_may_name_folder(word, parent) for word in words for parent in zone.parents)
+
+
+def _may_name_folder(word: str, folder: str) -> bool:
+    """Whether a word can name a holding folder: a name by any component of the word, a folder
+    written from `/` (`/etc`) only by that path (`cd /etc`, `--chdir=/etc`, not `codex/etc`)."""
+    if os.path.isabs(folder):
+        return any(
+            os.path.isabs(path) and fnmatch.fnmatchcase(folder, os.path.normpath(path))
+            for path in _word_paths(word)
+        )
+    return any(fnmatch.fnmatchcase(folder, part) for part in word.split("/") if part)
 
 
 def _relative_glob_names_zone(words: Sequence[str], zone: _Zone, *, in_body: bool = False) -> bool:
@@ -3508,6 +3570,7 @@ def _default_value(name: str) -> str:
         "CLAUDE_CONFIG_DIR": str(home / CLAUDE_FOLDER),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "CLAUDE_PLUGIN_ROOT": str(claude_dir().joinpath(PLUGINS_FOLDER, *PLUGIN_ROOT_DEFAULT)),
+        "CODEX_HOME": str(home / CODEX_FOLDER),
     }[name]
 
 
@@ -4126,7 +4189,7 @@ class _Where(NamedTuple):
 
 def _text_reaches(text: str, where: _Where, zone: _Zone, *, glob_text: str | None = None) -> bool:
     """Whether a command-like text reaches the zone as written or with its variables expanded
-    each way (`${CLAUDE_CONFIG_DIR}`, `$XDG_CONFIG_HOME`, `$HOME`, `$CLAUDE_PLUGIN_ROOT`).
+    each way (ZONE_VARIABLES: `${CLAUDE_CONFIG_DIR}`, `$HOME`, `$CODEX_HOME`...).
     `glob_text` is the same text as its glob checks read it (`_globbing_code`); by default the
     text itself."""
     return any(

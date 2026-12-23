@@ -127,7 +127,8 @@ store and the approvals in it.
   - plugins loaded with `--plugin-dir`;
   - `git clean` or `git mv` in `~`, when `~` is a git repo;
   - glob forms such as `.cla*` inside a project;
-  - variables other than HOME, CLAUDE_CONFIG_DIR, CLAUDE_PLUGIN_ROOT and XDG_CONFIG_HOME;
+  - variables other than CODEX_HOME,
+    HOME, CLAUDE_CONFIG_DIR, CLAUDE_PLUGIN_ROOT and XDG_CONFIG_HOME;
   - what a script in `~/.claude/plugins/` does once a PM runs it: running one is allowed, like
     reading one, and only the command line is read;
   - a list of `~/.claude/plugins/` written to a file (`find ... > /tmp/l`) and acted on later
@@ -157,6 +158,13 @@ store and the approvals in it.
     `READNULLCMD=sh; < /tmp/s`), when an earlier call wrote that file: the same gap as a script
     written in one call and run in a later one; a zle widget (`zle -N x`) runs only in an
     interactive shell;
+  - the same gaps for Codex's settings files (`config.toml`, `hooks.json`) and `/etc/codex`, which
+    a PM may read in Bash: a list written to a file and acted on later
+    (`ls .codex/config.toml > /tmp/l; xargs rm < /tmp/l`), a path built in code
+    (`os.environ['CODEX_HOME'] + '/config.toml'`), and, as under `.claude`, a write that never
+    names the file (`cd .codex && rm *`, `find . -name config.toml | xargs rm`);
+  - `/etc/codex` reached by several `cd`s of which none writes `/etc` from `/`
+    (`cd / && cd etc && cd codex && rm requirements.toml`);
   - a brace expansion with more than 64 words, or a range the guard cannot work out, that makes
     a path of the memory store, coven's config, the settings or plugins: those zones read the word
     as it is written there;
@@ -189,6 +197,9 @@ store and the approvals in it.
   (`ls '.*' $d`, `ls '.*'; git status`), and a `git -C` line in a project's worktree with more than
   2000 pairs of a word that may name `plugins` and a folder it is read from (`MOST_LINK_CHECKS`):
   it is judged as before, so a long run of `git -C <worktree> add plugins/aN` lines is refused.
+  For `/etc/codex`: a copy or an unpacking into `/etc` (`cp hosts /etc/`), a read of it by `less`
+  or under `sudo`, after a `cd` a write of `codex/coven` or `codex/requirements.toml` in any
+  folder, and after a `cd` the guard cannot follow a removal of any folder named `etc`.
 - More false positives for the user folder, kept on purpose since they fail closed:
   - an MCP tool's repo-relative path that names `.claude` (github's `path=".claude/CLAUDE.md"`,
     serena's `relative_path=".claude/agents"`): the guard cannot tell the server's root, which
@@ -656,9 +667,7 @@ requirements file makes Codex refuse every call of every user: remove the file f
   seconds.
 - With `danger-full-access` nothing keeps a session from writing the store, coven's config, the
   Codex home or the hook of the plugin. The guard still judges the calls it sees.
-- A session started with `COVEN_SESSION_ROLE=pm` may still write a project's `.codex/config.toml`
-  or `/etc/codex`, and a later release closes this. In any session, a read of `$CODEX_HOME/auth.json`
-  is let through too.
+- In any session, one with a role included, a read of `$CODEX_HOME/auth.json` is let through.
 - The guard refuses such a session `codex` by that name, and the npm package `@openai/codex`. A
   program that starts Codex under another name gets through: a copy of the binary or a link to it,
   or an IDE that holds its own.
@@ -722,8 +731,10 @@ requirements file makes Codex refuse every call of every user: remove the file f
 
 - `coven codex setup --undo` leaves the rules file, the managed copy, and Codex's trust entries in
   `config.toml`. It prints how to remove the first two.
-- The production guard in Claude Code does not protect the Codex home (`CODEX_HOME`, by default
-  `~/.codex`). It refuses `coven codex setup` to a project manager, not other writes there.
+- In Claude Code the production guard protects only `config.toml` and `hooks.json` of the Codex
+  home (`CODEX_HOME`, by default `~/.codex`), and refuses `coven codex setup`, to a project manager.
+  It does not protect the rest of that home, such as the plugin cache and the rules files. It does
+  not protect a project's `.codex/rules` either, on Claude Code or on Codex.
 - Role files inherit the parent's sandbox and approval settings. The explorer and the reviewer are
   told not to edit; nothing enforces it.
 - While any other marketplace in the Codex configuration is broken, `codex plugin marketplace list`

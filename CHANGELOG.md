@@ -44,6 +44,10 @@
   cannot start Claude Code: every `codex` command but `codex --version` is refused, and so is the
   `@openai/codex` package. A new session would leave the one the guard judges. Your own sessions are
   not affected.
+- With the guard on, a session with a role cannot write Codex's settings (`config.toml` and
+  `hooks.json` in the Codex home and in any `.codex` folder), which can switch hooks off, nor
+  anything under `/etc/codex`. It can read both with `cat`, `ls` or `grep`. This holds on Claude
+  Code too.
 - A Codex session can read the shared memory: the package now has the `shared-memory` skill and a
   session-start hook that gives the model the store's indexes. The hook does nothing until you
   review it in Codex with `/hooks`. The hook takes the programs it runs from system folders, so the

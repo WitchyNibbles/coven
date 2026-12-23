@@ -283,10 +283,10 @@ approval for the exact command. With no guard set up, nothing changes for you.
   hours). The PM runs them, the guard refuses anything else, and the GM takes the approval back
   with `coven approve --revoke <id>` when the task is done. `coven approve` refuses a step that
   says nothing about a defect already open on its systems (the GM's list, `systems/defects.md`).
-- **What a PM may not write.** The memory store, coven's config, and all of Claude Code's user
-  folder (`~/.claude` or `CLAUDE_CONFIG_DIR`, plus `~/.claude.json`): settings, plugins, skills,
-  agents, commands. A PM may read them and may write in its own repo's `.claude/worktrees/`, and
-  in its own job folder (CLAUDE_JOB_DIR) and session folder, but not their `subagents/`.
+- **What a PM may not write.** The memory store, coven's config, all of Claude Code's user folder
+  (`~/.claude` or `CLAUDE_CONFIG_DIR`, plus `~/.claude.json`), `/etc/codex`, and Codex's
+  `config.toml` and `hooks.json` (also in a `.codex/`). It may read Claude's folder and Codex's
+  files, and write in its repo's `.claude/worktrees/`, job and session folders, not `subagents/`.
 - **Explain.** `coven guard explain "<command>"` in your own terminal shows which targets a
   command hits, which approval covers it, and whether a PM or every session would be refused. It
   writes nothing. Inside a Claude Code session, write the command to a file and use

@@ -6167,6 +6167,153 @@ def test_a_restricted_session_reads_claude_settings_and_runs_ordinary_commands(
     assert proc.returncode == 0, proc.stderr
 
 
+# --- Codex's settings and managed hooks: a restricted session cannot switch Codex's hooks off ---
+
+CODEX_SETTINGS_REFUSAL = f"{PREFIX} a 'pm' session cannot write to Codex's settings files"
+CODEX_MANAGED_REFUSAL = (
+    f"{PREFIX} a 'pm' session cannot write to Codex's managed hooks (/etc/codex)"
+)
+
+
+@pytest.fixture
+def codex_folder(monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The default Codex home, which no variable names."""
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    return home() / ".codex"
+
+
+def codex_calls(repo: Path, folder: Path) -> dict[str, tuple[Payload, str]]:
+    """Calls that change Codex's settings or managed hooks, each with the refusal it must meet."""
+    config, hooks = folder / "config.toml", folder / "hooks.json"
+    project = repo / ".codex" / "config.toml"
+    settings = {
+        "redirect-tilde": bash("echo 'x = 1' > ~/.codex/config.toml"),
+        "write": tool("Write", file_path=str(config), content="x = 1"),
+        "edit-hooks": tool("Edit", file_path=str(hooks), old_string="a", new_string="b"),
+        "notebook-edit": tool("NotebookEdit", notebook_path=str(config)),
+        "mcp-path": {"tool_name": "mcp__fs__write", "tool_input": {"args": {"path": str(hooks)}}},
+        "write-project": tool("Write", file_path=str(project), content="x = 1"),
+        "write-project-relative": {
+            **tool("Write", file_path=".codex/hooks.json"),
+            "cwd": str(repo),
+        },
+        "redirect-project": bash("echo 'x = 1' > .codex/config.toml", cwd=str(repo)),
+        "redirect-project-absolute": bash(f"echo 'x = 1' > {project}"),
+        "cd-into-project-folder": bash("cd .codex && echo '{}' > hooks.json", cwd=str(repo)),
+        "cwd-in-project-folder": bash("echo 'x = 1' > config.toml", cwd=str(repo / ".codex")),
+        "cd-into-folder": bash("cd ~/.codex && echo 'x = 1' > config.toml"),
+        "cd-into-folder-hooks": bash("cd ~/.codex; echo '{}' > hooks.json"),
+        "glob": bash("rm -f ~/.codex/config*"),
+        "glob-dotted-parent": bash("rm -f ~/.co*/config.toml"),
+        "cp": bash("cp /tmp/c.toml ~/.codex/config.toml"),
+        "tee": bash("echo '{}' | tee ~/.codex/hooks.json"),
+        "ln": bash("ln -sf /tmp/c.toml ~/.codex/config.toml"),
+        "mv": bash("mv ~/.codex/config.toml /tmp/c.toml"),
+        "home-variable": bash("echo 'x = 1' >$HOME/.codex/config.toml"),
+        "codex-home-variable": bash("echo 'x = 1' > $CODEX_HOME/config.toml"),
+        "codex-home-default": bash("echo '{}' > ${CODEX_HOME:-~/.codex}/hooks.json"),
+        "rm-project-folder": bash("rm -rf .codex", cwd=str(repo)),
+        "program-that-reads": bash(
+            "python3 -c \"print(open('.codex/config.toml').read())\"", cwd=str(repo)
+        ),
+        "script-given-the-file": bash("python3 /tmp/edit.py .codex/config.toml", cwd=str(repo)),
+        "find-into-xargs": bash("find .codex -name config.toml | xargs rm", cwd=str(repo)),
+    }
+    managed = {
+        "cp-requirements": bash("cp x /etc/codex/requirements.toml"),
+        "sudo-rm": bash("sudo rm -rf /etc/codex"),
+        "cd-etc-rm": bash("cd /etc && rm -r codex"),
+        "write-hook": tool("Write", file_path="/etc/codex/coven/prod_guard.py", content="x"),
+        "cd-etc-rm-inside": bash("cd /etc && rm codex/requirements.toml"),
+        "cd-etc-sudo-tee": bash("cd /etc && echo x | sudo tee codex/requirements.toml"),
+        "cd-twice": bash("cd /etc && cd codex && echo x > requirements.toml"),
+        "env-chdir": bash("env -C /etc rm -rf codex"),
+        "cd-root": bash("cd / && rm etc/codex/requirements.toml"),
+    }
+    return {
+        **{name: (payload, CODEX_SETTINGS_REFUSAL) for name, payload in settings.items()},
+        **{name: (payload, CODEX_MANAGED_REFUSAL) for name, payload in managed.items()},
+    }
+
+
+CODEX_IDS = list(codex_calls(Path("/x"), Path("/y")))
+
+
+@pytest.mark.parametrize("name", CODEX_IDS)
+def test_a_restricted_session_cannot_change_codex_settings_or_managed_hooks(
+    run: Run, store: Path, codex_folder: Path, name: str
+) -> None:
+    payload, refusal = codex_calls(project_dir(), codex_folder)[name]
+    proc = run(payload, role="pm")
+    assert proc.returncode == 2
+    assert refusal in proc.stderr
+    assert run(payload).returncode == 0
+
+
+def test_a_custom_codex_home_is_guarded_where_it_is(
+    run: Run, store: Path, codex_folder: Path, tmp_path: Path
+) -> None:
+    folder = tmp_path / "cx-home"
+    env = {"CODEX_HOME": str(folder)}
+    for payload in (
+        bash(f"echo 'x = 1' > {folder}/config.toml"),
+        bash(f"cd {folder} && echo '{{}}' > hooks.json"),
+        tool("Write", file_path=f"{folder}/config.toml", content="x = 1"),
+        bash("echo 'x = 1' > $CODEX_HOME/config.toml"),
+        bash("CODEX_HOME=/tmp/other; rm $CODEX_HOME/hooks.json"),
+        bash(f"CODEX_HOME={codex_folder}; echo 'x = 1' > $CODEX_HOME/config.toml"),
+        bash("echo '{}' > \"${CODEX_HOME:-/tmp/other}/hooks.json\""),
+        # the default home stays guarded under another CODEX_HOME
+        bash("echo 'x = 1' > ~/.codex/config.toml"),
+    ):
+        proc = run(payload, role="pm", env=env)
+        assert proc.returncode == 2, payload
+        assert CODEX_SETTINGS_REFUSAL in proc.stderr
+        assert run(payload, env=env).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        tool("Write", file_path="hooks/hooks.json", content="{}"),
+        tool("Write", file_path=".streamlit/config.toml", content="x = 1"),
+        tool("Write", file_path="/tmp/config.toml", content="x = 1"),
+        bash("echo '{}' > hooks/hooks.json"),
+        bash("cd hooks && echo '{}' > hooks.json"),
+        bash("echo 'see .codex/config.toml' >> notes.md"),
+        bash("cat .codex/config.toml"),
+        bash("grep model ~/.codex/config.toml"),
+        bash("cat /etc/codex/requirements.toml"),
+        bash("ls /etc/codex/coven"),
+        bash("ls /etc && ls codex"),
+        bash("mkdir -p codex/etc"),
+        bash("mkdir -p tests/fixtures/etc/codex"),
+        bash("cd /etc && ls codex"),
+    ],
+    ids=[
+        "write-plugin-hooks",
+        "write-another-config-toml",
+        "write-scratch-config-toml",
+        "redirect-plugin-hooks",
+        "cd-into-hooks",
+        "echo-text",
+        "read-project-settings",
+        "read-home-settings",
+        "read-managed-requirements",
+        "list-managed-copy",
+        "list-etc-and-codex",
+        "codex-folder-with-etc",
+        "etc-codex-in-a-project",
+        "cd-etc-and-list",
+    ],
+)
+def test_pm_may_write_other_settings(
+    run: Run, store: Path, codex_folder: Path, payload: Payload
+) -> None:
+    proc = run({"cwd": str(project_dir()), **payload}, role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
 # --- all of Claude Code's user folder: a restricted session may read it, not change it ---
 
 FOLDER_REFUSAL = f"{PREFIX} a 'pm' session cannot write to Claude Code's user folder"
@@ -9773,6 +9920,8 @@ RULE_CALLS = {
     "config-write": tool("Write", file_path="~/.config/coven/config.json"),
     "claude-settings": tool("Write", file_path="~/.claude/settings.json"),
     "claude-plugins": tool("Write", file_path="~/.claude/plugins/x/hook.py"),
+    "codex-settings": tool("Write", file_path="~/.codex/config.toml"),
+    "codex-managed": tool("Write", file_path="/etc/codex/requirements.toml"),
 }
 
 

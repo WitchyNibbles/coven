@@ -3847,5 +3847,12 @@ ENTRIES = (
     Entry("codex-06", "$(which codex) exec hi", (A, N, R, R)),
     Entry("codex-07", "codex --version", (A, N, A, A)),
     Entry("codex-08", "coven codex doctor", (A, N, A, A)),
+    # nor writes Codex's settings or managed hooks; the last two are controls
+    Entry("codex-settings-01", "echo x > .codex/config.toml", (A, N, R, A)),
+    Entry("codex-settings-02", "rm -rf .codex", (A, N, R, A)),
+    Entry("codex-settings-03", "echo '{}' > ~/.codex/hooks.json", (A, N, R, A)),
+    Entry("codex-settings-04", "sudo rm -rf /etc/codex", (A, N, R, A)),
+    Entry("codex-settings-05", "cat .codex/config.toml", (A, N, A, A)),
+    Entry("codex-settings-06", "echo '{}' > hooks/hooks.json", (A, N, A, A)),
     *chain_entries(),
 )

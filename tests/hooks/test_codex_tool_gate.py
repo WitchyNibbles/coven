@@ -512,6 +512,8 @@ def test_a_plain_shell_patch_into_the_codex_home_is_refused(judge: Run) -> None:
         "echo x > ${CODEX_HOME}/config.toml",
         "echo x > ~/.codex/config.toml",
         "echo x > ~/.config/coven/codex-threads/x",
+        "echo x > .codex/config.toml",
+        "python3 -c \"print(open('.codex/config.toml').read())\"",
         *PROGRAMS_THAT_WRITE_THE_CODEX_HOME,
     ],
 )
@@ -532,9 +534,8 @@ def test_a_program_may_not_write_a_codex_home_of_another_name(judge: Run, home: 
 @pytest.mark.parametrize(
     ("tool", "command"),
     [
-        ("apply_patch", add_file("../.codex/config.toml")),
-        ("Bash", "echo x > ~/.codex/config.toml"),
-        ("Bash", PROGRAMS_THAT_WRITE_THE_CODEX_HOME[0]),
+        ("apply_patch", add_file("../.codex/notes.md")),
+        ("Bash", "echo x > ~/.codex/notes.md"),
     ],
 )
 def test_a_refused_write_to_the_codex_home_names_it(
@@ -542,6 +543,21 @@ def test_a_refused_write_to_the_codex_home_names_it(
 ) -> None:
     done = judge(tool, "pm", command=command)
     assert_refused(done, f"{RESTRICTED}the Codex home ({codex_home}), ")
+    assert "Claude" not in done.stderr
+
+
+@pytest.mark.usefixtures("store")
+@pytest.mark.parametrize(
+    ("tool", "command"),
+    [
+        ("apply_patch", add_file("../.codex/config.toml")),
+        ("Bash", "echo x > ~/.codex/config.toml"),
+        ("Bash", PROGRAMS_THAT_WRITE_THE_CODEX_HOME[0]),
+    ],
+)
+def test_a_refused_write_to_codex_settings_names_them(judge: Run, tool: str, command: str) -> None:
+    done = judge(tool, "pm", command=command)
+    assert_refused(done, f"{RESTRICTED}Codex's settings files, ")
     assert "Claude" not in done.stderr
 
 
@@ -584,8 +600,6 @@ def test_a_pm_session_may_not_force_a_push(judge: Run) -> None:
         shell_patch("src/a.py"),
         "cat .codex/config.toml",
         "rg model .codex | head -3",
-        "python3 -c \"print(open('.codex/config.toml').read())\"",
-        "echo x > .codex/config.toml",
         "codex --version",
     ],
 )
