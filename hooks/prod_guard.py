@@ -88,7 +88,8 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   hooks off in the next session. The same tools and Bash texts count as above, but Bash may read
   both (`cat`, `ls`, `grep`): Codex has no Read tool. Any other program that names one is refused,
   also when it only reads. A plain name after a `cd` is read as the second when a word written
-  from `/` names `/etc` (`cd /etc`, `env -C /etc`), so `codex/etc` in a project is not;
+  from `/` names `/etc` (`cd /etc`, `env -C /etc`), or a path below it beside a `..` one
+  (`cd /etc/ssl && rm ../codex/x`), so `codex/etc` in a project is not;
 - change COVEN_SESSION_ROLE: set, unset, export or declare it, or read into it. Reading it is
   allowed, but only a read that expands to the value, never to the name: a `printenv` word,
   `$NAME`, `${NAME}`, `${#NAME}`, `${NAME:-x}` and the other defaults, trims, replacements, case
@@ -3142,8 +3143,25 @@ def _rooted_folder_may_hold(before: Sequence[str], zone: _Zone) -> bool:
 
 
 def _names_parent(words: Iterable[str], zone: _Zone) -> bool:
-    """Whether some word of the text can name a folder that holds the zone (`~/.config`)."""
-    return any(_may_name_folder(word, parent) for word in words for parent in zone.parents)
+    """Whether some word of the text can name a folder that holds the zone (`~/.config`), or the
+    words can climb to one written from `/` (`_climbs_to`)."""
+    words = tuple(words)
+    return any(_may_name_folder(word, parent) for word in words for parent in zone.parents) or any(
+        _climbs_to(words, parent) for parent in zone.parents if os.path.isabs(parent)
+    )
+
+
+def _climbs_to(words: Sequence[str], folder: str) -> bool:
+    """Whether a relative word goes up with `..` while the text names a path below the folder,
+    where it can go up from (`cd /etc/ssl && rm ../codex/*`, `env -C /etc/ssl ...`)."""
+    paths = [path for word in words for path in _word_paths(word)]
+    goes_up = any(".." in path.split("/") for path in paths if not path.startswith(("/", "~", "$")))
+    return goes_up and any(
+        fnmatch.fnmatchcase(folder, str(above))
+        for path in paths
+        if os.path.isabs(path)
+        for above in Path(os.path.normpath(path)).parents
+    )
 
 
 def _may_name_folder(word: str, folder: str) -> bool:
@@ -3160,16 +3178,22 @@ def _may_name_folder(word: str, folder: str) -> bool:
 def _relative_glob_names_zone(words: Sequence[str], zone: _Zone, *, in_body: bool = False) -> bool:
     """A relative glob, or for a zone with a holding folder a plain name, with a component that
     can be the zone's own folder: after a `cd` (or `env -C`, `git -C`, `find`) the session cwd no
-    longer tells where a relative path points."""
+    longer tells where a relative path points. For a holding folder written from `/`, a word is
+    also read as where it ends up (`etc/ssl/../codex` is `etc/codex`)."""
     parent_named = not zone.parents or _names_parent(words, zone)
+    rooted = any(os.path.isabs(parent) for parent in zone.parents)
     for word in words:
         if word.startswith(("/", "~", "$")):
             continue
         if not zone.parents and not GLOB_CHARS.intersection(word):
             continue
-        parts = [part for part in word.split("/") if part not in ("", ".", "..")]
+        spellings = (word, os.path.normpath(word)) if rooted else (word,)
         if any(
             _part_names_zone(parts, index, zone, in_body=in_body, parent_named=parent_named)
+            for parts in (
+                [part for part in spelling.split("/") if part not in ("", ".", "..")]
+                for spelling in spellings
+            )
             for index in range(len(parts))
         ):
             return True

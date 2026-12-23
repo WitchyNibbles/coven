@@ -164,9 +164,9 @@ store and the approvals in it.
     (`os.environ['CODEX_HOME'] + '/config.toml'`), and, as under `.claude`, a write that never
     names the file (`cd .codex && rm *`, `find . -name config.toml | xargs rm`);
   - `/etc/codex` reached by several `cd`s of which none writes `/etc` from `/`
-    (`cd / && cd etc && cd codex && rm requirements.toml`), from a folder below `/etc` named to
-    `env -C` or `git -C` (`env -C /etc/ssl rm ../codex/requirements.toml`), or by an MCP call that
-    names `/etc` only in a field of its own (`cwd`);
+    (`cd / && cd etc && cd codex && rm requirements.toml`), through a variable's default
+    (`cd ${X:-/etc} && rm codex/*` or `rm -rf codex`), or by an MCP call that names `/etc` only in
+    a field of its own (`cwd`);
   - a brace expansion with more than 64 words, or a range the guard cannot work out, that makes
     a path of the memory store, coven's config, the settings or plugins: those zones read the word
     as it is written there;
@@ -201,8 +201,10 @@ store and the approvals in it.
   it is judged as before, so a long run of `git -C <worktree> add plugins/aN` lines is refused.
   For `/etc/codex`: a copy or an unpacking into `/etc` (`cp hosts /etc/`), a read of it by `less`
   or under `sudo`, after a `cd` a write of `codex/coven`, `codex/requirements.toml` or
-  `codex/*.toml` in any folder (and any of the three in an MCP text), and after a `cd` the guard
-  cannot follow a removal of any folder named `etc`. For Codex's settings files:
+  `codex/*.toml` in any folder (and any of the three in an MCP text), a write that names `codex`
+  on a line or in an MCP text with both a `..` path and a path below `/etc`
+  (`cp /etc/hosts ../codex/`), and after a `cd` the guard cannot follow a removal of any folder
+  named `etc`. For Codex's settings files:
   `git add */*.toml` or `**/*.toml`, an MCP search pattern `**/*.toml`,
   `git add .codex hooks/hooks.json` or `.codex/rules hooks/hooks.json`, and a read through
   `${CODEX_HOME:-...}` (`cat "${CODEX_HOME:-$HOME/.codex}/config.toml"`, also `ls` and `grep`), as

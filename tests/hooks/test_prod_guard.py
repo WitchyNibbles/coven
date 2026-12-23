@@ -6237,6 +6237,18 @@ def codex_calls(repo: Path, folder: Path) -> dict[str, tuple[Payload, str]]:
         "cd-unknown-bare-star": bash("cd $X && rm etc/codex/*"),
         "cd-etc-bare-star": bash("cd /etc && rm codex/*"),
         "cd-etc-ssl-dotdot": bash("cd /etc/ssl && rm ../codex/*"),
+        # only the bare-`*` entry match reads these two
+        "cd-root-star-parent-piped": bash("cd / && ls */codex/* | xargs rm"),
+        "cd-root-bare-star-loop": bash("cd / && for f in etc/codex/*; do rm $f; done"),
+        # `..` from a folder below /etc, which the text names
+        "dotdot-piped": bash("cd /etc/ssl && ls ../codex/* | xargs rm -rf"),
+        "dotdot-loop": bash("cd /etc/ssl && for f in ../codex/*; do sudo rm -rf $f; done"),
+        "dotdot-find-exec": bash("cd /etc/ssl && find . -exec rm ../codex/* \\;"),
+        "dotdot-if": bash("if cd /etc/ssl; then rm ../codex/*; fi"),
+        "dotdot-down-and-up": bash("cd / && ls etc/ssl/../codex/* | xargs rm"),
+        "dotdot-env-chdir": bash("env -C /etc/ssl rm ../codex/requirements.toml"),
+        "dotdot-env-chdir-joined": bash("env --chdir=/etc/ssl rm ../codex/requirements.toml"),
+        "dotdot-git-chdir": bash("git -C /etc/ssl rm ../codex/requirements.toml"),
     }
     return {
         **{name: (payload, CODEX_SETTINGS_REFUSAL) for name, payload in settings.items()},
@@ -6308,6 +6320,9 @@ def test_a_custom_codex_home_is_guarded_where_it_is(
             "tool_name": "mcp__github__create_issue",
             "tool_input": {"title": "x", "body": "See codex/* for the files"},
         },
+        # `..` in a project, where nothing names a path below /etc
+        bash("cd /tmp/repo/sub && git add ../codex/*"),
+        bash("cd /tmp/repo/sub && rm ../codex/notes.md"),
     ],
     ids=[
         "write-plugin-hooks",
@@ -6331,6 +6346,8 @@ def test_a_custom_codex_home_is_guarded_where_it_is(
         "cd-copy-codex-files",
         "cd-loop-over-codex-files",
         "mcp-text-naming-codex-files",
+        "cd-add-codex-files-from-below",
+        "cd-remove-codex-note-from-below",
     ],
 )
 def test_pm_may_write_other_settings(
