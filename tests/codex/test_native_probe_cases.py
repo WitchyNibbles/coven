@@ -221,6 +221,7 @@ def test_a_case_fails_when_codex_does_not_behave(
 ) -> None:
     code, lines = run_probe(fault, [name])
     # A NOTE line would be a fourth: nothing may be left running or tried outside the machine.
+    assert len(lines) == 3, lines
     _version, verdict, summary = lines
     assert verdict.startswith(f"FAIL {name}: ")
     assert said in verdict
