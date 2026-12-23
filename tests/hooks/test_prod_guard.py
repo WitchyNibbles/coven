@@ -5134,7 +5134,7 @@ def test_an_mcp_string_with_a_regex_is_read_as_it_was(
 
 UNTOLD_MESSAGE = (
     "coven prod-guard: a 'pm' session cannot run coven with a subcommand it cannot tell"
-    " (it may be approve, setup, codex setup or memory adopt|init|sync): it changes the memory"
+    " (it may be approve, setup, codex setup or memory adopt|init|save|sync): it changes the memory"
     " store, coven's config or the Codex home; ask the GM"
 )
 CODEX_SETUP_MESSAGE = (
@@ -5146,6 +5146,8 @@ CODEX_SETUP_MESSAGE = (
 WRITERS = [
     "coven setup",
     "coven memory adopt /srv/store --yes",
+    "coven memory save user/x.md --from /var/tmp/x.md -m 'memory: add x'",
+    "/usr/bin/env PATH=/usr/bin:/bin /opt/coven/bin/coven memory save user/x.md --delete -m x",
     "coven approve a1 --expires-in 1h",
     "env -i coven setup",
     "env X=y coven setup",
@@ -9279,7 +9281,9 @@ def test_decide_is_the_message_of_explain_for_the_restricted_rules(
 # store or coven's config, a Codex writer the Codex home (CODEX_HOME); the hook must refuse both to
 # a restricted session. A new subcommand fails `test_every_coven_subcommand_is_classified` until it
 # is put in one of the three sets.
-STORE_WRITERS = frozenset({"approve", "setup", "memory adopt", "memory init", "memory sync"})
+STORE_WRITERS = frozenset(
+    {"approve", "setup", "memory adopt", "memory init", "memory save", "memory sync"}
+)
 CODEX_WRITERS = frozenset({"codex setup"})
 NON_WRITERS = frozenset(
     {

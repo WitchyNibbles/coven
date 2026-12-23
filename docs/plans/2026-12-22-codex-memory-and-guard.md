@@ -398,7 +398,7 @@ The owner said yes on 2026-12-22, for Claude Code and OpenCode too. It lands bef
 - A restricted session may run no `codex` command but `codex --version`, the rule `claude` has today.
 - It may not write `config.toml` or `hooks.json` in any `.codex` folder, nor anything under `/etc/codex`.
 - No session may read `$CODEX_HOME/auth.json` or Claude Code's `.credentials.json`.
-- `memory save` joins `memory sync` in the list of `coven` commands a restricted session may not run. `save` refuses a set role by itself; a session resumed without the variable needs the guard.
+- Done in PR 2, where a test asks for it: `memory save` joins `memory sync` in the list of `coven` commands a restricted session may not run. `save` refuses a set role by itself; a session resumed without the variable needs the guard.
 
 ---
 

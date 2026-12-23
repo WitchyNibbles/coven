@@ -46,10 +46,10 @@
   longer passes `PYTHONPATH` to git and the store's hook. What that git starts does not read
   python's user site folder either, so a git helper installed with `pip install --user` does not
   find its modules in `coven memory sync`.
-- The production guard now refuses `coven codex setup` to a project manager, as it does
-  `coven setup`; `coven codex doctor` stays allowed. It also refuses backticks that give the
-  second word of `coven codex` or `coven memory` after a space, as in
-  `` coven memory `printf sync` ``, which it let pass before.
+- The production guard now refuses `coven codex setup` and `coven memory save` to a project
+  manager, as it does `coven setup` and `coven memory sync`; `coven codex doctor` stays allowed. It
+  also refuses backticks that give the second word of `coven codex` or `coven memory` after a
+  space, as in `` coven memory `printf sync` ``, which it let pass before.
 - `coven memory save <entry> (--from <file> | --delete) -m <message>` writes or deletes one memory
   entry under `user/` or `projects/<key>/` and commits it with its index. Approvals, `systems/`,
   `user/prod-*.md`, `user/coven-autonomy*.md` (what the general manager approves by itself),
