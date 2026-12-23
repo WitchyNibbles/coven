@@ -4199,7 +4199,11 @@ def test_pm_cannot_run_coven_through_an_eval_it_cannot_read(run: Run, store: Pat
         ("env -S'tool x'", True),
         ("to\\\nol <f", True),
         ("echo 'tool <f' | sh", True),
+        ("tool<f", True),
+        ("env -u '<' tool <f", True),
+        ("echo 'tool <f' | sh>out", True),
         ("rg tool src", False),
+        ("rg tool<f", False),
         ("rg 'a|tool' src | head", False),
         ("echo tool | cat", False),
         ("git commit -m 'fix; tool x'", False),
@@ -4209,8 +4213,12 @@ def test_programs_gives_the_words_a_command_may_run(command: str, found: bool) -
     assert ("tool" in {Path(word).name for word, *_after in pg.programs(command)}) is found
 
 
-def test_programs_gives_each_word_with_the_next_one() -> None:
-    assert ("tool", "--mode") in pg.programs("env tool --mode x")
+@pytest.mark.parametrize(
+    "command",
+    ["env tool --mode x", "tool --mode<f", "tool <f --mode", "tool < f --mode", "tool 2>&1 --mode"],
+)
+def test_programs_gives_each_word_with_the_next_one(command: str) -> None:
+    assert ("tool", "--mode") in pg.programs(command)
 
 
 # The added reads are linear: a line of 4n words of each shape takes about 4 times as long as one
@@ -4236,6 +4244,11 @@ def test_the_added_reads_are_linear_on_a_long_line(shape: str) -> None:
     small = best_decision_time(LINE_SHAPES[shape](SMALL))
     large = best_decision_time(LINE_SHAPES[shape](LARGE))
     assert large < 8 * small + 0.05, f"{shape}: {small:.2f} s for {SMALL} words, {large:.2f} s"
+
+
+@pytest.mark.parametrize("line", ["tmux" + " <f a" * LARGE, "tmux" + " <f" * LARGE])
+def test_programs_reads_a_long_line_in_time(line: str) -> None:
+    assert best_time(lambda: list(pg.programs(line)), 1) < 5
 
 
 # --- non-literal hosts ---

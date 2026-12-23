@@ -399,6 +399,9 @@ DIRECTORY_LAUNCHERS = frozenset({"direnv"})  # `direnv exec <dir> <program>`
 # whose target is the next word (`> /dev/null claude`). `&>` reaches the head as `>`: `&` splits.
 REDIRECT = re.compile(r"\d*(?:<|>|&>)")
 REDIRECT_OPERATOR = re.compile(r"\d*(?:[<>]{1,3}[&|]?|&>{1,2})")
+# A redirect's operator with the digits that belong to it (`0<`, not the 2 of `a2>`), in the parts
+# `_redirects_apart` writes it from. The `&` and `|` around it end no command.
+REDIRECT_PARTS = re.compile(r"((?<!\S)\d+)?(?:&(?=>))?([<>]+)[&|]?")
 CHANGE_DIR = frozenset({"cd", "pushd"})
 # A `cd` or `pushd` word of a text, quotes and all, bounded as SHELL_SPLIT bounds a word ...
 CD_WORD = re.compile(r"(?<![^\s;&|<>()`'\"=,{}])(?:cd|pushd)(?![^\s;&|<>()`'\"=,{}])")
@@ -1671,6 +1674,22 @@ def _view_starts_claude(text: str) -> bool:
     return _names_claude(text) and any(_runs_stdin(seg, fed) for seg, fed in _fed_segments(text))
 
 
+def _redirects_apart(text: str) -> str:
+    """`text` with a blank before each redirect, and without the `&` and `|` of its operator, so
+    that it cuts no command and is a word of its own, as for the shell (`claude<f`, `>|f claude`).
+    Quotes are not read: `sh -c 'claude<f'` runs what is in them."""
+    return REDIRECT_PARTS.sub(r" \1\2", text)
+
+
+def _command_views(command: str) -> tuple[str, ...]:
+    """The texts to look for a command in: `command` with its line continuations kept and joined,
+    and both again with their redirects apart. Joined, `cla\\` newline `ude` is claude; kept, a
+    newline after an escaped backslash (`echo a\\\\` newline `claude`) or after one in a comment
+    still ends a command."""
+    views = (command, command.replace(LINE_CONTINUATION, ""))
+    return tuple(dict.fromkeys((*views, *map(_redirects_apart, views))))
+
+
 def _starts_claude(command: str) -> bool:
     """Whether `command` starts claude, read with its line continuations kept and joined: joined,
     `cla\\` newline `ude` is claude; kept, a newline after an escaped backslash (`echo a\\\\`
@@ -1681,16 +1700,16 @@ def _starts_claude(command: str) -> bool:
 
 def programs(command: str) -> Iterator[tuple[str, ...]]:
     """The words of a Bash command that it may run as a program, each with the word after it, read
-    as `_starts_claude` reads them. Every word counts where a shell runs what stdin holds. For
-    codex_tool_gate.py."""
-    code = _bash_text(command).code
-    for view in (code, code.replace(LINE_CONTINUATION, "")):
+    as `_starts_claude` reads them, with the redirects and without. Every word counts where a
+    shell runs what stdin holds. For codex_tool_gate.py."""
+    for view in _command_views(_bash_text(command).code):
         for segment in COMMAND_SPLIT.split(view):
-            words = _split_env_strings(_unquoted(segment).split())
-            yield from (tuple(words[index : index + 2]) for index in _command_candidates(words))
-    if any(_runs_stdin(segment, fed) for segment, fed in _fed_segments(code)):
-        words = SHELL_SPLIT.split(_unquoted(code))
-        yield from (tuple(words[index : index + 2]) for index in range(len(words)))
+            split = _unquoted(segment).split()
+            for words in map(_split_env_strings, (split, _without_redirects(split))):
+                yield from (tuple(words[at : at + 2]) for at in _command_candidates(words))
+        if any(_runs_stdin(segment, fed) for segment, fed in _fed_segments(view)):
+            words = SHELL_SPLIT.split(_unquoted(view))
+            yield from (tuple(words[index : index + 2]) for index in range(len(words)))
 
 
 def _is_version_query(command: str) -> bool:
