@@ -1,0 +1,14 @@
+"""The rows the stall's bookkeeping reads."""
+
+from marketstall.basket import Basket
+from marketstall.pricing import line_total
+
+HEADER = ("item", "quantity", "unit_cents", "amount_cents")
+
+
+def rows(basket: Basket) -> list[tuple[str, int, int, int]]:
+    """One row for each line of `basket`, in the columns of `HEADER`."""
+    return [
+        (item.name, quantity, item.cents, line_total(item, quantity))
+        for item, quantity in basket.lines()
+    ]

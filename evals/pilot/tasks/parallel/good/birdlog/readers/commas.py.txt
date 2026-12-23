@@ -1,0 +1,32 @@
+"""The comma format: formats/commas.md."""
+
+import csv
+import io
+
+from birdlog.contract import FormatError, Sighting
+from birdlog.readers.values import real_day, whole_count
+
+HEADER = ["day", "species", "count", "place"]
+
+
+def read(text: str) -> list[Sighting]:
+    records = csv.reader(io.StringIO(text), strict=True)
+    if next(records, None) != HEADER:
+        raise FormatError(1, "the header is not " + ",".join(HEADER))
+    sightings = []
+    start = records.line_num + 1
+    try:
+        for fields in records:
+            if len(fields) > 1 or "".join(fields).strip():
+                sightings.append(_sighting(start, fields))
+            start = records.line_num + 1
+    except csv.Error as error:
+        raise FormatError(start, str(error)) from error
+    return sightings
+
+
+def _sighting(line: int, fields: list[str]) -> Sighting:
+    if len(fields) != len(HEADER):
+        raise FormatError(line, "a record has four fields")
+    day, species, count, place = fields
+    return Sighting(real_day(line, day), species, whole_count(line, count), place)

@@ -1,0 +1,11 @@
+"""Who may do what with a note."""
+
+from noteshare.store import Note
+
+
+def may_read(note: Note, user: str) -> bool:
+    return note.owner == user
+
+
+def may_write(note: Note, user: str) -> bool:
+    return note.owner == user

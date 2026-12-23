@@ -1,0 +1,15 @@
+"""The baskets of one market day."""
+
+from marketstall.basket import Basket
+
+
+class DayBook:
+    def __init__(self) -> None:
+        self._baskets: list[Basket] = []
+
+    def record(self, basket: Basket) -> None:
+        self._baskets.append(basket)
+
+    def takings(self) -> int:
+        """The cents that were paid for the recorded baskets."""
+        return sum(basket.total() for basket in self._baskets)

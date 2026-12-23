@@ -1,0 +1,21 @@
+"""What every reader returns and raises."""
+
+from dataclasses import dataclass
+from datetime import date
+
+
+@dataclass(frozen=True)
+class Sighting:
+    day: date
+    species: str
+    count: int
+    place: str
+
+
+class FormatError(ValueError):
+    """A record that cannot be read: `line` is where it starts, counted from 1."""
+
+    def __init__(self, line: int, reason: str) -> None:
+        super().__init__(f"line {line}: {reason}")
+        self.line = line
+        self.reason = reason

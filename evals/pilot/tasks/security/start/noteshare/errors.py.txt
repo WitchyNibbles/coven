@@ -1,0 +1,9 @@
+"""What the functions of the notes raise."""
+
+
+class NotFound(Exception):
+    """There is no such note, or no such attachment."""
+
+
+class NotAllowed(Exception):
+    """The user may not do this."""

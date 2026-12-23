@@ -1,0 +1,17 @@
+"""Which days the library is open."""
+
+from datetime import date, timedelta
+
+
+def open_days_after(start: date, end: date, closed: set[int]) -> int:
+    """The open days after `start` up to and including `end`.
+
+    `closed` holds ISO weekdays, 1 for Monday.
+    """
+    count = 0
+    day = start
+    while day < end:
+        day += timedelta(days=1)
+        if day.weekday() - 1 not in closed:
+            count += 1
+    return count

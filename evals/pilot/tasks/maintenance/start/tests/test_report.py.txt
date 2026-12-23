@@ -1,0 +1,26 @@
+import contextlib
+import io
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+
+from plantlog.log import PlantLog
+from plantlog.report import summary
+
+
+class SummaryTest(unittest.TestCase):
+    def test_the_waterings_of_each_plant_are_counted(self) -> None:
+        printed = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "plants.jsonl")
+            for plant in ("fern", "basil", "fern"):
+                PlantLog(path).water(plant, date(2026, 3, 6))
+            with contextlib.redirect_stdout(printed):
+                summary(path)
+
+        self.assertEqual(printed.getvalue(), "basil 1\nfern 2\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

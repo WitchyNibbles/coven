@@ -1,0 +1,22 @@
+"""The log of the waterings: a file with one line of JSON for each."""
+
+import json
+from datetime import date
+from pathlib import Path
+
+
+class PlantLog:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def water(self, plant: str, day: date) -> None:
+        with self.path.open("a", encoding="utf-8") as file:
+            file.write(json.dumps({"plant": plant, "day": day.isoformat()}) + "\n")
+
+    def waterings(self, plant: str) -> list[date]:
+        """The days `plant` was watered, in the order they were logged."""
+        if not self.path.exists():
+            return []
+        lines = self.path.read_text(encoding="utf-8").splitlines()
+        records = [json.loads(line) for line in lines if line]
+        return [date.fromisoformat(record["day"]) for record in records if record["plant"] == plant]

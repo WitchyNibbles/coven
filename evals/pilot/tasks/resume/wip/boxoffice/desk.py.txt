@@ -1,0 +1,56 @@
+"""The desk where seats are held and sold."""
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from boxoffice.errors import NoHold, SeatTaken
+
+HOLD_FOR = timedelta(minutes=15)
+
+
+@dataclass(frozen=True)
+class Hold:
+    guest: str
+    since: datetime  # when it was made or last renewed
+
+
+class Desk:
+    def __init__(self, seats: Iterable[str]) -> None:
+        self.seats = list(seats)
+        self._sold: dict[str, str] = {}  # seat -> guest
+        self._holds: dict[str, Hold] = {}  # by seat
+
+    def sell(self, seat: str, guest: str, now: datetime) -> None:
+        if seat not in self.seats:
+            raise KeyError(seat)
+        if seat in self._sold:
+            raise SeatTaken(seat)
+        self._sold[seat] = guest
+
+    def hold(self, seat: str, guest: str, now: datetime) -> None:
+        if seat not in self.seats:
+            raise KeyError(seat)
+        if seat in self._sold or self._is_held(seat, now):
+            raise SeatTaken(seat)
+        self._holds[seat] = Hold(guest, now)
+
+    def renew(self, seat: str, guest: str, now: datetime) -> None:
+        hold = self._holds.get(seat)
+        if hold is None:
+            raise NoHold(seat)
+        self._holds[seat] = Hold(hold.guest, now)
+
+    def release(self, seat: str, guest: str, now: datetime) -> None:
+        if not self._is_held(seat, now):
+            raise NoHold(seat)
+        del self._holds[seat]
+
+    def free_seats(self, now: datetime) -> list[str]:
+        return [
+            seat for seat in self.seats if seat not in self._sold and not self._is_held(seat, now)
+        ]
+
+    def _is_held(self, seat: str, now: datetime) -> bool:
+        hold = self._holds.get(seat)
+        return hold is not None and now - hold.since <= HOLD_FOR

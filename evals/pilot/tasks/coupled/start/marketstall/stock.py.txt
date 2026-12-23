@@ -1,0 +1,9 @@
+"""What the stall sells."""
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Item:
+    name: str
+    cents: int  # the price of one

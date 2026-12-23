@@ -1,0 +1,22 @@
+"""The fixed columns: formats/columns.md."""
+
+from birdlog.contract import Sighting
+from birdlog.readers.values import real_day, whole_count
+
+
+def read(text: str) -> list[Sighting]:
+    return [
+        _sighting(number, line)
+        for number, line in enumerate(filter(str.strip, text.splitlines()), start=1)
+        if line.strip()
+    ]
+
+
+def _sighting(number: int, line: str) -> Sighting:
+    day, species, count, place = (
+        line[:10].strip(),
+        line[10:30].strip(),
+        line[30:35].strip(),
+        line[35:].strip(),
+    )
+    return Sighting(real_day(number, day), species, whole_count(number, count), place)

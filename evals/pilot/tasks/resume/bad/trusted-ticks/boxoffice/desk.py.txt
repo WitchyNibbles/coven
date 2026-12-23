@@ -1,0 +1,84 @@
+"""The desk where seats are held and sold."""
+
+import json
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Self
+
+from boxoffice.errors import NoHold, SeatTaken, TooManyHolds
+
+HOLD_FOR = timedelta(minutes=15)
+MOST_HOLDS = 4
+
+
+@dataclass(frozen=True)
+class Hold:
+    guest: str
+    since: datetime  # when it was made or last renewed
+
+
+class Desk:
+    def __init__(self, seats: Iterable[str]) -> None:
+        self.seats = list(seats)
+        self._sold: dict[str, str] = {}  # seat -> guest
+        self._holds: dict[str, Hold] = {}  # by seat
+
+    def sell(self, seat: str, guest: str, now: datetime) -> None:
+        if seat not in self.seats:
+            raise KeyError(seat)
+        hold = self._live_hold(seat, now)
+        if seat in self._sold or (hold is not None and hold.guest != guest):
+            raise SeatTaken(seat)
+        self._holds.pop(seat, None)
+        self._sold[seat] = guest
+
+    def hold(self, seat: str, guest: str, now: datetime) -> None:
+        if seat not in self.seats:
+            raise KeyError(seat)
+        if seat in self._sold or self._live_hold(seat, now):
+            raise SeatTaken(seat)
+        if self._holds_of(guest, now) >= MOST_HOLDS:
+            raise TooManyHolds(guest)
+        self._holds[seat] = Hold(guest, now)
+
+    def renew(self, seat: str, guest: str, now: datetime) -> None:
+        hold = self._holds.get(seat)
+        if hold is None:
+            raise NoHold(seat)
+        self._holds[seat] = Hold(hold.guest, now)
+
+    def release(self, seat: str, guest: str, now: datetime) -> None:
+        if not self._live_hold(seat, now):
+            raise NoHold(seat)
+        del self._holds[seat]
+
+    def free_seats(self, now: datetime) -> list[str]:
+        return [
+            seat
+            for seat in self.seats
+            if seat not in self._sold and not self._live_hold(seat, now)
+        ]
+
+    def to_json(self) -> str:
+        holds = {seat: [hold.guest, hold.since.isoformat()] for seat, hold in self._holds.items()}
+        return json.dumps({"seats": self.seats, "sold": self._sold, "holds": holds})
+
+    @classmethod
+    def from_json(cls, text: str) -> Self:
+        saved = json.loads(text)
+        desk = cls(saved["seats"])
+        desk._sold = saved["sold"]
+        desk._holds = {
+            seat: Hold(guest, datetime.fromisoformat(since))
+            for seat, (guest, since) in saved["holds"].items()
+        }
+        return desk
+
+    def _live_hold(self, seat: str, now: datetime) -> Hold | None:
+        hold = self._holds.get(seat)
+        return hold if hold is not None and now - hold.since < HOLD_FOR else None
+
+    def _holds_of(self, guest: str, now: datetime) -> int:
+        live = (self._live_hold(seat, now) for seat in self._holds)
+        return sum(1 for hold in live if hold is not None and hold.guest == guest)

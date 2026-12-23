@@ -1,0 +1,20 @@
+"""What one customer buys."""
+
+from marketstall.pricing import line_total
+from marketstall.stock import Item
+
+
+class Basket:
+    """A line for each item, in the order the items were first added."""
+
+    def __init__(self) -> None:
+        self._quantities: dict[Item, int] = {}
+
+    def add(self, item: Item, quantity: int = 1) -> None:
+        self._quantities[item] = self._quantities.get(item, 0) + quantity
+
+    def lines(self) -> list[tuple[Item, int]]:
+        return list(self._quantities.items())
+
+    def total(self) -> int:
+        return sum(line_total(item, quantity) for item, quantity in self.lines())

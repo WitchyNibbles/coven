@@ -1,0 +1,52 @@
+"""The notes on disk: a JSON file for each, and a folder for its attachments."""
+
+import json
+import shutil
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from noteshare.cache import Cache
+from noteshare.errors import NotFound
+
+
+@dataclass
+class Note:
+    owner: str
+    title: str
+    text: str
+    versions: list[str] = field(default_factory=list)  # earlier texts, the oldest first
+
+
+class Store:
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.cache = Cache()
+        self._notes = folder / "notes"
+        self._notes.mkdir(parents=True, exist_ok=True)
+
+    def ids(self) -> list[int]:
+        return sorted(int(file.stem) for file in self._notes.glob("*.json"))
+
+    def new_id(self) -> int:
+        return len(self.ids()) + 1
+
+    def load(self, note_id: int) -> Note:
+        file = self._file(note_id)
+        if not file.is_file():
+            raise NotFound(f"no note {note_id}")
+        return Note(**json.loads(file.read_text(encoding="utf-8")))
+
+    def save(self, note_id: int, note: Note) -> None:
+        self._file(note_id).write_text(json.dumps(asdict(note)), encoding="utf-8")
+
+    def files(self, note_id: int) -> Path:
+        """The folder of the attachments of a note."""
+        return self.folder / "files" / str(note_id)
+
+    def remove(self, note_id: int) -> None:
+        self._file(note_id).unlink()
+        if self.files(note_id).is_dir():
+            shutil.rmtree(self.files(note_id))
+
+    def _file(self, note_id: int) -> Path:
+        return self._notes / f"{note_id}.json"

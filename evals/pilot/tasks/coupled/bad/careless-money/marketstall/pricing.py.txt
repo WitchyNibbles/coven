@@ -1,0 +1,28 @@
+"""What a line of a basket costs."""
+
+from dataclasses import dataclass
+
+from marketstall.stock import Item
+
+VOLUME_QUANTITY = 10
+VOLUME_PERCENT = 10
+MEMBER_PERCENT = 5
+
+
+@dataclass(frozen=True)
+class LinePrice:
+    """A line in whole cents: before the discount, the discount, and what is paid."""
+
+    gross: int
+    discount: int
+    net: int
+
+
+def price_line(item: Item, quantity: int, member: bool = False) -> LinePrice:
+    """The price of `quantity` of `item`, with its discounts."""
+    percent = VOLUME_PERCENT if quantity > VOLUME_QUANTITY else 0
+    if member:
+        percent += MEMBER_PERCENT
+    gross = item.cents * quantity
+    discount = round(item.cents * percent / 100) * quantity
+    return LinePrice(gross, discount, gross - discount)

@@ -1,0 +1,12 @@
+"""How often each plant was watered."""
+
+from pathlib import Path
+
+from plantlog.history import replay
+
+
+def summary(path: Path) -> None:
+    """Print each plant of the log at `path` with its number of waterings, by name."""
+    for name, plant in sorted(replay(path).items()):
+        if plant.days:
+            print(name, len(plant.days))

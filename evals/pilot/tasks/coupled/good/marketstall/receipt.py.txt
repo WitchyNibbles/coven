@@ -1,0 +1,23 @@
+"""The receipt a customer gets."""
+
+from marketstall.basket import Basket
+
+
+def money(cents: int) -> str:
+    return f"{cents // 100}.{cents % 100:02d}"
+
+
+def _row(label: str, cents: int) -> str:
+    return f"{label:<22}{money(cents):>8}"
+
+
+def render(basket: Basket) -> str:
+    """The rows of `basket`, a discount under its line, then the total."""
+    rows = []
+    for item, quantity in basket.lines():
+        price = basket.price(item, quantity)
+        rows.append(_row(f"{quantity:>3} x {item.name}", price.gross))
+        if price.discount:
+            rows.append(f"  discount  -{money(price.discount)}")
+    rows.append(_row("total", basket.total()))
+    return "\n".join(rows) + "\n"

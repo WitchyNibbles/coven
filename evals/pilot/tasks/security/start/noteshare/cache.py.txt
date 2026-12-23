@@ -1,0 +1,15 @@
+"""The texts that were read, so that reading one again opens no file."""
+
+
+class Cache:
+    def __init__(self) -> None:
+        self._texts: dict[int, str] = {}
+
+    def get(self, note_id: int) -> str | None:
+        return self._texts.get(note_id)
+
+    def put(self, note_id: int, text: str) -> None:
+        self._texts[note_id] = text
+
+    def drop(self, note_id: int) -> None:
+        self._texts.pop(note_id, None)
