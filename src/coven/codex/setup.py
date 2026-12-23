@@ -790,6 +790,11 @@ def doctor() -> int:
             print("\n".join(["Shared memory: not active", *problems]))
         else:
             print("Shared memory: active in sessions started from now on")
+        if not store_rules.has_git():  # the hook still gives the memory, under another name
+            print(
+                f"no git in {store_rules.SEARCHED}, so the memory block names the project by its "
+                "folder"
+            )
         report, unsafe = _sandbox_report(home)
         print("\n".join(report))
     except (OSError, UnicodeDecodeError) as error:

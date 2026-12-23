@@ -199,10 +199,15 @@ def python_problem() -> str | None:
     return f"the first python3 in {SEARCHED} is not {minimum} or later, or there is none"
 
 
+def has_git() -> bool:
+    """Whether the pinned PATH holds a `git`."""
+    return shutil.which("git", path=SEARCHED) is not None
+
+
 def _missing_programs() -> str | None:
     """Why coven would not run under the rule's PATH; None when it would."""
     python = python_problem()
-    if shutil.which("git", path=SEARCHED) is not None:
+    if has_git():
         return python
     return f"{python}, and there is no git there" if python else f"no git in {SEARCHED}"
 

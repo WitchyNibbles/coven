@@ -58,7 +58,8 @@ A Codex session can use the same memory store as your Claude Code sessions.
 You need `coven` on `PATH`, Python 3.12 or later as `python3`, and a store;
 `coven memory init` makes one. The hook looks for `python3` and `git` only in
 `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`, so the first
-`python3` in those folders has to be 3.12 or later.
+`python3` in those folders has to be 3.12 or later. Without a `git` there, the
+memory block names the project by its folder, and `coven codex doctor` says so.
 
 The package has one hook. At the start of a session it gives the model the
 indexes of the store. The hook does nothing until you review it: Codex skips

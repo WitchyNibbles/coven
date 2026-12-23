@@ -1426,6 +1426,23 @@ def test_doctor_fails_without_a_new_enough_python3_in_the_pinned_folders(
     ) in lines
 
 
+@pytest.mark.parametrize("there", [True, False], ids=["git", "no git"])
+def test_doctor_notes_that_the_pinned_folders_have_no_git(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], there: bool
+) -> None:
+    """The hook finds no git on its PATH then, and takes the folder's name for the project."""
+    assert _setup() == 0
+    if not there:
+        (Path(store_rules.SEARCHED) / "git").unlink()
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert ACTIVE in lines
+    note = f"no git in {store_rules.SEARCHED}, so the memory block names the project by its folder"
+    assert (note in lines) is not there
+
+
 def test_doctor_takes_no_notice_of_the_python3_on_path(
     native: FakeCodex,
     tmp_path: Path,
