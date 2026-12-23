@@ -144,22 +144,28 @@ OpenCode override follows by hand with its new hash, and `opencode/content/` is 
 
   > - Dispatch implementers in parallel only for independent tasks, each with its own files or its own
   >   worktree; otherwise one at a time. With a worktree each, review each branch, then bring its commits
-  >   into this one and run the fast check on the result. In a shared worktree, commits mix and another
-  >   task's open edits make a check `dirty=yes`: wait until all have reported, have each check run
-  >   again, and review the tasks as one package with every brief.
+  >   into this one with `git cherry-pick` and run the fast check on the result. In a shared worktree,
+  >   commits mix and another task's open edits make a check `dirty=yes`: wait until all have reported,
+  >   resume each implementer to run its check again and append the receipt, and review the tasks as one
+  >   package with every brief and every report.
+
+  The reviewer template takes one path per task there. The implementer template says: commit only your
+  own files, by path; when files that are not yours show as changed, leave them as they are, never
+  stash, reset or check them out, and report `dirty=yes` as it is.
 
 - [ ] **The PM's ladder wins,** at the end of "Rulings, not stalls", after the four things that stop you:
 
   > In a project manager session, the `Decisions` steps of the project-manager role win over this
   > section: what they make a `QUESTION` is asked, and only the work that needs the answer waits.
 
-- [ ] **Two reasons to stop** in `implementer-prompt.md`. The heading "Before You Begin" stays, and its
+- [ ] **Three reasons to stop** in `implementer-prompt.md`. The heading "Before You Begin" stays, and its
   text, the "While you work" paragraph and the "STOP and escalate when" list become one rule:
 
-  > Read the brief against the code. Two things stop you:
+  > Read the brief against the code. Three things stop you:
   > - The brief contradicts the code or itself, so that following it would build the wrong thing.
   > - The next step is hard to undo: it deletes data, touches production or sends something outside
   >   this machine.
+  > - The brief leaves open a choice about permissions, security or secrets.
   >
   > For anything else that is unclear, choose the most sensible option, keep going, and say in your
   > report what you chose and why.
@@ -167,11 +173,13 @@ OpenCode override follows by hand with its new hash, and `opencode/content/` is 
   "When You're in Over Your Head" goes away; its "How to escalate" text stays under this rule. In the
   report format, a line "Choices you made that the brief left open, one line each with the reason, the
   ones that change behaviour first" comes before "Any issues or concerns", in the report and in the
-  short reply. The four statuses stay. "Never silently produce work you're unsure about" becomes "Never
-  leave out a choice you are unsure about."
+  short reply, whose limit of 15 lines does not count them. The four statuses stay, and NEEDS_CONTEXT is
+  for one of the three things that needs an answer. "Never silently produce work you're unsure about"
+  becomes "Never leave out a choice you are unsure about."
 - [ ] **The controller checks those choices:** in "Handle the report" of the skill, before the statuses:
-  read the choices the report lists; one about behaviour goes through the same rule as your own (in a
-  project manager session, the `Decisions` steps), before the review. The worked example, where the
+  read the choices the report lists, after a fix round too. One about behaviour, or a question about
+  permissions, security or secrets, goes through the same rule as your own (in a project manager
+  session, the `Decisions` steps), before the review. The worked example, where the
   implementer asks at which level to install a hook, becomes a contradiction between the brief and the
   code.
 - [ ] **Reviewers may look around.** In `task-reviewer-prompt.md`, the bans on reading a changed file, on
