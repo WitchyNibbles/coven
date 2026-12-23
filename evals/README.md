@@ -275,6 +275,10 @@ user name and the path of the state folder; that is the same on both routes.
 after the last run. An existing sheet is never written over, so if you scored earlier, move it away
 and score again.
 
+When `score` says `<cell>: no blind diff`, you know which route the other diff of that task is, so it
+is no longer blind: take the report's reading of that pair with this in mind. If you can repair the
+cause, do that before you read the diffs, then move the sheet away and score again.
+
 ### Where things are
 
 Everything is in `${XDG_STATE_HOME:-~/.local/state}/coven/pilot/`:
