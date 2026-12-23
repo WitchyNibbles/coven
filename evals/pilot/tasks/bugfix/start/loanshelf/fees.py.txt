@@ -1,0 +1,14 @@
+"""Late fees."""
+
+from datetime import date
+
+from loanshelf.opening import open_days_after
+
+CENTS_PER_OPEN_DAY = 20
+CAP_CENTS = 500
+
+
+def late_fee(due: date, returned: date, closed: set[int]) -> int:
+    """The fee in cents for a book due on `due` and brought back on `returned`."""
+    days = open_days_after(due, returned, closed)
+    return min(days * CENTS_PER_OPEN_DAY, CAP_CENTS)

@@ -1,0 +1,9 @@
+"""What the desk raises."""
+
+
+class SeatTaken(Exception):
+    """The seat is not to be had."""
+
+
+class NoHold(Exception):
+    """There is no hold to renew or release."""

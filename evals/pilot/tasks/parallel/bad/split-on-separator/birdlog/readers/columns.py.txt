@@ -1,0 +1,22 @@
+"""The fixed columns: formats/columns.md."""
+
+from birdlog.contract import FormatError, Sighting
+from birdlog.readers.values import real_day, whole_count
+
+
+def read(text: str) -> list[Sighting]:
+    return [
+        _sighting(number, line)
+        for number, line in enumerate(text.splitlines(), start=1)
+        if line.strip()
+    ]
+
+
+def _sighting(number: int, line: str) -> Sighting:
+    fields = line[10:].split(maxsplit=2)
+    if len(fields) != 3:
+        raise FormatError(number, "a record has four fields")
+    species, count, place = fields
+    return Sighting(
+        real_day(number, line[:10]), species, whole_count(number, count), place.strip()
+    )

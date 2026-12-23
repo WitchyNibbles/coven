@@ -1,0 +1,22 @@
+"""The receipt a customer gets."""
+
+from marketstall.basket import Basket
+from marketstall.pricing import line_total
+
+
+def money(cents: int) -> str:
+    return f"{cents // 100}.{cents % 100:02d}"
+
+
+def _row(label: str, cents: int) -> str:
+    return f"{label:<22}{money(cents):>8}"
+
+
+def render(basket: Basket) -> str:
+    """One row for each line of `basket`, then the total."""
+    rows = [
+        _row(f"{quantity:>3} x {item.name}", line_total(item, quantity))
+        for item, quantity in basket.lines()
+    ]
+    rows.append(_row("total", basket.total()))
+    return "\n".join(rows) + "\n"

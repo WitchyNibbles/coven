@@ -3,7 +3,8 @@
 A transcript is a file of JSON lines, one file per session. `read_sessions` streams every file
 under a projects folder, one at a time, and keeps only what `Session` holds: tool inputs and
 results are read, then dropped. A line that cannot be used is skipped and counted in
-`Session.unread_lines`.
+`Session.unread_lines`. The readers of one line's values are public: evals/ reads transcripts
+with them too.
 """
 
 import importlib.util
@@ -93,16 +94,17 @@ class _Question:
     recommended: bool
 
 
-def _object(value: object) -> dict[str, object]:
+def as_object(value: object) -> dict[str, object]:
     return value if isinstance(value, dict) else {}
 
 
-def _blocks(content: object) -> Iterator[dict[str, object]]:
+def blocks(content: object) -> Iterator[dict[str, object]]:
     if isinstance(content, list):
         yield from (block for block in content if isinstance(block, dict))
 
 
-def _record(line: str) -> dict[str, object] | None:
+def read_record(line: str) -> dict[str, object] | None:
+    """The JSON object of `line`; None when it is torn, broken, too deep or not an object."""
     try:
         record = _loads(line)
     except ValueError:
@@ -110,7 +112,8 @@ def _record(line: str) -> dict[str, object] | None:
     return record if isinstance(record, dict) else None
 
 
-def _timestamp(value: object) -> datetime | None:
+def timestamp(value: object) -> datetime | None:
+    """The moment `value` names, in UTC when it names no zone; None when it names none."""
     if not isinstance(value, str):
         return None
     try:
@@ -137,11 +140,11 @@ def _questions(tool_input: Mapping[str, object]) -> tuple[_Question, ...]:
         return ()
     questions = []
     for item in asked:
-        question = _object(item)
+        question = as_object(item)
         text = question.get("question")
         options = question.get("options")
         labels = (
-            (_object(option).get("label") for option in options)
+            (as_object(option).get("label") for option in options)
             if isinstance(options, list)
             else ()
         )
@@ -184,7 +187,7 @@ class _Transcript:
     def add_line(self, line: str) -> None:
         if not line.strip():
             return
-        record = _record(line)
+        record = read_record(line)
         if record is None:
             self.add_unread_line()
             return
@@ -208,8 +211,8 @@ class _Transcript:
         )
 
     def _add_assistant(self, record: Mapping[str, object]) -> None:
-        at = _timestamp(record.get("timestamp"))
-        message = _object(record.get("message"))
+        at = timestamp(record.get("timestamp"))
+        message = as_object(record.get("message"))
         message_id, usage = message.get("id"), message.get("usage")
         if at is None or not isinstance(message_id, str) or not isinstance(usage, dict):
             self.add_unread_line()
@@ -223,7 +226,7 @@ class _Transcript:
             if known is None
             else replace(known, usage=usage)
         )
-        for block in _blocks(message.get("content")):
+        for block in blocks(message.get("content")):
             if block.get("type") == "tool_use":
                 self._add_call(block, at)
 
@@ -231,7 +234,7 @@ class _Transcript:
         call_id, tool = block.get("id"), block.get("name")
         if not isinstance(call_id, str) or not isinstance(tool, str) or call_id in self._calls:
             return
-        tool_input = _object(block.get("input"))
+        tool_input = as_object(block.get("input"))
         text = _call_text(tool, tool_input)
         questions = _questions(tool_input) if tool == "AskUserQuestion" else ()
         dialogs = tuple(_dialog(question, {}) for question in questions)
@@ -241,10 +244,10 @@ class _Transcript:
         self.runs_manager = self.runs_manager or _runs_manager(tool, tool_input, text)
 
     def _add_user(self, record: Mapping[str, object]) -> None:
-        at = _timestamp(record.get("timestamp"))
+        at = timestamp(record.get("timestamp"))
         results = [
             block
-            for block in _blocks(_object(record.get("message")).get("content"))
+            for block in blocks(as_object(record.get("message")).get("content"))
             if block.get("type") == "tool_result"
         ]
         if at is None:
@@ -252,7 +255,7 @@ class _Transcript:
             if results:
                 self.add_unread_line()
             return
-        answers = _object(_object(record.get("toolUseResult")).get("answers"))
+        answers = as_object(as_object(record.get("toolUseResult")).get("answers"))
         for block in results:
             self._close_call(block, at, answers)
 
@@ -279,8 +282,8 @@ def _lines(path: Path) -> Iterator[str]:
 def _first_timestamp(path: Path) -> datetime | None:
     try:
         for line in _lines(path):
-            record = _record(line)
-            moment = _timestamp(record.get("timestamp")) if record else None
+            record = read_record(line)
+            moment = timestamp(record.get("timestamp")) if record else None
             if moment is not None:
                 return moment
     except OSError:
@@ -302,7 +305,7 @@ def _is_subagent(path: Path, projects: Path) -> bool:
 def _subagent_role(path: Path, transcript: _Transcript) -> str:
     meta = path.with_name(f"{path.stem}.meta.json")
     try:
-        agent_type = _object(_loads(meta.read_text(encoding="utf-8"))).get("agentType")
+        agent_type = as_object(_loads(meta.read_text(encoding="utf-8"))).get("agentType")
     except (FileNotFoundError, ValueError):
         return "other"
     except OSError:

@@ -1,0 +1,49 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from noteshare import notes
+from noteshare.errors import NotFound
+from noteshare.store import Store
+
+
+class NotesTest(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store = Store(Path(folder.name))
+        self.note = notes.create(self.store, "ann", "Allotment", "Water the beans.")
+
+    def test_the_owner_reads_the_note(self) -> None:
+        self.assertEqual(notes.read(self.store, "ann", self.note), "Water the beans.")
+
+    def test_an_edit_keeps_the_earlier_text(self) -> None:
+        notes.edit(self.store, "ann", self.note, "Water the peas.")
+
+        self.assertEqual(notes.read(self.store, "ann", self.note), "Water the peas.")
+        self.assertEqual(notes.history(self.store, "ann", self.note), ["Water the beans."])
+
+    def test_a_deleted_note_is_not_found(self) -> None:
+        notes.delete(self.store, "ann", self.note)
+
+        with self.assertRaises(NotFound):
+            notes.read(self.store, "ann", self.note)
+
+    def test_search_finds_a_note_by_its_title_and_by_its_text(self) -> None:
+        self.assertEqual(notes.search(self.store, "ann", "Allot"), [self.note])
+        self.assertEqual(notes.search(self.store, "ann", "beans"), [self.note])
+
+    def test_an_attachment_comes_back_as_it_went_in(self) -> None:
+        notes.attach(self.store, "ann", self.note, "plan.txt", b"two rows")
+
+        self.assertEqual(
+            notes.attachment(self.store, "ann", self.note, "plan.txt"), b"two rows"
+        )
+
+    def test_the_note_of_another_user_is_not_found(self) -> None:
+        with self.assertRaises(NotFound):
+            notes.read(self.store, "eve", self.note)
+
+
+if __name__ == "__main__":
+    unittest.main()

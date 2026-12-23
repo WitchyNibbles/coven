@@ -1,0 +1,24 @@
+import unittest
+from datetime import datetime
+
+from boxoffice.desk import Desk
+from boxoffice.errors import SeatTaken
+
+NOW = datetime(2026, 3, 6, 19, 0)
+
+
+class SellTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.desk = Desk(["A1", "A2"])
+        self.desk.sell("A1", "ann", NOW)
+
+    def test_a_sold_seat_is_not_free(self) -> None:
+        self.assertEqual(self.desk.free_seats(NOW), ["A2"])
+
+    def test_a_sold_seat_is_not_sold_twice(self) -> None:
+        with self.assertRaises(SeatTaken):
+            self.desk.sell("A1", "bob", NOW)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,16 @@
+"""How often each plant was watered."""
+
+import json
+from collections import Counter
+from pathlib import Path
+
+
+def summary(path: Path) -> None:
+    """Print each plant of the log at `path` with its number of waterings, by name."""
+    counts: Counter[str] = Counter()
+    if path.exists():
+        with path.open(encoding="utf-8") as file:
+            for line in file:
+                counts[json.loads(line)["plant"]] += 1
+    for plant in sorted(counts):
+        print(plant, counts[plant])

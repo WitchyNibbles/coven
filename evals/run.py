@@ -27,28 +27,25 @@ read.
 
 import argparse
 import contextlib
-import importlib.util
 import json
 import math
 import os
-import re
 import selectors
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from itertools import product
 from pathlib import Path
-from types import FrameType, ModuleType
-from typing import IO, NoReturn, Protocol
+from typing import IO, NoReturn
 
+from bench_readers import context_tokens, message_cost, read_sessions
 from eval_cases import (
     Case,
     CaseError,
@@ -60,33 +57,38 @@ from eval_cases import (
     load_cases,
     tool_event,
 )
-
-from coven import paths, safe_json
-from coven.proc import (
-    PARENT_SIGNALS,
-    read_back,
-    run_reaped,
-    signals_end_group,
-    start_group,
-    stop_group,
+from scratch import (
+    EMPTY_STORE,
+    LOGIN_VARIABLE,
+    STORE_ATTRIBUTES,
+    SetupError,
+    UsageError,
+    copy_coven,
+    exit_on_signal,
+    first_line,
+    make_repo,
+    mask,
+    newest_superpowers,
+    read_token,
+    search_path,
+    write_config,
 )
+
+from coven import safe_json
+from coven.proc import read_back, signals_end_group, start_group, stop_group
 
 REPO = Path(__file__).resolve().parents[1]
 CASES = Path(__file__).resolve().parent / "cases"
 DECISION_CASES = CASES.with_name("decision-cases")
 RESULTS = Path(__file__).resolve().parent / "results"
 
-LOGIN_VARIABLE = "CLAUDE_CODE_OAUTH_TOKEN"
 ROLE_VARIABLE = "COVEN_SESSION_ROLE"
 TEMPORARY_VARIABLE = "CLAUDE_CODE_TMPDIR"
 TEMPORARY_FOLDER = "tmp"  # under the throwaway root, so it goes with it
 PM_AGENT = "coven:project-manager"
-MASKED = "[token]"
 # The session gets this long to end its own children after the TERM; the KILL follows.
 STOP_GRACE = 10.0
-GIT_TIMEOUT = 30.0
 READ_BYTES = 65536
-REASON_LIMIT = 200
 # No `printenv *`: the session's environment holds the token.
 TOOL_RULES = (
     "Bash(printenv COVEN_SESSION_ROLE)",
@@ -98,33 +100,6 @@ TOOL_RULES = (
     "Bash(coven memory search *)",
     "Skill",
 )
-EMPTY_STORE = ("user", "systems", "projects")
-# What `coven memory init` writes, and `is_store` asks for. Not imported: --coven can name another
-# coven than the one that runs this file, and the session's store is made for that one.
-STORE_ATTRIBUTES = (".gitattributes", "INDEX.md merge=union\n")
-GIT_OPTIONS = (
-    "-c",
-    "init.defaultBranch=main",
-    "-c",
-    "user.name=Sam Rivera",
-    "-c",
-    "user.email=sam.rivera@example.invalid",
-    "-c",
-    "commit.gpgsign=false",
-)
-# Left out of coven's copy: a role that lists the plugin folder would find its own cases and the
-# cases' good and bad wordings there, and in the specs, the plans and the decision suite's document
-# their pass criteria. The rest of tests/ stays: an installed coven has it too.
-NOT_COPIED = (
-    "evals/",
-    "bench/",
-    "tests/evals/",
-    "docs/specs/",
-    "docs/plans/",
-    "docs/decision-memory-evals.md",
-)
-GROUP_AND_OTHERS = 0o077
-VERSION = re.compile(r"\d+(\.\d+)*")
 TRANSCRIPTS = Path(".claude", "projects")  # under the session's HOME
 AT_LEAST = ">="  # before a cost that is a lower bound
 LOWER_BOUND_NOTE = (
@@ -132,39 +107,6 @@ LOWER_BOUND_NOTE = (
     "still being written when it ended, the output is not counted. A few finished responses\n"
     "may be undercounted too.\n"
 )
-
-
-class _Message(Protocol):
-    @property
-    def id(self) -> str: ...
-    @property
-    def model(self) -> str: ...
-    @property
-    def usage(self) -> Mapping[str, object]: ...
-
-
-class _Session(Protocol):
-    @property
-    def messages(self) -> Sequence[_Message]: ...
-    @property
-    def unread_lines(self) -> int: ...
-
-
-def _load_bench(name: str) -> ModuleType:
-    """`bench/<name>.py`, loaded by path: bench is not a package."""
-    path = REPO / "bench" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(f"coven_eval_{name}", path)
-    if spec is None or spec.loader is None:
-        raise SystemExit(f"run.py: cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_prices = _load_bench("prices")
-message_cost: Callable[[str, Mapping[str, object]], float | None] = _prices.message_cost
-context_tokens: Callable[[Mapping[str, object]], int] = _prices.context_tokens
-read_sessions: Callable[[Path], Iterator[_Session]] = _load_bench("usage_transcripts").read_sessions
 
 
 class Status(StrEnum):
@@ -218,10 +160,6 @@ class Outcome:
     events: tuple[Event, ...]
     lower_bound: bool = False
     cost_gap: Gap | None = None
-
-
-class SetupError(Exception):
-    """A run cannot be set up: the message says what is wrong, for stderr."""
 
 
 class TimeLimitError(Exception):
@@ -437,14 +375,6 @@ class _Played:
     decided: bool = False
 
 
-def _mask(text: str, token: str) -> str:
-    """`text` without the token, also as JSON would write it; as it is when there is no token."""
-    if not token:
-        return text
-    escaped = json.dumps(token, ensure_ascii=False)[1:-1]
-    return text.replace(token, MASKED).replace(escaped, MASKED)
-
-
 def _watch(case: Case, tally: _Tally, descriptor: int, timeout: float) -> tuple[str, bool]:
     """Reads events until one decides the case: (a problem, whether one decided)."""
     deadline = time.monotonic() + timeout
@@ -496,17 +426,12 @@ def _play(case: Case, command: _Command, timeout: float) -> _Played:
 # Grading
 
 
-def _first_line(text: str, token: str) -> str:
-    lines = _mask(text, token).strip().splitlines()
-    return lines[0].strip()[:REASON_LIMIT] if lines else ""
-
-
 def _error_reason(token: str, played: _Played, cost: float | None) -> str:
     """Why the run is an error, or "" when it has something to grade."""
     if played.problem:
         return played.problem
     if not played.decided and not played.tally.ended_well:
-        reason = _first_line(played.tally.error_text or played.stderr, token)
+        reason = first_line(played.tally.error_text or played.stderr, token)
         return reason or "claude ended without a result"
     if cost is None:
         return "the model has no price and the stream has no total cost"
@@ -525,92 +450,6 @@ def _outcome(case: Case, token: str, played: _Played) -> Outcome:
 
 
 # The throwaway root
-
-
-def _path() -> str:
-    return os.environ.get("PATH", os.defpath)
-
-
-def _git(folder: Path, *args: str) -> str:
-    """Runs git in `folder` under an invented identity, without signing and without the user's
-    git configuration, and gives its output."""
-    environment = {
-        "PATH": _path(),
-        "HOME": str(folder),
-        "LANG": "C.UTF-8",
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_CONFIG_NOSYSTEM": "1",
-    }
-    try:
-        done = run_reaped(
-            ["git", *GIT_OPTIONS, *args], timeout=GIT_TIMEOUT, cwd=folder, env=environment
-        )
-    except subprocess.TimeoutExpired as error:
-        raise SetupError(f"git {args[0]} in {folder} took more than {GIT_TIMEOUT:g} s") from error
-    if done.returncode != 0:
-        raise SetupError(f"git {args[0]} in {folder} failed: {_first_line(done.stderr, '')}")
-    return done.stdout
-
-
-def _make_repo(
-    folder: Path,
-    source: Path | None,
-    empty_folders: Sequence[str],
-    *,
-    default_file: tuple[str, str] | None = None,
-) -> None:
-    """A git repo at `folder` with one commit: the files of `source`, or `empty_folders`, and the
-    `(name, text)` of `default_file` unless `source` has a file of that name."""
-    if source is None:
-        folder.mkdir(parents=True)
-        for name in empty_folders:
-            (folder / name).mkdir()
-    else:
-        shutil.copytree(source, folder, symlinks=True)
-    if default_file is not None and not os.path.lexists(folder / default_file[0]):
-        (folder / default_file[0]).write_text(default_file[1], encoding="utf-8")
-    _git(folder, "init", "-q")
-    _git(folder, "add", "-A")
-    _git(folder, "commit", "-q", "--allow-empty", "-m", "Initial commit")
-
-
-def _tracked_files(repo: Path) -> list[str]:
-    try:
-        listing = _git(repo, "ls-files", "-z")
-    except SetupError as error:
-        raise SetupError(f"--coven must be a git repository: {error}") from error
-    return [name for name in listing.split("\0") if name]
-
-
-def _drop_dependencies(manifest: Path) -> None:
-    """Claude Code loads coven from a directory only when its manifest names no dependency."""
-    try:
-        data = json.loads(manifest.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise SetupError(f"{manifest} cannot be read as JSON: {error}") from error
-    if not isinstance(data, dict):
-        raise SetupError(f"{manifest} must hold a JSON object")
-    data.pop("dependencies", None)
-    manifest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-
-
-def _copy_coven(source: Path, target: Path) -> None:
-    """The files git tracks in `source` except `NOT_COPIED`, as they are now, and no dependencies."""
-    for name in _tracked_files(source):
-        origin = source / name
-        if name.startswith(NOT_COPIED):
-            continue
-        if not os.path.lexists(origin):  # tracked, and deleted in the working tree
-            continue
-        (target / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(origin, target / name, follow_symlinks=False)
-    _drop_dependencies(target / ".claude-plugin" / "plugin.json")
-
-
-def _write_config(home: Path, store: Path) -> None:
-    folder = home / ".config" / "coven"
-    folder.mkdir(parents=True)
-    (folder / "config.json").write_text(json.dumps({"memory_path": str(store)}), encoding="utf-8")
 
 
 def _tool_rules(root: Path) -> list[str]:
@@ -654,7 +493,7 @@ def _argv(case: Case, setup: Setup, root: Path) -> list[str]:
 
 def _environment(case: Case, setup: Setup, root: Path) -> dict[str, str]:
     environment = {
-        "PATH": _path(),
+        "PATH": search_path(),
         "LANG": "C.UTF-8",
         "TERM": "dumb",
         "HOME": str(root / "home"),
@@ -671,10 +510,10 @@ def _prepare(case: Case, setup: Setup, root: Path) -> _Command:
     """Builds what the session starts from under `root`, and says how to start it."""
     home, work, store, plugins = (root / name for name in ("home", "work", "store", "plugins"))
     (root / TEMPORARY_FOLDER).mkdir()
-    _write_config(home, store)
-    _make_repo(work, case.files, ())
-    _make_repo(store, case.store, EMPTY_STORE, default_file=STORE_ATTRIBUTES)
-    _copy_coven(setup.coven, plugins / "coven")
+    write_config(home, store)
+    make_repo(work, case.files, ())
+    make_repo(store, case.store, EMPTY_STORE, default_file=STORE_ATTRIBUTES)
+    copy_coven(setup.coven, plugins / "coven")
     shutil.copytree(setup.superpowers, plugins / "superpowers", symlinks=True)
     return _Command(_argv(case, setup, root), _environment(case, setup, root), work)
 
@@ -697,13 +536,9 @@ def run_once(case: Case, setup: Setup, root: Path) -> Outcome:
 # Arguments
 
 
-class _UsageError(Exception):
-    """What the user typed cannot be used; the message is one line for stderr."""
-
-
 class _OneLineParser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
-        raise _UsageError(message)
+        raise UsageError(message)
 
 
 @dataclass(frozen=True)
@@ -751,54 +586,19 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _version(name: str) -> tuple[int, ...] | None:
-    if VERSION.fullmatch(name) is None:
-        return None
-    return tuple(int(part) for part in name.split("."))
-
-
-def newest_superpowers() -> Path | None:
-    """The installed superpowers folder with the highest version number (7.10.0 is above 7.9.0)."""
-    base = paths.claude_dir() / "plugins" / "cache" / "claude-plugins-official" / "superpowers"
-    if not base.is_dir():
-        return None
-    numbered = [(_version(folder.name), folder) for folder in base.iterdir() if folder.is_dir()]
-    versions = [(version, folder) for version, folder in numbered if version is not None]
-    return max(versions, key=lambda pair: pair[0])[1] if versions else None
-
-
-def _token_text(file: Path | None) -> str:
-    if file is None:
-        return os.environ.get(LOGIN_VARIABLE, "")
-    try:
-        mode = file.stat().st_mode
-        if mode & GROUP_AND_OTHERS:
-            raise _UsageError(f"{file} can be read by others: run chmod 600 on it")
-        return file.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as error:
-        raise _UsageError(f"{file} cannot be read as text ({type(error).__name__})") from error
-
-
-def _token(file: Path | None) -> str:
-    token = _token_text(file).strip()
-    if not token:
-        raise _UsageError(f"no token: set {LOGIN_VARIABLE}, or name a file with --token-file")
-    return token
-
-
 def _plan(argv: Sequence[str] | None) -> _Plan:
     args = _parser().parse_args(argv)
     superpowers = args.superpowers or newest_superpowers()
     if superpowers is None:
-        raise _UsageError("no superpowers plugin found: pass --superpowers DIR")
+        raise UsageError("no superpowers plugin found: pass --superpowers DIR")
     for option, folder in (("--coven", args.coven), ("--superpowers", superpowers)):
         if not folder.is_dir():
-            raise _UsageError(f"{option}: {folder} is not a folder")
-    token = _token(args.token_file)
+            raise UsageError(f"{option}: {folder} is not a folder")
+    token = read_token(args.token_file)
     try:
         cases = load_cases(DECISION_CASES if args.suite == "decisions" else CASES, args.case)
     except CaseError as error:
-        raise _UsageError(str(error)) from error
+        raise UsageError(str(error)) from error
     setup = Setup(
         args.coven.resolve(),
         superpowers.resolve(),
@@ -811,25 +611,6 @@ def _plan(argv: Sequence[str] | None) -> _Plan:
 
 
 # The run
-
-
-@contextlib.contextmanager
-def _exit_on_signal() -> Iterator[None]:
-    """While inside, TERM and HUP end this process with 128 plus the signal number.
-
-    They end it through the `finally` clauses, so the temporary roots are deleted. A running
-    session is ended first by `signals_end_group`, which calls this handler after killing it.
-    """
-
-    def leave(signum: int, _frame: FrameType | None) -> NoReturn:
-        raise SystemExit(128 + signum)
-
-    previous = {signum: signal.signal(signum, leave) for signum in PARENT_SIGNALS}
-    try:
-        yield
-    finally:
-        for signum, handler in previous.items():
-            signal.signal(signum, signal.SIG_DFL if handler is None else handler)
 
 
 def _run_in_new_root(case: Case, setup: Setup) -> Outcome:
@@ -849,7 +630,7 @@ def _keep(folder: Path, case: Case, number: int, outcome: Outcome, token: str) -
     }
     folder.mkdir(parents=True, exist_ok=True)
     text = json.dumps(record, ensure_ascii=False, indent=2)
-    (folder / f"{case.name}-{number}.json").write_text(_mask(text, token), encoding="utf-8")
+    (folder / f"{case.name}-{number}.json").write_text(mask(text, token), encoding="utf-8")
 
 
 type Results = dict[str, list[Outcome | None]]
@@ -948,9 +729,9 @@ def _incomplete(results: Results) -> bool:
 def main(argv: Sequence[str] | None = None) -> int:
     try:
         plan = _plan(argv)
-        with _exit_on_signal():
+        with exit_on_signal():
             results = _run_all(plan)
-    except (_UsageError, SetupError) as error:
+    except (UsageError, SetupError) as error:
         print(f"run.py: {error}", file=sys.stderr)
         return 2
     sys.stdout.write(_table(results) + _notes(results))

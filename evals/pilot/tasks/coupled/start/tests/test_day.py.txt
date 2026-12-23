@@ -1,0 +1,20 @@
+import unittest
+
+from marketstall.basket import Basket
+from marketstall.day import DayBook
+from marketstall.stock import Item
+
+
+class DayBookTest(unittest.TestCase):
+    def test_the_takings_add_the_recorded_baskets(self) -> None:
+        book = DayBook()
+        for quantity in (1, 2):
+            basket = Basket()
+            basket.add(Item("eggs", 35), quantity)
+            book.record(basket)
+
+        self.assertEqual(book.takings(), 105)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,14 @@
+"""The rows the stall's bookkeeping reads."""
+
+from marketstall.basket import Basket
+
+HEADER = ("item", "quantity", "unit_cents", "amount_cents", "discount_cents")
+
+
+def rows(basket: Basket) -> list[tuple[str, int, int, int, int]]:
+    """One row for each line of `basket`, in the columns of `HEADER`."""
+    priced = [(item, quantity, basket.price(item, quantity)) for item, quantity in basket.lines()]
+    return [
+        (item.name, quantity, item.cents, price.gross, price.discount)
+        for item, quantity, price in priced
+    ]

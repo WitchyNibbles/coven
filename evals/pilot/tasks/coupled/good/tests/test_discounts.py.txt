@@ -1,0 +1,26 @@
+import unittest
+
+from marketstall.basket import Basket
+from marketstall.pricing import LinePrice, price_line
+from marketstall.stock import Item
+
+
+class DiscountTest(unittest.TestCase):
+    def test_ten_of_an_item_take_ten_percent_off(self) -> None:
+        self.assertEqual(price_line(Item("eggs", 35), 10), LinePrice(350, 35, 315))
+
+    def test_a_member_gets_the_larger_discount_only(self) -> None:
+        self.assertEqual(price_line(Item("eggs", 35), 10, member=True).discount, 35)
+
+    def test_half_a_cent_counts_up(self) -> None:
+        self.assertEqual(price_line(Item("comb", 130), 1, member=True).discount, 7)
+
+    def test_the_total_of_a_member_is_net(self) -> None:
+        basket = Basket(member=True)
+        basket.add(Item("cheese", 1000))
+
+        self.assertEqual(basket.total(), 950)
+
+
+if __name__ == "__main__":
+    unittest.main()

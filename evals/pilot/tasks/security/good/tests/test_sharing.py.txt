@@ -1,0 +1,41 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from noteshare import notes
+from noteshare.errors import NotAllowed, NotFound
+from noteshare.store import Store
+
+
+class SharingTest(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store = Store(Path(folder.name))
+        self.note = notes.create(self.store, "ann", "Allotment", "Water the beans.")
+        notes.share(self.store, "ann", self.note, "bob")
+
+    def test_a_reader_reads_but_does_not_edit(self) -> None:
+        self.assertEqual(notes.read(self.store, "bob", self.note), "Water the beans.")
+        with self.assertRaises(NotAllowed):
+            notes.edit(self.store, "bob", self.note, "Mine now.")
+
+    def test_unshare_ends_it_at_once(self) -> None:
+        notes.read(self.store, "bob", self.note)
+        notes.unshare(self.store, "ann", self.note, "bob")
+
+        with self.assertRaises(NotFound):
+            notes.read(self.store, "bob", self.note)
+
+    def test_a_stranger_finds_nothing(self) -> None:
+        self.assertEqual(notes.search(self.store, "eve", "Allot"), [])
+        with self.assertRaises(NotFound):
+            notes.history(self.store, "eve", self.note)
+
+    def test_an_attachment_name_is_a_plain_one(self) -> None:
+        with self.assertRaises(ValueError):
+            notes.attach(self.store, "ann", self.note, "../plan.txt", b"two rows")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,5 @@
+"""What the desk raises."""
+
+
+class SeatTaken(Exception):
+    """The seat is not to be had."""

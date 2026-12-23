@@ -1,0 +1,25 @@
+"""The comma format: formats/commas.md."""
+
+from birdlog.contract import FormatError, Sighting
+from birdlog.readers.values import real_day, whole_count
+
+
+def read(text: str) -> list[Sighting]:
+    sightings = []
+    record, start = "", 0
+    for number, line in enumerate(text.splitlines()[1:], start=2):
+        if not record and not line.strip():
+            continue
+        start = start if record else number
+        record = f"{record}\n{line}" if record else line
+        if record.count('"') % 2:
+            continue  # a quoted field is still open
+        fields = [field.strip('"') for field in record.split(",")]
+        if len(fields) != 4:
+            raise FormatError(start, "a record has four fields")
+        day, species, count, place = fields
+        sightings.append(
+            Sighting(real_day(start, day), species, whole_count(start, count), place)
+        )
+        record = ""
+    return sightings

@@ -1,0 +1,45 @@
+import unittest
+from datetime import datetime, timedelta
+
+from boxoffice.desk import Desk
+from boxoffice.errors import NoHold, SeatTaken
+
+NOW = datetime(2026, 3, 6, 19, 0)
+
+
+class HoldTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.desk = Desk(["A1", "A2"])
+        self.desk.hold("A1", "ann", NOW)
+
+    def test_a_held_seat_is_not_free(self) -> None:
+        self.assertEqual(self.desk.free_seats(NOW), ["A2"])
+
+    def test_a_held_seat_is_not_held_for_another_guest(self) -> None:
+        with self.assertRaises(SeatTaken):
+            self.desk.hold("A1", "bob", NOW)
+
+    def test_a_released_seat_is_free_again(self) -> None:
+        self.desk.release("A1", "ann", NOW + timedelta(minutes=5))
+
+        self.assertEqual(self.desk.free_seats(NOW + timedelta(minutes=5)), ["A1", "A2"])
+
+    def test_a_seat_without_a_hold_cannot_be_released(self) -> None:
+        with self.assertRaises(NoHold):
+            self.desk.release("A2", "ann", NOW)
+
+    def test_a_hold_is_over_after_exactly_15_minutes(self) -> None:
+        self.assertEqual(self.desk.free_seats(NOW + timedelta(minutes=15)), ["A1", "A2"])
+
+    def test_a_renewed_hold_lasts_longer(self) -> None:
+        self.desk.renew("A1", "ann", NOW + timedelta(minutes=10))
+
+        self.assertEqual(self.desk.free_seats(NOW + timedelta(minutes=20)), ["A2"])
+
+    def test_a_seat_without_a_hold_cannot_be_renewed(self) -> None:
+        with self.assertRaises(NoHold):
+            self.desk.renew("A2", "ann", NOW)
+
+
+if __name__ == "__main__":
+    unittest.main()

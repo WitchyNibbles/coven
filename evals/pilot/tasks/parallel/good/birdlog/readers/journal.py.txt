@@ -1,0 +1,40 @@
+"""The journal: formats/journal.md."""
+
+import re
+from dataclasses import replace
+
+from birdlog.contract import FormatError, Sighting
+from birdlog.readers.values import real_day, whole_count
+
+DAY_LINE = re.compile(r"# (\S+) at (.+)")
+
+
+def read(text: str) -> list[Sighting]:
+    sightings: list[Sighting] = []
+    day = None  # the open day and its place
+    entry_above = False
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        if opened := DAY_LINE.fullmatch(line.rstrip()):
+            day = real_day(number, opened[1]), opened[2]
+            entry_above = False
+        elif line.startswith("- "):
+            if day is None:
+                raise FormatError(number, "an entry before the first day")
+            count, species = _entry(number, line[2:].strip())
+            sightings.append(Sighting(day[0], species, count, day[1]))
+            entry_above = True
+        elif line.startswith("  ") and entry_above:
+            longer = f"{sightings[-1].species} {line.strip()}"
+            sightings[-1] = replace(sightings[-1], species=longer)
+        else:
+            raise FormatError(number, "not a day, an entry or a continuation")
+    return sightings
+
+
+def _entry(number: int, text: str) -> tuple[int, str]:
+    first, _, rest = text.partition(" ")
+    if first.isdecimal() and rest:
+        return whole_count(number, first), rest.strip()
+    return 1, text

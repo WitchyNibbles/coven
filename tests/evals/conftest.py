@@ -1,6 +1,10 @@
-"""The two modules of evals/ that the tests of this folder load: the cases and the runner."""
+"""The two modules of evals/ that the tests of this folder load, the cases and the runner, and the
+stand-in for bwrap that the pilot's tests use."""
 
+import os
+import shutil
 from collections.abc import Iterator
+from pathlib import Path
 from types import ModuleType
 
 import isolation
@@ -15,6 +19,17 @@ git_isolation = isolation.git_isolation
 no_orphans = orphans.no_orphans
 
 EVALS = REPO / "evals"
+FAKE_BWRAP = Path(__file__).with_name("fake_bwrap.py")
+
+
+@pytest.fixture
+def fake_bwrap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`fake_bwrap.py` first on PATH as `bwrap`: CI has no usable bubblewrap. It isolates nothing."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    shutil.copy(FAKE_BWRAP, folder / "bwrap")
+    (folder / "bwrap").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
 
 
 def _loaded_from_evals(file: str) -> Iterator[ModuleType]:

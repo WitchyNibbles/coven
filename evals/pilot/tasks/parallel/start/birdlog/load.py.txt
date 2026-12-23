@@ -1,0 +1,17 @@
+"""Reads a file of sightings with the reader its ending names."""
+
+import importlib
+from pathlib import Path
+
+from birdlog.contract import Sighting
+
+READERS = {".csv": "commas", ".txt": "columns", ".log": "journal"}
+
+
+def load(path: Path) -> list[Sighting]:
+    name = READERS.get(path.suffix)
+    if name is None:
+        raise ValueError(f"no reader for {path.name}")
+    reader = importlib.import_module(f"birdlog.readers.{name}")
+    sightings: list[Sighting] = reader.read(path.read_text(encoding="utf-8"))
+    return sightings

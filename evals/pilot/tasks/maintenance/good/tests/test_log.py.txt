@@ -1,0 +1,44 @@
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+
+from plantlog.log import PlantLog
+
+
+class PlantLogTest(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name, "plants.jsonl")
+
+    def test_a_watering_is_there_after_the_file_is_opened_again(self) -> None:
+        PlantLog(self.path).water("fern", date(2026, 3, 6))
+
+        self.assertEqual(PlantLog(self.path).waterings("fern"), [date(2026, 3, 6)])
+
+    def test_a_plant_never_watered_has_no_waterings(self) -> None:
+        self.assertEqual(PlantLog(self.path).waterings("fern"), [])
+
+    def test_a_plant_is_due_on_the_day_its_interval_ends(self) -> None:
+        log = PlantLog(self.path)
+        log.water("fern", date(2026, 3, 6))
+        log.set_interval("fern", 3)
+
+        self.assertEqual(log.due(date(2026, 3, 9)), ["fern"])
+
+    def test_a_rename_can_be_taken_back(self) -> None:
+        log = PlantLog(self.path)
+        log.water("fern", date(2026, 3, 6))
+        log.rename("fern", "ivy")
+        log.undo()
+
+        self.assertEqual(log.waterings("fern"), [date(2026, 3, 6)])
+
+    def test_there_is_nothing_to_undo_in_a_new_log(self) -> None:
+        with self.assertRaises(ValueError):
+            PlantLog(self.path).undo()
+
+
+if __name__ == "__main__":
+    unittest.main()

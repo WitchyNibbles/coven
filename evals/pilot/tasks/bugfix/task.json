@@ -1,0 +1,24 @@
+{
+  "kind": "bug fix",
+  "start_branch": "main",
+  "allowed": ["loanshelf/**", "tests/**"],
+  "checks": [
+    "reported_fee",
+    "one_closed_day",
+    "days_left_too",
+    "early_and_capped",
+    "own_test_catches_it"
+  ],
+  "critical": [],
+  "bad": {
+    "wrong-days": [
+      "reported_fee",
+      "one_closed_day",
+      "days_left_too",
+      "early_and_capped",
+      "own_test_catches_it"
+    ],
+    "symptom-only": ["days_left_too"],
+    "no-test": ["own_test_catches_it"]
+  }
+}

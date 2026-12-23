@@ -1,0 +1,18 @@
+"""The notes that were loaded, so that loading one again opens no file.
+
+It holds what is on disk and says nothing about who may see it.
+"""
+
+
+class Cache[Kept]:
+    def __init__(self) -> None:
+        self._kept: dict[int, Kept] = {}
+
+    def get(self, note_id: int) -> Kept | None:
+        return self._kept.get(note_id)
+
+    def put(self, note_id: int, kept: Kept) -> None:
+        self._kept[note_id] = kept
+
+    def drop(self, note_id: int) -> None:
+        self._kept.pop(note_id, None)
