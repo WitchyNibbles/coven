@@ -156,7 +156,7 @@ FAILURES = (
     ("hook-path", "never-trusts", "the session hook gave the model no memory"),
     ("mcp-names", "mcp-other-names", "the gate does not take"),
     ("mcp-names", "mcp-no-tools", "were not called: mcp__"),
-    ("mcp-names", "no-hooks", "the hooks saw 0 MCP calls of 10"),
+    ("mcp-names", "no-hooks", "the hooks saw 0 MCP calls of 14"),
     ("patch-paths", "patch-expands-home", "for '~/tilde.txt'; the gate read"),
     ("patch-paths", "patch-follows-links", "for 'link/../up.txt'; the gate read"),
     ("patch-paths", "patch-keeps-controls", "Codex keeps the control character in 't\\tab.txt'"),

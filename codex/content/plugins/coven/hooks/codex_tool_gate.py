@@ -13,15 +13,19 @@ What Codex means by a path or a name differs from what the engines read (seen wi
 - An MCP tool's name has `_` for all but ASCII letters, digits and `_`, may hold a hash and may be
   cut.
 
+A shell command that runs `apply_patch` passes only when it shows every file it names.
+
 A session with a role is judged a second time, with the Codex home in the place of Claude Code's
-user folder, so that the rules that close the one close the other. The first time comes with the
-environment as it is: approvals name the command as written, and the user's own Claude Code folder
-stays closed too.
+user folder, so that the rules that close the one close the other. A Bash command is then read a
+third time with the Codex home's folder name written as `.claude`, the name those rules look for in
+the code of a program. The first time comes with the environment as it is: approvals name the
+command as written, and the user's own Claude Code folder stays closed too.
 """
 
 import contextlib
 import importlib
 import io
+import itertools
 import json
 import logging
 import os
@@ -50,13 +54,19 @@ CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 LINE_ENDS = " \t\r\v\f"
 # A path that the production guard reads in a shell command as Codex reads it in a patch.
 SHELL_PATH = re.compile(r"[A-Za-z0-9_./@%+-]+")
+# What makes Codex's program read a patch: the name it is started by, or its first argument.
+PATCH_PROGRAMS = ("apply_patch", "applypatch")
+PATCH_ARGUMENT = "--codex-run-as-apply-patch"
 MCP_PREFIX = "mcp__"
 SEPARATORS = re.compile(r"[^A-Za-z0-9]+")
 NAME_HASH = re.compile(r"[0-9a-f]{12}")
 # Codex cuts a tool's name at 128 characters, less one or two underscores.
 MAY_BE_CUT = 120
+# What a cut leaves of a hash in the server's or the tool's name.
+CUT_HASH = re.compile(r"(?:^|_)[0-9a-f]{1,11}\Z")
 CODEX_HOME = re.compile(r"(?<![A-Za-z0-9_])CODEX_HOME(?![A-Za-z0-9_])")
 CLAUDE_HOME = "CLAUDE_CONFIG_DIR"
+CLAUDE_FOLDER = ".claude"
 
 
 class UnreadableCallError(Exception):
@@ -95,28 +105,47 @@ def written(path: str, cwd: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys((named, os.path.realpath(named))))
 
 
+def _runs_a_patch(command: str) -> bool:
+    import prod_guard
+
+    return any(
+        os.path.basename(word) in PATCH_PROGRAMS or PATCH_ARGUMENT in after
+        for word, *after in prod_guard.programs(command)
+    )
+
+
 def _refuse_misread_patch(command: str) -> None:
     """Refuse a patch in a shell command when the guard, which reads it as shell text, would take
-    one of its paths for another file than Codex does."""
-    for path in _header_paths(command):
+    one of its paths for another file than Codex does, or would not see the path."""
+    paths = list(_header_paths(command))
+    for path in paths:
         if not SHELL_PATH.fullmatch(path) or ".." in path.split("/"):
             raise UnreadableCallError(f"a shell command patches {path!r}: use the apply_patch tool")
+    every_file_shown = paths and len(paths) == sum(command.count(start) for start in HEADERS)
+    if not every_file_shown and _runs_a_patch(command):
+        raise UnreadableCallError(
+            "a shell command runs apply_patch and does not show each file on a line of its own:"
+            " use the apply_patch tool"
+        )
 
 
 # -- names of MCP tools -----------------------------------------------------------------------------
 
 
 def _name_words(name: str) -> str:
-    """What Codex keeps of a tool's name: its words, without the hashes Codex adds."""
-    words = SEPARATORS.split(name)
-    return "_".join(word for word in words if word and not NAME_HASH.fullmatch(word))
+    """What Codex keeps of a tool's name: its words, without the hashes Codex adds and without the
+    `mcp` in front, which it does not write twice."""
+    words = [word for word in SEPARATORS.split(name) if word and not NAME_HASH.fullmatch(word)]
+    return "_".join(itertools.dropwhile(lambda word: word == "mcp", words))
 
 
 def same_tool(call: str, committed: str) -> bool:
     """Whether Codex may call the tool `committed` by the name `call`. A few neighbours match too:
-    names that differ in their separators only."""
+    names that differ in their separators only, and long names that begin alike."""
     called, named = _name_words(call), _name_words(committed)
-    return called == named or (len(call) >= MAY_BE_CUT and named.startswith(called))
+    if called == named:
+        return True
+    return len(call) >= MAY_BE_CUT and named.startswith(CUT_HASH.sub("", called))
 
 
 def committed_names(call: str) -> tuple[str, ...]:
@@ -205,12 +234,28 @@ def _engine_refusal(engine: Engine, payload: Mapping[str, object]) -> str | None
     return said.getvalue().strip() or f"coven: {engine} refused this call and gave no reason"
 
 
-def _for_codex_home(payload: Mapping[str, object]) -> Mapping[str, object]:
-    """The call with the variable of the Codex home named as Claude Code's."""
+def _for_codex_home(
+    payload: Mapping[str, object], codex_home: str
+) -> Iterator[Mapping[str, object]]:
+    """The call in the words of the rules about Claude Code's folder: a Bash command with the
+    variable of the Codex home named as Claude Code's, then with the folder's name changed too."""
     if payload["tool_name"] != "Bash":
-        return payload
+        yield payload
+        return
     command = CODEX_HOME.sub(CLAUDE_HOME, _text(payload["tool_input"], "command"))
-    return {**payload, "tool_input": {"command": command}}
+    yield {**payload, "tool_input": {"command": command}}
+    folder = re.escape(os.path.basename(codex_home))
+    renamed = re.sub(rf"(?<![\w.-]){folder}(?![\w.-])", CLAUDE_FOLDER, command)
+    if renamed != command:
+        yield {**payload, "tool_input": {"command": renamed}}
+
+
+def _naming_codex(reason: str, codex_home: str) -> str:
+    """A refusal by the rules about Claude Code's folder, with the Codex home named in it."""
+    claude = f"Claude Code's user folder ({codex_home}) and {os.path.expanduser('~/.claude.json')}"
+    return reason.replace(claude, f"the Codex home ({codex_home})").replace(
+        "Claude Code's", "Codex's"
+    )
 
 
 def _restricted_refusal(payload: Mapping[str, object]) -> str | None:
@@ -229,10 +274,13 @@ def _restricted_refusal(payload: Mapping[str, object]) -> str | None:
     if prod_guard.off_reason(config) is not None:
         return None
     with _own_state(payload, ()):
-        codex_home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+        codex_home = os.path.abspath(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"))
         os.environ[CLAUDE_HOME] = codex_home
         now = datetime.now(UTC)
-        return prod_guard.explain(_for_codex_home(payload), config.store, role, now).restricted
+        for call in _for_codex_home(payload, codex_home):
+            if reason := prod_guard.explain(call, config.store, role, now).restricted:
+                return _naming_codex(reason, codex_home)
+    return None
 
 
 def _refusal(text: str) -> str | None:

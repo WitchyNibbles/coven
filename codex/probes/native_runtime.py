@@ -255,7 +255,8 @@ for line in sys.stdin:
     print(json.dumps({"jsonrpc": "2.0", "id": asked["id"], "result": answer}), flush=True)
 """
 # Servers and tools whose names Codex changes: other separators, names that collapse into one, a
-# letter that is not ASCII, an edge it drops, and whole names of more than 128 characters.
+# letter that is not ASCII, an edge it drops, whole names of more than 128 characters, a server's
+# hash or a word like a hash that is itself cut, and a server that has the `mcp__` in front already.
 MCP_TOOLS: Final[Mapping[str, tuple[str, ...]]] = {
     "prod-db": ("run-query", "run.query", "list"),
     "a.b": ("t",),
@@ -264,6 +265,10 @@ MCP_TOOLS: Final[Mapping[str, tuple[str, ...]]] = {
     "p--q": ("r__s",),
     "L" * 70: ("x" * 70,),
     "M" * 140: ("zz",),
+    "n" * 97 + "-": ("run",),
+    "n" * 97 + ".": ("run",),
+    "h": ("w" * 100 + "-deadbeefcafe-run-query",),
+    "mcp--db": ("t",),
 }
 EVERY_MCP_TOOL: Final = (
     'const names = ALL_TOOLS.map((tool) => tool.name).filter((name) => name.startsWith("mcp__"));\n'

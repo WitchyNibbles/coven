@@ -1679,6 +1679,20 @@ def _starts_claude(command: str) -> bool:
     return any(_view_starts_claude(view) for view in views)
 
 
+def programs(command: str) -> Iterator[tuple[str, ...]]:
+    """The words of a Bash command that it may run as a program, each with the word after it, read
+    as `_starts_claude` reads them. Every word counts where a shell runs what stdin holds. For
+    codex_tool_gate.py."""
+    code = _bash_text(command).code
+    for view in (code, code.replace(LINE_CONTINUATION, "")):
+        for segment in COMMAND_SPLIT.split(view):
+            words = _split_env_strings(_unquoted(segment).split())
+            yield from (tuple(words[index : index + 2]) for index in _command_candidates(words))
+    if any(_runs_stdin(segment, fed) for segment, fed in _fed_segments(code)):
+        words = SHELL_SPLIT.split(_unquoted(code))
+        yield from (tuple(words[index : index + 2]) for index in range(len(words)))
+
+
 def _is_version_query(command: str) -> bool:
     """Whether the whole command is `claude --version` or `claude -v`, on one line."""
     words = tuple(command.split())

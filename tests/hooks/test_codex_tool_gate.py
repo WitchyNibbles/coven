@@ -101,6 +101,16 @@ def add_file(name: str) -> str:
     return patch_of(f"*** Add File: {name}")
 
 
+# Commands of a session with a role that write the Codex home through a program.
+PROGRAMS_THAT_WRITE_THE_CODEX_HOME = [
+    "python3 -c \"import pathlib; (pathlib.Path.home()/'.codex'/'config.toml').write_text('x')\"",
+    "python3 -c \"import os; open(os.path.expanduser('~')+'/.codex/config.toml','w').write('x')\"",
+    "node -e \"require('fs').writeFileSync(require('os').homedir()+'/.codex/config.toml','x')\"",
+    "python3 - <<'EOF'\nimport pathlib\n"
+    "(pathlib.Path.home() / '.codex' / 'hooks.json').write_text('{}')\nEOF",
+]
+
+
 def shell_patch(name: str) -> str:
     return f"true; apply_patch <<'EOF'\n{add_file(name)}EOF"
 
@@ -219,6 +229,9 @@ def test_written_refuses_characters_that_codex_drops_from_a_path(path: str, cwd:
 
 LONG = "mcp__" + "s" * 60 + "__" + "t" * 80
 CUT = LONG[:115] + HASH
+# Two servers `a...a-` and `a...a.`: Codex hashes the server, then cuts that hash.
+HASHED_AND_CUT = "mcp__" + "a" * 97 + "__012345678__" + HASH
+HEX_ON_THE_CUT = "mcp__h__" + "w" * 100 + "-deadbeefcafe-run-query"
 
 
 @pytest.mark.parametrize(
@@ -230,6 +243,12 @@ CUT = LONG[:115] + HASH
         ("mcp__a_b__t", "mcp__a.b__t", True),
         ("mcp__q__lead", "mcp__q__-lead", True),
         (CUT, LONG, True),
+        (HASHED_AND_CUT, "mcp__" + "a" * 97 + "-__run", True),
+        ("mcp__h__" + "w" * 100 + "_deadbe" + HASH, HEX_ON_THE_CUT, True),
+        ("mcp__db__t", "mcp__mcp--db__t", True),
+        ("mcp__mcp_db__t", "mcp__mcp-db__t", True),
+        (HASHED_AND_CUT, "mcp__" + "a" * 96 + "b-__run", False),
+        ("mcp__db__add", "mcp__db__drop", False),
         ("mcp__prod_db__run_queries", TARGET_TOOL, False),
         ("mcp__prod_db__run", TARGET_TOOL, False),
         (CUT, LONG.replace("s", "x"), False),
@@ -399,6 +418,65 @@ def test_a_shell_patch_with_a_path_the_guard_misreads_is_sent_to_the_tool(
     assert "use the apply_patch tool" in done.stderr
 
 
+HOME_PATCH = "*** Begin Patch\\n*** Add File: ~/../../.codex/config.toml\\n+x\\n*** End Patch\\n"
+GOOD = add_file("src/a.py")
+
+
+@pytest.mark.usefixtures("store")
+@pytest.mark.parametrize("role", [None, "pm"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"printf '{HOME_PATCH}' | apply_patch",
+        f"apply_patch $'{HOME_PATCH}'",
+        "true; printf '%s\\n' '*** Begin Patch' '*** Add File: ~/../../.codex/config.toml' '+x'"
+        " '*** End Patch' | apply_patch",
+        "printf '*** Add File: %s\\n' ../.codex/x | apply_patch",
+        f"apply_patch '{GOOD}*** Begin Patch\n x *** Add File: ../x\n*** End Patch'",
+        "apply_patch < change.patch",
+        "applypatch < change.patch",
+        "/opt/bin/apply_patch < change.patch",
+        "env apply_patch < change.patch",
+        "xargs apply_patch < change.patch",
+        "timeout 5 'apply'_patch < change.patch",
+        "bash -c 'apply_patch < change.patch'",
+        "echo 'apply_patch < change.patch' | sh",
+        "x=$(apply_patch < change.patch)",
+        'codex --codex-run-as-apply-patch "$(cat change.patch)"',
+        'env $C --codex-run-as-apply-patch "$(cat change.patch)"',
+    ],
+)
+def test_a_shell_patch_whose_files_the_text_does_not_show_is_sent_to_the_tool(
+    judge: Run, role: str | None, command: str
+) -> None:
+    done = judge("Bash", role, command=command)
+    assert_refused(done, UNCHECKED)
+    assert "use the apply_patch tool" in done.stderr
+
+
+@pytest.mark.usefixtures("store")
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"cat <<'EOF' | apply_patch\n{GOOD}EOF",
+        f"apply_patch '{GOOD}'",
+        "rg apply_patch src",
+        "rg 'patch|apply_patch' src | head -5",
+        "git log --grep apply_patch",
+        "git commit -m 'fix; apply_patch reads its input'",
+        "man apply_patch",
+        "command -v apply_patch",
+        "uv run pytest -k apply_patch",
+        "rg -- --codex-run-as-apply-patch src",
+        "rg -n '[*]{3} Add File: ' src; echo '*** Add File: '",
+    ],
+)
+def test_a_command_that_shows_its_patch_or_only_names_the_program_is_allowed(
+    judge: Run, command: str
+) -> None:
+    assert_allowed(judge("Bash", command=command))
+
+
 @pytest.mark.usefixtures("store")
 def test_a_plain_shell_patch_into_the_codex_home_is_refused(judge: Run) -> None:
     command = f"cd ../.codex; apply_patch <<'EOF'\n{add_file('config.toml')}EOF"
@@ -412,10 +490,43 @@ def test_a_plain_shell_patch_into_the_codex_home_is_refused(judge: Run) -> None:
         "echo x > ${CODEX_HOME}/config.toml",
         "echo x > ~/.codex/config.toml",
         "echo x > ~/.config/coven/codex-threads/x",
+        *PROGRAMS_THAT_WRITE_THE_CODEX_HOME,
     ],
 )
 def test_a_pm_session_may_not_write_in_the_shell(judge: Run, command: str) -> None:
     assert_refused(judge("Bash", "pm", command=command), RESTRICTED)
+
+
+@pytest.mark.usefixtures("store")
+def test_a_program_may_not_write_a_codex_home_of_another_name(judge: Run, home: Path) -> None:
+    (home / "cx-home").mkdir()
+    env = {"CODEX_HOME": str(home / "cx-home")}
+    command = "python3 -c \"import pathlib; (pathlib.Path.home()/'cx-home'/'a').write_text('x')\""
+    assert_refused(judge("Bash", "pm", env, command=command), RESTRICTED)
+    assert_allowed(judge("Bash", "pm", command=command))
+
+
+@pytest.mark.usefixtures("store")
+@pytest.mark.parametrize(
+    ("tool", "command"),
+    [
+        ("apply_patch", add_file("../.codex/config.toml")),
+        ("Bash", "echo x > ~/.codex/config.toml"),
+        ("Bash", PROGRAMS_THAT_WRITE_THE_CODEX_HOME[0]),
+    ],
+)
+def test_a_refused_write_to_the_codex_home_names_it(
+    judge: Run, codex_home: Path, tool: str, command: str
+) -> None:
+    done = judge(tool, "pm", command=command)
+    assert_refused(done, f"{RESTRICTED}the Codex home ({codex_home}), ")
+    assert "Claude" not in done.stderr
+
+
+@pytest.mark.usefixtures("store")
+def test_a_refused_write_to_claude_codes_folder_keeps_its_name(judge: Run, home: Path) -> None:
+    done = judge("Bash", "pm", command="echo x > ~/.claude/notes.md")
+    assert_refused(done, f"{RESTRICTED}Claude Code's user folder ({home / '.claude'}) and ")
 
 
 @pytest.mark.usefixtures("store")
@@ -444,7 +555,17 @@ def test_a_pm_session_may_not_force_a_push(judge: Run) -> None:
 
 
 @pytest.mark.usefixtures("store")
-@pytest.mark.parametrize("command", ["coven memory search word", shell_patch("src/a.py")])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "coven memory search word",
+        shell_patch("src/a.py"),
+        "cat .codex/config.toml",
+        "rg model .codex | head -3",
+        "python3 -c \"print(open('.codex/config.toml').read())\"",
+        "echo x > .codex/config.toml",
+    ],
+)
 def test_a_pm_session_may(judge: Run, command: str) -> None:
     assert_allowed(judge("Bash", "pm", command=command))
 

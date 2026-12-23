@@ -300,6 +300,16 @@ def _plain_names(names: Sequence[str], among: Iterable[str]) -> list[str]:
     ]
 
 
+def _whole_name(server: str, tool: str, identity: str) -> str:
+    """One `mcp__` in front, and at most 128 characters: a hash ends a name that is cut, first in
+    the tool's part and, when that has no room for the hash, in the server's."""
+    space = f"mcp__{server.removeprefix('mcp__')}"
+    whole = f"{space}__{tool}"
+    if len(whole) <= 128:
+        return whole
+    return f"{whole[:115] if len(space) <= 113 else f'{space[:113]}__'}_{_name_hash(identity)}"
+
+
 def _snake(event: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
 
@@ -470,10 +480,7 @@ class Turn:
         for server in servers:
             listed = [str(tool["name"]) for tool in self.ask_server(server, "tools/list")["tools"]]
             for tool, name in zip(listed, _plain_names(listed, listed), strict=True):
-                whole = f"mcp__{names[server]}__{name}"
-                if len(whole) > 128:
-                    whole = f"{whole[:115]}_{_name_hash(server + tool)}"
-                offered[whole] = (server, tool)
+                offered[_whole_name(names[server], name, server + tool)] = (server, tool)
         return offered
 
     def mcp_call(self, name: str, server: str, tool: str) -> list[str]:

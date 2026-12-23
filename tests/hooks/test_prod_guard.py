@@ -4189,6 +4189,30 @@ def test_pm_cannot_run_coven_through_an_eval_it_cannot_read(run: Run, store: Pat
     assert_pm_refused_gm_not(run, 'eval "$(cat)" < x.txt; echo coven setup', "cannot run coven")
 
 
+@pytest.mark.parametrize(
+    ("command", "found"),
+    [
+        ("tool <f", True),
+        ("true; A=1 /opt/tool <f", True),
+        ("cat f | xargs env tool", True),
+        ("bash -c 'tool <f'", True),
+        ("env -S'tool x'", True),
+        ("to\\\nol <f", True),
+        ("echo 'tool <f' | sh", True),
+        ("rg tool src", False),
+        ("rg 'a|tool' src | head", False),
+        ("echo tool | cat", False),
+        ("git commit -m 'fix; tool x'", False),
+    ],
+)
+def test_programs_gives_the_words_a_command_may_run(command: str, found: bool) -> None:
+    assert ("tool" in {Path(word).name for word, *_after in pg.programs(command)}) is found
+
+
+def test_programs_gives_each_word_with_the_next_one() -> None:
+    assert ("tool", "--mode") in pg.programs("env tool --mode x")
+
+
 # The added reads are linear: a line of 4n words of each shape takes about 4 times as long as one
 # of n words (a quadratic read takes 16 times). The test asserts that growth, not a wall-clock
 # bound, so that a loaded machine does not flake it; the best of a few runs drops a noisy one. The
