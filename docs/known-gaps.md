@@ -670,7 +670,9 @@ requirements file makes Codex refuse every call of every user: remove the file f
 - In any session, one with a role included, a read of `$CODEX_HOME/auth.json` is let through.
 - The guard refuses such a session `codex` by that name, and the npm package `@openai/codex`. A
   program that starts Codex under another name gets through: a copy of the binary or a link to it,
-  or an IDE that holds its own.
+  or an IDE that holds its own. So do the forms that get through for `claude`: a package runner's
+  own command (`pnpm exec codex`, `npm exec codex`, `pnpm dlx codex`), a name set earlier in the
+  line (`c=codex; $c exec hi`, an alias) and `find -exec`.
 - The other way round, it refuses such a session some lines that only name the folder or coven's
   subcommand, as it does for `claude`: `python3 -m pytest tests/codex` or
   `sh -c 'coven codex doctor'`. `uv run pytest tests/codex` and `coven codex doctor` pass.

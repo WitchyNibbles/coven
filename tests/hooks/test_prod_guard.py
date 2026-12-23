@@ -2954,6 +2954,9 @@ def test_pm_cannot_run_the_codex_package(run: Run, store: Path, command: str) ->
         "rg -n 'codex exec' docs",
         "for d in codex opencode; do ls $d; done",
         "diff -r hooks codex/content/plugins/coven/hooks",
+        "git diff --stat -- codex",
+        "ls -la codex",
+        "python3 .coven/check.py fast tests/codex",
         "cat > notes.md <<'EOF'\ncodex exec hi\nEOF",
     ],
 )

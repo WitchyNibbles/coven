@@ -105,10 +105,14 @@ writes to the store, coven's config or the Codex home, and no forced push.
 COVEN_SESSION_ROLE=pm codex --no-daemon
 ```
 
-These limits are **not enforced yet**. Such a session can still run
-`codex exec --disable hooks`, write a project's `.codex` files, and do the other
-things that [known gaps](../docs/known-gaps.md#codex) lists. A session resumed or
-forked without the variable is a plain one.
+The guard also refuses such a session `codex` itself (`codex --version`
+excepted), and writes of `config.toml` and `hooks.json` in any `.codex` folder
+and of anything under `/etc/codex`.
+
+These limits are best effort. A read of `$CODEX_HOME/auth.json` is let through,
+and so are a write of a project's `.codex/rules` and a Codex started under
+another name. [Known gaps](../docs/known-gaps.md#codex) lists the rest. A session
+resumed or forked without the variable is a plain one.
 
 Without `--no-daemon` the TUI can join a daemon that was started without the
 role. It then opens a plain session and does not say so.

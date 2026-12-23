@@ -28,8 +28,9 @@
   one that installed it is gone. See [codex/README.md](codex/README.md).
 - The production guard runs on Codex. A second hook of the package judges each command, patch and MCP
   call by the rules and approvals that Claude Code uses, once a guard is set up in the store. It
-  knows a project manager's limits too, but they are not enforced yet: see
-  [known gaps](docs/known-gaps.md#codex). A session is **not guarded until reviewed**: open Codex,
+  also holds a session started with a role to a project manager's limits, as best effort:
+  [known gaps](docs/known-gaps.md#codex) lists what gets through. A session is **not guarded until
+  reviewed**: open Codex,
   run `/hooks` and review coven's hooks, after the first install and after each release that adds a
   hook. With or without a guard set up, the hook also refuses reads and copies of `.env` files and
   of the key folders (`~/.ssh` and the like); the managed copy below does so for every user of the
