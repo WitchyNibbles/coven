@@ -9,7 +9,6 @@ it only checks what is there.
 from __future__ import annotations
 
 import hashlib
-import os
 import shlex
 import stat
 import subprocess
@@ -21,6 +20,7 @@ from coven.codex import runner
 from coven.codex.content import HOOK_FILES
 from coven.codex.pinned import PINNED_PATH
 from coven.doctor import PYTHON_MINIMUM
+from coven.errors import CovenError
 from coven.proc import run_reaped
 from coven.text import one_line
 
@@ -85,56 +85,79 @@ def install_command(package: Path, *, write_file: bool) -> str:
     """What a person runs as root to install the copy, or to update it. It holds the hashes of
     `package`, so a file that changes before it runs stops it, with the live copy untouched.
 
-    Without `write_file` it leaves `requirements.toml`, which holds another text, alone."""
+    Without `write_file` it leaves `requirements.toml`, which holds another text, alone. With it the
+    script looks again, as root: the file can be new, or one that doctor could not see."""
     sums = "".join(
         f"{hashlib.sha256((package / 'hooks' / name).read_bytes()).hexdigest()}  {name}\n"
         for name in NAMES
     )
     write = f"cat >{FILE} <<END\n{REQUIREMENTS}END\n" if write_file else ""
+    check = f"""\
+file=/etc/codex/{FILE}
+if {{ [ -e $file ] || [ -L $file ]; }} && ! cmp -s {FILE} $file; then
+  echo "$file holds another text, so nothing was installed. Run coven codex doctor again: \
+the command it then prints leaves that file alone. Merge this into the file after it:"
+  cat {FILE}
+  exit 1
+fi >&2
+"""
     # Last: without the folder, the file blocks every call.
     publish = f"mv {FILE} /etc/codex\n" if write_file else ""
     return f"""\
-sudo sh -euc '
+sudo /bin/sh -euc '
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 mkdir -p /etc/codex
 old=$(readlink /etc/codex/coven || true)
-for d in /etc/codex/coven.??????; do [ "$d" = "$old" ] || rm -rf "$d"; done
-new=$(mktemp -d /etc/codex/coven.XXXXXX)
+for d in /etc/codex/coven-managed-copy.??????????; do [ "$d" = "$old" ] || rm -rf "$d"; done
+new=$(mktemp -d /etc/codex/coven-managed-copy.XXXXXXXXXX)
 cd $new
 for f in {" ".join(NAMES)}; do install -m 644 "$1/hooks/$f" .; done
 sha256sum --quiet --strict -c <<END
 {sums}END
 {write}/usr/bin/python3 -I -m compileall -q .
 chmod 755 .
-ln -sfn $new /etc/codex/coven.next
-mv -T /etc/codex/coven.next /etc/codex/coven
+{check if write_file else ""}ln -sfn $new /etc/codex/coven-managed-copy.next
+mv -T /etc/codex/coven-managed-copy.next /etc/codex/coven
 {publish}' sh {shlex.quote(str(package))}"""
 
 
 def removal_commands() -> list[str]:
     """In this order: without the folder, the file blocks every call."""
     return [
-        "sudo rm /etc/codex/requirements.toml",
-        "sudo rm -r /etc/codex/coven /etc/codex/coven.*",
+        "sudo /bin/rm /etc/codex/requirements.toml",
+        "sudo /bin/rm -r /etc/codex/coven /etc/codex/coven-managed-copy.*",
     ]
 
 
 def is_on_disk(root: Path = ROOT) -> bool:
-    """Whether there is something of the copy to remove, whatever Codex makes of it."""
-    file = root / FILE
-    return os.path.lexists(root / COPY) or (file.exists() and not holds_other_text(root))
+    """Whether there is something of the copy, whatever Codex makes of it."""
+    try:
+        return _is_there(root / COPY) or (_is_there(root / FILE) and not holds_other_text(root))
+    except OSError as error:
+        raise CovenError(
+            f"{root} cannot be read ({error.strerror}), so coven cannot tell whether the managed "
+            "guard hook is there"
+        ) from error
 
 
 def holds_other_text(root: Path = ROOT) -> bool:
     """Whether the requirements file is there with a text that is not coven's alone, or cannot be
-    read: then it is the owner's to change."""
+    looked at: then it is the owner's to change."""
     file = root / FILE
-    if not os.path.lexists(file):
-        return False
     try:
-        return file.read_bytes() != REQUIREMENTS.encode()
+        return _is_there(file) and file.read_bytes() != REQUIREMENTS.encode()
     except OSError:
         return True
+
+
+def _is_there(path: Path) -> bool:
+    """Raises when it cannot tell; `exists` and `lexists` would say no, or say it of a link."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 # -- what is there ----------------------------------------------------------------------------------
@@ -155,16 +178,30 @@ def problems(
 ) -> list[str]:
     """Why the managed hook does not do, for every session, what the plugin's hook of `package` does,
     one line per reason. `requirements` is what Codex reports of the file."""
+    file = root / FILE
+    step = None if is_installed(requirements) else _missing_step(file)
     if requirements is None:
-        return [f"Codex reads no {root / FILE}"]
+        return [step or f"Codex reads no {file}"]
+    reported = reported_problems(requirements, file)
     files = (_copy_problem(package, root / COPY), _owner_problem(root))
-    return [*reported_problems(requirements, root / FILE), *filter(None, files)]
+    return [*filter(None, [step]), *reported, *filter(None, files)]
 
 
 def reported_problems(requirements: Mapping[str, object], file: Path = ROOT / FILE) -> list[str]:
     """How what Codex reports of `file` differs from what coven's text asks for."""
     found = (_handler_problem(requirements, file), _pin_problem(requirements, file))
     return list(filter(None, found))
+
+
+def _missing_step(file: Path) -> str | None:
+    """What is left to do between the install command and a hook that runs, when the text is to be
+    merged by hand."""
+    try:
+        if COMMAND.encode() in file.read_bytes():
+            return None
+    except OSError:
+        pass  # no text, or none that this user can see: Codex cannot see it either
+    return f"the copy is there, but nothing starts it yet: add coven's text to {file}"
 
 
 def _records(raw: object) -> list[dict[str, object]]:

@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -21,6 +21,7 @@ from support import REPO
 
 from coven.codex import managed
 from coven.codex.content import HOOK_FILES
+from coven.errors import CovenError
 
 NAMES = [name for name in HOOK_FILES if name.endswith(".py")]
 GATE = "codex_tool_gate.py"
@@ -105,7 +106,7 @@ def _reported() -> dict[str, object]:
 
 def _copy_by_hand(package: Path, root: Path) -> Path:
     """What the command leaves, for the checks that must run where it cannot; the real folder."""
-    folder = root / "coven.abcdef"
+    folder = root / "coven-managed-copy.abcdefghij"
     folder.mkdir(parents=True)
     for name in NAMES:
         shutil.copyfile(package / "hooks" / name, folder / name)
@@ -130,12 +131,13 @@ def test_the_command_is_the_text_of_the_plan(package: Path) -> None:
     )
 
     assert managed.install_command(package, write_file=True) == (
-        "sudo sh -euc '\n"
+        "sudo /bin/sh -euc '\n"
+        "export PATH=/usr/sbin:/usr/bin:/sbin:/bin\n"
         "umask 022\n"
         "mkdir -p /etc/codex\n"
         "old=$(readlink /etc/codex/coven || true)\n"
-        'for d in /etc/codex/coven.??????; do [ "$d" = "$old" ] || rm -rf "$d"; done\n'
-        "new=$(mktemp -d /etc/codex/coven.XXXXXX)\n"
+        'for d in /etc/codex/coven-managed-copy.??????????; do [ "$d" = "$old" ] || rm -rf "$d"; done\n'
+        "new=$(mktemp -d /etc/codex/coven-managed-copy.XXXXXXXXXX)\n"
         "cd $new\n"
         f'for f in {" ".join(NAMES)}; do install -m 644 "$1/hooks/$f" .; done\n'
         "sha256sum --quiet --strict -c <<END\n"
@@ -146,8 +148,15 @@ def test_the_command_is_the_text_of_the_plan(package: Path) -> None:
         "END\n"
         "/usr/bin/python3 -I -m compileall -q .\n"
         "chmod 755 .\n"
-        "ln -sfn $new /etc/codex/coven.next\n"
-        "mv -T /etc/codex/coven.next /etc/codex/coven\n"
+        "file=/etc/codex/requirements.toml\n"
+        "if { [ -e $file ] || [ -L $file ]; } && ! cmp -s requirements.toml $file; then\n"
+        '  echo "$file holds another text, so nothing was installed. Run coven codex doctor again: '
+        'the command it then prints leaves that file alone. Merge this into the file after it:"\n'
+        "  cat requirements.toml\n"
+        "  exit 1\n"
+        "fi >&2\n"
+        "ln -sfn $new /etc/codex/coven-managed-copy.next\n"
+        "mv -T /etc/codex/coven-managed-copy.next /etc/codex/coven\n"
         "mv requirements.toml /etc/codex\n"
         f"' sh {shlex.quote(str(package))}"
     )
@@ -158,7 +167,9 @@ def test_the_command_can_leave_the_requirements_file_out(package: Path) -> None:
     without = managed.install_command(package, write_file=False)
 
     written = f"cat >requirements.toml <<END\n{REQUIREMENTS}END\n"
-    assert without == whole.replace(written, "").replace("mv requirements.toml /etc/codex\n", "")
+    check = whole[whole.index("file=/etc") : whole.index("ln -sfn")]
+    kept = whole.replace(written, "").replace(check, "")
+    assert without == kept.replace("mv requirements.toml /etc/codex\n", "")
     assert "requirements.toml" not in without
 
 
@@ -173,8 +184,8 @@ def test_the_script_holds_nothing_its_quotes_or_its_here_documents_would_change(
 
 def test_the_file_goes_before_the_folder_when_the_copy_is_removed() -> None:
     assert managed.removal_commands() == [
-        "sudo rm /etc/codex/requirements.toml",
-        "sudo rm -r /etc/codex/coven /etc/codex/coven.*",
+        "sudo /bin/rm /etc/codex/requirements.toml",
+        "sudo /bin/rm -r /etc/codex/coven /etc/codex/coven-managed-copy.*",
     ]
 
 
@@ -223,6 +234,76 @@ def test_the_command_leaves_another_requirements_file_alone(package: Path, root:
 
     assert (root / "requirements.toml").read_text() == "# theirs\n"
     assert managed.problems(_reported(), package, root) == []
+
+
+def _published(root: Path) -> list[object]:
+    """Which file and which copy Codex would use."""
+    status = (root / "requirements.toml").lstat()
+    link = root / "coven"
+    return [status.st_ino, status.st_mtime_ns, link.readlink() if link.is_symlink() else None]
+
+
+@gnu_tools
+@pytest.mark.parametrize("live", [False, True], ids=["first install", "update"])
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda file: file.write_text("# theirs\n"),
+        lambda file: file.write_text(REQUIREMENTS + "[models]\n"),
+        lambda file: file.symlink_to("theirs.toml"),
+    ],
+    ids=["another text", "a merged one", "a dangling link"],
+)
+def test_a_requirements_file_written_after_doctor_looked_stops_the_command(
+    package: Path, root: Path, write: Callable[[Path], object], live: bool
+) -> None:
+    command = managed.install_command(package, write_file=True)
+    file = root / "requirements.toml"
+    root.mkdir(parents=True)
+    if live:
+        assert _run(command, root).returncode == 0
+        file.unlink()
+    write(file)
+    before = _published(root)
+
+    done = _run(command, root)
+
+    assert done.returncode == 1
+    assert _published(root) == before
+    assert f"{file} holds another text, so nothing was installed" in done.stderr
+    assert _here(REQUIREMENTS, root) in done.stderr
+
+
+@gnu_tools
+def test_the_command_removes_only_folders_it_made(package: Path, root: Path) -> None:
+    assert _install(package, root).returncode == 0
+    theirs = ["coven.backup", "coven.next", "coven-managed-copy.backup"]
+    for name in theirs:
+        (root / name).mkdir()
+
+    for _ in range(2):
+        assert _install(package, root).returncode == 0
+
+    assert [name for name in theirs if not (root / name).is_dir()] == []
+
+
+@gnu_tools
+def test_no_program_of_the_user_s_path_runs_as_root(
+    package: Path, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    planted, ran = tmp_path / "planted", tmp_path / "ran"
+    planted.mkdir()
+    for name in "cat chmod cmp install ln mkdir mktemp mv readlink rm sh sha256sum".split():
+        (planted / name).write_text(f"#!/bin/sh\necho {name} >>{shlex.quote(str(ran))}\nexit 1\n")
+        (planted / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{planted}{os.pathsep}{os.environ['PATH']}")
+
+    done = _install(package, root)
+
+    assert not ran.exists(), ran.read_text()
+    assert done.returncode == 0
+    commands = [managed.install_command(package, write_file=True), *managed.removal_commands()]
+    assert all(command.startswith("sudo /bin/") for command in commands)
 
 
 def _change(file: Path) -> None:
@@ -294,6 +375,22 @@ def test_without_the_file_the_copy_does_nothing(package: Path, root: Path) -> No
     _copy_by_hand(package, root)
 
     assert managed.problems(None, package, root) == [f"Codex reads no {root / 'requirements.toml'}"]
+
+
+@pytest.mark.parametrize("reported", [None, {"hooks": None}], ids=["no file", "other settings"])
+@pytest.mark.parametrize("text", [None, "[models]\n"], ids=["no file", "their text"])
+def test_a_copy_without_its_text_names_the_missing_step(
+    package: Path, root: Path, reported: dict[str, object] | None, text: str | None
+) -> None:
+    _copy_by_hand(package, root)
+    file = root / "requirements.toml"
+    file.unlink()
+    if text is not None:
+        file.write_text(text)
+
+    first, *_ = managed.problems(reported, package, root)
+
+    assert first == f"the copy is there, but nothing starts it yet: add coven's text to {file}"
 
 
 def _handler(reported: dict[str, object]) -> dict[str, object]:
@@ -480,7 +577,7 @@ def test_the_name_of_an_extra_file_is_printed_on_one_line(package: Path, root: P
     assert problem.isprintable()
 
 
-@pytest.mark.parametrize("name", ["coven", "coven.abcdef"])
+@pytest.mark.parametrize("name", ["coven", "coven-managed-copy.abcdefghij"])
 def test_a_copy_that_is_gone_is_a_problem(package: Path, root: Path, name: str) -> None:
     folder = _copy_by_hand(package, root)
     if name == "coven":
@@ -512,10 +609,10 @@ def python(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 OWNED = (
     "etc/codex/requirements.toml",
     "etc/codex/coven",
-    "etc/codex/coven.abcdef",
-    f"etc/codex/coven.abcdef/{GATE}",
-    "etc/codex/coven.abcdef/__pycache__",
-    "etc/codex/coven.abcdef/__pycache__/prod_guard.cpython-312.pyc",
+    "etc/codex/coven-managed-copy.abcdefghij",
+    f"etc/codex/coven-managed-copy.abcdefghij/{GATE}",
+    "etc/codex/coven-managed-copy.abcdefghij/__pycache__",
+    "etc/codex/coven-managed-copy.abcdefghij/__pycache__/prod_guard.cpython-312.pyc",
     "etc/codex",
     "etc",
     ".",
@@ -663,6 +760,49 @@ def test_a_file_with_another_text_is_the_owner_s_to_merge(
     make(root / "requirements.toml")
 
     assert managed.holds_other_text(root) is other
+
+
+NOT_AS_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+
+
+@pytest.fixture
+def closed(package: Path, root: Path) -> Iterator[Path]:
+    """A folder with a copy and the file, which only root can enter."""
+    _copy_by_hand(package, root)
+    root.chmod(0)
+    yield root
+    root.chmod(0o755)
+
+
+@NOT_AS_ROOT
+def test_a_file_that_cannot_be_looked_at_counts_as_another_text(closed: Path) -> None:
+    assert managed.holds_other_text(closed)
+
+
+@NOT_AS_ROOT
+def test_a_closed_folder_is_said_in_words(closed: Path) -> None:
+    with pytest.raises(
+        CovenError, match=r"cannot be read \(Permission denied\), so coven cannot tell"
+    ):
+        managed.is_on_disk(closed)
+
+
+@pytest.mark.parametrize(
+    ("make", "there"),
+    [
+        (lambda _root: None, False),
+        (lambda root: (root / "coven").symlink_to("gone"), True),
+        (lambda root: (root / "requirements.toml").write_text(REQUIREMENTS), True),
+        (lambda root: (root / "requirements.toml").write_text("# theirs\n"), False),
+    ],
+    ids=["nothing", "the link", "coven's text", "another text"],
+)
+def test_what_is_there_of_the_copy(root: Path, make: Callable[[Path], object], there: bool) -> None:
+    assert managed.is_on_disk(root) is False
+    root.mkdir(parents=True)
+    make(root)
+
+    assert managed.is_on_disk(root) is there
 
 
 @pytest.mark.parametrize(

@@ -787,7 +787,10 @@ def _guard_report(hooks: _Hooks, package: Path, *, shell_is_safe: bool) -> tuple
 def _managed_report(
     requirements: Mapping[str, object] | None, package: Path, shell: list[str]
 ) -> tuple[list[str], bool]:
-    installed = managed.is_installed(requirements)
+    try:
+        installed = managed.is_installed(requirements) or managed.is_on_disk(managed.ROOT)
+    except CovenError as error:
+        return [f"Managed guard hook: unknown; {error}", UNGUARDED], True
     differs = managed.problems(requirements, package, managed.ROOT) if installed else []
     python = managed.python_problem()
     found = [*([python] if python else []), *differs, *(shell if installed else [])]
@@ -811,8 +814,8 @@ def _install_managed(package: Path) -> list[str]:
     ]
     if theirs:
         lines += [
-            f"{managed.ROOT / managed.FILE} holds another text, which that command leaves alone. "
-            "After the command, merge this into it:",
+            f"{managed.ROOT / managed.FILE} holds another text or cannot be read, and that command "
+            "leaves it alone. After the command, merge this into it:",
             managed.REQUIREMENTS.removesuffix("\n"),
             "Take care: a file that does not parse stops Codex for every user.",
         ]
@@ -850,7 +853,13 @@ def _after_undo(home: Path) -> None:
     rules = store_rules.rules_file(home)
     if rules.exists():
         print(f"The rules file is yours; to remove it: rm {shlex.quote(str(rules))}")
-    if managed.is_on_disk(managed.ROOT):
+    # The undo has worked by now, so a folder that is closed to this user is no failure of it.
+    try:
+        there = managed.is_on_disk(managed.ROOT)
+    except CovenError as error:
+        print(error)
+        return
+    if there:
         remove_file, remove_copy = managed.removal_commands()
         if managed.holds_other_text(managed.ROOT):
             remove_file = f"take coven's lines out of {managed.ROOT / managed.FILE}"

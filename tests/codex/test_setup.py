@@ -1794,7 +1794,7 @@ def _package(fake: FakeCodex) -> Path:
 
 def _manage(fake: FakeCodex) -> Path:
     """The managed copy as root's command leaves it, and Codex reporting it; the live folder."""
-    folder = managed.ROOT / "coven.abcdef"
+    folder = managed.ROOT / "coven-managed-copy.abcdefghij"
     folder.mkdir(parents=True)
     for name in managed.NAMES:
         shutil.copyfile(_package(fake) / "hooks" / name, folder / name)
@@ -1922,6 +1922,97 @@ def test_doctor_fails_for_a_managed_copy_with_problems(
     assert _command(native) in "\n".join(lines)
     assert UNGUARDED in lines
     assert BEST_EFFORT not in lines
+
+
+def _ignored(fake: FakeCodex) -> None:
+    fake.requirements = None
+
+
+def _merged_under_another_event(fake: FakeCodex) -> None:
+    hooks = fake.requirements["hooks"]
+    hooks["PostToolUse"] = hooks.pop("PreToolUse")
+
+
+@pytest.mark.parametrize(
+    ("stop", "said"),
+    [
+        (_ignored, "Codex reads no "),
+        (_merged_under_another_event, "Codex does not report coven's hook from "),
+    ],
+)
+def test_doctor_fails_for_a_copy_that_codex_no_longer_starts(
+    native: FakeCodex,
+    capsys: pytest.CaptureFixture[str],
+    stop: Callable[[FakeCodex], None],
+    said: str,
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    stop(native)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert lines[lines.index(MANAGED_PROBLEMS) + 1].startswith(said)
+    assert NOT_INSTALLED not in lines
+    assert UNGUARDED in lines
+
+
+def test_doctor_fails_until_the_text_is_merged(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    file = managed.ROOT / "requirements.toml"
+    file.write_text("[models]\n")
+    native.requirements = {"featureRequirements": None, "hooks": None}
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert lines[lines.index(MANAGED_PROBLEMS) + 1].endswith(f"add coven's text to {file}")
+    assert managed.REQUIREMENTS in "\n".join(lines)
+
+
+NOT_AS_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+
+
+@pytest.fixture
+def closed() -> Iterator[Callable[[], None]]:
+    """Closes the folder of the managed copy to everybody but root."""
+    yield lambda: managed.ROOT.chmod(0)
+    managed.ROOT.chmod(0o755)
+
+
+@NOT_AS_ROOT
+def test_doctor_cannot_tell_when_the_folder_is_closed(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], closed: Callable[[], None]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    native.requirements = None
+    closed()
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    (line,) = [line for line in lines if line.startswith("Managed guard hook: unknown")]
+    assert f"{managed.ROOT} cannot be read (Permission denied)" in line
+    assert UNGUARDED in lines
+    assert not any("sudo" in line for line in lines)
+
+
+@NOT_AS_ROOT
+def test_undo_works_when_the_folder_is_closed(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], closed: Callable[[], None]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    closed()
+
+    lines = _undone(capsys)
+
+    assert f"{managed.ROOT} cannot be read (Permission denied)" in lines[-1]
 
 
 def test_doctor_says_best_effort_for_a_right_managed_copy(
