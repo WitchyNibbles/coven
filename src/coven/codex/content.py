@@ -1,4 +1,4 @@
-"""Render Coven's skills, roles and session hook into a local Codex marketplace."""
+"""Render Coven's skills, roles and hooks into a local Codex marketplace."""
 
 from __future__ import annotations
 
@@ -26,32 +26,63 @@ PACKAGE: Final = Path("plugins/coven")
 HOOKS: Final = Path("hooks/hooks.json")
 # The engines of `hooks/` that the plugin ships, copied byte for byte.
 HOOK_FILES: Final[tuple[str, ...]] = (
+    "codex_tool_gate.py",
+    "deny_secrets.py",
     "fail-closed.sh",
+    "guard_config.py",
     "hook_support.py",
     "hooklog.py",
     "launch.py",
     "memory_context.py",
+    "pm_permissions.py",
+    "prod_guard.py",
+    "prod_guard_gate.py",
     "project_key.py",
+    "shell_words.py",
+    "wrapper_commands.py",
 )
-# No `onFailure`: a session start that blocks sends no request and says nothing. The limit is 0
-# because `memory_context.py` already stops at 8,000 characters, and Codex would cut the middle.
-SESSION_HOOKS: Final = {
+
+
+def _command_line(hook: str) -> str:
+    """How Codex starts a hook of the plugin. Hooks run outside the sandbox, so `sh` and all it
+    runs come from system folders."""
+    return (
+        f"/usr/bin/env PATH={PINNED_PATH} /bin/sh "
+        f'"${{PLUGIN_ROOT}}/hooks/fail-closed.sh" "${{PLUGIN_ROOT}}/hooks/{hook}"'
+    )
+
+
+HOOK_EVENTS: Final = {
     "hooks": {
+        # No `onFailure`: a session start that blocks sends no request and says nothing. The limit
+        # is 0 because `memory_context.py` already stops at 8,000 characters, and Codex would cut
+        # the middle.
         "SessionStart": [
             {
                 "hooks": [
                     {
                         "type": "command",
-                        # Outside the sandbox: `sh` and all it runs come from system folders.
-                        "command": f"/usr/bin/env PATH={PINNED_PATH} /bin/sh "
-                        '"${PLUGIN_ROOT}/hooks/fail-closed.sh" '
-                        '"${PLUGIN_ROOT}/hooks/memory_context.py"',
+                        "command": _command_line("memory_context.py"),
                         "timeout": 30,
                         "additionalContextLimit": 0,
                     }
                 ]
             }
-        ]
+        ],
+        # No `matcher`: the gate judges every tool. By default Codex runs the call of a hook that
+        # fails or takes too long.
+        "PreToolUse": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": _command_line("codex_tool_gate.py"),
+                        "timeout": 60,
+                        "onFailure": "block",
+                    }
+                ]
+            }
+        ],
     }
 }
 # What the memory skill says for Claude Code, and what it says for Codex, whose sandbox cannot
@@ -223,9 +254,9 @@ def _skill(repo: Path, out: Path, name: str, root: Path) -> None:
         )
 
 
-def _session_hook(repo: Path, out: Path) -> None:
+def _hooks(repo: Path, out: Path) -> None:
     package = out / PACKAGE
-    _write(package / HOOKS, _json_text(SESSION_HOOKS))
+    _write(package / HOOKS, _json_text(HOOK_EVENTS))
     for name in HOOK_FILES:
         rel = Path("hooks") / name
         try:
@@ -293,7 +324,7 @@ def render_content(repo: Path, out: Path) -> None:
     with tempfile.TemporaryDirectory(dir=out.parent) as temp:
         stage = Path(temp) / "content"
         _manifests(repo, stage)
-        _session_hook(repo, stage)
+        _hooks(repo, stage)
         for skill in SKILLS:
             _skill(repo, stage, skill, Path("skills"))
         _skill(repo, stage, "native-development", Path("codex/overrides/skills"))

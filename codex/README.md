@@ -9,8 +9,9 @@ Supported skills: `ceo-review`, `clean-code`, `grill-me`, `office-hours`,
 `project-standard`, `shared-memory` and `native-development`. The
 project-standard and shared-memory skills require the Coven CLI. The
 development skill can use direct work or native subagent orchestration.
-The existing Claude Code SDD scripts, GM/PM lifecycle and production
-protection are not yet part of this package.
+The existing Claude Code SDD scripts and GM/PM lifecycle are not yet part of
+this package. The production guard is, with the limits
+[below](#production-guard).
 
 ## Install from a checkout
 
@@ -42,15 +43,16 @@ native subagent tools are enabled. The roles leave model and effort
 selection to Codex. The explorer and reviewer instructions prohibit edits,
 but Codex custom role files inherit parent sandbox and approval settings.
 For an independently enforced read-only review, use a separate read-only
-session. The package does not provide production guard enforcement.
+session.
 
 Only the user should invoke `$coven:grill-me`. Its Codex skill metadata
 disables implicit invocation.
 
 Doctor verifies the local native marketplace registration, enabled plugin
 and cached content, role file digests, and ownership record if present.
-It also reports on [shared memory](#shared-memory), and it reports guarded
-production and persistent GM/PM as unsupported.
+It also reports on [shared memory](#shared-memory) and on the
+[production guard](#production-guard), and it reports persistent GM/PM as
+unsupported.
 
 ## Shared memory
 
@@ -61,23 +63,127 @@ You need `coven` on `PATH`, Python 3.12 or later as `python3`, and a store;
 `python3` in those folders has to be 3.12 or later. Without a `git` there, the
 memory block names the project by its folder, and `coven codex doctor` says so.
 
-The package has one hook. At the start of a session it gives the model the
-indexes of the store. The hook does nothing until you review it: Codex skips
-a plugin's hooks until then. After setup:
+The package has two hooks. One gives the model the indexes of the store at the
+start of a session. The other is the [production guard](#production-guard).
+Neither does anything until you review it: Codex skips a plugin's hooks until
+then, so a session is not guarded until reviewed. After setup:
 
-1. Open `codex`, run `/hooks` and review coven's hook.
+1. Open `codex`, run `/hooks` and review coven's hooks.
 2. Start a new session. Sessions that were already open stay as they were.
 
-An update that changes any file of the plugin asks for the review again.
+An update that changes any file of the plugin asks for the review again. Until
+then doctor fails, and Codex skips the hooks or refuses the calls. A hook that a
+new release adds is skipped, so nothing it guards is guarded until reviewed.
 
 `coven codex doctor` prints `Shared memory: active in sessions started from
 now on` when Codex will run the hook with a new enough `python3`. Otherwise it
 prints `Shared memory: not active` with the reasons, and exits 1. It asks
 about your Codex home and the folder you run it in, so run it inside a project
 to check that project: a trusted project can switch hooks or plugins off in
-its own config. It does not look at the store itself; `coven doctor` does.
+its own config. Of the store it checks only whether its guard is on; `coven doctor`
+checks the rest.
 
-### What runs outside the sandbox
+## Production guard
+
+Before each command, patch and MCP call, a hook asks the same guard as in Claude
+Code. It refuses a call that reaches a target in the store's
+`systems/guard.json` without a live approval, and every call it cannot read.
+
+The guard and the limits of a role need a guard set up in the store
+(`systems/guard.json`). Without one the hooks run and let production calls
+through. The [main README](../README.md#production-guard) says how to turn it on.
+
+The hook also refuses reads and copies of `.env` files and of the key folders
+(`~/.ssh` and the like), by a command or by the image viewer, with or without a
+guard set up. The managed copy does so for every user of the machine, those who
+never installed coven included.
+
+A session started with a role is judged by a project manager's limits as well: no
+writes to the store, coven's config or the Codex home, and no forced push.
+
+```sh
+COVEN_SESSION_ROLE=pm codex --no-daemon
+```
+
+These limits are **not enforced yet**. Such a session can still run
+`codex exec --disable hooks`, write a project's `.codex` files, and do the other
+things that [known gaps](../docs/known-gaps.md#codex) lists. A session resumed or
+forked without the variable is a plain one.
+
+Without `--no-daemon` the TUI can join a daemon that was started without the
+role. It then opens a plain session and does not say so.
+
+The hook comes in two forms:
+
+- The plugin's, which setup installs and you review. A session can get past it:
+  with a flag or a profile, through a trusted project's config, or by typing into
+  a terminal.
+- The managed copy in `/etc/codex`, which belongs to root and needs no review. It
+  runs for every user of the machine, whatever the flags and configs say, and
+  switches terminals off.
+
+coven never runs `sudo`. `coven codex doctor` prints the command that installs the
+managed copy, with the hashes of the files in it. Read it and run it yourself. It
+stops at the first failure and leaves the copy that was there alone. It also stops
+when `requirements.toml` got another text since doctor looked. After an update of
+coven doctor prints a new command: run that one too. It needs Linux and Python 3.12
+or later as `/usr/bin/python3`.
+
+When `/etc/codex/requirements.toml` already holds other text, the command leaves
+the file alone and doctor prints the text to merge into it. Until you add it doctor
+fails, because nothing starts the copy yet. Put the lines in the tables the file
+already has: a second `[features]` table does not parse, and a file that does not
+parse stops Codex for every user. The file must be readable by all.
+
+| Doctor prints | Meaning |
+| --- | --- |
+| `Guard hook: not active` | the reasons follow; doctor exits 1 |
+| `Guard hook: active in sessions started from now on, but it can be skipped` | the plugin's hook runs; the next line says what skips it |
+| `Managed guard hook: not installed` | Codex reports no managed hook of coven's, and `/etc/codex` holds none; the install command follows, unless `/usr/bin/python3` is missing or too old: the hook would then block every user |
+| `Managed guard hook: has problems` | Codex does not start the copy that is in `/etc/codex`, or reports another hook than coven's, the files are not this version's, or others than root can write them; doctor exits 1 |
+| `Managed guard hook: active in sessions started from now on` | it is right |
+| `Managed guard hook: unknown` | Codex did not answer, or you may not read `/etc/codex`; doctor exits 1 |
+| `Production guard: off (<reason>), so the hooks let production calls through` | no guard is set up; doctor does not fail for this alone |
+| `Production guard: off (<reason>), though guard.json is committed; run coven setup --yes` | the store has a guard and nothing switches it on; doctor exits 1 |
+| `Production guard: unknown; <reason>` | coven's config cannot be read, or the guard cannot be checked; doctor exits 1 |
+| `Guarded production: unsupported` | there is no managed copy to rely on, or the guard is not on |
+| `Guarded production: best effort, see docs/known-gaps.md` | the managed copy is right, the guard is on, and a session cannot choose the shell that starts the hook |
+| `<hook> can change a call after coven judged it` | another hook of yours can return a changed call, which the guard does not see |
+| `commands in <folder> get their own <names>` | the Codex config sets these variables for commands, not for the guard |
+
+### After a refusal
+
+Codex has no general manager, so you approve the exact step yourself. Do it in your
+own terminal: Codex's sandbox does not let a session write the store.
+
+1. Write `<store>/approvals/<id>.step`, with a short name of your choice as `<id>`.
+   Copy the refused command into it character for character, one command per line and
+   one of several lines in its own fenced block. For an MCP tool write `tool: <name>`,
+   with the name `guard.json` has. Add one line on the known defects of that system
+   (`systems/defects.md`): `defects: none (<what you checked>)`, or one of the other
+   forms that `coven approve --help` shows.
+2. Run `coven approve <id> --expires-in 2h` (12 hours at most). It refuses when the
+   store has any other change. Compare what it prints with the step.
+3. Tell the session to run that exact command again.
+4. Take the approval back when the step is done: `coven approve --revoke <id>`.
+
+`coven guard explain "<command>"` in your terminal shows which target a command hits
+and whether an approval covers it.
+
+### Removing the managed copy
+
+To remove the managed copy, first remove the file, or only coven's lines in it.
+Without the folder the file blocks every call. Then remove the folder:
+
+```sh
+sudo /bin/rm /etc/codex/requirements.toml
+sudo /bin/rm -r /etc/codex/coven /etc/codex/coven-managed-copy.*
+```
+
+[Known gaps](../docs/known-gaps.md#codex) lists what the guard on Codex does not
+see or stop.
+
+## What runs outside the sandbox
 
 Codex runs every hook you reviewed, coven's included, and every command a rule
 allows, such as the one the rule below names, outside its sandbox without asking
@@ -114,7 +220,7 @@ not see the folders added by `--add-dir`, by a profile or `-c` given at start, b
 permission profile (`default_permissions`) or by the config of a project or of the
 machine (`/etc/codex`).
 
-### Saving without a prompt
+## Saving without a prompt
 
 Codex's sandbox keeps the commands of a session from writing the store. There
 `coven memory save` and `coven memory sync` change nothing, exit 1 and print the
@@ -217,9 +323,10 @@ coven codex setup --yes
 coven codex doctor
 ```
 
-Undo leaves your `coven.rules` file, and prints the command that removes it.
-It also leaves the trust entries Codex wrote in `config.toml` when you
-reviewed the hook.
+Undo leaves your `coven.rules` file and the managed copy of the guard hook, and
+prints the commands that remove them. After an undo doctor no longer checks the
+managed copy, so an old one stays in use until you remove it. It also leaves the trust entries Codex
+wrote in `config.toml` when you reviewed the hooks.
 
 Undo works from any Coven copy. It goes by the ownership record, so the
 checkout that ran setup may have been moved or deleted, also when a symlink

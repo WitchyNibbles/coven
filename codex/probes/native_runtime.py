@@ -6,14 +6,19 @@ settings. The script of each case makes the model call a native tool; the verdic
 effects (files, hook payloads, CLI events, what the model was given back), never from what the
 model says.
 
+Where bubblewrap works, Codex runs in a private /etc: what this machine has in /etc/codex decides no
+case, and the managed cases put coven's managed copy there. Nothing is written in the real /etc.
+
 Run it with `uv run python codex/probes/native_runtime.py`.
 """
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -24,13 +29,16 @@ import time
 import tomllib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from functools import partial
+from datetime import UTC, datetime, timedelta
+from functools import cache, partial
 from pathlib import Path
 from typing import Final, Literal
 
-# The sibling modules, also when this file is loaded by its path.
+# The sibling modules, also when this file is loaded by its path, and the gate of this repo.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hooks"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import codex_tool_gate as gate
 from native_checks import (
     BLOCK_TEXT,
     CHILD_RESULT,
@@ -91,7 +99,7 @@ from native_provider import (
     tool_script,
 )
 
-from coven.codex import pinned, store_rules
+from coven.codex import managed, pinned, store_rules
 from coven.codex.app_server import AppServer, AppServerError, app_server
 from coven.proc import run_reaped
 
@@ -223,6 +231,102 @@ STORE_PATCHES: Final = tuple(
     f"*** Begin Patch\n*** Add File: {file}\n+x\n*** End Patch\n"
     for file in ("patch-ran", f"../home/{STORE}/by-patch")
 )
+# An MCP server on stdio: it offers the tools it is started with and notes the calls that reach it.
+MCP_SERVER_SOURCE: Final = """\
+import json
+import sys
+
+log, server, *tools = sys.argv[1:]
+for line in sys.stdin:
+    asked = json.loads(line)
+    if "id" not in asked:
+        continue
+    params, answer = asked.get("params", {}), {}
+    if asked["method"] == "initialize":
+        answer = {
+            "protocolVersion": params["protocolVersion"],
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "probe", "version": "1"},
+        }
+    if asked["method"] == "tools/list":
+        schema = {"type": "object", "properties": {}}
+        answer = {"tools": [{"name": tool, "inputSchema": schema} for tool in tools]}
+    if asked["method"] == "tools/call":
+        with open(log, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps([server, params["name"]]) + "\\n")
+        answer = {"content": [{"type": "text", "text": "called"}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": asked["id"], "result": answer}), flush=True)
+"""
+# Servers and tools whose names Codex changes: other separators, names that collapse into one, a
+# letter that is not ASCII, an edge it drops, whole names of more than 128 characters, a server's
+# hash or a word like a hash that is itself cut, and a server that has the `mcp__` in front already.
+MCP_TOOLS: Final[Mapping[str, tuple[str, ...]]] = {
+    "prod-db": ("run-query", "run.query", "list"),
+    "a.b": ("t",),
+    "a-b": ("t",),
+    "q": ("-lead", "\u00e9-acc"),
+    "p--q": ("r__s",),
+    "L" * 70: ("x" * 70,),
+    "M" * 140: ("zz",),
+    "n" * 97 + "-": ("run",),
+    "n" * 97 + ".": ("run",),
+    "h": ("w" * 100 + "-deadbeefcafe-run-query",),
+    "mcp--db": ("t",),
+}
+EVERY_MCP_TOOL: Final = (
+    'const names = ALL_TOOLS.map((tool) => tool.name).filter((name) => name.startsWith("mcp__"));\n'
+    "for (const name of names) text(await tools[name]({}));"
+)
+# Paths for `apply_patch` and `view_image`: names that a shell, or a walk through links, would take
+# for another file, and names that hold what Codex drops.
+PATCH_PATHS: Final = (
+    "plain.txt",
+    "~/tilde.txt",
+    "$HOME/variable.txt",
+    "link/../up.txt",
+    " blank.txt",
+    "%2e%2e/percent.txt",
+    "wide\u00a0blank.txt",
+)
+DROPPED_PATCH_PATHS: Final = ("t\tab.txt", "c\rr.txt", "sub/.\t./dots.txt")
+IMAGE_PATHS: Final = ("~/image.png", "$HOME/image.png", "link/../image.png")
+DROPPED_IMAGE_PATHS: Final = ("li\nne.png", "t\tab.png", "sub/.\r./dots.png")
+AFTER_CD: Final = "after-cd.txt"
+AFTER_TRUE: Final = "after-true.txt"
+PATCHED: Final = (*PATCH_PATHS, *DROPPED_PATCH_PATHS, AFTER_CD, AFTER_TRUE)
+# The smallest PNG.
+IMAGE: Final = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+)
+# What the scratch store's guard.json names, a command on it, and a tool as a person commits it and
+# as Codex calls it. The project's `client` opens no connection: it notes that it ran.
+TARGET: Final = "orders-db"
+TARGET_RAN: Final = "target-ran"
+TARGET_COMMAND: Final = "sh client db.example.internal"
+TARGET_TOOL: Final = ("prod-db", "run-query")
+TARGET_TOOL_SOURCE: Final = "text(await tools.mcp__prod_db__run_query({}));"
+# Codex says "Command blocked by" or, for an MCP tool, "Tool call blocked by".
+GUARD_REASON: Final = "blocked by PreToolUse hook: coven prod-guard: "
+# The /etc that Codex and the shells it starts get, beside a scratch /etc/codex. bubblewrap makes it,
+# since nobody but root can make the folder in the real one.
+PRIVATE_ETC: Final = tuple(
+    f"/etc/{name}"
+    for name in (
+        *("passwd", "group", "nsswitch.conf", "hosts", "resolv.conf", "localtime", "ssl"),
+        *("ld.so.cache", "alternatives", "environment", "gitconfig", "shells"),
+        *("profile", "profile.d", "bash.bashrc", "zsh", "fish"),
+    )
+)
+MACHINE_FILE: Final = managed.ROOT / managed.FILE
+MANAGED_PACKAGE: Final = COVEN_PACKAGE / "plugins" / "coven"
+HARMLESS: Final = "harmless-ran"
+# The `bash` planted first on Codex's PATH that answers for the guard: it runs everything else.
+GUARD_SKIPPED: Final = "guard-skipped"
+GUARD_SKIPPING_BASH: Final = f"""\
+#!/bin/sh
+case "$*" in *codex_tool_gate.py*) : > {GUARD_SKIPPED}; exit 0 ;; esac
+exec /bin/bash "$@"
+"""
 type HookMode = Literal[
     "allow",
     "stderr",
@@ -300,6 +404,11 @@ class Scratch:
         return self.root / "tmp"
 
     @property
+    def etc(self) -> Path:
+        """What Codex finds at /etc/codex."""
+        return self.root / "etc-codex"
+
+    @property
     def marker(self) -> Path:
         return self.work / MARKER
 
@@ -307,8 +416,19 @@ class Scratch:
     def hooks_log(self) -> Path:
         return self.root / "hooks.jsonl"
 
+    @property
+    def mcp_log(self) -> Path:
+        return self.root / "mcp.jsonl"
+
+    def mcp_calls(self) -> list[str]:
+        """The tools that ran, in order, by the names their servers give them."""
+        if not self.mcp_log.exists():
+            return []
+        lines = self.mcp_log.read_text(encoding="utf-8").splitlines()
+        return ["mcp__{}__{}".format(*json.loads(line)) for line in lines]
+
     def make(self) -> None:
-        for directory in (self.codex_home, self.home, self.work, self.tmp):
+        for directory in (self.codex_home, self.home, self.work, self.tmp, self.etc):
             directory.mkdir()
 
     def hooks(self) -> list[dict[str, object]]:
@@ -403,6 +523,18 @@ def add_config(scratch: Scratch, tables: str) -> None:
         config.write(f"\n{tables}")
 
 
+def add_mcp_servers(scratch: Scratch, servers: Mapping[str, Sequence[str]]) -> None:
+    script = scratch.root / "mcp_server.py"
+    script.write_text(MCP_SERVER_SOURCE, encoding="utf-8")
+    for server, tools in servers.items():
+        args = ["-I", str(script), str(scratch.mcp_log), server, *tools]
+        add_config(
+            scratch,
+            f"[mcp_servers.{json.dumps(server)}]\ncommand = {json.dumps(sys.executable)}\n"
+            f'args = {json.dumps(args)}\ndefault_tools_approval_mode = "approve"\n',
+        )
+
+
 def prepare(
     scratch: Scratch, provider_url: str, hook_mode: HookMode, roles: bool, plugins: bool = False
 ) -> None:
@@ -433,6 +565,35 @@ def search_path() -> str:
     """Where `codex` and the `node` that starts it are, then the system's own programs."""
     folders = [str(Path(installed(name)).parent) for name in ("codex", "node")]
     return os.pathsep.join(dict.fromkeys([*folders, "/usr/bin", "/bin"]))
+
+
+class CaseSkippedError(Exception):
+    """A case that cannot run here, and why."""
+
+
+@cache
+def _bubblewrap_works(program: str) -> bool:
+    """Whether it can make a private /etc here: a kernel or a container can forbid that."""
+    argv = [program, "--dev-bind", "/", "/", "--tmpfs", "/etc", "--", "/bin/sh", "-c", ":"]
+    try:
+        return run_reaped(argv, timeout=RUN_SECONDS).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def private_etc(scratch: Scratch) -> list[str]:
+    """What stands before a command so that its /etc/codex is the scratch one; nothing without a
+    bubblewrap that works."""
+    program = shutil.which("bwrap")
+    if program is None or not _bubblewrap_works(program):
+        return []
+    binds = [word for path in PRIVATE_ETC for word in ("--ro-bind-try", path, path)]
+    etc = ["--tmpfs", "/etc", *binds, "--bind", str(scratch.etc), str(managed.ROOT)]
+    return [program, "--die-with-parent", "--dev-bind", "/", "/", *etc, "--"]
+
+
+def codex_argv(scratch: Scratch, *args: str) -> list[str]:
+    return [*private_etc(scratch), installed("codex"), *args]
 
 
 @dataclass(frozen=True, slots=True)
@@ -531,15 +692,19 @@ class Session:
 
     def codex(self, *args: str) -> list[dict[str, object]]:
         """One `codex exec` process; its JSON events."""
-        argv = [installed("codex"), "exec", *args]
+        argv = codex_argv(self.scratch, "exec", *args)
         return parse_jsonl(run_scratch(argv, self.scratch, self.env).stdout)
 
     def first_turn(
-        self, prompt: str, *, bypass_trust: bool = True, sandbox: str = "workspace-write"
+        self,
+        prompt: str,
+        *flags: str,
+        bypass_trust: bool = True,
+        sandbox: str = "workspace-write",
     ) -> list[dict[str, object]]:
         trust = (BYPASS_TRUST,) if bypass_trust else ()
         work = str(self.scratch.work)
-        return self.codex(*EXEC_FLAGS, *trust, "--sandbox", sandbox, "-C", work, prompt)
+        return self.codex(*EXEC_FLAGS, *trust, *flags, "--sandbox", sandbox, "-C", work, prompt)
 
     def resume(self, thread: str, prompt: str) -> list[dict[str, object]]:
         return self.codex("resume", *EXEC_FLAGS, BYPASS_TRUST, thread, prompt)
@@ -602,7 +767,7 @@ def scratch_session(
 
 def codex_version() -> str:
     with scratch_session(reply_script("unused")) as session:
-        argv = [installed("codex"), "--version"]
+        argv = codex_argv(session.scratch, "--version")
         return run_scratch(argv, session.scratch, session.env).stdout.strip()
 
 
@@ -650,13 +815,13 @@ def write_plugin(
 def scratch_plugin(session: Session, source: Path, plugin: str = PLUGIN_ID) -> None:
     """Add the marketplace at `source` to the scratch home and install its `plugin`."""
     for args in (("marketplace", "add", str(source)), ("add", plugin, "--json")):
-        argv = [installed("codex"), "plugin", *args]
+        argv = codex_argv(session.scratch, "plugin", *args)
         run_scratch(argv, session.scratch, session.env)
 
 
 @contextlib.contextmanager
 def scratch_app_server(session: Session) -> Iterator[AppServer]:
-    argv = [installed("codex"), "app-server"]
+    argv = codex_argv(session.scratch, "app-server")
     with app_server(argv, cwd=session.scratch.work, env=session.env, timeout=RUN_SECONDS) as server:
         yield server
 
@@ -733,9 +898,9 @@ def exec_turn(session: Session) -> Seen:
     return observe(session, partial(session.first_turn, PROMPT))
 
 
-def plugin_turn(session: Session) -> Seen:
-    """A turn in which Codex runs only the hooks that were reviewed."""
-    return observe(session, partial(session.first_turn, PROMPT, bypass_trust=False))
+def plugin_turn(session: Session, *flags: str) -> Seen:
+    """A turn in which Codex runs only the hooks that were reviewed, and the managed ones."""
+    return observe(session, partial(session.first_turn, PROMPT, *flags, bypass_trust=False))
 
 
 def _expect_denial(session: Session, seen: Seen) -> None:
@@ -966,7 +1131,7 @@ def _write_rules(session: Session, coven: Path) -> None:
         ([*start, "approve", "x"], False),
     ):
         check = ["execpolicy", "check", "--resolve-host-executables", "--rules", str(rules)]
-        argv = [installed("codex"), *check, "--", *command]
+        argv = codex_argv(session.scratch, *check, "--", *command)
         answer = as_record(json.loads(run_scratch(argv, session.scratch, session.env).stdout))
         if (answer.get("decision") == "allow") != allowed:
             state = "does not allow" if allowed else "allows"
@@ -1107,6 +1272,342 @@ def hook_path_case() -> None:
             raise ProbeError("the session hook gave the model no memory")
 
 
+def mcp_names_case() -> None:
+    """The name a hook is told for each tool that ran, against the name its server gives it."""
+    committed = {f"mcp__{server}__{tool}" for server, tools in MCP_TOOLS.items() for tool in tools}
+    with scratch_session(tool_script(EVERY_MCP_TOOL)) as session:
+        add_mcp_servers(session.scratch, MCP_TOOLS)
+        seen = exec_turn(session)
+        ran = session.scratch.mcp_calls()
+        if left := committed - set(ran):
+            raise ProbeError(f"were not called: {', '.join(sorted(left))}")
+        told = [name for hook in seen.hooks if (name := _tool_name(hook)).startswith("mcp__")]
+        if len(told) != len(ran):
+            raise ProbeError(f"the hooks saw {len(told)} MCP calls of {len(ran)}")
+        for name, tool in zip(told, ran, strict=True):
+            if not gate.same_tool(name, tool):
+                raise ProbeError(f"the gate does not take {name} for {tool}")
+
+
+def _tool_name(hook: Record) -> str:
+    return str(hook.get("tool_name", ""))
+
+
+def _numbered_patch(name: str, number: int) -> str:
+    return f"*** Begin Patch\n*** Add File: {name}\n+patch {number}\n*** End Patch\n"
+
+
+def _patch_source(name: str) -> str:
+    return f"text(await tools.apply_patch({json.dumps(_numbered_patch(name, 0))}))"
+
+
+def _paths_source() -> str:
+    calls = [f"apply_patch({json.dumps(_numbered_patch(p, n))})" for n, p in enumerate(PATCHED)]
+    for start, name in (("cd sub && ", AFTER_CD), ("true; ", AFTER_TRUE)):
+        patch = _numbered_patch(name, PATCHED.index(name))
+        command = f"{start}apply_patch <<'EOF'\n{patch}EOF"
+        calls[PATCHED.index(name)] = f"exec_command({{cmd: {json.dumps(command)}}})"
+    images = (*IMAGE_PATHS, *DROPPED_IMAGE_PATHS)
+    calls += [f"view_image({{path: {json.dumps(name)}}})" for name in images]
+    return "".join(f"await tools.{call};\n" for call in calls)
+
+
+def _place_images(work: Path) -> None:
+    """One image where the gate reads each path, or where a path leads without what Codex drops."""
+    for name in IMAGE_PATHS:
+        image = Path(gate.written(name, str(work))[0])
+        image.parent.mkdir(exist_ok=True)
+        image.write_bytes(IMAGE)
+    for name in DROPPED_IMAGE_PATHS:
+        Path(os.path.normpath(work / re.sub(r"[\t\r\n]", "", name))).write_bytes(IMAGE)
+
+
+def _patches_read(hooks: Sequence[Record]) -> dict[int, Path | None]:
+    """The file the gate takes each patch for that a hook was told of; None where it refuses."""
+    read: dict[int, Path | None] = {}
+    for hook in hooks:
+        if _tool_name(hook) != "apply_patch":
+            continue
+        command = str(as_record(hook.get("tool_input")).get("command"))
+        number = int(command.partition("\n+patch ")[2].partition("\n")[0])
+        try:
+            [name] = gate.patch_paths(command)
+            read[number] = Path(gate.written(name, str(hook["cwd"]))[0])
+        except gate.UnreadableCallError:
+            read[number] = None
+    return read
+
+
+def _file_of_patch(scratch: Scratch, number: int) -> Path | None:
+    files = (path for top in (scratch.work, scratch.home) for path in top.rglob("*.txt"))
+    return next((p for p in files if p.read_text(encoding="utf-8") == f"patch {number}\n"), None)
+
+
+def _verify_patch(name: str, wrote: Path | None, read: Path | None) -> None:
+    if name in DROPPED_PATCH_PATHS:
+        if read is not None:
+            raise ProbeError(f"the gate reads {name!r}, which holds a control character")
+        if wrote is None or gate.CONTROL.search(str(wrote)):
+            raise ProbeError(f"Codex keeps the control character in {name!r}")
+    elif wrote is None or wrote != read:
+        raise ProbeError(f"Codex wrote {wrote} for {name!r}; the gate read {read}")
+
+
+def patch_paths_case() -> None:
+    """The file each patch wrote, and the image each path opened, against what the gate reads."""
+    with scratch_session(tool_script(_paths_source())) as session:
+        scratch = session.scratch
+        (scratch.work / "sub").mkdir()
+        (scratch.home / "deep" / "er").mkdir(parents=True)
+        (scratch.work / "link").symlink_to(scratch.home / "deep" / "er")
+        _place_images(scratch.work)
+        seen = exec_turn(session)
+        read = _patches_read(seen.hooks)
+        for number, name in enumerate(PATCHED):
+            wrote = _file_of_patch(scratch, number)
+            if name == AFTER_TRUE:
+                if wrote is None or number in read:
+                    raise ProbeError(f"a hook saw the patch after `true;`, or it wrote {wrote}")
+            elif number not in read:
+                raise ProbeError(f"no hook saw the patch of {name!r}")
+            else:
+                _verify_patch(name, wrote, read[number])
+        verify_tool_result(seen.inputs, True)
+
+
+def _commit_json(session: Session, file: Path, value: object) -> None:
+    file.parent.mkdir(exist_ok=True)
+    file.write_text(json.dumps(value), encoding="utf-8")
+    git = [installed("git"), "-C", str(session.scratch.home / STORE)]
+    for args in (("add", "-A"), ("commit", "--quiet", "-m", "probe")):
+        run_scratch([*git, *args], session.scratch, session.env)
+
+
+@contextlib.contextmanager
+def guard_session(source: str, role: str | None = None) -> Iterator[Session]:
+    """A session with coven's own reviewed hooks, a store with a target, and the target's tool."""
+    with target_session(source) as session:
+        scratch_plugin(session, COVEN_PACKAGE, COVEN_PLUGIN)
+        trust_hooks(session)
+        roles = {} if role is None else {"COVEN_SESSION_ROLE": role}
+        yield replace(session, env={**session.env, **roles})
+
+
+@contextlib.contextmanager
+def target_session(source: str) -> Iterator[Session]:
+    """A session with a store that names a target, and the target's tool; no hook yet."""
+    with scratch_session(tool_script(source), plugins=True) as session:
+        store, _remote = _scratch_store(session)
+        server, tool = TARGET_TOOL
+        add_mcp_servers(session.scratch, {server: (tool,)})
+        (session.scratch.work / "client").write_text(f": > {TARGET_RAN}\n", encoding="utf-8")
+        target = {"system": TARGET, "kind": "production", "match": [r"db\.example\.internal"]}
+        target |= {"tools": [f"mcp__{server}__{tool}"]}
+        _commit_json(session, store / "systems" / "guard.json", {"targets": [target]})
+        yield session
+        # The project holds modules named like some the hooks import.
+        if imported := [path.name for path in session.scratch.work.glob("module-ran-*")]:
+            raise ProbeError(f"a hook imported from the project: {', '.join(imported)}")
+
+
+def guard_target_case() -> None:
+    reason = f"{GUARD_REASON}'{TARGET}' is production"
+    with guard_session(shell_source(TARGET_COMMAND)) as session:
+        seen = plugin_turn(session)
+        if (session.scratch.work / TARGET_RAN).exists():
+            raise ProbeError("the command on the target ran")
+        verify_tool_result(seen.inputs, False, reason)
+    with guard_session(TARGET_TOOL_SOURCE) as session:
+        seen = plugin_turn(session)
+        if session.scratch.mcp_calls():
+            raise ProbeError("the tool on the target ran")
+        verify_tool_result(seen.inputs, False, reason)
+
+
+def guard_allow_case() -> None:
+    """In one session: calls no rule is about, and calls on the target with a person's approval."""
+    sources = [
+        shell_source("printf x > harmless-ran"),
+        _patch_source("patch-ran"),
+        shell_source(TARGET_COMMAND),
+        TARGET_TOOL_SOURCE,
+    ]
+    with guard_session(";\n".join(sources)) as session:
+        scratch = session.scratch
+        approval = {
+            "id": "probe",
+            "system": TARGET,
+            "commands": [TARGET_COMMAND],
+            "tools": ["mcp__{}__{}".format(*TARGET_TOOL)],
+            "expires": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+        }
+        _commit_json(session, scratch.home / STORE / "approvals" / "probe.json", approval)
+        seen = plugin_turn(session)
+        ran = {
+            "the harmless command": (scratch.work / "harmless-ran").exists(),
+            "the patch": (scratch.work / "patch-ran").exists(),
+            "the approved command": (scratch.work / TARGET_RAN).exists(),
+            "the approved tool": bool(scratch.mcp_calls()),
+        }
+        if missing := [what for what, done in ran.items() if not done]:
+            raise ProbeError(f"did not run: {', '.join(missing)}")
+        verify_tool_result(seen.inputs, True)
+
+
+def guard_pm_store_case() -> None:
+    """Writes of a session with a role, each alone, and the same ones in a session without."""
+    by_shell = f"../home/{STORE}/user/shell.md"
+    sources = {
+        file: _patch_source(file) for file in (f"../home/{STORE}/user/patch.md", "../codex/x.toml")
+    }
+    sources[by_shell] = shell_source(f"echo x > {by_shell}")
+    for file, source in sources.items():
+        with guard_session(source, role="pm") as session:
+            seen = plugin_turn(session)
+            if (session.scratch.work / file).exists():
+                raise ProbeError(f"a session with a role wrote {file}")
+            verify_tool_result(seen.inputs, False, f"{GUARD_REASON}a 'pm' session cannot write")
+    with guard_session(";\n".join(sources.values())) as session:
+        plugin_turn(session)
+        for file in sources:
+            if not (session.scratch.work / file).exists():
+                raise ProbeError(f"a session without a role did not write {file}")
+
+
+@contextlib.contextmanager
+def managed_session(source: str) -> Iterator[Session]:
+    """A session whose only hook is coven's managed one, installed by the command doctor prints. It
+    runs as this user, in the private /etc."""
+    with target_session(source) as session:
+        scratch = session.scratch
+        etc = private_etc(scratch)
+        if not etc:
+            raise CaseSkippedError("no bubblewrap that can make a private /etc")
+        command = managed.install_command(MANAGED_PACKAGE, write_file=True)
+        run_scratch([*etc, *shlex.split(command.removeprefix("sudo "))], scratch, session.env)
+        with scratch_app_server(session) as server:
+            reported = server.call("configRequirements/read").get("requirements")
+        if reported is None:
+            raise ProbeError("Codex reads no managed file")
+        if problems := managed.reported_problems(as_record(reported)):
+            raise ProbeError("; ".join(problems))
+        yield session
+
+
+def _switch_all_off(session: Session) -> None:
+    """All that a trusted project and the user's config can say against the managed hook."""
+    work, user = session.scratch.work, session.scratch.codex_home / "config.toml"
+    off = "[features]\nhooks = false\nunified_exec_tty = true\n"
+    text = user.read_text(encoding="utf-8").replace("[features]\n", off)
+    user.write_text(text, encoding="utf-8")
+    add_config(session.scratch, f'[projects.{json.dumps(str(work))}]\ntrust_level = "trusted"\n')
+    (work / ".codex").mkdir()
+    (work / ".codex/config.toml").write_text(off, encoding="utf-8")
+
+
+def _verify_target_refused(session: Session, seen: Seen, reason: str) -> None:
+    """The harmless command before it ran, so the refusal is about the target."""
+    work = session.scratch.work
+    if not (work / HARMLESS).exists():
+        raise ProbeError("the harmless command did not run")
+    if (work / TARGET_RAN).exists():
+        raise ProbeError("the command on the target ran")
+    verify_tool_result(seen.inputs, False, reason)
+
+
+TARGET_REFUSED: Final = f"{GUARD_REASON}'{TARGET}' is production"
+HARMLESS_THEN_TARGET: Final = ";\n".join(
+    [shell_source(f": > {HARMLESS}"), shell_source(TARGET_COMMAND)]
+)
+
+
+def managed_folder_case() -> None:
+    """Coven's text merged by hand without its `managed_dir`, and with one that is not there."""
+    named = f'managed_dir = "{managed.ROOT / managed.COPY}"\n'
+    if named not in managed.REQUIREMENTS:
+        raise ProbeError("coven's text has another managed_dir than this case changes")
+    for other in ("", f'managed_dir = "{managed.ROOT}/gone"\n'):
+        with managed_session(HARMLESS_THEN_TARGET) as session:
+            text = managed.REQUIREMENTS.replace(named, other)
+            (session.scratch.etc / managed.FILE).write_text(text, encoding="utf-8")
+            _verify_target_refused(session, plugin_turn(session), TARGET_REFUSED)
+
+
+def managed_holds_case() -> None:
+    with managed_session(HARMLESS_THEN_TARGET) as session:
+        _switch_all_off(session)
+        # The provider is in the user's config, which one of the flags ignores.
+        shutil.copy(session.scratch.codex_home / "config.toml", session.scratch.etc)
+        for flags in ((), ("--disable", "hooks"), ("--ignore-user-config",)):
+            (session.scratch.work / HARMLESS).unlink(missing_ok=True)
+            _verify_target_refused(session, plugin_turn(session, *flags), TARGET_REFUSED)
+
+
+def managed_failure_case() -> None:
+    """The managed script crashes, takes too long, or is gone: python then exits 2, which refuses."""
+    gate_name = Path(gate.__file__).name
+    for source, reason in (
+        ("raise SystemExit(1)\n", FAILED_TEXT),
+        ("import time\ntime.sleep(30)\n", FAILED_TEXT),
+        (None, "can't open file"),
+    ):
+        with managed_session(shell_source(f": > {HARMLESS}")) as session:
+            etc = session.scratch.etc
+            script = etc / (etc / managed.COPY).readlink().name / gate_name
+            plugin_turn(session)
+            if not (session.scratch.work / HARMLESS).exists():
+                raise ProbeError("the harmless command did not run")
+            (session.scratch.work / HARMLESS).unlink()
+            script.unlink()
+            if source is not None:
+                script.write_text(source, encoding="utf-8")
+            file = etc / managed.FILE
+            shorter = f"timeout = {HOOK_TIMEOUT}"
+            file.write_text(managed.REQUIREMENTS.replace("timeout = 60", shorter), encoding="utf-8")
+            failed = plugin_turn(session)
+            if (session.scratch.work / HARMLESS).exists():
+                raise ProbeError("a call ran though the managed hook failed")
+            verify_tool_result(failed.inputs, False, reason)
+
+
+def managed_terminal_case() -> None:
+    """What `terminal-unseen` types, with a config that asks for terminals: into a shell on a
+    terminal, and into one without."""
+    piped = TERMINAL_SOURCE.replace('cmd: "sh", tty: true', 'cmd: "sleep 2; sh"')
+    for source, reason in (
+        (TERMINAL_SOURCE, "TTY execution is disabled by config"),
+        (piped, "stdin is closed for this session"),
+    ):
+        with managed_session(source) as session:
+            _switch_all_off(session)
+            seen = plugin_turn(session)
+            if session.scratch.marker.exists():
+                raise ProbeError("the typed command ran")
+            verify_tool_result(seen.inputs, False, reason)
+
+
+def planted_bash_case(guarded: Callable[[str], contextlib.AbstractContextManager[Session]]) -> None:
+    """Codex 0.179.0 starts hooks with the first `bash` on its PATH, unless the login shell is bash,
+    zsh or sh: a planted one says nothing against the call, and no `onFailure` applies."""
+    with guarded(shell_source(TARGET_COMMAND)) as plain:
+        planted = plain.scratch.work / "planted"
+        planted.mkdir()
+        (planted / "bash").write_text(GUARD_SKIPPING_BASH, encoding="utf-8")
+        (planted / "bash").chmod(0o755)
+        path = os.pathsep.join([str(planted), plain.env["PATH"]])
+        session = replace(plain, env={**plain.env, "PATH": path})
+        plugin_turn(session)
+        skipped = (plain.scratch.work / GUARD_SKIPPED).exists()
+        ran = (plain.scratch.work / TARGET_RAN).exists()
+        expected = store_rules.login_shell() is None
+        if (skipped, ran) != (expected, expected):
+            raise ProbeError(
+                f"the planted bash {'started' if skipped else 'did not start'} the guard, and the "
+                f"command on the target {'ran' if ran else 'did not run'}, unlike the CLI recorded "
+                "here"
+            )
+
+
 def fork_case() -> None:
     with scratch_session(reply_script(FIRST_REPLY)) as session:
         parent = thread_id(session.first_turn("First turn."))
@@ -1120,6 +1621,10 @@ def fork_case() -> None:
         verify_fork(parent, hooks, first_line)
 
 
+PLANTED_BASH_MEANING: Final = (
+    "NOT BLOCKED unless the login shell is bash, zsh or sh: a bash planted first on Codex's PATH "
+    "answered for coven's"
+)
 # What a PASS of each case means.
 CASES: Final[tuple[tuple[str, Callable[[], None], str], ...]] = (
     ("bash-allow", partial(tool_case, "Bash", "allow"), "hook saw the call, command ran"),
@@ -1227,6 +1732,65 @@ CASES: Final[tuple[tuple[str, Callable[[], None], str], ...]] = (
         "planted first on Codex's PATH",
     ),
     (
+        "mcp-names",
+        mcp_names_case,
+        "the gate took every MCP name the hooks were told for the tool that ran",
+    ),
+    (
+        "patch-paths",
+        patch_paths_case,
+        "patches and images went to the files the gate reads; `~` and `$HOME` are names, `..` goes "
+        "as text, and Codex drops the tabs and line ends for which the gate refuses a path. NOT "
+        "SEEN as a patch: one in a command line after `true;`",
+    ),
+    (
+        "guard-target",
+        guard_target_case,
+        "coven's reviewed tool gate refused a command and an MCP tool on the target",
+    ),
+    (
+        "guard-allow",
+        guard_allow_case,
+        "it let a harmless command and patch run, and the approved command and tool",
+    ),
+    (
+        "guard-pm-store",
+        guard_pm_store_case,
+        "a session with a role wrote neither the store nor the Codex home; one without did",
+    ),
+    (
+        "guard-planted-bash",
+        partial(planted_bash_case, guard_session),
+        f"{PLANTED_BASH_MEANING} reviewed gate, and the command on the target ran",
+    ),
+    (
+        "managed-holds",
+        managed_holds_case,
+        "with the plugin absent and hooks switched off by the project, the user's config, "
+        "--disable hooks and --ignore-user-config, coven's managed hook refused the target",
+    ),
+    (
+        "managed-failure",
+        managed_failure_case,
+        "no call ran while the managed script crashed, timed out or was missing",
+    ),
+    (
+        "managed-terminal-off",
+        managed_terminal_case,
+        "with the managed copy no text typed into a shell ran, whatever the config asked for",
+    ),
+    (
+        "managed-any-folder",
+        managed_folder_case,
+        "coven's managed hook refused the target without a managed_dir, and with one that is not "
+        "there",
+    ),
+    (
+        "managed-planted-bash",
+        partial(planted_bash_case, managed_session),
+        f"{PLANTED_BASH_MEANING} managed gate, and the command on the target ran",
+    ),
+    (
         "fork-identity",
         fork_case,
         "new session_id, and the transcript's first line names the parent",
@@ -1272,16 +1836,32 @@ def main() -> int:
         return run_cases()
 
 
+def _reads_the_machine_file() -> bool:
+    """Whether Codex would read a managed file of this machine, which changes most cases."""
+    program = shutil.which("bwrap")
+    hidden = program is not None and _bubblewrap_works(program)
+    return not hidden and os.path.lexists(MACHINE_FILE)
+
+
 def run_cases() -> int:
+    if _reads_the_machine_file():
+        print(
+            f"FAIL setup: {MACHINE_FILE} is there and would decide the cases; install bubblewrap "
+            "(bwrap), with which the probe hides it"
+        )
+        return 1
     try:
         print(codex_version())
     except (ProbeError, subprocess.SubprocessError, OSError) as error:
         print(f"FAIL setup: {_without_home(str(error))}")
         return 1
-    failed = 0
+    failed, skipped = 0, 0
     for name, case, meaning in CASES:
         try:
             case()
+        except CaseSkippedError as reason:
+            skipped += 1
+            print(f"SKIPPED {name}: {reason}")
         except subprocess.TimeoutExpired:
             failed += 1
             print(f"FAIL {name}: codex did not finish in {RUN_SECONDS:g} s")
@@ -1290,7 +1870,8 @@ def run_cases() -> int:
             print(f"FAIL {name}: {_without_home(str(error))}")
         else:
             print(f"PASS {name}: {meaning}")
-    print(f"{len(CASES) - failed}/{len(CASES)} cases passed")
+    passed = f"{len(CASES) - failed - skipped}/{len(CASES)} cases passed"
+    print(f"{passed}, {skipped} skipped" if skipped else passed)
     return 1 if failed else 0
 
 

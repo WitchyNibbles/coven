@@ -4189,6 +4189,177 @@ def test_pm_cannot_run_coven_through_an_eval_it_cannot_read(run: Run, store: Pat
     assert_pm_refused_gm_not(run, 'eval "$(cat)" < x.txt; echo coven setup', "cannot run coven")
 
 
+@pytest.mark.parametrize(
+    ("command", "found"),
+    [
+        ("tool <f", True),
+        ("true; A=1 /opt/tool <f", True),
+        ("cat f | xargs env tool", True),
+        ("bash -c 'tool <f'", True),
+        ("env -S'tool x'", True),
+        ("to\\\nol <f", True),
+        ("echo 'tool <f' | sh", True),
+        ("tool<f", True),
+        ("env -u '<' tool <f", True),
+        ("echo 'tool <f' | sh>out", True),
+        ("rg tool src", False),
+        ("rg tool<f", False),
+        ("rg 'a|tool' src | head", False),
+        ("echo tool | cat", False),
+        ("git commit -m 'fix; tool x'", False),
+    ],
+)
+def test_programs_gives_the_words_a_command_may_run(command: str, found: bool) -> None:
+    assert ("tool" in {Path(word).name for word, *_after in pg.programs(command)}) is found
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["env tool --mode x", "tool --mode<f", "tool <f --mode", "tool < f --mode", "tool 2>&1 --mode"],
+)
+def test_programs_gives_each_word_with_the_next_one(command: str) -> None:
+    assert ("tool", "--mode") in pg.programs(command)
+
+
+# A redirect needs no blank in front of it, and may stand before the command.
+CLAUDE_BESIDE_A_REDIRECT = [
+    "claude<f",
+    "claude<<<hi",
+    "claude <<<hi",
+    "claude 0<f",
+    "claude<&3",
+    "claude<(cat f)",
+    "cat f|claude>/dev/null",
+    "cat f | claude>>out",
+    "cat f | claude&>out",
+    "cat f | claude>|out",
+    "cat f | claude 2>out",
+    ">|out claude -p hi",
+    "/opt/bin/claude<f",
+    "'claude'<f",
+    "env claude<f",
+    "nohup>out claude -p hi",
+    "bash -c 'claude<f'",
+    "x=$(claude<f)",
+    "echo 'claude -p hi' | sh>out",
+    "bash<<<'claude -p hi'",
+]
+CLAUDE_AS_DATA_BESIDE_A_REDIRECT = [
+    "rg claude<f",
+    "rg claude <f",
+    "grep -n claude<f>out",
+    "echo claude>out",
+    "echo 'claude<f'",
+    "rg '<claude>' src",
+    "cat<claude",
+    "cat ~/notes/claude.md>out",
+    "git log --grep claude>out",
+    "git commit -m 'claude<f is refused'",
+    "claudette<f",
+]
+
+
+@pytest.mark.parametrize("command", CLAUDE_BESIDE_A_REDIRECT)
+def test_pm_cannot_start_claude_beside_a_redirect(run: Run, store: Path, command: str) -> None:
+    assert_pm_refused_gm_not(run, command, CLAUDE_REFUSAL)
+
+
+@pytest.mark.parametrize("command", CLAUDE_AS_DATA_BESIDE_A_REDIRECT)
+def test_pm_may_name_claude_as_data_beside_a_redirect(run: Run, store: Path, command: str) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+# The file of a redirect in front of the command is one word, whatever blanks its quotes hold.
+FILES_WITH_A_BLANK = [
+    "<'my file'",
+    '< "my file"',
+    "2>'a b'c",
+    ">|a\\ b",
+    ">out <\"it's my\"' file'",
+]
+
+
+@pytest.mark.parametrize("redirect", FILES_WITH_A_BLANK)
+def test_a_command_behind_a_file_with_a_blank_is_seen(redirect: str) -> None:
+    assert pg._starts_claude(f"{redirect} claude")
+    assert pg._coven_writer(f"cd x && {redirect} coven approve x") == "approve"
+    assert ("tool", "--mode") in pg.programs(f"{redirect} tool {redirect} --mode")
+
+
+@pytest.mark.parametrize("redirect", FILES_WITH_A_BLANK)
+def test_a_name_in_such_a_file_or_behind_another_command_is_data(redirect: str) -> None:
+    command = f"{redirect} rg 'coven approve' tool claude {redirect} >'x claude coven setup tool'"
+    assert not pg._starts_claude(command)
+    assert pg._coven_writer(command) is None
+    assert "tool" not in {word for word, *_after in pg.programs(command)}
+
+
+WRITER_BESIDE_A_REDIRECT = [
+    "coven approve<f x",
+    "coven approve <f x",
+    "coven approve x<f",
+    "coven<f approve x",
+    "coven setup>/dev/null",
+    "coven setup>>out",
+    "coven setup&>out",
+    "coven setup>|out",
+    ">|out coven setup",
+    "coven>|out setup",
+    "coven setup 2>out",
+    "coven 2>&1 setup",
+    "coven setup 0<f",
+    "coven setup<&3",
+    "coven setup<(cat f)",
+    "coven setup<<<yes",
+    "coven memory save>/dev/null x",
+    "coven memory>/dev/null save x",
+    "coven codex setup>f",
+    "coven codex<f setup",
+    "cd x && coven setup>out",
+    "env coven setup>out",
+    "nohup>out coven setup",
+    "/opt/bin/coven setup>out",
+    "'coven' 'setup'>out",
+    "bash -c 'coven setup>out'",
+    "bash<<<'coven setup'",
+    "x=$(coven setup<f)",
+    "python3 -m coven setup>out",
+    "python3 -m coven>out setup",
+    "uv run coven setup>out",
+]
+WRITER_AS_DATA_BESIDE_A_REDIRECT = [
+    "coven pm status>out",
+    "coven status 2>&1 | head",
+    "coven guard explain --file x>out",
+    "coven guard explain 'coven setup'>out",
+    "coven memory search setup<f>out",
+    "coven codex doctor>|out",
+    "uv run coven codex doctor&>out",
+    "rg 'coven approve'<f",
+    "rg '<coven> approve' src",
+    "echo coven approve>out",
+    "git commit -m 'coven approve<f is refused'",
+    "cat<coven",
+    "coven-tools setup>out",
+]
+
+
+@pytest.mark.parametrize("command", WRITER_BESIDE_A_REDIRECT)
+def test_pm_cannot_run_a_coven_writer_beside_a_redirect(
+    run: Run, store: Path, command: str
+) -> None:
+    assert_pm_refused_gm_not(run, command, "cannot run coven")
+
+
+@pytest.mark.parametrize("command", WRITER_AS_DATA_BESIDE_A_REDIRECT)
+def test_pm_may_run_or_name_the_rest_of_coven_beside_a_redirect(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
 # The added reads are linear: a line of 4n words of each shape takes about 4 times as long as one
 # of n words (a quadratic read takes 16 times). The test asserts that growth, not a wall-clock
 # bound, so that a loaded machine does not flake it; the best of a few runs drops a noisy one. The
@@ -4200,6 +4371,7 @@ LINE_SHAPES = {
     "receivers": lambda n: "echo 'claude -p hi' | cat | " + " | ".join(["$x"] * n),
     "arguments": lambda n: "echo 'claude -p hi' | cat " + "$x " * n,
     "eval-expansions": lambda n: "echo 'claude -p hi'; " + 'eval "$x"; ' * n,
+    "redirects": lambda n: "echo 'claude -p hi'; ls" + "<f" * n + " 1" * n,
 }
 
 
@@ -4212,6 +4384,18 @@ def test_the_added_reads_are_linear_on_a_long_line(shape: str) -> None:
     small = best_decision_time(LINE_SHAPES[shape](SMALL))
     large = best_decision_time(LINE_SHAPES[shape](LARGE))
     assert large < 8 * small + 0.05, f"{shape}: {small:.2f} s for {SMALL} words, {large:.2f} s"
+
+
+@pytest.mark.parametrize("word", ["<f", "<f ", "A=1 ", "<'", "<'a b' "])
+def test_the_coven_writer_check_is_linear_on_a_long_line(word: str) -> None:
+    small = best_time(lambda: pg._coven_writer(word * SMALL), 3)
+    large = best_time(lambda: pg._coven_writer(word * LARGE), 3)
+    assert large < 8 * small + 0.05, f"{word!r}: {small:.2f} s for {SMALL} words, {large:.2f} s"
+
+
+@pytest.mark.parametrize("line", ["tmux" + " <f a" * LARGE, "tmux" + " <f" * LARGE])
+def test_programs_reads_a_long_line_in_time(line: str) -> None:
+    assert best_time(lambda: list(pg.programs(line)), 1) < 5
 
 
 # --- non-literal hosts ---

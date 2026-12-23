@@ -11,6 +11,18 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /bin/sh \"${PLUGIN_ROOT}/hooks/fail-closed.sh\" \"${PLUGIN_ROOT}/hooks/codex_tool_gate.py\"",
+            "timeout": 60,
+            "onFailure": "block"
+          }
+        ]
+      }
     ]
   }
 }

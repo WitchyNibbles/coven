@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -194,9 +195,29 @@ def _package(tmp_path: Path) -> Path:
     return tmp_path / "output/plugins/coven"
 
 
-def _session_handlers(package: Path) -> list[dict[str, object]]:
+def _groups(package: Path, event: str) -> list[dict[str, list[dict[str, object]]]]:
     hooks = json.loads((package / "hooks/hooks.json").read_text())["hooks"]
-    return [handler for group in hooks["SessionStart"] for handler in group["hooks"]]
+    return list(hooks[event])
+
+
+def _session_handlers(package: Path) -> list[dict[str, object]]:
+    return [handler for group in _groups(package, "SessionStart") for handler in group["hooks"]]
+
+
+def _run_packaged(
+    package: Path, event: str, payload: dict[str, object], programs: Path
+) -> subprocess.CompletedProcess[str]:
+    """Run the one hook of `event` by its own command line, with the files of `package` alone."""
+    python = programs / "python3"
+    programs.mkdir()
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "$@"\n')
+    python.chmod(0o755)
+    [group] = _groups(package, event)
+    [handler] = group["hooks"]
+    # The test's own python3 stands before the pinned folders.
+    command = str(handler["command"]).replace(PINNED_PATH, f"{programs}:{PINNED_PATH}")
+    env = {**os.environ, "PLUGIN_ROOT": str(package)}
+    return run_reaped(["sh", "-c", command], input=json.dumps(payload), env=env, timeout=60)
 
 
 def test_hook_files_are_byte_identical_copies(tmp_path: Path) -> None:
@@ -228,21 +249,45 @@ def test_the_session_hook_runs_from_the_package_alone(tmp_path: Path) -> None:
         "cwd": str(project),
         "transcript_path": str(tmp_path / "rollout.jsonl"),
     }
-    python = tmp_path / "bin/python3"
-    python.parent.mkdir()
-    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "$@"\n')
-    python.chmod(0o755)
-    env = {**os.environ, "PLUGIN_ROOT": str(package)}
-    [handler] = _session_handlers(package)
-    # The test's own python3 stands before the pinned folders.
-    command = str(handler["command"]).replace(PINNED_PATH, f"{python.parent}:{PINNED_PATH}")
 
-    done = run_reaped(["sh", "-c", command], input=json.dumps(payload), env=env, timeout=60)
+    done = _run_packaged(package, "SessionStart", payload, tmp_path / "bin")
 
     assert done.returncode == 0, done.stderr
     context = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
     assert "- [Tea](likes-tea.md): they like tea" in context
     assert "- [Build](build.md): how it builds" in context
+
+
+def test_the_tool_gate_refuses_a_target_from_the_package_alone(tmp_path: Path) -> None:
+    package = tmp_path / "installed"
+    shutil.copytree(_package(tmp_path), package)
+    store = require_scratch_home() / "coven-memory"
+    (store / "systems").mkdir(parents=True)
+    target = {"system": "orders-db", "kind": "production", "match": [r"db\.example\.internal"]}
+    (store / "systems/guard.json").write_text(json.dumps({"targets": [target]}))
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "test"]):
+        subprocess.run(["git", "-C", str(store), *args], check=True, capture_output=True)
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "session_id": "0199c000-0000-7000-8000-000000000001",
+        "cwd": str(tmp_path),
+        "tool_name": "Bash",
+        "tool_input": {"command": "psql -h db.example.internal"},
+    }
+
+    done = _run_packaged(package, "PreToolUse", payload, tmp_path / "bin")
+
+    assert done.returncode == 2
+    assert "'orders-db' is production" in done.stderr
+    assert done.stdout == ""
+
+
+def test_the_tool_gate_judges_every_call_and_blocks_when_it_fails(tmp_path: Path) -> None:
+    [group] = _groups(_package(tmp_path), "PreToolUse")
+    assert "matcher" not in group
+    [handler] = group["hooks"]
+    assert handler["onFailure"] == "block"
+    assert handler["timeout"] == 60
 
 
 def _commands(package: Path) -> list[str]:

@@ -709,3 +709,30 @@ def test_the_opencode_server_guard_runs_through_the_wrapper(
     proc = run_hook(WRAPPER, refused, modern_python, args=args)
     assert proc.returncode == 2
     assert "coven_pm_list" in proc.stderr
+
+
+CODEX_GATE = HOOKS / "codex_tool_gate.py"
+
+
+@pytest.mark.parametrize("python", ["old_python", "no_python"])
+def test_old_python_refuses_every_codex_call(
+    request: pytest.FixtureRequest, run_hook: Run, python: str
+) -> None:
+    """Also where the guard is off: the shell cannot read a patch for the paths it writes."""
+    env: dict[str, str] = request.getfixturevalue(python)
+    for tool in ("Bash", "apply_patch", "update_goal"):
+        payload = {"tool_name": tool, "tool_input": {"command": "ls"}, "session_id": "s1"}
+        proc = run_hook(WRAPPER, payload, env, args=(str(CODEX_GATE),))
+        assert proc.returncode == 2
+        assert proc.stdout == ""
+        assert "coven codex-tool-gate: this python3 is too old to check this call" in proc.stderr
+
+
+def test_the_codex_gate_runs_through_the_wrapper(
+    run_hook: Run, modern_python: dict[str, str]
+) -> None:
+    args = (str(CODEX_GATE),)
+    assert run_hook(WRAPPER, bash_payload(), modern_python, args=args).returncode == 0
+    proc = run_hook(WRAPPER, bash_payload(f"cat {SECRET_FILE}"), modern_python, args=args)
+    assert proc.returncode == 2
+    assert proc.stderr.startswith("coven deny-secrets: ")

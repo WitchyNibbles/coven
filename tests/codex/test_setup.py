@@ -12,11 +12,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from support import REPO
+from support import REPO, commit_all, git
 
 from coven import cli
-from coven.codex import hook_state, pinned, runner, setup, store_rules
+from coven.codex import hook_state, managed, pinned, runner, setup, store_rules
 from coven.codex.app_server import AppServerError
+from coven.errors import CovenError
 
 MARKET = "coven-native"
 PLUGIN = "coven@coven-native"
@@ -45,6 +46,10 @@ class FakeCodex:
         self.malformed: list[str] | None = None
         self.cli_version = "codex-cli 0.179.0"
         self.trust = "trusted"
+        self.trusts: dict[str, str] = {}  # of one event, in place of `trust`
+        self.other_hooks: list[dict[str, object]] = []
+        self.requirements: dict[str, object] | None = None
+        self.variables: dict[str, dict[str, str]] = {}  # per folder
         self.decisions: dict[str, str] = {}
         self.no_app_server = ""
         self.hook_folders: list[list[str]] = []
@@ -149,14 +154,25 @@ class FakeCodex:
             raise AppServerError(self.no_app_server)
         yield self
 
-    def call(self, method: str, params: Mapping[str, list[str]]) -> dict[str, object]:
+    def call(self, method: str, params: Mapping[str, object] | None = None) -> dict[str, object]:
+        if method == "configRequirements/read":
+            return {"requirements": self.requirements}
+        assert params is not None
+        if method == "config/read":
+            policy = {"inherit": None, "set": self.variables.get(str(params["cwd"]))}
+            return {"config": {"shell_environment_policy": policy}}
         assert method == "hooks/list"
-        self.hook_folders.append(params["cwds"])
-        key = f"{PLUGIN}:hooks/hooks.json:session_start:0:0"
-        hooks = [{"key": key, "enabled": True, "trustStatus": self.trust}]
+        folders = params["cwds"]
+        assert isinstance(folders, list)
+        self.hook_folders.append(folders)
+        hooks = [
+            {"key": f"{PLUGIN}:hooks/hooks.json:{event}:0:0", "enabled": True, "eventName": name}
+            | {"trustStatus": self.trusts.get(event, self.trust), "command": "python3 x"}
+            for event, name in (("session_start", "sessionStart"), ("pre_tool_use", "preToolUse"))
+        ]
         data = [
-            {"cwd": folder, "hooks": hooks, "warnings": [], "errors": []}
-            for folder in params["cwds"]
+            {"cwd": folder, "hooks": hooks + self.other_hooks, "warnings": [], "errors": []}
+            for folder in folders
         ]
         return {"data": data}
 
@@ -185,6 +201,13 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCodex:
     # tmp_path is inside the real one, and `system` must be out of a session's reach.
     monkeypatch.setattr(store_rules, "TEMPORARY", (str(tmp_path / "tmp"),))
     monkeypatch.setattr(hook_state, "app_server", fake.app_server)
+    # What this machine has in /etc/codex, and its python, must not decide a test either.
+    monkeypatch.setattr(managed, "ROOT", tmp_path / "etc/codex")
+    interpreter = tmp_path / "usr-python3"
+    interpreter.write_text("#!/bin/sh\n")
+    interpreter.chmod(0o755)
+    monkeypatch.setattr(managed, "PYTHON", interpreter)
+    monkeypatch.setattr(managed, "_others_can_write", lambda _path: False)
     (tmp_path / "work").mkdir()
     monkeypatch.chdir(tmp_path / "work")
     return fake
@@ -1351,7 +1374,14 @@ def test_undo_dry_run_without_a_record_says_there_is_nothing_to_undo(
 
 ACTIVE = "Shared memory: active in sessions started from now on"
 INACTIVE = "Shared memory: not active"
-UNSUPPORTED = "Guarded production and persistent GM/PM: unsupported"
+UNSUPPORTED = "Persistent GM/PM: unsupported"
+GUARD_INACTIVE = "Guard hook: not active"
+GUARD_ACTIVE = "Guard hook: active in sessions started from now on, but it can be skipped"
+NOT_INSTALLED = "Managed guard hook: not installed"
+MANAGED_PROBLEMS = "Managed guard hook: has problems"
+MANAGED_ACTIVE = "Managed guard hook: active in sessions started from now on"
+UNGUARDED = "Guarded production: unsupported"
+BEST_EFFORT = "Guarded production: best effort, see docs/known-gaps.md"
 
 
 def _doctor(capsys: pytest.CaptureFixture[str]) -> tuple[int, list[str]]:
@@ -1754,3 +1784,566 @@ def test_a_codex_home_behind_a_symlink_is_named_by_its_real_folder(
     assert code == 0
     assert ACTIVE in lines
     assert native.hook_folders == [[str(native.home.resolve())]]
+
+
+# -- the guard hook, the plugin's and the managed one -----------------------------------------------
+
+
+def _package(fake: FakeCodex) -> Path:
+    return fake.source / "plugins/coven"
+
+
+def _guard_file() -> Path:
+    return Path.home() / "coven-memory/systems/guard.json"  # in the store that needs no config
+
+
+def _set_up_guard() -> None:
+    _guard_file().parent.mkdir(parents=True)
+    _guard_file().write_text('{"targets": []}')
+
+
+def _configure(text: str) -> None:
+    file = Path.home() / ".config/coven/config.json"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+
+
+def _manage(fake: FakeCodex) -> Path:
+    """The managed copy as root's command leaves it, Codex reporting it, and a guard in the store;
+    the live folder."""
+    _set_up_guard()
+    folder = managed.ROOT / "coven-managed-copy.abcdefghij"
+    folder.mkdir(parents=True)
+    for name in managed.NAMES:
+        shutil.copyfile(_package(fake) / "hooks" / name, folder / name)
+    (managed.ROOT / "coven").symlink_to(folder)
+    (managed.ROOT / "requirements.toml").write_text(managed.REQUIREMENTS)
+    handler = dict(managed.HANDLER)
+    fake.requirements = {
+        "featureRequirements": dict(managed.PINS),
+        "hooks": {"PreToolUse": [{"matcher": None, "hooks": [handler]}]},
+    }
+    return folder
+
+
+def _command(fake: FakeCodex, *, write_file: bool = True) -> str:
+    return managed.install_command(_package(fake), write_file=write_file)
+
+
+def test_doctor_tells_the_ways_to_skip_a_fine_guard_hook(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert GUARD_INACTIVE not in lines
+    ways = lines[lines.index(GUARD_ACTIVE) + 1]
+    for way in (
+        "a flag or a profile",
+        "a trusted project's config",
+        "the plugin removed",
+        "a missing review",
+        "text typed into a terminal",
+        "a session open since before the review",
+    ):
+        assert way in ways
+
+
+@pytest.mark.parametrize("trust", ["untrusted", "modified"])
+def test_doctor_fails_for_a_guard_hook_that_codex_skips(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], trust: str
+) -> None:
+    assert _setup() == 0
+    native.trusts = {"pre_tool_use": trust}
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert lines[lines.index(GUARD_INACTIVE) + 1].startswith("pre_tool_use: ")
+    assert GUARD_ACTIVE not in lines
+    assert ACTIVE in lines  # each hook has its own review
+    assert UNGUARDED in lines
+
+
+def test_a_memory_hook_with_problems_leaves_the_guard_hook_active(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.trusts = {"session_start": "untrusted"}
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert INACTIVE in lines
+    assert GUARD_ACTIVE in lines
+
+
+def test_a_guard_hook_without_a_new_enough_python3_refuses_every_call(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    (Path(store_rules.SEARCHED) / "python3").unlink()
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert "the guard hook refuses every call" in lines[lines.index(GUARD_INACTIVE) + 1]
+
+
+def test_doctor_prints_the_command_when_there_is_no_managed_copy(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert NOT_INSTALLED in lines
+    assert _command(native) in "\n".join(lines)
+    assert UNGUARDED in lines
+    assert BEST_EFFORT not in lines
+
+
+@pytest.mark.parametrize("installed", [False, True], ids=["no copy", "copy"])
+def test_doctor_prints_no_command_that_would_block_every_user(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], installed: bool
+) -> None:
+    assert _setup() == 0
+    if installed:
+        _manage(native)
+    managed.PYTHON.write_text("#!/bin/sh\nexit 1\n")
+
+    code, lines = _doctor(capsys)
+
+    assert code == int(installed)
+    assert any(
+        line.startswith(f"{managed.PYTHON} is not Python 3.12 or later, or it is missing")
+        for line in lines
+    )
+    assert not any("sudo" in line for line in lines)
+    assert UNGUARDED in lines
+    assert MANAGED_ACTIVE not in lines
+
+
+def test_doctor_fails_for_a_managed_copy_with_problems(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    (_manage(native) / "prod_guard.py").write_text("# an older release\n")
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert lines[lines.index(MANAGED_PROBLEMS) + 1].endswith("changed prod_guard.py")
+    assert _command(native) in "\n".join(lines)
+    assert UNGUARDED in lines
+    assert BEST_EFFORT not in lines
+
+
+def _ignored(fake: FakeCodex) -> None:
+    fake.requirements = None
+
+
+def _merged_under_another_event(fake: FakeCodex) -> None:
+    hooks = fake.requirements["hooks"]
+    hooks["PostToolUse"] = hooks.pop("PreToolUse")
+
+
+@pytest.mark.parametrize(
+    ("stop", "said"),
+    [
+        (_ignored, "Codex reads no "),
+        (_merged_under_another_event, "Codex does not report coven's hook from "),
+    ],
+)
+def test_doctor_fails_for_a_copy_that_codex_no_longer_starts(
+    native: FakeCodex,
+    capsys: pytest.CaptureFixture[str],
+    stop: Callable[[FakeCodex], None],
+    said: str,
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    stop(native)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert lines[lines.index(MANAGED_PROBLEMS) + 1].startswith(said)
+    assert NOT_INSTALLED not in lines
+    assert UNGUARDED in lines
+
+
+def test_doctor_fails_until_the_text_is_merged(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    file = managed.ROOT / "requirements.toml"
+    file.write_text("[models]\n")
+    native.requirements = {"featureRequirements": None, "hooks": None}
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert lines[lines.index(MANAGED_PROBLEMS) + 1].endswith(f"add coven's text to {file}")
+    assert managed.REQUIREMENTS in "\n".join(lines)
+
+
+NOT_AS_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+
+
+@pytest.fixture
+def closed() -> Iterator[Callable[[], None]]:
+    """Closes the folder of the managed copy to everybody but root."""
+    yield lambda: managed.ROOT.chmod(0)
+    managed.ROOT.chmod(0o755)
+
+
+@NOT_AS_ROOT
+def test_doctor_cannot_tell_when_the_folder_is_closed(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], closed: Callable[[], None]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    native.requirements = None
+    closed()
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    (line,) = [line for line in lines if line.startswith("Managed guard hook: unknown")]
+    assert f"{managed.ROOT} cannot be read (Permission denied)" in line
+    assert UNGUARDED in lines
+    assert not any("sudo" in line for line in lines)
+
+
+@NOT_AS_ROOT
+def test_undo_works_when_the_folder_is_closed(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], closed: Callable[[], None]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    closed()
+
+    lines = _undone(capsys)
+
+    assert f"{managed.ROOT} cannot be read (Permission denied)" in lines[-1]
+
+
+def test_doctor_says_best_effort_for_a_right_managed_copy(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert MANAGED_ACTIVE in lines
+    assert BEST_EFFORT in lines
+    assert UNGUARDED not in lines
+    assert not any("sudo" in line for line in lines)
+    assert lines[-1] == UNSUPPORTED
+
+
+GUARD_OFF = "Production guard: off ("
+
+
+def _nothing_to_guard() -> None:
+    shutil.rmtree(Path.home() / "coven-memory")
+
+
+def _no_guard_file() -> None:
+    _guard_file().unlink()
+
+
+@pytest.mark.parametrize("remove", [_nothing_to_guard, _no_guard_file], ids=["store", "file"])
+def test_a_right_copy_protects_nothing_when_no_guard_is_set_up(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], remove: Callable[[], None]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    remove()
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0  # a choice, not an error
+    assert {GUARD_ACTIVE, MANAGED_ACTIVE} <= set(lines)  # the hooks do run
+    line = lines[lines.index(UNGUARDED) - 1]
+    assert line.startswith(GUARD_OFF)
+    assert str(Path.home() / "coven-memory") in line  # the engine's reason
+    assert BEST_EFFORT not in lines
+
+
+def test_doctor_tells_that_the_guard_is_off_without_a_managed_copy_too(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert lines[lines.index(UNGUARDED) - 1].startswith(GUARD_OFF)
+
+
+@pytest.mark.parametrize("text", ["{", '{"guard": "maybe"}'], ids=["no JSON", "wrong value"])
+def test_doctor_fails_when_the_guard_cannot_read_its_config(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], text: str
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    _configure(text)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    line = lines[lines.index(UNGUARDED) - 1]
+    assert line.startswith("Production guard: unknown; cannot read the config: ")
+    assert BEST_EFFORT not in lines
+
+
+def test_doctor_fails_for_a_committed_guard_that_nothing_switches_on(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    store = Path.home() / "coven-memory"
+    git(store, "init", "-q")
+    commit_all(store)
+    _guard_file().unlink()
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    line = lines[lines.index(UNGUARDED) - 1]
+    assert line.startswith(GUARD_OFF)
+    assert line.endswith("guard.json is committed; run coven setup --yes")
+    assert BEST_EFFORT not in lines
+
+
+def test_doctor_fails_when_the_guard_cannot_be_checked(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+
+    def broken() -> object:
+        raise CovenError("cannot load the production guard")
+
+    monkeypatch.setattr(setup.guard, "load_guard", broken)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert "Production guard: unknown; cannot load the production guard" in lines
+    assert UNGUARDED in lines
+    assert BEST_EFFORT not in lines
+
+
+def test_the_latch_alone_is_a_guard_that_is_on(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    _guard_file().unlink()
+    _configure('{"guard": "required"}')
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert BEST_EFFORT in lines
+    assert not any(line.startswith("Production guard:") for line in lines)
+
+
+def test_doctor_tells_what_the_copy_refuses_to_everybody_before_the_command(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+
+    _code, lines = _doctor(capsys)
+
+    (told,) = [n for n, line in enumerate(lines) if "with or without a guard" in line]
+    assert "every user of this machine" in lines[told]
+    assert told < lines.index(_command(native).splitlines()[0])
+
+
+@NOT_AS_ROOT
+def test_a_file_that_cannot_be_read_is_not_one_to_merge_into(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    native.requirements = None
+    file = managed.ROOT / "requirements.toml"
+    file.chmod(0)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    said = "\n".join(lines)
+    assert f"{file} cannot be read by this user (Permission denied)" in said
+    assert "must be readable by all" in said
+    assert "add coven's text" not in said
+    assert "merge" not in said
+    assert _command(native, write_file=False) in said
+
+
+def test_a_right_copy_beside_the_owner_s_own_requirements_is_accepted(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    (managed.ROOT / "requirements.toml").write_text(f"{managed.REQUIREMENTS}[models]\n")
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert BEST_EFFORT in lines
+
+
+@pytest.mark.parametrize("installed", [False, True], ids=["no copy", "older copy"])
+def test_doctor_gives_the_text_to_merge_into_a_file_of_the_owner(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], installed: bool
+) -> None:
+    assert _setup() == 0
+    if installed:
+        (_manage(native) / "prod_guard.py").write_text("# an older release\n")
+    managed.ROOT.mkdir(parents=True, exist_ok=True)
+    (managed.ROOT / "requirements.toml").write_text("[models]\n")
+
+    _code, lines = _doctor(capsys)
+
+    said = "\n".join(lines)
+    assert _command(native, write_file=False) in said
+    assert "cat >requirements.toml" not in said
+    assert managed.REQUIREMENTS in said
+    assert "in the tables the file already has" in said
+    assert "a second [features] table does not parse" in said
+    assert "does not parse stops Codex for every user" in said
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["planted", "unknown"])
+def test_a_right_copy_is_no_best_effort_when_the_shell_that_starts_it_is_not_known_good(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    known: bool,
+) -> None:
+    """A planted `bash` answers for the managed hook as it does for the plugin's."""
+    assert _setup() == 0
+    _manage(native)
+    if known:
+        _let_a_session_choose_bash(tmp_path, monkeypatch)
+    else:
+        (native.home / "config.toml").write_text("[sandbox_workspace_write\n")
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert UNGUARDED in lines
+    assert MANAGED_ACTIVE not in lines
+    assert GUARD_ACTIVE not in lines
+    assert BEST_EFFORT not in lines
+
+
+def test_nothing_is_active_when_codex_does_not_answer(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    native.no_app_server = "codex app-server answered initialize with nothing (exit status 3)"
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert GUARD_INACTIVE in lines
+    assert "Managed guard hook: unknown" in lines
+    assert UNGUARDED in lines
+
+
+def test_doctor_names_the_hooks_that_can_change_a_judged_call(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    key = "/scratch/codex/hooks.json:pre_tool_use:0:0\n\x1b[2J"
+    native.other_hooks = [
+        {"key": key, "enabled": True, "eventName": "preToolUse"}
+        | {"trustStatus": "trusted", "command": "/usr/bin/true"}
+    ]
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    (line,) = [line for line in lines if "can change a call after coven judged it" in line]
+    assert line.startswith("/scratch/codex/hooks.json:pre_tool_use:0:0")
+    assert line.isprintable()
+
+
+def test_no_value_of_a_variable_is_printed(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    folder = str(Path.cwd())
+    native.variables = {folder: {"PATH": "/planted-value/bin", "API_TOKEN": "hush-value"}}
+    capsys.readouterr()
+
+    assert cli.main(["codex", "doctor"]) == 0
+
+    said = capsys.readouterr()
+    assert f"commands in {folder} get their own API_TOKEN, PATH" in said.out.splitlines()
+    assert "-value" not in said.out + said.err
+
+
+def test_setup_says_nothing_is_guarded_until_the_review(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+
+    assert "not guarded until reviewed" in capsys.readouterr().out
+
+
+def _undone(capsys: pytest.CaptureFixture[str]) -> list[str]:
+    capsys.readouterr()
+    assert _setup("--undo") == 0
+    return capsys.readouterr().out.splitlines()
+
+
+def test_undo_tells_how_to_remove_the_managed_copy_the_file_first(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+
+    lines = _undone(capsys)
+
+    assert lines[-2:] == managed.removal_commands()
+    assert "doctor no longer checks" in lines[-3]
+    assert "stays in use until you remove it" in lines[-3]
+    assert (managed.ROOT / "coven").exists()  # coven itself removes nothing of root's
+
+
+def test_undo_never_tells_to_remove_a_file_with_the_owner_s_text(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    (managed.ROOT / "requirements.toml").write_text(f"{managed.REQUIREMENTS}[models]\n")
+
+    lines = _undone(capsys)
+
+    remove_file, remove_copy = managed.removal_commands()
+    assert remove_file not in lines
+    assert "take coven's lines out of" in lines[-2]
+    assert lines[-1] == remove_copy
+
+
+def test_undo_without_a_managed_copy_says_nothing_of_it(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+
+    assert not any("sudo" in line or "no longer checks" in line for line in _undone(capsys))

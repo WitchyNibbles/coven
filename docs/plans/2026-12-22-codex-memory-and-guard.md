@@ -288,15 +288,15 @@ A user gets the secrets check and the production guard on every call Codex shows
 | `mcp__*` | as it is, and under each of `committed_names` | `prod_guard` |
 | anything else | as it is | `prod_guard` |
 
-**Paths.** Codex takes `~` and `$VAR` as plain names and collapses `..` as text before it follows links; the guard expands first. `written` gives `os.path.normpath(os.path.join(cwd, path))`, and its `realpath` when that differs (a link can itself be named `$HOME`).
+**Paths.** Codex takes `~` and `$VAR` as plain names and collapses `..` as text before it follows links; the guard expands first. `written` gives `os.path.normpath(os.path.join(cwd, path))`, and its `realpath` when that differs (a link can itself be named `$HOME`). Codex also drops a tab, CR or LF anywhere inside the path of `apply_patch` and `view_image` (`t<tab>ab.txt` is the file `tab.txt`), so a path or a `cwd` with a character below U+0020 or U+007F raises `UnreadableCallError`.
 
-**Patch headers.** Split on `\n` only, `str.strip()` the line, match `*** Add File: `, `*** Update File: `, `*** Delete File: ` or `*** Move to: `, and keep the rest as it is, a second blank included. A header line with a character below U+0020 or U+007F, other than ` \t\r\v\f` at its ends, raises `UnreadableCallError`: Codex drops a lone `\r`, and keeps the U+001C to U+001F that `str.strip()` removes. So does a patch without a path.
+**Patch headers.** Split on `\n` only, `str.strip()` the line, match `*** Add File: `, `*** Update File: `, `*** Delete File: ` or `*** Move to: `, and keep the rest as it is, a second blank included. A header line with a character below U+0020 or U+007F, other than ` \t\r\v\f` at its ends, raises `UnreadableCallError`: Codex drops a lone `\r` or tab, and keeps the U+001C to U+001F that `str.strip()` removes. So does a patch without a path.
 
-**Patches in a shell command.** After `cd x;` Codex raises `Bash` alone, and the guard reads the patch as shell text. So a header line there raises `UnreadableCallError`, "use the apply_patch tool", unless its path has only letters, digits and `_./@%+-` and no `..` part. A quote or a bracket in a link's name hides the link from the guard, as a blank does.
+**Patches in a shell command.** After `cd x;` Codex raises `Bash` alone, and the guard reads the patch as shell text. So a header line there raises `UnreadableCallError`, "use the apply_patch tool", unless its path has only letters, digits and `_./@%+-` and no `..` part. A quote or a bracket in a link's name hides the link from the guard, as a blank does. A command that runs `apply_patch` (or `applypatch`, or any program with the first argument `--codex-run-as-apply-patch`: the names in the 0.179.0 source) must also hold at least one header, and every header marker in its text must stand at the start of a line; otherwise it raises the same error, with or without a role. `prod_guard.programs` gives the words a command may run, through wrappers, pipes, `xargs` and strings for a shell, so `rg apply_patch src` passes.
 
-**MCP names.** Codex turns all but ASCII letters, digits and `_` into `_`. When names collapse into one, or pass 128 characters, it adds `_` and 12 hex digits to the tool or the server, and cuts. `same_tool` splits both names at anything but ASCII letters and digits, drops words of 12 hex digits and compares the rest; from 120 characters on, the call may also be a prefix. `committed_names` gives the other matching tools of guard.json, and none when the store cannot be read: the engine then refuses by itself.
+**MCP names.** Codex turns all but ASCII letters, digits and `_` into `_`. When names collapse into one, or pass 128 characters, it adds `_` and 12 hex digits to the tool or the server, and cuts. `same_tool` splits both names at anything but ASCII letters and digits, drops words of 12 hex digits and the `mcp` in front (Codex adds no second `mcp__` to a server that has one) and compares the rest. From 120 characters on, the call may also be a prefix, less a last word of up to 11 hex digits: the cut can fall inside a hash. `committed_names` gives the other matching tools of guard.json, and none when the store cannot be read: the engine then refuses by itself.
 
-**Two passes.** The first judges the call as written, in the hook's own environment. With a role set and the guard on, the second is `explain(...).restricted`, with `CLAUDE_CONFIG_DIR` set to `CODEX_HOME` (default `~/.codex`) and the word `CODEX_HOME` in a Bash command renamed to it. Both must allow. The second ignores targets: their approvals name the command as written.
+**Two passes.** The first judges the call as written, in the hook's own environment. With a role set and the guard on, the second is `explain(...).restricted`, with `CLAUDE_CONFIG_DIR` set to `CODEX_HOME` (default `~/.codex`) and the word `CODEX_HOME` in a Bash command renamed to it. It judges a Bash command once more with the folder name of the Codex home written as `.claude`: in the code of a program the guard looks for that name next to a lookup of the home folder. All must allow. A refusal by the second names the Codex home. The second ignores targets: their approvals name the command as written.
 
 **Engines** run in this process, each with its own `sys.stdin`, `sys.argv`, stdout and stderr, restored afterwards; stdout is dropped. The first refusal ends the run. An exception, `SystemExit` included, or another exit code refuses with `coven: could not check this call (<cause>); blocking`; exit 2 without a reason gets one. The gate prints no JSON, because one stray line before it lets the call run. Exit 2 blocks even after output from before `main`.
 
@@ -335,32 +335,9 @@ timeout = 60
 onFailure = "block"
 ```
 
-Doctor prints this command, and coven never runs it. `<names>` are the `.py` files of `HOOK_FILES`; `<package>`, the last argument and quoted, is `codex/content/plugins/coven` of the coven that runs, and so are the hashes. Neither comes from the plugin cache.
+Doctor prints the command that installs the copy, and coven never runs it. Its text is in `managed.install_command`; the first version, which stood here, could overwrite another `requirements.toml`. `<package>`, its last argument, is `codex/content/plugins/coven` of the coven that runs, and so are the hashes in it. Neither comes from the plugin cache.
 
-```sh
-sudo sh -euc '
-umask 022
-mkdir -p /etc/codex
-old=$(readlink /etc/codex/coven || true)
-for d in /etc/codex/coven.??????; do [ "$d" = "$old" ] || rm -rf "$d"; done
-new=$(mktemp -d /etc/codex/coven.XXXXXX)
-cd $new
-for f in <names>; do install -m 644 "$1/hooks/$f" .; done
-sha256sum --quiet --strict -c <<END
-<sha256>  <name>
-END
-cat >requirements.toml <<END
-<the text above>
-END
-/usr/bin/python3 -I -m compileall -q .
-chmod 755 .
-ln -sfn $new /etc/codex/coven.next
-mv -T /etc/codex/coven.next /etc/codex/coven
-mv requirements.toml /etc/codex
-' sh <package>
-```
-
-It stops at the first failure and leaves the live copy alone. `coven` is a link, so an update swaps it in one step; the folder it replaces stays until the next update, for calls that still read it. `requirements.toml` goes last, because without the folder it blocks every call. When that file exists with another text, doctor leaves out the `cat` and the last `mv`, prints the text to merge, and warns that a file that does not parse stops Codex for every user. To remove the copy: `sudo rm /etc/codex/requirements.toml`, or coven's lines in it, and only then `sudo rm -r /etc/codex/coven /etc/codex/coven.*`.
+It stops at the first failure, and when `requirements.toml` holds another text, and leaves the live copy alone. `coven` is a link, so an update swaps it in one step; the folder it replaces stays until the next update, for calls that still read it. `requirements.toml` goes last, because without the folder it blocks every call. When that file already holds another text, doctor prints a command that leaves it alone, the text to merge, and a warning that a file that does not parse stops Codex for every user. `managed.removal_commands` removes the copy, the file first.
 
 **Interfaces:**
 - `managed.py`: `REQUIREMENTS: Final[str]`, `python_problem() -> str | None`, `install_command(package: Path, *, write_file: bool) -> str`, `removal_commands() -> list[str]`, `problems(requirements: Mapping[str, object] | None, package: Path, root: Path = Path("/etc/codex")) -> list[str]`.
