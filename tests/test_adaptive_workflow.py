@@ -104,9 +104,8 @@ def test_only_a_marked_or_chosen_task_loads_the_adaptive_skill(runtime: Runtime)
 def test_the_skill_turns_away_a_task_neither_marked_nor_chosen(runtime: Runtime) -> None:
     text = words(runtime.skill)
     assert "Use this skill only for a task marked that way or chosen within those limits." in text
-    assert f"With neither the mark nor that choice, follow the routing, including {runtime.sdd}." in (
-        text
-    )
+    fallback = f"With neither the mark nor that choice, follow the routing, including {runtime.sdd}."
+    assert fallback in text
 
 
 def test_the_skill_description_names_both_ways_in(runtime: Runtime) -> None:

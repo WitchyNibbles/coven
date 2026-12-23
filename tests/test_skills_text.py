@@ -2044,7 +2044,7 @@ def test_a_pm_on_opencode_sends_a_refused_production_step_as_one() -> None:
 
 
 @pytest.mark.parametrize(
-    "harness, skill",
+    ("harness", "skill"),
     [
         ("claude", "`coven:subagent-driven-development`"),
         ("opencode", "`coven-subagent-driven-development`"),
@@ -2073,7 +2073,7 @@ FORM_STAYS_WITH_THE_PM = (
 
 
 @pytest.mark.parametrize(
-    "harness, before",
+    ("harness", "before"),
     [
         ("claude", "Refused steps come back as a `QUESTION` or `PROD-STEP`."),
         ("opencode", "and the PM sends the step to you as a `QUESTION` or a `PROD-STEP`."),
