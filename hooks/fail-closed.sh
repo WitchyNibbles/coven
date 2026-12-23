@@ -17,10 +17,10 @@
 # Hooks need Python 3.12 or later, and some systems ship an older python3 (macOS has 3.9) or none.
 # On 86 (or with no python3 at all) deny_secrets.py falls back to a plain text check of the raw
 # payload (below), prod_guard.py to a plain check of whether the guard is on (further below),
-# opencode_server_guard.py to a refusal of every call it is run for, and every other hook exits 0
-# (allowed, skipped). Either way the script prints, once per session, how to fix it. The payload
-# is read only then: an old Python never touched stdin. A python3 older than 3.4 does not know
-# `-I` and exits 2, which is a block, not this fallback.
+# opencode_server_guard.py and codex_tool_gate.py to a refusal of every call they are run for, and
+# every other hook exits 0 (allowed, skipped). Either way the script prints, once per session, how
+# to fix it. The payload is read only then: an old Python never touched stdin. A python3 older than
+# 3.4 does not know `-I` and exits 2, which is a block, not this fallback.
 #
 # prod_guard_gate.py, the entry hooks.json runs for the production guard, is the prod guard for
 # this script: the same fallback and the same log name.
@@ -134,8 +134,10 @@ fallback_prod_guard() {
 # The OpenCode server guard keeps a session away from the server's password and API. Skipping
 # it would open both on the machines where nobody sees the message, so with no usable python3
 # it refuses every call it is run for (the plugin runs it for every session, the GM's included).
-fallback_opencode_server_guard() {
-    fallback_block "$1" "coven opencode-server-guard: this python3 is too old to check this call; blocking until Python 3.12+ is installed"
+# The Codex gate holds the secrets check and the production guard, for patches and MCP tools that
+# Codex names in its own way: a text check would miss some, so it refuses every call too.
+fallback_refuse_all() {
+    fallback_block "$1" "coven $name: this python3 is too old to check this call; blocking until Python 3.12+ is installed"
 }
 
 # Append one line to the hook's log, unless it already holds 1 MB (the hooks rotate their own).
@@ -176,8 +178,8 @@ old_python_fallback() {
         fallback_prod_guard "$payload"
         exit $?
     fi
-    if [ "$name" = "opencode-server-guard" ]; then
-        fallback_opencode_server_guard "$payload"
+    if [ "$name" = "opencode-server-guard" ] || [ "$name" = "codex-tool-gate" ]; then
+        fallback_refuse_all "$payload"
         exit $?
     fi
     tell_once "$payload"

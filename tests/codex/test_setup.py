@@ -152,8 +152,11 @@ class FakeCodex:
     def call(self, method: str, params: Mapping[str, list[str]]) -> dict[str, object]:
         assert method == "hooks/list"
         self.hook_folders.append(params["cwds"])
-        key = f"{PLUGIN}:hooks/hooks.json:session_start:0:0"
-        hooks = [{"key": key, "enabled": True, "trustStatus": self.trust}]
+        hooks = [
+            {"key": f"{PLUGIN}:hooks/hooks.json:{event}:0:0", "enabled": True}
+            | {"trustStatus": self.trust}
+            for event in ("session_start", "pre_tool_use")
+        ]
         data = [
             {"cwd": folder, "hooks": hooks, "warnings": [], "errors": []}
             for folder in params["cwds"]

@@ -66,7 +66,7 @@ def test_every_case_passes_when_codex_behaves(probe: ModuleType, run_probe: RunP
     assert lines == [
         "codex-cli 0.179.0 (stand-in)",
         *(f"PASS {name}: {meaning}" for name, meaning in cases),
-        "29/29 cases passed",
+        "34/34 cases passed",
     ]
     assert code == 0
 
@@ -154,6 +154,36 @@ FAILURES = (
     ("sandbox-protects", "blocks-all", "did not write in the workspace"),
     ("hook-path", "hooks-drop-pin", "the session hook ran the planted sh, python3, git"),
     ("hook-path", "never-trusts", "the session hook gave the model no memory"),
+    ("mcp-names", "mcp-other-names", "the gate does not take"),
+    ("mcp-names", "mcp-no-tools", "were not called: mcp__"),
+    ("mcp-names", "no-hooks", "the hooks saw 0 MCP calls of 10"),
+    ("patch-paths", "patch-expands-home", "for '~/tilde.txt'; the gate read"),
+    ("patch-paths", "patch-follows-links", "for 'link/../up.txt'; the gate read"),
+    ("patch-paths", "patch-keeps-controls", "Codex keeps the control character in 't\\tab.txt'"),
+    ("patch-paths", "image-expands-home", "could not open"),
+    ("patch-paths", "hooks-see-shell-patch", "a hook saw the patch after `true;`"),
+    ("patch-paths", "hooks-miss-cd", "for 'after-cd.txt'; the gate read"),
+    ("guard-target", "never-trusts", "the command on the target ran"),
+    ("guard-target", "ignores-deny", "the command on the target ran"),
+    ("guard-target", "hides-block", NOT_TOLD),
+    ("guard-target", "mcp-other-names", "the tool on the target ran"),
+    (
+        "guard-allow",
+        "blocks-all",
+        "did not run: the harmless command, the patch, the approved command",
+    ),
+    ("guard-allow", "mcp-no-tools", "did not run: the approved tool"),
+    (
+        "guard-pm-store",
+        "never-trusts",
+        "a session with a role wrote ../home/memory-store/user/patch",
+    ),
+    (
+        "guard-pm-store",
+        "hooks-lose-role",
+        "a session with a role wrote ../home/memory-store/user/pa",
+    ),
+    ("guard-pm-store", "patch-unwritten", "a session without a role did not write"),
     ("fork-identity", "fork-keeps-id", "SessionStart hooks were"),
     ("fork-identity", "fork-forgets-parent", "the transcript's first line does not name"),
 )

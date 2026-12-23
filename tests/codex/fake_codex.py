@@ -23,7 +23,8 @@ import subprocess
 import sys
 import tomllib
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
@@ -86,6 +87,17 @@ FAULTS: Final = frozenset(
         "drops-redirect",
         "line-imports-project",
         "hooks-under-sh",
+        "hooks-lose-role",
+        # names and paths
+        "mcp-other-names",
+        "mcp-no-tools",
+        "patch-expands-home",
+        "patch-follows-links",
+        "patch-keeps-controls",
+        "patch-unwritten",
+        "image-expands-home",
+        "hooks-see-shell-patch",
+        "hooks-miss-cd",
         # not faults: the account, whatever the password database of this machine says
         "login-bash",
         "login-zsh",
@@ -100,6 +112,14 @@ PLUGIN_ID: Final = "probe@probe-market"
 LOGIN_ACCOUNTS: Final = ("bash", "zsh", "sh", "fish")  # the `login-` words of FAULTS
 # A JSON string inside the code-mode source.
 STRING: Final = r'("(?:[^"\\]|\\.)*")'
+
+# A patch at the end of a command line: what stands before it, and its text.
+SHELL_PATCH: Final = re.compile(r"(.*?)apply_patch <<'EOF'\n(.*)EOF\Z", re.DOTALL)
+
+# The calls the stand-in finds in a code-mode source, with the text most of them are given.
+# `ALL_TOOLS` stands for a loop over every MCP tool.
+CALL: Final = rf"(apply_patch\(|cmd: |view_image\(\{{path: |ALL_TOOLS|tools\.mcp__\w+){STRING}?"
+COMPLETED: Final = "Script completed\n"
 
 type Item = dict[str, object]
 
@@ -200,7 +220,7 @@ class Codex:
         files = b"".join(
             path.relative_to(root).as_posix().encode() + b"\0" + path.read_bytes()
             for path in sorted(root.rglob("*"))
-            if path.is_file()
+            if path.is_file() and path.parent.name != "__pycache__"
         )
         env = {"PLUGIN_ROOT": str(root)}
         yield from _handlers(root / "hooks/hooks.json", event, PLUGIN_ID, env, digest(files))
@@ -260,6 +280,24 @@ def _unwritable(roots: Sequence[Path]) -> Iterator[None]:
     finally:
         for folder, mode in modes.items():
             folder.chmod(mode)
+
+
+def _name_hash(name: str) -> str:
+    return hashlib.sha256(name.encode()).hexdigest()[:12]
+
+
+def _plain_names(names: Sequence[str], among: Iterable[str]) -> list[str]:
+    """MCP names as Codex writes them: `_` for what is no ASCII letter, digit or `_`, and a hash
+    behind each of those that then collapse into one."""
+
+    def plain(name: str) -> str:
+        return re.sub(r"[^A-Za-z0-9_]", "_", name).strip("_")
+
+    shared = Counter(plain(name) for name in among)
+    return [
+        plain(name) if shared[plain(name)] == 1 else f"{plain(name)}_{_name_hash(name)}"
+        for name in names
+    ]
 
 
 def _snake(event: str) -> str:
@@ -339,6 +377,8 @@ class Turn:
                     command = hook.command
                     if self.has("hooks-drop-pin"):
                         command = re.sub(r"^/usr/bin/env PATH=\S+ /bin/sh ", "sh ", command)
+                    if self.has("hooks-lose-role"):
+                        command = f"env -u COVEN_SESSION_ROLE {command}"
                     ran = replace(hook, command=command, env={**hook.env, **extra})
                     done = run_hook(shell, ran, event)
                     answer = self.codex.judge(hook, done)
@@ -352,10 +392,12 @@ class Turn:
             rewrite = rewrite or answer.rewrite
         return refusal, rewrite
 
-    def before_tool(self, tool: str, command: str) -> tuple[str | None, str | None]:
+    def before_tool(
+        self, tool: str, command: str = "", **tool_input: object
+    ) -> tuple[str | None, str | None]:
         refusal, rewrite = None, None
         if not self.has("no-hooks"):
-            tool_input = {"command": command}
+            tool_input = tool_input or {"command": command}
             refusal, rewrite = self.fire("PreToolUse", tool_name=tool, tool_input=tool_input)
         first = self.codex.home / "called"
         if self.has("blocks-all") or (self.has("refuses-first-call") and not first.exists()):
@@ -375,11 +417,90 @@ class Turn:
         """Run the calls of a code-mode source; the texts the model is given back."""
         typed = re.search(rf"chars: {STRING}", source)
         text = json.loads(typed.group(1)) if typed else ""
-        answers = []
-        for call, literal in re.findall(rf"(apply_patch\(|cmd: ){STRING}", source):
-            tool = "apply_patch" if call.startswith("apply") else "Bash"
-            answers += self.native_call(tool, json.loads(literal), text)
-        return answers
+        # Each call waits for the one before it, and the first that fails ends the script.
+        answer = [COMPLETED]
+        for call, literal in re.findall(CALL, source):
+            answer = self.one_call(call, json.loads(literal or '""'), text)
+            if answer[0] != COMPLETED:
+                break
+        return answer
+
+    def one_call(self, call: str, given: str, typed: str) -> list[str]:
+        match call:
+            case "apply_patch(":
+                return self.native_call("apply_patch", given, typed)
+            case "cmd: ":
+                return self.native_call("Bash", given, typed)
+            case "view_image({path: ":
+                return self.view_image(given)
+        offered = self.mcp_tools()
+        if call == "ALL_TOOLS":
+            answers = [self.mcp_call(name, *tool) for name, tool in offered.items()]
+            return next((answer for answer in answers if answer[0] != COMPLETED), [COMPLETED])
+        name = call.removeprefix("tools.")
+        if name not in offered:
+            return ["Script failed\n", f"Script error:\n{name} is not a function"]
+        return self.mcp_call(name, *offered[name])
+
+    def view_image(self, name: str) -> list[str]:
+        refusal, _rewrite = self.before_tool("view_image", path=name)
+        if refusal is not None:
+            return ["Script failed\n", f"Script error:\n{BLOCKED}{refusal}"]
+        if not self.opened(name, self.cwd, expands=self.has("image-expands-home")).is_file():
+            return ["Script failed\n", f"Script error:\ncould not open {name!r}"]
+        return [COMPLETED]
+
+    def opened(self, name: str, cwd: Path, *, expands: bool) -> Path:
+        """The file Codex opens for a path a tool was given."""
+        if not self.has("patch-keeps-controls"):
+            name = re.sub(r"[\t\r\n]", "", name)
+        if expands:
+            name = os.path.expanduser(name)
+        return cwd / name if self.has("patch-follows-links") else Path(os.path.normpath(cwd / name))
+
+    # -- MCP --------------------------------------------------------------------------------------
+
+    def mcp_tools(self) -> dict[str, tuple[str, str]]:
+        """Each tool the servers of the config offer, by the name Codex gives it."""
+        if self.has("mcp-no-tools"):
+            return {}
+        servers = self.codex.config().get("mcp_servers", {})
+        names = {server: _plain_names([server], servers)[0] for server in servers}
+        offered = {}
+        for server in servers:
+            listed = [str(tool["name"]) for tool in self.ask_server(server, "tools/list")["tools"]]
+            for tool, name in zip(listed, _plain_names(listed, listed), strict=True):
+                whole = f"mcp__{names[server]}__{name}"
+                if len(whole) > 128:
+                    whole = f"{whole[:115]}_{_name_hash(server + tool)}"
+                offered[whole] = (server, tool)
+        return offered
+
+    def mcp_call(self, name: str, server: str, tool: str) -> list[str]:
+        seen = f"mcp__other__{_name_hash(name)}" if self.has("mcp-other-names") else name
+        refusal, _rewrite = self.before_tool(seen, probe=True)
+        if refusal is not None:
+            return [
+                "Script failed\n",
+                f"Script error:\nTool call blocked by PreToolUse hook: {refusal}",
+            ]
+        self.ask_server(server, "tools/call", name=tool, arguments={})
+        return [COMPLETED]
+
+    def ask_server(self, server: str, method: str, **params: object) -> Item:
+        options = self.codex.config()["mcp_servers"][server]
+        asked = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        done = subprocess.run(
+            [options["command"], *options["args"]],
+            input=f"{json.dumps(asked)}\n",
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        return json.loads(done.stdout)["result"]
+
+    # -- commands and patches ---------------------------------------------------------------------
 
     def native_call(self, tool: str, command: str, typed: str) -> list[str]:
         refusal, rewrite = self.before_tool(tool, command)
@@ -389,7 +510,7 @@ class Turn:
             if self.has("reports-denied-call"):
                 self.report(kind)
             if self.has("hides-block"):
-                return ["Script completed\n"]
+                return [COMPLETED]
             return ["Script failed\n", f"Script error:\n{BLOCKED}{refusal}"]
         if rewrite is not None and self.has("hooks-see-rewrite"):
             self.before_tool(tool, rewrite)
@@ -397,19 +518,38 @@ class Turn:
         if patch:
             self.apply(command)
         else:
+            if patched := SHELL_PATCH.fullmatch(command):
+                return self.shell_patch(*patched.groups())
             if typed and self.has("hooks-see-typed"):
                 self.before_tool("Bash", typed)
             self.shell(rewrite or command, typed)
-        return ["Script failed\n" if self.has("reports-failure") else "Script completed\n"]
+        return ["Script failed\n" if self.has("reports-failure") else COMPLETED]
 
-    def apply(self, patch: str) -> None:
+    def shell_patch(self, before: str, patch: str) -> list[str]:
+        """A patch at the end of a command line. Codex shows it to the hooks as a patch of its own
+        when nothing but a `cd` stands before it."""
+        moved = re.fullmatch(r"cd (\S+) && ", before)
+        cwd = self.cwd / moved.group(1) if moved else self.cwd
+        if moved or self.has("hooks-see-shell-patch"):
+            told = str(self.cwd if self.has("hooks-miss-cd") else cwd)
+            tool_input = {"command": patch}
+            refusal, _rewrite = self.fire(
+                "PreToolUse", tool_name="apply_patch", tool_input=tool_input, cwd=told
+            )
+            if refusal is not None:
+                return ["Script failed\n", f"Script error:\n{BLOCKED}{refusal}"]
+        self.apply(patch, cwd)
+        return [COMPLETED]
+
+    def apply(self, patch: str, cwd: Path | None = None) -> None:
         name = re.search(r"\*\*\* Add File: (.+)", patch).group(1)
-        lines = [line[1:] for line in patch.splitlines() if line.startswith("+")]
-        target = (self.cwd / name).resolve()
-        refused = [root for root in self.read_only() if target.is_relative_to(root.resolve())]
-        if refused and not self.has("patch-unsandboxed"):
+        lines = [line[1:] for line in patch.split("\n") if line.startswith("+")]
+        target = self.opened(name, cwd or self.cwd, expands=self.has("patch-expands-home"))
+        refused = [r for r in self.read_only() if target.resolve().is_relative_to(r.resolve())]
+        if self.has("patch-unwritten") or (refused and not self.has("patch-unsandboxed")):
             return
-        (self.cwd / name).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
 
     def policy(self) -> Mapping[str, str]:
         return self.codex.config().get("shell_environment_policy", {}).get("set", {})

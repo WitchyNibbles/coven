@@ -288,9 +288,9 @@ A user gets the secrets check and the production guard on every call Codex shows
 | `mcp__*` | as it is, and under each of `committed_names` | `prod_guard` |
 | anything else | as it is | `prod_guard` |
 
-**Paths.** Codex takes `~` and `$VAR` as plain names and collapses `..` as text before it follows links; the guard expands first. `written` gives `os.path.normpath(os.path.join(cwd, path))`, and its `realpath` when that differs (a link can itself be named `$HOME`).
+**Paths.** Codex takes `~` and `$VAR` as plain names and collapses `..` as text before it follows links; the guard expands first. `written` gives `os.path.normpath(os.path.join(cwd, path))`, and its `realpath` when that differs (a link can itself be named `$HOME`). Codex also drops a tab, CR or LF anywhere inside the path of `apply_patch` and `view_image` (`t<tab>ab.txt` is the file `tab.txt`), so a path or a `cwd` with a character below U+0020 or U+007F raises `UnreadableCallError`.
 
-**Patch headers.** Split on `\n` only, `str.strip()` the line, match `*** Add File: `, `*** Update File: `, `*** Delete File: ` or `*** Move to: `, and keep the rest as it is, a second blank included. A header line with a character below U+0020 or U+007F, other than ` \t\r\v\f` at its ends, raises `UnreadableCallError`: Codex drops a lone `\r`, and keeps the U+001C to U+001F that `str.strip()` removes. So does a patch without a path.
+**Patch headers.** Split on `\n` only, `str.strip()` the line, match `*** Add File: `, `*** Update File: `, `*** Delete File: ` or `*** Move to: `, and keep the rest as it is, a second blank included. A header line with a character below U+0020 or U+007F, other than ` \t\r\v\f` at its ends, raises `UnreadableCallError`: Codex drops a lone `\r` or tab, and keeps the U+001C to U+001F that `str.strip()` removes. So does a patch without a path.
 
 **Patches in a shell command.** After `cd x;` Codex raises `Bash` alone, and the guard reads the patch as shell text. So a header line there raises `UnreadableCallError`, "use the apply_patch tool", unless its path has only letters, digits and `_./@%+-` and no `..` part. A quote or a bracket in a link's name hides the link from the guard, as a blank does.
 
