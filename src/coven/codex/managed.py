@@ -54,6 +54,11 @@ HANDLER: Final[Mapping[str, object]] = {
     "onFailure": "block",
     "async": False,
 }
+# For a person who merges the text; the script prints it too, inside its quotes.
+MERGE_ADVICE: Final = (
+    "Put the lines in the tables the file already has: a second [features] table does not parse, "
+    "and a file that does not parse stops Codex for every user."
+)
 PINS: Final[Mapping[str, bool]] = {"hooks": True, "unified_exec_tty": False}
 NAMES: Final = tuple(name for name in HOOK_FILES if name.endswith(".py"))
 BYTECODE: Final = "__pycache__"
@@ -96,7 +101,7 @@ def install_command(package: Path, *, write_file: bool) -> str:
 file=/etc/codex/{FILE}
 if {{ [ -e $file ] || [ -L $file ]; }} && ! cmp -s {FILE} $file; then
   echo "$file holds another text, so nothing was installed. Run coven codex doctor again: \
-the command it then prints leaves that file alone. Merge this into the file after it:"
+the command it then prints leaves that file alone. Merge this into the file after it. {MERGE_ADVICE}"
   cat {FILE}
   exit 1
 fi >&2
@@ -151,6 +156,21 @@ def holds_other_text(root: Path = ROOT) -> bool:
         return True
 
 
+def unreadable_file(root: Path = ROOT) -> str | None:
+    """Why this user cannot read the requirements file; None when it can, or when there is none."""
+    file = root / FILE
+    try:
+        file.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return (
+            f"{file} cannot be read by this user ({error.strerror}): it must be readable by all, "
+            "since Codex reads it as the user who starts it"
+        )
+    return None
+
+
 def _is_there(path: Path) -> bool:
     """Raises when it cannot tell; `exists` and `lexists` would say no, or say it of a link."""
     try:
@@ -179,7 +199,7 @@ def problems(
     """Why the managed hook does not do, for every session, what the plugin's hook of `package` does,
     one line per reason. `requirements` is what Codex reports of the file."""
     file = root / FILE
-    step = None if is_installed(requirements) else _missing_step(file)
+    step = None if is_installed(requirements) else _missing_step(root)
     if requirements is None:
         return [step or f"Codex reads no {file}"]
     reported = reported_problems(requirements, file)
@@ -193,14 +213,14 @@ def reported_problems(requirements: Mapping[str, object], file: Path = ROOT / FI
     return list(filter(None, found))
 
 
-def _missing_step(file: Path) -> str | None:
+def _missing_step(root: Path) -> str | None:
     """What is left to do between the install command and a hook that runs, when the text is to be
     merged by hand."""
-    try:
-        if COMMAND.encode() in file.read_bytes():
-            return None
-    except OSError:
-        pass  # no text, or none that this user can see: Codex cannot see it either
+    if unreadable := unreadable_file(root):
+        return unreadable
+    file = root / FILE
+    if file.exists() and COMMAND.encode() in file.read_bytes():
+        return None
     return f"the copy is there, but nothing starts it yet: add coven's text to {file}"
 
 

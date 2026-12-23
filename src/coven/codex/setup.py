@@ -17,13 +17,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
-from coven import paths, settings
+from coven import guard, paths, settings
 from coven.codex import hook_state, managed, pinned, runner, store_rules
 from coven.codex.content import PACKAGE, ROLES, SKILLS
 from coven.codex.hook_state import PLUGIN, HookState
 from coven.content import split_frontmatter
+from coven.doctor import SETUP_FIX, guard_switch
 from coven.errors import CovenError
-from coven.text import one_line
+from coven.text import DETAIL_LIMIT, one_line
 
 MARKET: Final = "coven-native"
 MANIFEST: Final = ".codex-plugin/plugin.json"
@@ -39,6 +40,7 @@ UNDO: Final = "coven codex setup --undo --yes"
 NO_RECORD: Final = "No Coven native Codex ownership record; nothing to undo"
 GUARD_EVENT: Final = ":pre_tool_use:"  # in the key of the hook that judges a call
 UNGUARDED: Final = "Guarded production: unsupported"
+BEST_EFFORT: Final = "Guarded production: best effort, see docs/known-gaps.md"
 GUARD_SKIPPED_BY: Final = (
     "what skips it: a flag or a profile, a trusted project's config, the plugin removed, a missing "
     "review, text typed into a terminal, a session open since before the review"
@@ -46,6 +48,11 @@ GUARD_SKIPPED_BY: Final = (
 OPEN_SHELL: Final = (
     "a session may be able to choose or change the shell that starts this hook, and so skip it; see "
     "the lines on the sandbox and the store above"
+)
+SECRETS_TOO: Final = (
+    "The managed copy also refuses reads and copies of `.env` files and of the key folders (`~/.ssh` "
+    "and the like), with or without a guard set up, for every user of this machine, those who never "
+    "installed coven included."
 )
 
 
@@ -779,45 +786,78 @@ def _guard_report(hooks: _Hooks, package: Path, *, shell_is_safe: bool) -> tuple
             GUARD_SKIPPED_BY,
         ]
     if hooks.state is None:
-        return [*lines, "Managed guard hook: unknown", UNGUARDED], True
-    copy, failed = _managed_report(hooks.state.requirements, package, shell)
-    return [*lines, *copy, *_changed_calls(hooks.state)], bool(plugin) or failed
+        copy, changed = _Managed(["Managed guard hook: unknown"], is_right=False, failed=True), []
+    else:
+        copy = _managed_report(hooks.state.requirements, package, shell)
+        changed = _changed_calls(hooks.state)
+    off, broken = _guard_off()
+    verdict = BEST_EFFORT if copy.is_right and off is None else UNGUARDED
+    return (
+        [*lines, *copy.lines, *filter(None, [off]), verdict, *changed],
+        bool(plugin) or copy.failed or broken,
+    )
+
+
+def _guard_off() -> tuple[str | None, bool]:
+    """Why the hooks let production calls through, None when they do not; and whether doctor fails
+    for it. To have set up no guard is a choice."""
+    try:
+        hook = guard.load_guard()
+        switch = guard.run_with_deadline(lambda: guard_switch(hook))
+    except CovenError as error:
+        return f"Production guard: unknown; {one_line(str(error), 2 * DETAIL_LIMIT)}", True
+    if switch.off is None:
+        return None, False
+    line = f"Production guard: off ({one_line(switch.off, 2 * DETAIL_LIMIT)})"
+    if switch.forgotten:
+        return f"{line}, though guard.json is committed; {SETUP_FIX}", True
+    return f"{line}, so the hooks let production calls through", False
+
+
+@dataclass(frozen=True)
+class _Managed:
+    """What doctor says of the managed copy."""
+
+    lines: list[str]
+    is_right: bool
+    failed: bool  # a copy that was never installed is not right, and no failure either
 
 
 def _managed_report(
     requirements: Mapping[str, object] | None, package: Path, shell: list[str]
-) -> tuple[list[str], bool]:
+) -> _Managed:
     try:
         installed = managed.is_installed(requirements) or managed.is_on_disk(managed.ROOT)
     except CovenError as error:
-        return [f"Managed guard hook: unknown; {error}", UNGUARDED], True
+        return _Managed([f"Managed guard hook: unknown; {error}"], is_right=False, failed=True)
     differs = managed.problems(requirements, package, managed.ROOT) if installed else []
     python = managed.python_problem()
     found = [*([python] if python else []), *differs, *(shell if installed else [])]
     if installed and not found:
-        return [
-            "Managed guard hook: active in sessions started from now on",
-            "Guarded production: best effort, see docs/known-gaps.md",
-        ], False
+        active = "Managed guard hook: active in sessions started from now on"
+        return _Managed([active], is_right=True, failed=False)
     lines = [f"Managed guard hook: {'has problems' if installed else 'not installed'}", *found]
     if python is None and (differs or not installed):
         lines += _install_managed(package)
-    return [*lines, UNGUARDED], installed
+    return _Managed(lines, is_right=False, failed=installed)
 
 
 def _install_managed(package: Path) -> list[str]:
     """How a person installs the managed copy or brings it up to date; coven never runs this."""
     theirs = managed.holds_other_text(managed.ROOT)
     lines = [
+        SECRETS_TOO,
         "To install or update it, read this command and run it:",
         managed.install_command(package, write_file=not theirs),
     ]
-    if theirs:
+    if unreadable := managed.unreadable_file(managed.ROOT):
+        lines.append(f"The command leaves that file alone. {unreadable}")
+    elif theirs:
         lines += [
-            f"{managed.ROOT / managed.FILE} holds another text or cannot be read, and that command "
-            "leaves it alone. After the command, merge this into it:",
+            f"{managed.ROOT / managed.FILE} holds another text, which that command leaves alone. "
+            "After the command, merge this into it:",
             managed.REQUIREMENTS.removesuffix("\n"),
-            "Take care: a file that does not parse stops Codex for every user.",
+            managed.MERGE_ADVICE,
         ]
     return lines
 
@@ -863,7 +903,10 @@ def _after_undo(home: Path) -> None:
         remove_file, remove_copy = managed.removal_commands()
         if managed.holds_other_text(managed.ROOT):
             remove_file = f"take coven's lines out of {managed.ROOT / managed.FILE}"
-        print("The managed guard hook is root's and stays; to remove it, in this order:")
+        print(
+            "The managed guard hook is root's and stays. After this undo doctor no longer checks "
+            "it, so an old copy stays in use until you remove it, in this order:"
+        )
         print(f"{remove_file}\n{remove_copy}")
 
 

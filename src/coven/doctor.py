@@ -431,16 +431,38 @@ def _guard_on(hook: ModuleType, config: Any, now: datetime) -> Outcome:
     return Outcome("warn" if problems else "ok", detail, tuple(lines))
 
 
-def _guard_report(hook: ModuleType, now: datetime) -> Outcome:
+@dataclass(frozen=True)
+class GuardSwitch:
+    """Whether the guard judges calls on this machine, as the hook itself decides it."""
+
+    config: Any  # the hook's own GuardConfig
+    off: str | None  # why it does not; None when it does
+    forgotten: bool  # guard.json is committed at HEAD, yet nothing switches the hook on
+
+
+class GuardConfigError(CovenError):
+    """The hook cannot read coven's config."""
+
+
+def guard_switch(hook: ModuleType) -> GuardSwitch:
+    """Run it under `guard.run_with_deadline`: it can ask git. A git that fails raises CovenError."""
     try:
         config = hook.read_config()
     except hook.ConfigError as error:
-        return Outcome("warn", one_line(f"cannot read the config: {error}"))
+        raise GuardConfigError(f"cannot read the config: {error}") from error
     off = hook.off_reason(config)
-    if off is None:
-        return _guard_on(hook, config, now)
-    shown = f"off ({one_line(off)})"
-    if store.is_guarded(config.store):  # committed at HEAD, yet nothing switches the hook on
+    return GuardSwitch(config, off, off is not None and store.is_guarded(config.store))
+
+
+def _guard_report(hook: ModuleType, now: datetime) -> Outcome:
+    try:
+        switch = guard_switch(hook)
+    except GuardConfigError as error:
+        return Outcome("warn", one_line(str(error)))
+    if switch.off is None:
+        return _guard_on(hook, switch.config, now)
+    shown = f"off ({one_line(switch.off)})"
+    if switch.forgotten:
         return Outcome("warn", shown, (_warning(f"guard.json is committed; {SETUP_FIX}"),))
     return Outcome("ok", shown)
 

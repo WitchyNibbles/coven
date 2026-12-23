@@ -12,11 +12,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from support import REPO
+from support import REPO, commit_all, git
 
 from coven import cli
 from coven.codex import hook_state, managed, pinned, runner, setup, store_rules
 from coven.codex.app_server import AppServerError
+from coven.errors import CovenError
 
 MARKET = "coven-native"
 PLUGIN = "coven@coven-native"
@@ -1792,8 +1793,25 @@ def _package(fake: FakeCodex) -> Path:
     return fake.source / "plugins/coven"
 
 
+def _guard_file() -> Path:
+    return Path.home() / "coven-memory/systems/guard.json"  # in the store that needs no config
+
+
+def _set_up_guard() -> None:
+    _guard_file().parent.mkdir(parents=True)
+    _guard_file().write_text('{"targets": []}')
+
+
+def _configure(text: str) -> None:
+    file = Path.home() / ".config/coven/config.json"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+
+
 def _manage(fake: FakeCodex) -> Path:
-    """The managed copy as root's command leaves it, and Codex reporting it; the live folder."""
+    """The managed copy as root's command leaves it, Codex reporting it, and a guard in the store;
+    the live folder."""
+    _set_up_guard()
     folder = managed.ROOT / "coven-managed-copy.abcdefghij"
     folder.mkdir(parents=True)
     for name in managed.NAMES:
@@ -2031,6 +2049,148 @@ def test_doctor_says_best_effort_for_a_right_managed_copy(
     assert lines[-1] == UNSUPPORTED
 
 
+GUARD_OFF = "Production guard: off ("
+
+
+def _nothing_to_guard() -> None:
+    shutil.rmtree(Path.home() / "coven-memory")
+
+
+def _no_guard_file() -> None:
+    _guard_file().unlink()
+
+
+@pytest.mark.parametrize("remove", [_nothing_to_guard, _no_guard_file], ids=["store", "file"])
+def test_a_right_copy_protects_nothing_when_no_guard_is_set_up(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], remove: Callable[[], None]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    remove()
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0  # a choice, not an error
+    assert {GUARD_ACTIVE, MANAGED_ACTIVE} <= set(lines)  # the hooks do run
+    line = lines[lines.index(UNGUARDED) - 1]
+    assert line.startswith(GUARD_OFF)
+    assert str(Path.home() / "coven-memory") in line  # the engine's reason
+    assert BEST_EFFORT not in lines
+
+
+def test_doctor_tells_that_the_guard_is_off_without_a_managed_copy_too(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert lines[lines.index(UNGUARDED) - 1].startswith(GUARD_OFF)
+
+
+@pytest.mark.parametrize("text", ["{", '{"guard": "maybe"}'], ids=["no JSON", "wrong value"])
+def test_doctor_fails_when_the_guard_cannot_read_its_config(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], text: str
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    _configure(text)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    line = lines[lines.index(UNGUARDED) - 1]
+    assert line.startswith("Production guard: unknown; cannot read the config: ")
+    assert BEST_EFFORT not in lines
+
+
+def test_doctor_fails_for_a_committed_guard_that_nothing_switches_on(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    store = Path.home() / "coven-memory"
+    git(store, "init", "-q")
+    commit_all(store)
+    _guard_file().unlink()
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    line = lines[lines.index(UNGUARDED) - 1]
+    assert line.startswith(GUARD_OFF)
+    assert line.endswith("guard.json is committed; run coven setup --yes")
+    assert BEST_EFFORT not in lines
+
+
+def test_doctor_fails_when_the_guard_cannot_be_checked(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+
+    def broken() -> object:
+        raise CovenError("cannot load the production guard")
+
+    monkeypatch.setattr(setup.guard, "load_guard", broken)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert "Production guard: unknown; cannot load the production guard" in lines
+    assert UNGUARDED in lines
+    assert BEST_EFFORT not in lines
+
+
+def test_the_latch_alone_is_a_guard_that_is_on(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    _guard_file().unlink()
+    _configure('{"guard": "required"}')
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert BEST_EFFORT in lines
+    assert not any(line.startswith("Production guard:") for line in lines)
+
+
+def test_doctor_tells_what_the_copy_refuses_to_everybody_before_the_command(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+
+    _code, lines = _doctor(capsys)
+
+    (told,) = [n for n, line in enumerate(lines) if "with or without a guard" in line]
+    assert "every user of this machine" in lines[told]
+    assert told < lines.index(_command(native).splitlines()[0])
+
+
+@NOT_AS_ROOT
+def test_a_file_that_cannot_be_read_is_not_one_to_merge_into(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    native.requirements = None
+    file = managed.ROOT / "requirements.toml"
+    file.chmod(0)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    said = "\n".join(lines)
+    assert f"{file} cannot be read by this user (Permission denied)" in said
+    assert "must be readable by all" in said
+    assert "add coven's text" not in said
+    assert "merge" not in said
+    assert _command(native, write_file=False) in said
+
+
 def test_a_right_copy_beside_the_owner_s_own_requirements_is_accepted(
     native: FakeCodex, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2060,6 +2220,8 @@ def test_doctor_gives_the_text_to_merge_into_a_file_of_the_owner(
     assert _command(native, write_file=False) in said
     assert "cat >requirements.toml" not in said
     assert managed.REQUIREMENTS in said
+    assert "in the tables the file already has" in said
+    assert "a second [features] table does not parse" in said
     assert "does not parse stops Codex for every user" in said
 
 
@@ -2159,6 +2321,8 @@ def test_undo_tells_how_to_remove_the_managed_copy_the_file_first(
     lines = _undone(capsys)
 
     assert lines[-2:] == managed.removal_commands()
+    assert "doctor no longer checks" in lines[-3]
+    assert "stays in use until you remove it" in lines[-3]
     assert (managed.ROOT / "coven").exists()  # coven itself removes nothing of root's
 
 
@@ -2182,4 +2346,4 @@ def test_undo_without_a_managed_copy_says_nothing_of_it(
 ) -> None:
     assert _setup() == 0
 
-    assert not any("sudo" in line for line in _undone(capsys))
+    assert not any("sudo" in line or "no longer checks" in line for line in _undone(capsys))

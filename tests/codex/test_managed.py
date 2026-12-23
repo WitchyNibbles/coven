@@ -151,7 +151,9 @@ def test_the_command_is_the_text_of_the_plan(package: Path) -> None:
         "file=/etc/codex/requirements.toml\n"
         "if { [ -e $file ] || [ -L $file ]; } && ! cmp -s requirements.toml $file; then\n"
         '  echo "$file holds another text, so nothing was installed. Run coven codex doctor again: '
-        'the command it then prints leaves that file alone. Merge this into the file after it:"\n'
+        "the command it then prints leaves that file alone. Merge this into the file after it. Put "
+        "the lines in the tables the file already has: a second [features] table does not parse, and "
+        'a file that does not parse stops Codex for every user."\n'
         "  cat requirements.toml\n"
         "  exit 1\n"
         "fi >&2\n"
@@ -785,6 +787,18 @@ def test_a_closed_folder_is_said_in_words(closed: Path) -> None:
         CovenError, match=r"cannot be read \(Permission denied\), so coven cannot tell"
     ):
         managed.is_on_disk(closed)
+
+
+@NOT_AS_ROOT
+def test_a_file_that_cannot_be_read_is_the_missing_step(package: Path, root: Path) -> None:
+    _copy_by_hand(package, root)
+    file = root / "requirements.toml"
+    file.chmod(0)
+
+    assert managed.problems(None, package, root) == [
+        f"{file} cannot be read by this user (Permission denied): it must be readable by all, since "
+        "Codex reads it as the user who starts it"
+    ]
 
 
 @pytest.mark.parametrize(
