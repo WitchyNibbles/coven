@@ -1100,6 +1100,50 @@ def test_score_names_a_hidden_check_cut_at_its_time_limit(pilot: Pilot) -> None:
     assert kept["checks_cut"] == [check]
 
 
+# The agent's own tests give no result, as in a box that was cut; the starting tests give theirs.
+OWN_TESTS_CUT = """\
+from pilot import score
+
+ran = score.run_tests
+
+
+def cut(tree, tests):
+    return {} if (tree.name, tests) == ("tree", tree / "tests") else ran(tree, tests)
+
+
+score.run_tests = cut
+"""
+
+
+def test_score_names_own_tests_that_gave_no_result(pilot: Pilot) -> None:
+    first = pilot.ready()[0]
+    pilot.done("run")
+    pilot.setup(OWN_TESTS_CUT)
+
+    printed = pilot.done("score")
+
+    assert f"{first}: the agent's own tests gave no result" in printed
+    assert "score again on a quiet machine" in printed
+    kept = json.loads((pilot.state / "runs" / first / "score.json").read_text())
+    assert kept["own_tests_unreported"] is True
+
+
+def test_report_reads_a_score_saved_without_the_mark_on_own_tests(pilot: Pilot) -> None:
+    first = pilot.ready()[0]
+    pilot.done("run")
+    pilot.done("score")
+    file = pilot.state / "runs" / first / "score.json"
+    kept = json.loads(file.read_text())
+    kept.pop("own_tests_unreported", None)
+    file.write_text(json.dumps(kept))
+    out = pilot.base / "report.md"
+
+    pilot.done("report", "--out", str(out))
+
+    row = out.read_text().split("| own tests pass |")[1].splitlines()[0]
+    assert "yes" in row  # the score was read, though the file lacks the field
+
+
 def test_score_takes_a_run_whose_folder_was_never_made(pilot: Pilot) -> None:
     order = pilot.ready()
     pilot.done("run")

@@ -244,10 +244,10 @@ Only `login-check` and `run` spend money.
   waits until it is saved; a second one stops at once. It refuses when a task is not as `plan`
   recorded it, and looks again before each run.
 - `score` runs the hidden checks on every run so far and writes the blind diffs. It names a run
-  whose starting tests gave no result, and each hidden check that was cut at its time limit: score
-  again on a quiet machine before you trust them. It also names a run that it cannot read and goes
-  on with the others; the blind page of that run says so. A check may need a repair after its run,
-  so a changed task is only a warning here.
+  whose starting tests or own tests gave no result, and each hidden check that was cut at its time
+  limit: score again on a quiet machine before you trust them. It also names a run that it cannot
+  read and goes on with the others; the blind page of that run says so. A check may need a repair
+  after its run, so a changed task is only a warning here.
 - `report` writes the public report to a new file. It holds no amounts. It shows each task's digest,
   and says when a run was scored with a task that differed from it.
 
