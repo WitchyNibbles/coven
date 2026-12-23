@@ -325,8 +325,8 @@ coven codex doctor
 
 Undo leaves your `coven.rules` file and the managed copy of the guard hook, and
 prints the commands that remove them. After an undo doctor no longer checks the
-managed copy, so an old one stays in use until you remove it. It also leaves the trust entries Codex
-wrote in `config.toml` when you reviewed the hooks.
+managed copy, so an old one stays in use until you remove it. Undo also leaves
+the trust entries Codex wrote in `config.toml` when you reviewed the hooks.
 
 Undo works from any Coven copy. It goes by the ownership record, so the
 checkout that ran setup may have been moved or deleted, also when a symlink
