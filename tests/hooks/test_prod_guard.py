@@ -4221,6 +4221,55 @@ def test_programs_gives_each_word_with_the_next_one(command: str) -> None:
     assert ("tool", "--mode") in pg.programs(command)
 
 
+# A redirect needs no blank in front of it, and may stand before the command.
+CLAUDE_BESIDE_A_REDIRECT = [
+    "claude<f",
+    "claude<<<hi",
+    "claude <<<hi",
+    "claude 0<f",
+    "claude<&3",
+    "claude<(cat f)",
+    "cat f|claude>/dev/null",
+    "cat f | claude>>out",
+    "cat f | claude&>out",
+    "cat f | claude>|out",
+    "cat f | claude 2>out",
+    ">|out claude -p hi",
+    "/opt/bin/claude<f",
+    "'claude'<f",
+    "env claude<f",
+    "nohup>out claude -p hi",
+    "bash -c 'claude<f'",
+    "x=$(claude<f)",
+    "echo 'claude -p hi' | sh>out",
+    "bash<<<'claude -p hi'",
+]
+CLAUDE_AS_DATA_BESIDE_A_REDIRECT = [
+    "rg claude<f",
+    "rg claude <f",
+    "grep -n claude<f>out",
+    "echo claude>out",
+    "echo 'claude<f'",
+    "rg '<claude>' src",
+    "cat<claude",
+    "cat ~/notes/claude.md>out",
+    "git log --grep claude>out",
+    "git commit -m 'claude<f is refused'",
+    "claudette<f",
+]
+
+
+@pytest.mark.parametrize("command", CLAUDE_BESIDE_A_REDIRECT)
+def test_pm_cannot_start_claude_beside_a_redirect(run: Run, store: Path, command: str) -> None:
+    assert_pm_refused_gm_not(run, command, CLAUDE_REFUSAL)
+
+
+@pytest.mark.parametrize("command", CLAUDE_AS_DATA_BESIDE_A_REDIRECT)
+def test_pm_may_name_claude_as_data_beside_a_redirect(run: Run, store: Path, command: str) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
 # The added reads are linear: a line of 4n words of each shape takes about 4 times as long as one
 # of n words (a quadratic read takes 16 times). The test asserts that growth, not a wall-clock
 # bound, so that a loaded machine does not flake it; the best of a few runs drops a noisy one. The
@@ -4232,6 +4281,7 @@ LINE_SHAPES = {
     "receivers": lambda n: "echo 'claude -p hi' | cat | " + " | ".join(["$x"] * n),
     "arguments": lambda n: "echo 'claude -p hi' | cat " + "$x " * n,
     "eval-expansions": lambda n: "echo 'claude -p hi'; " + 'eval "$x"; ' * n,
+    "redirects": lambda n: "echo 'claude -p hi'; ls" + "<f" * n + " 1" * n,
 }
 
 

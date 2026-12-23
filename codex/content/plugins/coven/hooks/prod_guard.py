@@ -1691,11 +1691,8 @@ def _command_views(command: str) -> tuple[str, ...]:
 
 
 def _starts_claude(command: str) -> bool:
-    """Whether `command` starts claude, read with its line continuations kept and joined: joined,
-    `cla\\` newline `ude` is claude; kept, a newline after an escaped backslash (`echo a\\\\`
-    newline `claude`) or after one in a comment still ends a command."""
-    views = (command, command.replace(LINE_CONTINUATION, ""))
-    return any(_view_starts_claude(view) for view in views)
+    """Whether `command` starts claude in any of its views (`_command_views`)."""
+    return any(_view_starts_claude(view) for view in _command_views(command))
 
 
 def programs(command: str) -> Iterator[tuple[str, ...]]:
