@@ -2,7 +2,8 @@
 
 coven only prints it: the user puts it in the rules folder, and Codex reads it at its next start.
 The command line it is for, and why it is a whole line, are in `pinned.py`. `shell_problem` asks
-whether a session can change the shell that starts that line, and Codex's hooks, outside the sandbox.
+whether a session can change what else runs outside the sandbox: the shell that starts that line, and
+Codex's hooks, and the programs that are run there by name.
 """
 
 from __future__ import annotations
@@ -47,14 +48,16 @@ def _too_wide(coven: Path | None) -> list[tuple[str, ...]]:
 
 
 def shell_problem(folder: Path) -> str | None:
-    """What to say when a session in `folder` could choose or change the shell that Codex starts its
-    hooks, and what a rule lets out, with; None when it cannot. Both run outside the sandbox. Codex
-    takes the account's login shell when that is bash, zsh or sh, else the first `bash` on the PATH
-    it was started with (0.179.0, `shell_detect.rs` and `core/src/session/mod.rs`). A command that
-    names another shell from PATH gets no release from a rule (`exec_policy`)."""
-    if shell := login_shell():
-        if not _changeable(shell, folder):
-            return None
+    """What to say when a session in `folder` could choose or change what Codex runs outside the
+    sandbox beside a pinned command; None when it cannot.
+
+    Codex starts hooks, and what a rule lets out, with the account's login shell when that is bash,
+    zsh or sh, else with the first `bash` on the PATH it was started with (0.179.0, `shell_detect.rs`
+    and `core/src/session/mod.rs`). A command that names another shell from PATH gets no release
+    from a rule (`exec_policy`). Whatever the shell, its startup files and the user's other hooks run
+    programs there by name, so PATH is walked for every login shell, up to the first `bash`."""
+    shell = login_shell()
+    if shell and _changeable(shell, folder):
         return (
             f"Outside the sandbox: a session can change {shell}, the login shell that starts "
             "Codex's hooks and allowed commands; use a bash, zsh or sh login shell that no session "
@@ -64,10 +67,10 @@ def shell_problem(folder: Path) -> str | None:
         place = Path(entry)
         # An empty or relative entry stands for the current folder, which a session writes.
         if not place.is_absolute() or _changeable(place, folder):
-            return _chosen_through(entry)
+            return _through(entry, shell)
         # Not `is_file`, which raises on a folder that cannot be read; Codex passes such a one over.
         if bash := shutil.which("bash", path=entry):
-            return _chosen_through(entry) if _changeable(Path(bash), folder) else None
+            return _through(entry, shell) if _changeable(Path(bash), folder) else None
     return None
 
 
@@ -81,19 +84,28 @@ def login_shell() -> Path | None:
     return shell if shell.stem in LOGIN_SHELLS and shell.is_file() else None
 
 
-def _chosen_through(entry: str) -> str:
-    """The line for a PATH `entry` through which a session can choose `bash`."""
+def _through(entry: str, shell: Path | None) -> str:
+    """The line for a PATH `entry` that a session can write, with `shell` the login shell that Codex
+    uses as it is; without one, the entry also chooses the `bash` that Codex starts."""
     if not entry:
         where = "the current folder (an empty PATH entry)"
     elif not Path(entry).is_absolute():
         where = f"the relative PATH entry {entry}"
     else:
         where = entry
+    advice = (
+        "start Codex from a terminal whose PATH does not have that folder in front and run this "
+        "check in that same terminal"
+    )
+    if shell:
+        return (
+            f"Outside the sandbox: a session can plant a program through {where} on PATH, and your "
+            "shell's startup files, or another reviewed hook, run it there when they name it; "
+            f"{advice}"
+        )
     return (
         "Outside the sandbox: a session can choose the `bash` that starts Codex's hooks and allowed "
-        f"commands, through {where} on PATH; start Codex from a terminal whose PATH does not have "
-        "that folder in front and run this check in that same terminal, or use a bash, zsh or sh "
-        "login shell"
+        f"commands, through {where} on PATH; {advice}, or use a bash, zsh or sh login shell"
     )
 
 

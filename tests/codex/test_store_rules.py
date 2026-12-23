@@ -420,6 +420,8 @@ def test_the_shim_comes_before_the_coven_on_path(codex: Codex) -> None:
 # Codex starts its hooks, and what a rule lets out, with the account's login shell when that is
 # bash, zsh or sh, and else with the first `bash` on the PATH it was started with. Both run outside
 # the sandbox, so a session that can choose that `bash` runs what it likes there, rule or no rule.
+# A shell's startup files, and another reviewed hook, run programs there by name, so a session that
+# can write a folder of PATH in front of `bash` gets out with any of those login shells too.
 
 
 def _chosen(where: str | Path) -> str:
@@ -428,6 +430,15 @@ def _chosen(where: str | Path) -> str:
         f"commands, through {where} on PATH; start Codex from a terminal whose PATH does not have "
         "that folder in front and run this check in that same terminal, or use a bash, zsh or sh "
         "login shell"
+    )
+
+
+def _planted(where: str | Path) -> str:
+    return (
+        f"Outside the sandbox: a session can plant a program through {where} on PATH, and your "
+        "shell's startup files, or another reviewed hook, run it there when they name it; start "
+        "Codex from a terminal whose PATH does not have that folder in front and run this check in "
+        "that same terminal"
     )
 
 
@@ -536,12 +547,47 @@ def test_without_a_bash_and_without_a_changeable_folder_there_is_no_problem(
     assert _problem(fish) is None
 
 
+def _log_in_as_taken(codex: Codex, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """A login shell that Codex uses as it is, in the folder of the system's `bash`."""
+    _program(codex.system / "bash")
+    _log_in_with(monkeypatch, str(_program(codex.system / name)))
+
+
 @pytest.mark.parametrize("name", ["bash", "zsh", "sh"])
-def test_a_bash_zsh_or_sh_login_shell_is_taken_whatever_path_holds(
+def test_a_session_folder_before_bash_is_a_problem_for_a_shell_taken_as_it_is(
     fish: Codex, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    _log_in_with(monkeypatch, str(_program(fish.system / name)))
-    _search(monkeypatch, fish, fish.project / "bin")
+    _log_in_as_taken(fish, monkeypatch, name)
+    _search(monkeypatch, fish, fish.project / "bin", fish.system)
+
+    assert _problem(fish) == _planted(fish.project / "bin")
+
+
+def test_an_empty_path_entry_is_a_problem_for_a_shell_taken_as_it_is(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _log_in_as_taken(fish, monkeypatch, "zsh")
+    _search(monkeypatch, fish, "", fish.system)
+
+    assert _problem(fish) == _planted("the current folder (an empty PATH entry)")
+
+
+@pytest.mark.parametrize("name", ["bash", "zsh", "sh"])
+def test_a_session_folder_behind_bash_is_no_problem_for_a_shell_taken_as_it_is(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    _log_in_as_taken(fish, monkeypatch, name)
+    _search(monkeypatch, fish, fish.system, fish.project / "bin")
+
+    assert _problem(fish) is None
+
+
+@pytest.mark.parametrize("name", ["bash", "zsh", "sh"])
+def test_a_clean_path_is_no_problem_for_a_shell_taken_as_it_is(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    _log_in_as_taken(fish, monkeypatch, name)
+    _search(monkeypatch, fish, fish.system)
 
     assert _problem(fish) is None
 
@@ -562,6 +608,7 @@ def test_a_login_shell_that_a_session_can_change_is_a_problem(
 ) -> None:
     shell = _program(fish.project / name)
     _log_in_with(monkeypatch, str(shell))
+    _search(monkeypatch, fish, fish.project / "bin")  # the shell's line comes first
 
     assert _problem(fish) == (
         f"Outside the sandbox: a session can change {shell}, the login shell that starts Codex's "

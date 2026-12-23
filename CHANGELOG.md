@@ -29,8 +29,11 @@
   first `python3` in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `/bin` has to be 3.12 or
   later. `coven codex doctor` says whether Codex will run it, and
   whether `coven memory save` and `sync` can write the store without asking; it exits 1 when the
-  hook will not run, when the rules let too much out of the sandbox, or when a session could choose
-  the `bash` that Codex starts hooks and allowed commands with. In Codex's sandbox the two
+  hook will not run, when the rules let too much out of the sandbox, or when a session could write a
+  folder of `PATH` in front of the first `bash`, or the shell that Codex starts hooks with.
+  Doctor checks the `PATH` folders up to the first one that holds `bash`, for the terminal you run
+  it in; it does not see a program that `PATH` finds only in a later folder, or what your startup
+  files themselves run. In Codex's sandbox the two
   commands change nothing and print the one command line to run instead. To let that line run
   without asking, you put the rule that setup and doctor print in your Codex rules; coven never
   writes it.

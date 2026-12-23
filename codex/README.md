@@ -92,20 +92,22 @@ front of that `bash`, such as a project's `.venv/bin`, can therefore run code
 outside the sandbox in the next session. A program planted in such a folder also
 runs when you type its name.
 
-In that state `coven codex doctor` prints a line that starts with
-`Outside the sandbox:` and exits 1, with or without the rule. It sees only the
-`PATH` it was given, so run it in the terminal you start Codex from. To close
-that way, start Codex from a terminal whose `PATH` does not have that folder in
-front, or use a bash, zsh or sh login shell.
+A shell also reads its startup files before the command. The rule's line is by
+default run by a login shell, which reads your profile files, and zsh reads
+`~/.zshenv` for every command. Your other reviewed hooks run with Codex's
+`PATH` too. A program that a startup file or such a hook names without a path
+is taken from that `PATH`, so a planted one runs outside the sandbox, whatever
+your login shell.
 
-Doctor does not check two other ways:
-
-- A shell reads its startup files before the command. The rule's line is by
-  default run by a login shell, which reads your profile files, and zsh reads
-  `~/.zshenv` for every command. A program that such a file names without a path
-  is taken from Codex's `PATH`, so a planted one runs outside the sandbox.
-- Your other reviewed hooks run with Codex's `PATH`. A program that one of them
-  names without a path is taken from there.
+Doctor checks the `PATH` folders up to the first one that holds `bash`, for the
+terminal you run it in; it does not see a program that `PATH` finds only in a
+later folder, or what your startup files themselves run. When a session can
+write one of those folders, it prints a line that starts with
+`Outside the sandbox:` and exits 1, with or without the rule. Run it in the
+terminal you start Codex from, and start Codex from a terminal whose `PATH` does
+not have that folder in front. With fish or another such login shell, a bash, zsh or sh
+login shell keeps the folder from choosing the shell; doctor still fails while
+the folder is there.
 
 ### Saving without a prompt
 

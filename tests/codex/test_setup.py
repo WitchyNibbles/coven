@@ -172,8 +172,9 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCodex:
     monkeypatch.setattr(setup.paths, "root", lambda: source.parent.parent)
     monkeypatch.setattr(runner, "run_reaped", fake.run)
     monkeypatch.setattr(pinned, "pinned_coven", lambda: COVEN)
-    # A bash account: what this machine's login shell is must not decide a test.
+    # A bash account and a PATH of system folders: what this machine has must not decide a test.
     monkeypatch.setattr(pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_shell="/bin/bash"))
+    monkeypatch.setenv("PATH", os.defpath)
     system = tmp_path / "system"  # stands for the folders of the rule's PATH
     system.mkdir()
     for name in ("python3", "git"):
@@ -1437,6 +1438,7 @@ def test_doctor_takes_no_notice_of_the_python3_on_path(
     (programs / "python3").write_text("#!/bin/sh\necho Python 3.11.2\nexit 1\n")
     (programs / "python3").chmod(0o755)
     monkeypatch.setenv("PATH", f"{programs}:{os.environ['PATH']}")
+    monkeypatch.setattr(store_rules, "TEMPORARY", ())  # tmp_path is inside one of them
 
     code, lines = _doctor(capsys)
 

@@ -601,9 +601,11 @@ memory in a Codex home. The steps are in [codex/README.md](../codex/README.md).
   that state, for the `PATH` of the terminal you run it in.
 - A shell reads its startup files before the command: the rule's line is by default run by a login
   shell, which reads your profile files, and zsh reads `~/.zshenv` for every command. A program one
-  of those files names without a path is taken from Codex's `PATH`, so a planted one runs outside the
-  sandbox. Your other reviewed hooks take the programs they name without a path from there too.
-  Doctor checks neither.
+  of those files names without a path is taken from Codex's `PATH`, so a planted one runs outside
+  the sandbox. Your other reviewed hooks take the programs they name without a path from there too.
+  Doctor checks the `PATH` folders up to the first one that holds `bash`, for the terminal you run
+  it in; it does not see a program that `PATH` finds only in a later folder, or what your startup
+  files themselves run.
 - For the production guard that is planned: a planted `bash` could also skip a guard hook or answer
   for it (inferred, not run). The guard on Codex will need its hooks started with the fixed `PATH`,
   and doctor's `bash` check passing.
