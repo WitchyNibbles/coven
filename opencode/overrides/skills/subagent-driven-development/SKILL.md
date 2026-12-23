@@ -1,4 +1,4 @@
-<!-- opencode override of skills/subagent-driven-development/SKILL.md sha256:6df4fe46cb705e0746764db99b14802a73cefa0f2346c8d65962416db5e362aa -->
+<!-- opencode override of skills/subagent-driven-development/SKILL.md sha256:1e8b927a175d0a6dd3b980deb7b2b193c9e8b1c02260fd15d42ceb2e945255d4 -->
 ---
 name: subagent-driven-development
 description: Use when executing implementation plans with independent tasks in the current session
@@ -592,7 +592,8 @@ Implementer: NEEDS_CONTEXT - the brief says to install the hook in ~/.config/exa
 
 [Ledger: Ruling: install where the code loads hooks — the spec asks for a hook that runs —
   one path to change if wrong]
-You: "Use ~/.local/share/example-tool/hooks/." [`subagent` with its `sessionID`; `await_agents` on it]
+You: "Use ~/.local/share/example-tool/hooks/."
+[Re-dispatch with the ruling (`subagent` with its `sessionID`); `await_agents` on it]
 
 Implementer: [Later]
   - Implemented install-hook command

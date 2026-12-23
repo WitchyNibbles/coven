@@ -564,6 +564,7 @@ Implementer: NEEDS_CONTEXT - the brief says to install the hook in ~/.config/exa
 [Ledger: Ruling: install where the code loads hooks — the spec asks for a hook that runs —
   one path to change if wrong]
 You: "Use ~/.local/share/example-tool/hooks/."
+[Re-dispatch with the ruling]
 
 Implementer: [Later]
   - Implemented install-hook command
