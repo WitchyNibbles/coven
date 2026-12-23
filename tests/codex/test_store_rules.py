@@ -284,7 +284,7 @@ def test_the_home_folder_is_told_to_ask_from_a_project(
 
     assert lines == [
         f"Store writes: no rule for {shim}, which Codex could change; "
-        "run this from a project folder"
+        "start Codex in a project folder, and run this check there"
     ]
     assert not failed
 
@@ -804,7 +804,7 @@ def test_a_folder_of_the_home_folder_is_left_to_a_project_folder(
 
     assert (
         store_rules.shell_problem(fish.home, fish.user_home)
-        == f"{line}; run this from a project folder"
+        == f"{line}; start Codex in a project folder, and run this check there"
     )
 
 

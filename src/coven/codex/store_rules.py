@@ -32,7 +32,7 @@ SAVE: Final = ("memory", "save", "x")
 SEARCHED: str = pinned.PINNED_PATH
 ROOT_MARKER: str = ".git"  # what makes a folder the root of its project
 # What doctor adds where a session in the home folder could write what one in a project cannot.
-FROM_A_PROJECT: Final = "; run this from a project folder"
+FROM_A_PROJECT: Final = "; start Codex in a project folder, and run this check there"
 PYTHON_NEEDED: Final = "{}.{} or later".format(*PYTHON_MINIMUM)
 # The login shells Codex 0.179.0 uses as they are (`shell-command/src/shell_detect.rs`).
 LOGIN_SHELLS: Final = ("bash", "zsh", "sh")

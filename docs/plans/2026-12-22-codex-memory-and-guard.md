@@ -190,7 +190,7 @@ The limit is 0 because `memory_context.py` already stops at 8,000 characters. Th
 **Files:** Create `src/coven/codex/hook_state.py`, `src/coven/codex/store_rules.py`. Modify `src/coven/codex/setup.py`, `src/coven/doctor.py`, `codex/probes/native_runtime.py`, `codex/README.md`, `docs/known-gaps.md`, `CHANGELOG.md`. Test: `tests/codex/test_hook_state.py`, `tests/codex/test_store_rules.py`, `tests/codex/test_setup.py`.
 
 **Interfaces:**
-- Consumes: `app_server`; `PLUGIN`, `HOOKS`. `doctor._python` becomes public as `python_version(now: datetime) -> Outcome`, unchanged otherwise.
+- Consumes: `app_server`; `PLUGIN`, `HOOKS`. `doctor.PYTHON_MINIMUM`; `store_rules.python_problem` checks the `python3` of the pinned `PATH` itself, and `doctor._python` stays private.
 - Produces:
   ```python
   @dataclass(frozen=True)

@@ -51,8 +51,9 @@
   `user/prod-*.md`, `user/coven-autonomy*.md` (what the general manager approves by itself),
   project state files and git's own files are out of its reach. It refuses to write
   over an uncommitted change and to commit a message with a token in it, and a refused commit
-  leaves the store as it was. A `save` and a `sync` no longer change the store at the same time:
-  the second one stops at once and says to run it again.
+  leaves the store as it was, but for what another process, such as your own `git commit`, changed
+  meanwhile. When putting it back fails too, the error says what is left. A `save` and a `sync` no
+  longer change the store at the same time: the second one stops at once and says to run it again.
 - `coven memory search WORD... [--all]` finds the entries of the memory store that hold the words
   and prints each one's path, its description and the matching lines with their numbers. A word
   matches anywhere inside another one, without case or accents. It searches `user/`, `systems/` and
