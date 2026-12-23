@@ -1,4 +1,4 @@
-<!-- opencode override of skills/manager/SKILL.md sha256:a12443027457200d4e2d23d9d8ad3bcd6451a444eea33d35c7a85fb040f6aec8 -->
+<!-- opencode override of skills/manager/SKILL.md sha256:88e413fd710ad1eab2f44e3b33255d8813536f9814d4e58c33e4397bfc4522b8 -->
 ---
 name: manager
 description: Act as the user's general manager. Take the projects they hand over, run one background project manager per project, answer its questions from evidence, and bring the user only real questions, production steps and results. Use when the user hands over a project or tasks, asks "what's next?", or asks to manage or continue their projects.
@@ -173,7 +173,8 @@ checkout. If it says the session was created but its brief was not delivered, ca
 status `running` in the state record.
 
 - The PM runs with coven's PM rules. It never waits on a prompt: a call its rules would ask about
-  is refused, and the PM sends the step to you as a `QUESTION` or a `PROD-STEP`.
+  is refused, and the PM sends the step to you as a `QUESTION` or a `PROD-STEP`. A refusal about a
+  command's form does not come back: the PM uses the form the message gives.
 - Nothing needs subscribing to. A PM's messages arrive in this session on their own.
 
 ## Tracking

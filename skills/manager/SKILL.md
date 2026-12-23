@@ -180,7 +180,8 @@ It prints one command and starts nothing. Run exactly what it prints in your Bas
 - `pm-permissions` handles a PM's git and `gh` prompts. It allows plain feature pushes, fetches,
   read-only git, `gh pr create`, `gh pr view` and `gh pr checks`, PR body edits, CI reads and, with
   the guard required, merging the listed base into the PM's own branch. It refuses everything else.
-  Refused steps come back as a `QUESTION` or `PROD-STEP`. A safety-check prompt skips hooks, so
+  Refused steps come back as a `QUESTION` or `PROD-STEP`. A refusal about a command's form does not
+  come back: the PM uses the form the message gives. A safety-check prompt skips hooks, so
   `state: blocked` with nothing new in the log means the user must `claude attach <id>` and answer it.
 - `Workspace not trusted`: ask the user to run `claude` in `<repo>` once and accept the trust
   prompt (a nested git repo needs its own), then retry.
@@ -414,7 +415,7 @@ names a target is refused for you as for a PM, and so is a heredoc that writes t
    cannot explain an edit of the store, coven's config, Claude Code's settings or `plugins/`, so
    you do it). Compare it with the approval, and approve a corrected step under a new id, only with
    the user's yes, asked as any production step (Asking the user). Never tell the PM to reword or
-   reroute a refused call.
+   reroute a refused call: it was an approved call, so its text is exact.
 6. When that task's `DONE` or `BLOCKED` arrives, revoke its approval: `coven approve --revoke <id>`.
    An approval otherwise covers its exact commands, any number of times, until it expires, because
    the guard reads only committed state and cannot count runs. `coven approve` also deletes expired

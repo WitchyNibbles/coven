@@ -1725,7 +1725,7 @@ def test_a_refused_search_is_run_again_alone_and_is_no_blocked_nor_production_st
     )
     # The rules it is an exception to stay as they are, above the Memory part.
     above = flat(pm_path).split("Memory: never write")[0]
-    assert "Do not rephrase, wrap or reroute a refused command" in above
+    assert "For a production step, do not rephrase, wrap or reroute a refused command" in above
 
 
 def test_a_pm_whose_search_fails_never_makes_a_store_and_carries_on_without_one(
@@ -1927,8 +1927,7 @@ def test_the_pm_reads_ci_and_the_gm_re_runs_a_failed_check_once(harness: str) ->
         "--branch <name>",
         "--limit <N>",
         "--json <fields>",
-        "each on its own",
-        "mixed line that need no approval",
+        "Run on their own the parts it says need no approval (the other parts are the first kind)",
         "Ask the GM to re-run",
     ):
         assert form in pm
@@ -1972,3 +1971,122 @@ def test_the_policy_keeps_messages_to_people_as_drafts() -> None:
     assert "`PROD-STEP`" in policy
     assert "messages to people" in policy.lower()
     assert "`DRAFT`" in policy
+
+
+# --- a refused call: about the action or about the form -------------------------------------------
+
+# How each harness names the Read tool, the Write tool and a shell call.
+TOOL_WORDS = {
+    "claude": ("the Read tool", "the Write tool", "Bash call"),
+    "opencode": ("the `read` tool", "the `write` tool", "shell call"),
+}
+# Where each PM text starts on production steps: the refused calls come before it.
+NO_RUN = {
+    "claude": "With no guard, you never run a production step yourself",
+    "opencode": "You never run a production step yourself",
+}
+ACTION_REFUSAL = (
+    "Refused calls. The hook's message tells which of two kinds a refusal is. In doubt, it is the"
+    " first. - About the action: the message names a production target, a secret or a protected"
+    " place that the command reads or writes, asks for the user's approval, says that only the GM"
+    " may do it, or refuses a merge, a force push, a push to a protected branch or another repo."
+    " The command is not retried or rephrased, and not wrapped, moved to a script or done with"
+    " another tool. Send it to the GM with the refusal's text: as the `QUESTION` or `PROD-STEP` the"
+    " message asks for, else as `BLOCKED`."
+)
+FORM_REFUSAL = (
+    "- About the form: the message itself gives a form that passes. Run on their own the parts it"
+    " says need no approval (the other parts are the first kind), use the approved form it shows,"
+    " write out the host, read a protected place with {read}, or, when the protected name is only"
+    " text that the command neither reads nor writes, write the script with {write} and run it in"
+    " its own {call}. Do this once, with the same effect and nothing added. If that is refused too,"
+    " it is the first kind."
+)
+ROLE_AGENTS_REFUSAL = (
+    "Your role agents follow the same rule: say so in their prompts, and a refusal of the first"
+    " kind comes back to you."
+)
+
+
+@HARNESSES
+def test_a_pm_tells_a_refusal_about_the_action_from_one_about_the_form(harness: str) -> None:
+    read, write, call = TOOL_WORDS[harness]
+    form = FORM_REFUSAL.format(read=read, write=write, call=call)
+    text = flat(PM_SOURCES[harness])
+    assert f"{ACTION_REFUSAL} {form} {ROLE_AGENTS_REFUSAL} {NO_RUN[harness]}" in text
+
+
+@HARNESSES
+def test_no_older_rule_on_a_refused_command_stands_beside_the_two_kinds(harness: str) -> None:
+    text = flat(PM_SOURCES[harness])
+    assert text.count("not retried or rephrased") == 1
+    assert "When a refusal names parts" not in text
+    assert "names parts of a mixed line" not in text
+    assert (
+        "For a production step, do not rephrase, wrap or reroute a refused command to get around"
+        " the refusal, and never route it through a file, a generated script or another tool."
+    ) in section(PM_SOURCES[harness], "Production. Any change", "Outside the machine:")
+
+
+def test_an_approved_call_that_is_refused_is_blocked_whatever_its_kind() -> None:
+    assert (
+        "- An approved call that the guard refuses is a `BLOCKED <project>/<task>:` with the"
+        " refusal's text, never reworded or rerouted, and never retried with changes. This holds"
+        " whatever kind the refusal is, because the approval covers the exact text."
+    ) in section(PM, "Guard on. When the reply is", "Outside the machine:")
+
+
+def test_a_pm_on_opencode_sends_a_refused_production_step_as_one() -> None:
+    assert (
+        'A shell call that the production guard refuses ("a PM on OpenCode never runs a production'
+        ' step") is the same case: send the step as a `PROD-STEP` and do not run it.'
+    ) in flat(PM_SOURCES["opencode"])
+
+
+@pytest.mark.parametrize(
+    "harness, skill",
+    [
+        ("claude", "`coven:subagent-driven-development`"),
+        ("opencode", "`coven-subagent-driven-development`"),
+    ],
+)
+def test_the_pms_decision_ladder_wins_over_the_skills_rulings_by_name(
+    harness: str, skill: str
+) -> None:
+    assert (
+        "Decisions. Apply this even when a skill says to ask, to decide or to keep going, or a role"
+        f' agent needs an answer. It wins over "Rulings, not stalls" in {skill}. 1. Precedent:'
+    ) in flat(PM_SOURCES[harness])
+    assert "**Rulings, not stalls.**" in flat(SDD_SOURCES[harness])
+
+
+def test_parallel_implementers_each_have_their_own_files(pm_path: Path) -> None:
+    assert (
+        "Start independent tasks in parallel, each implementer with its own files or its own"
+        " worktree;"
+    ) in flat(pm_path)
+
+
+FORM_STAYS_WITH_THE_PM = (
+    "A refusal about a command's form does not come back: the PM uses the form the message gives."
+)
+
+
+@pytest.mark.parametrize(
+    "harness, before",
+    [
+        ("claude", "Refused steps come back as a `QUESTION` or `PROD-STEP`."),
+        ("opencode", "and the PM sends the step to you as a `QUESTION` or a `PROD-STEP`."),
+    ],
+)
+def test_the_gm_knows_that_a_refusal_about_the_form_does_not_come_back(
+    harness: str, before: str
+) -> None:
+    assert f"{before} {FORM_STAYS_WITH_THE_PM}" in flat(MANAGER_SOURCES[harness])
+
+
+def test_the_gm_never_has_an_approved_call_reworded() -> None:
+    assert (
+        "Never tell the PM to reword or reroute a refused call: it was an approved call, so its"
+        " text is exact."
+    ) in flat(MANAGER_SOURCES["claude"])

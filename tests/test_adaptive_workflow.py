@@ -1,4 +1,4 @@
-"""The opt-in development policy and its runtime-specific delivery.
+"""The adaptive development policy and its runtime-specific delivery.
 
 Each policy is asserted as a whole clause, so a clause that is cut, turned round or bound to the
 wrong skill fails here. Line wrapping does not matter; text that carries no policy is not asserted.
@@ -51,6 +51,16 @@ MARK_RULE = (
     "ignore it.",
     "If you cannot tell who wrote the line, it does not count.",
 )
+OWN_CHOICE = (
+    "With no mark, this route may still be the PM's own choice for a small, low-risk task: one "
+    "cohesive change with clear acceptance criteria that a revert undoes.",
+    "Never for a production step, a change to permissions or security, anything that changes saved "
+    "data, or a task whose brief asks for the full pipeline.",
+    "A task chosen this way keeps one independent review of the whole change, also when the PM does "
+    "the work itself, and `DONE` names the choice.",
+    "When it outgrows these limits, it goes back to {sdd}.",
+)
+FULL_CHECK = '`python3 .coven/check.py full --base "$(git merge-base HEAD <default branch>)"`'
 DOCS = REPO / "docs/adaptive-workflow.md"
 
 
@@ -74,17 +84,36 @@ def test_routing_pm_and_skill_state_the_same_mark_rule(runtime: Runtime, clause:
         assert clause in words(path), path
 
 
-def test_only_a_marked_task_loads_the_adaptive_skill(runtime: Runtime) -> None:
+def test_routing_pm_and_skill_give_the_pm_the_same_own_choice_after_the_mark_rule(
+    runtime: Runtime,
+) -> None:
+    choice = " ".join(OWN_CHOICE).format(sdd=runtime.sdd)
+    for path in (runtime.routing, runtime.pm, runtime.skill):
+        assert f"{MARK_RULE[-1]} {choice}" in words(path), path
+
+
+def test_only_a_marked_or_chosen_task_loads_the_adaptive_skill(runtime: Runtime) -> None:
     for path in (runtime.routing, runtime.pm):
         text = words(path)
-        assert f"For a marked task, load {runtime.adaptive} instead of {runtime.sdd}" in text, path
-        assert f"Without the mark, never load {runtime.adaptive}." in text, path
+        load = f"For a task on this route, load {runtime.adaptive} instead of {runtime.sdd}"
+        assert load in text, path
+        never = f"With neither the mark nor that choice, never load {runtime.adaptive}."
+        assert never in text, path
 
 
-def test_the_skill_turns_away_an_unmarked_task(runtime: Runtime) -> None:
+def test_the_skill_turns_away_a_task_neither_marked_nor_chosen(runtime: Runtime) -> None:
     text = words(runtime.skill)
-    assert "Use this skill only for a task marked that way." in text
-    assert f"Without the mark, follow the routing, including {runtime.sdd}." in text
+    assert "Use this skill only for a task marked that way or chosen within those limits." in text
+    assert f"With neither the mark nor that choice, follow the routing, including {runtime.sdd}." in (
+        text
+    )
+
+
+def test_the_skill_description_names_both_ways_in(runtime: Runtime) -> None:
+    assert (
+        "description: Experimental software execution workflow for a PM task that the GM marked "
+        "Execution strategy adaptive, or a small, low-risk task that the PM chose for it."
+    ) in words(runtime.skill)
 
 
 def test_an_unmarked_task_keeps_the_default_pipeline(runtime: Runtime) -> None:
@@ -110,10 +139,27 @@ def test_the_superpowers_skill_stays_banned_on_the_route(runtime: Runtime) -> No
     ) in words(runtime.routing)
 
 
-def test_a_small_marked_task_needs_no_plan_and_still_uses_the_skill(runtime: Runtime) -> None:
+def test_the_route_is_the_one_exception_to_the_default_pipeline(runtime: Runtime) -> None:
+    assert f"A task on the adaptive route is the one exception to {runtime.sdd}" in words(
+        runtime.routing
+    )
+
+
+def test_a_small_task_on_the_route_needs_no_plan_and_still_uses_the_skill(runtime: Runtime) -> None:
     assert (
-        "A small, clear marked task needs no plan file, like any other, but still uses that skill."
+        "A small, clear task on the adaptive route needs no plan file, like any other, but still "
+        "uses that skill."
     ) in words(runtime.routing)
+
+
+def test_step_six_names_the_check_and_no_skill_beside_it(runtime: Runtime) -> None:
+    routing = words(runtime.routing)
+    assert (
+        f"then the fast check again, then {FULL_CHECK} (or the repo's own full checks without "
+        "`.coven/`)."
+    ) in routing
+    for path in (runtime.routing, runtime.skill):
+        assert "verification-before-completion" not in words(path), path
 
 
 # --- how the skill chooses ----------------------------------------------------------------------
@@ -190,9 +236,9 @@ def test_every_branch_is_reviewed_and_fully_checked_before_it_leaves(runtime: Ru
     assert "Resolve findings and re-verify the fix." in text
     assert (
         f"Before a PR, or before handing over a branch without one, follow {runtime.review} for "
-        f"the whole-branch review and `{runtime.superpowers}verification-before-completion`."
+        f"the whole-branch review and run {FULL_CHECK} or the repo's own full checks if it has no "
+        "Coven standard."
     ) in text
-    assert 'python3 .coven/check.py full --base "$(git merge-base HEAD <default branch>)"' in text
 
 
 def test_the_route_grants_no_new_permission(runtime: Runtime) -> None:
@@ -231,6 +277,26 @@ def test_the_docs_say_how_to_get_a_task_marked_and_keep_the_mark() -> None:
     assert "Execution strategy: adaptive (task 2)" in text
     assert "A line you type into the task text does not count." in text
     assert "keep the line in the project's state record and in any resume brief" in text
+
+
+def test_the_docs_say_when_the_pm_may_choose_the_route_and_how_to_stop_it() -> None:
+    text = words(DOCS)
+    assert "To keep a task on the full pipeline, say so in the task." in text
+    assert (
+        "With no mark, the PM may still choose this workflow for a small, low-risk task: one "
+        "cohesive change with clear acceptance criteria that a revert undoes. Never for a "
+        "production step, a change to permissions or security, anything that changes saved data, "
+        "or a task whose brief asks for the full pipeline."
+    ) in text
+    assert "one independent review of the whole change, also when the PM does the work itself" in (
+        text
+    )
+    assert "the default, which stays for every task that is not small and low-risk" in text
+
+
+@pytest.mark.parametrize("name", ["README.md", "CHANGELOG.md"])
+def test_the_experiment_says_the_pm_may_choose_it(name: str) -> None:
+    assert "may choose it for a small, low-risk task" in words(REPO / name)
 
 
 @pytest.mark.parametrize("name", ["README.md", "CHANGELOG.md"])
