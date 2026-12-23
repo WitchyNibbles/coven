@@ -94,8 +94,8 @@ def _through(entry: str, shell: Path | None) -> str:
     else:
         where = entry
     advice = (
-        "start Codex from a terminal whose PATH does not have that folder in front and run this "
-        "check in that same terminal"
+        "start Codex from a terminal whose PATH has that folder after the first folder that holds "
+        "`bash`, or not at all, and run this check in that same terminal"
     )
     if shell:
         return (

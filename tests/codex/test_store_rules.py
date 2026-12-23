@@ -427,20 +427,24 @@ def test_the_shim_comes_before_the_coven_on_path(codex: Codex) -> None:
 # can write a folder of PATH in front of `bash` gets out with any of those login shells too.
 
 
+# A folder moved from first to second place is still before `bash`, so "not in front" is not enough.
+ADVICE = (
+    "start Codex from a terminal whose PATH has that folder after the first folder that holds "
+    "`bash`, or not at all, and run this check in that same terminal"
+)
+
+
 def _chosen(where: str | Path) -> str:
     return (
         "Outside the sandbox: a session can choose the `bash` that starts Codex's hooks and allowed "
-        f"commands, through {where} on PATH; start Codex from a terminal whose PATH does not have "
-        "that folder in front and run this check in that same terminal"
+        f"commands, through {where} on PATH; " + ADVICE
     )
 
 
 def _planted(where: str | Path) -> str:
     return (
         f"Outside the sandbox: a session can plant a program through {where} on PATH, and your "
-        "shell's startup files, or another reviewed hook, run it there when they name it; start "
-        "Codex from a terminal whose PATH does not have that folder in front and run this check in "
-        "that same terminal"
+        "shell's startup files, or another reviewed hook, run it there when they name it; " + ADVICE
     )
 
 

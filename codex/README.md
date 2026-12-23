@@ -105,8 +105,8 @@ terminal you run it in; it does not see a program that `PATH` finds only in a
 later folder, or what your startup files themselves run. When a session can
 write one of those folders, it prints a line that starts with
 `Outside the sandbox:` and exits 1, with or without the rule. Run it in the
-terminal you start Codex from, and start Codex from a terminal whose `PATH` does
-not have that folder in front.
+terminal you start Codex from, and start Codex from a terminal whose `PATH` has
+that folder after the first folder that holds `bash`, or not at all.
 
 ### Saving without a prompt
 
