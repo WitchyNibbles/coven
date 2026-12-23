@@ -43,7 +43,9 @@
   writes it. No rule is printed, and doctor exits 1, when that line would start another version of
   coven than the one you run setup or doctor with, such as an installed plugin you have not updated.
 - `coven` no longer imports python modules from the folder you run it in, and `coven memory` no
-  longer passes `PYTHONPATH` to git and the store's hook.
+  longer passes `PYTHONPATH` to git and the store's hook. What that git starts does not read
+  python's user site folder either, so a git helper installed with `pip install --user` does not
+  find its modules in `coven memory sync`.
 - The production guard now refuses `coven codex setup` to a project manager, as it does
   `coven setup`; `coven codex doctor` stays allowed. It also refuses backticks that give the
   second word of `coven codex` or `coven memory` after a space, as in

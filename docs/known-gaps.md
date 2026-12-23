@@ -615,6 +615,8 @@ memory in a Codex home. The steps are in [codex/README.md](../codex/README.md).
   or by the config of a project or of the machine.
 - The rule for `coven memory save` and `sync` lets a session commit and push the text of any file it
   can read, without asking.
+- A `systems/guard.json` committed in the store while `coven memory sync` is already pushing can still
+  be pushed: `sync` looks for a guard before and after its fetch, not during the push.
 - That rule names one command line, with a fixed `PATH` and coven by its absolute path, so a
   `coven`, `python3` or `git` planted on the session's `PATH` stays in the sandbox (a planted `bash`
   and the startup files are the cases above). It still trusts the other variables of the environment Codex was started with (`HOME`, `GIT_*`).

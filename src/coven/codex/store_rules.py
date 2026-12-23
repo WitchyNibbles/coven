@@ -35,6 +35,9 @@ SEARCHED: str = pinned.PINNED_PATH
 ROOT_MARKER: str = ".git"  # what makes a folder the root of its project
 # What doctor adds where a session in the home folder could write what one in a project cannot.
 FROM_A_PROJECT: Final = "; start Codex in a project folder, and run this check there"
+OUT_OF_REACH: Final = (
+    "; keep it out of `writable_roots`, and start Codex in a folder that does not hold it"
+)
 PYTHON_NEEDED: Final = "{}.{} or later".format(*PYTHON_MINIMUM)
 # The login shells Codex 0.179.0 uses as they are (`shell-command/src/shell_detect.rs`).
 LOGIN_SHELLS: Final = ("bash", "zsh", "sh")
@@ -180,10 +183,10 @@ def _store_writes(
     if deciding := _changeable_deciding(coven, roots):
         shown = ", ".join(map(str, deciding[:SHOWN]))
         more = f" and {len(deciding) - SHOWN} more" if len(deciding) > SHOWN else ""
+        advice = FROM_A_PROJECT if _is_home(folder) else OUT_OF_REACH
         lines.append(
             "Outside the sandbox: a session can change what decides which code coven's two memory "
-            f"commands run there: {shown}{more}; keep it out of `writable_roots`, and start Codex in "
-            "a folder that does not hold it"
+            f"commands run there: {shown}{more}{advice}"
         )
     failed = bool(lines)
     released = coven is not None and allowed(*pinned.command_start(coven), *SAVE)

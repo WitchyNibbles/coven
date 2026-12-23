@@ -617,6 +617,8 @@ def test_a_session_in_the_home_folder_gets_a_short_list(at_home: Codex) -> None:
     home = at_home.user_home
     first = f"{home}/.config/coven/config.json, {home}/coven-memory, {home}/.config/git/config"
     assert f" run there: {first} and " in lines[0]
+    assert lines[0].endswith(" more; start Codex in a project folder, and run this check there")
+    assert "writable_roots" not in lines[0]  # there may be none
     assert len(lines) == 1
     assert failed
 
