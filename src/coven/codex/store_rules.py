@@ -105,7 +105,7 @@ def _through(entry: str, shell: Path | None) -> str:
         )
     return (
         "Outside the sandbox: a session can choose the `bash` that starts Codex's hooks and allowed "
-        f"commands, through {where} on PATH; {advice}, or use a bash, zsh or sh login shell"
+        f"commands, through {where} on PATH; {advice}"
     )
 
 

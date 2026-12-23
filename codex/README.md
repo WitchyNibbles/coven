@@ -106,9 +106,7 @@ later folder, or what your startup files themselves run. When a session can
 write one of those folders, it prints a line that starts with
 `Outside the sandbox:` and exits 1, with or without the rule. Run it in the
 terminal you start Codex from, and start Codex from a terminal whose `PATH` does
-not have that folder in front. With fish or another such login shell, a bash, zsh or sh
-login shell keeps the folder from choosing the shell; doctor still fails while
-the folder is there.
+not have that folder in front.
 
 ### Saving without a prompt
 

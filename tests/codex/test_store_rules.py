@@ -431,8 +431,7 @@ def _chosen(where: str | Path) -> str:
     return (
         "Outside the sandbox: a session can choose the `bash` that starts Codex's hooks and allowed "
         f"commands, through {where} on PATH; start Codex from a terminal whose PATH does not have "
-        "that folder in front and run this check in that same terminal, or use a bash, zsh or sh "
-        "login shell"
+        "that folder in front and run this check in that same terminal"
     )
 
 
