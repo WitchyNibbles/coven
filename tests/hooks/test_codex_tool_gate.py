@@ -578,6 +578,14 @@ def test_the_codex_home_is_where_its_variable_says(judge: Run, tmp_path: Path) -
 
 
 @pytest.mark.usefixtures("store")
+def test_a_relative_codex_home_is_read_from_the_hooks_folder(judge: Run, work: Path) -> None:
+    patch = add_file(f"{work}/cx-home/notes.md")
+    done = judge("apply_patch", "pm", {"CODEX_HOME": "cx-home"}, command=patch)
+    assert_refused(done, f"{RESTRICTED}the Codex home ({work / 'cx-home'}), ")
+    assert_allowed(judge("apply_patch", "pm", command=patch))
+
+
+@pytest.mark.usefixtures("store")
 def test_the_users_own_claude_folder_stays_closed(judge: Run, tmp_path: Path) -> None:
     mine = tmp_path / "my-claude"
     mine.mkdir()

@@ -6232,6 +6232,11 @@ def codex_calls(repo: Path, folder: Path) -> dict[str, tuple[Payload, str]]:
         "cd-twice": bash("cd /etc && cd codex && echo x > requirements.toml"),
         "env-chdir": bash("env -C /etc rm -rf codex"),
         "cd-root": bash("cd / && rm etc/codex/requirements.toml"),
+        "cd-root-bare-star": bash("cd / && rm etc/codex/*"),
+        "cd-root-star-parent": bash("cd / && rm */codex/*"),
+        "cd-unknown-bare-star": bash("cd $X && rm etc/codex/*"),
+        "cd-etc-bare-star": bash("cd /etc && rm codex/*"),
+        "cd-etc-ssl-dotdot": bash("cd /etc/ssl && rm ../codex/*"),
     }
     return {
         **{name: (payload, CODEX_SETTINGS_REFUSAL) for name, payload in settings.items()},
@@ -6292,6 +6297,17 @@ def test_a_custom_codex_home_is_guarded_where_it_is(
         bash("mkdir -p codex/etc"),
         bash("mkdir -p tests/fixtures/etc/codex"),
         bash("cd /etc && ls codex"),
+        # a bare `*` in a project's own `codex/` folder is not the managed hooks' folder
+        bash("cd /tmp/repo && git add codex/*"),
+        bash("cd /tmp/repo && uv run pytest tests/codex/*"),
+        bash("cd /tmp/repo && git diff -- codex/*"),
+        bash("cd /tmp/repo && git log --oneline -- 'codex/*'"),
+        bash("cd /tmp/repo && cp codex/* /tmp/x"),
+        bash("cd /tmp/repo && for f in codex/*; do wc -l $f; done"),
+        {
+            "tool_name": "mcp__github__create_issue",
+            "tool_input": {"title": "x", "body": "See codex/* for the files"},
+        },
     ],
     ids=[
         "write-plugin-hooks",
@@ -6308,6 +6324,13 @@ def test_a_custom_codex_home_is_guarded_where_it_is(
         "codex-folder-with-etc",
         "etc-codex-in-a-project",
         "cd-etc-and-list",
+        "cd-add-codex-files",
+        "cd-test-codex-folder",
+        "cd-diff-codex-files",
+        "cd-log-codex-files",
+        "cd-copy-codex-files",
+        "cd-loop-over-codex-files",
+        "mcp-text-naming-codex-files",
     ],
 )
 def test_pm_may_write_other_settings(

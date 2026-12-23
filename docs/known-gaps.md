@@ -127,7 +127,7 @@ store and the approvals in it.
   - plugins loaded with `--plugin-dir`;
   - `git clean` or `git mv` in `~`, when `~` is a git repo;
   - glob forms such as `.cla*` inside a project;
-  - variables other than CODEX_HOME,
+  - any variable that is not CODEX_HOME or one of
     HOME, CLAUDE_CONFIG_DIR, CLAUDE_PLUGIN_ROOT and XDG_CONFIG_HOME;
   - what a script in `~/.claude/plugins/` does once a PM runs it: running one is allowed, like
     reading one, and only the command line is read;
@@ -164,7 +164,9 @@ store and the approvals in it.
     (`os.environ['CODEX_HOME'] + '/config.toml'`), and, as under `.claude`, a write that never
     names the file (`cd .codex && rm *`, `find . -name config.toml | xargs rm`);
   - `/etc/codex` reached by several `cd`s of which none writes `/etc` from `/`
-    (`cd / && cd etc && cd codex && rm requirements.toml`);
+    (`cd / && cd etc && cd codex && rm requirements.toml`), from a folder below `/etc` named to
+    `env -C` or `git -C` (`env -C /etc/ssl rm ../codex/requirements.toml`), or by an MCP call that
+    names `/etc` only in a field of its own (`cwd`);
   - a brace expansion with more than 64 words, or a range the guard cannot work out, that makes
     a path of the memory store, coven's config, the settings or plugins: those zones read the word
     as it is written there;
@@ -198,8 +200,14 @@ store and the approvals in it.
   2000 pairs of a word that may name `plugins` and a folder it is read from (`MOST_LINK_CHECKS`):
   it is judged as before, so a long run of `git -C <worktree> add plugins/aN` lines is refused.
   For `/etc/codex`: a copy or an unpacking into `/etc` (`cp hosts /etc/`), a read of it by `less`
-  or under `sudo`, after a `cd` a write of `codex/coven` or `codex/requirements.toml` in any
-  folder, and after a `cd` the guard cannot follow a removal of any folder named `etc`.
+  or under `sudo`, after a `cd` a write of `codex/coven`, `codex/requirements.toml` or
+  `codex/*.toml` in any folder (and any of the three in an MCP text), and after a `cd` the guard
+  cannot follow a removal of any folder named `etc`. For Codex's settings files:
+  `git add */*.toml` or `**/*.toml`, an MCP search pattern `**/*.toml`,
+  `git add .codex hooks/hooks.json` or `.codex/rules hooks/hooks.json`, and a read through
+  `${CODEX_HOME:-...}` (`cat "${CODEX_HOME:-$HOME/.codex}/config.toml"`, also `ls` and `grep`), as
+  through `${CLAUDE_CONFIG_DIR:-...}`; so is a write of any other file there
+  (`${CODEX_HOME:-$HOME/.codex}/notes.md`).
 - More false positives for the user folder, kept on purpose since they fail closed:
   - an MCP tool's repo-relative path that names `.claude` (github's `path=".claude/CLAUDE.md"`,
     serena's `relative_path=".claude/agents"`): the guard cannot tell the server's root, which
@@ -733,10 +741,11 @@ requirements file makes Codex refuse every call of every user: remove the file f
 
 - `coven codex setup --undo` leaves the rules file, the managed copy, and Codex's trust entries in
   `config.toml`. It prints how to remove the first two.
-- In Claude Code the production guard protects only `config.toml` and `hooks.json` of the Codex
-  home (`CODEX_HOME`, by default `~/.codex`), and refuses `coven codex setup`, to a project manager.
-  It does not protect the rest of that home, such as the plugin cache and the rules files. It does
-  not protect a project's `.codex/rules` either, on Claude Code or on Codex.
+- In Claude Code the production guard keeps a project manager from `coven codex setup` and from
+  writes of `config.toml` and `hooks.json`, in the Codex home (`CODEX_HOME`, by default `~/.codex`)
+  and in any `.codex` folder. It does not protect the rest of that home, such as the plugin cache
+  and the rules files. It does not protect a project's `.codex/rules` either, on Claude Code or on
+  Codex.
 - Role files inherit the parent's sandbox and approval settings. The explorer and the reviewer are
   told not to edit; nothing enforces it.
 - While any other marketplace in the Codex configuration is broken, `codex plugin marketplace list`

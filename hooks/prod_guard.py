@@ -3113,13 +3113,32 @@ def _part_names_zone(
     (`*/.git/HEAD`, `*/systems/...`), not for `rm -rf *`, `*/node_modules` or `*/*.py`. In a
     heredoc body a component with no literal character (`[a-z]*`, `?*`) is as loose as a bare `*`
     and is read the same way. A zone named by a common word (`coven`) counts a component that can
-    be its name only when the text also names the folder that holds it, or an entry follows."""
+    be its name only when the text also names the folder that holds it, or an entry follows
+    (a bare `*` as that entry: `_rooted_folder_may_hold`)."""
+
+    def bare(component: str) -> bool:
+        return _has_no_literal(component) if in_body else set(component) == {"*"}
+
     part = parts[index]
-    wildcard = _has_no_literal(part) if in_body else set(part) == {"*"}
-    entry_next = any(_matches_any(zone.entries, after) for after in parts[index + 1 : index + 2])
-    if wildcard:
+    entry_next = any(
+        _matches_any(zone.entries, after)
+        and (not bare(after) or parent_named or _rooted_folder_may_hold(parts[:index], zone))
+        for after in parts[index + 1 : index + 2]
+    )
+    if bare(part):
         return entry_next
     return _matches_any(zone.globs, part) and (parent_named or entry_next)
+
+
+def _rooted_folder_may_hold(before: Sequence[str], zone: _Zone) -> bool:
+    """Whether the components before the zone's name allow a bare `*` after it to be one of its
+    entries, when nothing names the holding folder. A folder written from `/` (`/etc`) has to be
+    the component right before (`etc/codex/*`, `*/codex/*`): `codex/*` is a project's own folder.
+    A zone held by a plain name has no such condition."""
+    rooted = [os.path.basename(parent) for parent in zone.parents if os.path.isabs(parent)]
+    return not rooted or any(
+        fnmatch.fnmatchcase(name, component) for name in rooted for component in before[-1:]
+    )
 
 
 def _names_parent(words: Iterable[str], zone: _Zone) -> bool:
