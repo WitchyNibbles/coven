@@ -11,7 +11,6 @@ staged meanwhile stays as that process left it.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import functools
 import os
 import shlex
@@ -26,7 +25,6 @@ from coven.errors import CovenError
 from coven.memory import adopt, entries, folders, store
 from coven.memory.hook_loader import load_hook
 
-LOCK_NAME: Final = "coven-save.lock"
 SOURCE_LIMIT: Final = 64 * 1024  # bytes
 NEW_ENTRY_MODE: Final = 0o644
 # git reads these in a path as a pattern that matches other files; a backslash escapes in one.
@@ -233,16 +231,6 @@ def _restored_on_failure(
 
     with _undone_on_failure(restore, "and could not put the files back"):
         yield staged
-
-
-@contextlib.contextmanager
-def _one_save_at_a_time(git_dir: Path) -> Iterator[None]:
-    with (git_dir / LOCK_NAME).open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise CovenError("another coven memory save is running; run this one again") from error
-        yield
 
 
 def _check_store_is_ready(path: Path, git_dir: Path, entry: str) -> None:
@@ -509,7 +497,7 @@ def save(
     git_dir = store.git_dir(store_path)
     store.require_writable(git_dir)
     try:
-        with _one_save_at_a_time(git_dir):
+        with store.one_writer_at_a_time(git_dir):
             _check_store_is_ready(store_path, git_dir, entry)
             _check_on_disk(store_path, parts)
             _check_nothing_is_lost(store_path, entry, data)

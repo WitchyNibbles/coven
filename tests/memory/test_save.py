@@ -870,7 +870,7 @@ def test_a_held_index_lock_is_an_error(memory: Memory) -> None:
 def test_a_second_save_at_the_same_time_is_an_error(memory: Memory) -> None:
     before = memory.state()
 
-    with (memory.store / ".git" / save.LOCK_NAME).open("a") as held:
+    with (memory.store / ".git" / store.LOCK_NAME).open("a") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         with pytest.raises(CovenError, match="another coven memory save"):
             memory.save()

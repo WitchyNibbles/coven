@@ -1,5 +1,8 @@
+import fcntl
 import os
+import shlex
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -114,6 +117,92 @@ def behind_by_one(lab: Lab, bare_remote: Path) -> Path:
     lab.commit(second)
     store.sync_store(second)
     return first
+
+
+def guarded(lab: Lab, _remote: Path) -> Path:
+    root = lab.store("a")
+    guard = root / store.GUARD_FILE
+    guard.parent.mkdir()
+    guard.write_text("{}\n")
+    lab.commit(root)
+    return root
+
+
+def script(path: Path, *lines: str) -> str:
+    path.write_text("\n".join(["#!/bin/sh", *lines, ""]))
+    path.chmod(0o755)
+    return str(path)
+
+
+def save_line(root: Path, folder: Path) -> str:
+    """A shell line that saves `user/saved.md` in the store, its error in `folder`/said."""
+    source = folder / "source.md"
+    source.write_text("---\nname: Saved\ndescription: a fact\n---\nA fact.\n")
+    code = (
+        "import pathlib, sys; from coven.memory import save; store, source = sys.argv[1:]; "
+        "save.save(pathlib.Path(store), 'user/saved.md', pathlib.Path(source), 'keep it', {})"
+    )
+    command = shlex.join([sys.executable, "-c", code, str(root), str(source)])
+    return f"{command} 2> {shlex.quote(str(folder / 'said'))}"
+
+
+@pytest.mark.parametrize("make", [behind_by_one, guarded])
+def test_sync_changes_nothing_while_a_save_runs(
+    lab: Lab, bare_remote: Path, make: Callable[[Lab, Path], Path]
+) -> None:
+    root = make(lab, bare_remote)
+    before = lab.git(root, "rev-parse", "HEAD")
+
+    with (root / ".git" / store.LOCK_NAME).open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(CovenError, match="another coven memory save or sync is running"):
+            store.sync_store(root)
+
+    assert lab.git(root, "rev-parse", "HEAD") == before
+    assert lab.git(root, "status", "--porcelain") == ""
+
+
+def test_a_save_in_the_middle_of_a_sync_is_refused(
+    lab: Lab, bare_remote: Path, tmp_path: Path
+) -> None:
+    root = behind_by_one(lab, bare_remote)
+    script(root / ".git/hooks/pre-rebase", save_line(root, tmp_path), "exit 0")
+
+    assert "pulled 1 commit(s)" in store.sync_store(root)
+
+    assert "another coven memory save or sync is running" in (tmp_path / "said").read_text()
+    assert not (root / "user/saved.md").exists()
+
+
+def test_a_save_while_sync_fetches_is_kept_and_pushed(
+    lab: Lab, bare_remote: Path, tmp_path: Path
+) -> None:
+    root = behind_by_one(lab, bare_remote)
+    fetch = script(tmp_path / "fetch", f"{save_line(root, tmp_path)} >&2", 'git-upload-pack "$@"')
+    lab.git(root, "config", "remote.origin.uploadpack", fetch)
+
+    store.sync_store(root)
+
+    assert (tmp_path / "said").read_text() == ""
+    assert "user/saved.md" in lab.git(bare_remote, "ls-tree", "-r", "--name-only", "main")
+
+
+def test_work_that_appears_while_sync_fetches_stops_it(
+    lab: Lab, bare_remote: Path, tmp_path: Path
+) -> None:
+    root = behind_by_one(lab, bare_remote)
+    draft = root / "user/draft.md"
+    fetch = script(
+        tmp_path / "fetch", f"echo draft > {shlex.quote(str(draft))}", 'git-upload-pack "$@"'
+    )
+    lab.git(root, "config", "remote.origin.uploadpack", fetch)
+    before = lab.git(root, "rev-parse", "HEAD")
+
+    with pytest.raises(CovenError, match=r"uncommitted changes \(user/draft\.md\)"):
+        store.sync_store(root)
+
+    assert lab.git(root, "rev-parse", "HEAD") == before
+    assert draft.read_text() == "draft\n"
 
 
 def test_sync_retries_index_lock(

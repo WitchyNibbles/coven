@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fcntl
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 from coven import paths, proc
@@ -45,6 +47,7 @@ REPO_VARIABLES = frozenset(
 # Python's own variables (PYTHONPATH and the like). git starts the store's pre-commit hook with
 # `python3` and no `-I`, and this may run outside a sandbox whose session writes a folder of them.
 PYTHON_PREFIX = "PYTHON"
+LOCK_NAME = "coven-save.lock"  # in the git folder of the store
 GIT_TIMEOUT = 60  # seconds per git command
 GH_TIMEOUT = 30  # seconds for the gh call that checks a remote's visibility
 LOCK_RETRY_DELAY = 0.5  # seconds before the one retry of a command that met `index.lock`
@@ -69,6 +72,24 @@ def require_writable(folder: Path) -> None:
             raise ReadOnlyStore(
                 f"the store is read-only here ({folder}: {error.strerror}), so nothing was changed"
             ) from error
+
+
+@contextlib.contextmanager
+def one_writer_at_a_time(git_dir: Path) -> Iterator[None]:
+    """Hold the lock of coven's own writes to the store, or `CovenError` at once when another
+    `save` or `sync` holds it. It never waits. A plain `git commit` does not take it."""
+    try:
+        lock = (git_dir / LOCK_NAME).open("a")
+    except OSError as error:
+        raise CovenError(f"cannot lock the memory store: {error}") from error
+    with lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise CovenError(
+                "another coven memory save or sync is running; run this one again"
+            ) from error
+        yield
 
 
 def remote_warning(remote: str) -> str | None:
@@ -394,28 +415,38 @@ def sync_store(path: Path) -> list[str]:
 
     On a rebase conflict the rebase is aborted and `CovenError` lists the files and the resolve
     command. A push is refused when the store's pre-commit hook is missing or older than coven's.
+
+    No `save` runs while this changes the work tree, git's index or HEAD. One may run during the
+    fetch and the push, which can be slow and change none of them.
     """
     if not is_store(path):
         raise CovenError(
             f"{path} is not a coven memory store; run coven memory init --path {shlex.quote(str(path))}"
         )
-    require_writable(git_dir(path))
-    _require_clean(path)
-    report: list[str] = []
-    if is_guarded(path):
-        # A guarded store stays on this machine: no fetch, no rebase onto remote history, no push.
-        return [*_rebuild_indexes(path), NOT_PUSHED_GUARDED]
+    folder = git_dir(path)
+    require_writable(folder)
+    with one_writer_at_a_time(folder):
+        _require_clean(path)
+        if is_guarded(path):
+            # A guarded store stays on this machine: no fetch, no rebase onto remote history, no push.
+            return [*_rebuild_indexes(path), NOT_PUSHED_GUARDED]
     has_remote = git(path, "remote", "get-url", "origin", check=False).returncode == 0
-    upstream = None
     if has_remote:
         git(path, "fetch", "--quiet", "origin")
-        upstream = _upstream(path)
-        behind = _count(path, f"HEAD..{upstream}") if upstream else 0
-        if upstream and behind:
-            _rebase(path, upstream)
-            report.append(f"pulled {behind} commit(s)")
-    report += _rebuild_indexes(path)
+    upstream = _upstream(path) if has_remote else None
+    with one_writer_at_a_time(folder):
+        report = _take_in(path, upstream)
     if not has_remote:
         return [*report, "no remote: nothing to fetch or push"]
     report += _push(path, upstream)
     return report or ["already up to date"]
+
+
+def _take_in(path: Path, upstream: str | None) -> list[str]:
+    """Rebase onto what was fetched and rebuild the indexes; the report lines."""
+    _require_clean(path)  # again: the work tree was free for others during the fetch
+    behind = _count(path, f"HEAD..{upstream}") if upstream else 0
+    if not upstream or not behind:
+        return _rebuild_indexes(path)
+    _rebase(path, upstream)
+    return [f"pulled {behind} commit(s)", *_rebuild_indexes(path)]
