@@ -19,6 +19,7 @@ from coven.errors import CovenError
 COVEN = Path("/opt/coven/bin/coven")
 PIN = "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 SEARCHED = store_rules.SEARCHED  # before a test replaces it
+TEMPORARY = store_rules.TEMPORARY
 STARTS_THIS_VERSION = pinned.starts_this_version
 WIDE = "Store writes: the rules let more than coven's two memory commands out of the sandbox"
 TEXT = [
@@ -105,6 +106,8 @@ def codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Codex:
     monkeypatch.setenv("HOME", str(fake.user_home))
     monkeypatch.setattr(store_rules, "SEARCHED", str(fake.system))
     monkeypatch.delenv("TMPDIR", raising=False)
+    # tmp_path is inside the real one, and the stand-in programs must be out of a session's reach.
+    monkeypatch.setattr(store_rules, "TEMPORARY", (str(tmp_path / "tmp"),))
     # COVEN is only a name; the tests of what a coven starts put the real check back.
     monkeypatch.setattr(pinned, "starts_this_version", lambda _coven: True)
     fake.rules()
@@ -196,7 +199,7 @@ def test_allowed_interpreters_are_named_together(codex: Codex) -> None:
 
 @pytest.mark.parametrize(
     "coven",
-    [None, "/tmp/elsewhere/coven", "/scratch-tmp/coven"],
+    [None, "tmp/elsewhere/coven", "/scratch-tmp/coven"],
 )
 def test_a_coven_that_codex_could_change_gets_no_rule(
     codex: Codex, monkeypatch: pytest.MonkeyPatch, coven: str | None
@@ -323,6 +326,73 @@ def test_a_real_python_passes_the_version_check(codex: Codex) -> None:
 
 def test_the_programs_are_looked_for_where_the_rules_path_points() -> None:
     assert PIN == f"PATH={SEARCHED}"
+
+
+def test_the_temporary_folder_of_the_sandbox_is_counted() -> None:
+    assert TEMPORARY == ("/tmp",)
+
+
+# The hook and the rule's line take `python3` and `git` from fixed folders, outside the sandbox.
+
+
+def _open_program(program: Path) -> str:
+    return (
+        f"Outside the sandbox: a session can change {program}, which coven's memory hook and its "
+        "two memory commands run there; move it to where no session writes, or start Codex in a "
+        "folder that does not hold it"
+    )
+
+
+@pytest.mark.parametrize("ruled", [True, False], ids=["rule", "no rule"])
+@pytest.mark.parametrize("name", ["python3", "git"])
+def test_a_pinned_program_that_a_session_can_change_fails(
+    codex: Codex, monkeypatch: pytest.MonkeyPatch, name: str, ruled: bool
+) -> None:
+    changeable = _program(codex.project / "bin" / name)
+    (codex.system / name).unlink()
+    monkeypatch.setattr(store_rules, "SEARCHED", f"{codex.system}:{changeable.parent}")
+    codex.answers({SAVE: "allow"} if ruled else {})
+
+    assert codex.report() == ([_open_program(changeable)], True)
+
+
+def test_a_pinned_program_that_is_a_link_into_the_project_fails(codex: Codex) -> None:
+    link = codex.system / "python3"
+    link.unlink()
+    link.symlink_to(_program(codex.project / "python3"))
+
+    assert codex.report() == ([_open_program(link)], True)
+
+
+def test_a_pinned_program_that_a_session_can_plant_in_front_fails(
+    codex: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    early = codex.project / "bin"
+    monkeypatch.setattr(store_rules, "SEARCHED", f"{early}:{codex.system}")
+
+    assert codex.report() == ([_open_program(early / "python3")], True)
+
+
+def test_a_folder_behind_the_pinned_programs_does_no_harm(
+    codex: Codex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store_rules, "SEARCHED", f"{codex.system}:{codex.project}/bin")
+    codex.answers({SAVE: "allow"})
+
+    assert codex.report() == (["Store writes: without asking"], False)
+
+
+def test_a_changeable_program_is_said_without_a_coven_too(codex: Codex) -> None:
+    (codex.system / "git").unlink()
+    (codex.system / "git").symlink_to(codex.project / "git")
+
+    assert codex.report(None) == (
+        [
+            _open_program(codex.system / "git"),
+            "Store writes: no rule for coven, which Codex could change",
+        ],
+        True,
+    )
 
 
 def test_every_rules_file_is_asked_about_in_codexs_order(codex: Codex) -> None:

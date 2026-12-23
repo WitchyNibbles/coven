@@ -182,6 +182,8 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCodex:
         (system / name).write_text("#!/bin/sh\n")
         (system / name).chmod(0o755)
     monkeypatch.setattr(store_rules, "SEARCHED", str(system))
+    # tmp_path is inside the real one, and `system` must be out of a session's reach.
+    monkeypatch.setattr(store_rules, "TEMPORARY", (str(tmp_path / "tmp"),))
     monkeypatch.setattr(hook_state, "app_server", fake.app_server)
     (tmp_path / "work").mkdir()
     monkeypatch.chdir(tmp_path / "work")
@@ -1559,6 +1561,21 @@ def test_setup_that_installed_does_not_say_it_failed_in_a_deleted_folder(
     assert native.installed
     assert "setup failed" not in said.err
     assert any(line.startswith("Store writes: unknown; ") for line in said.out.splitlines())
+
+
+def test_doctor_fails_when_a_session_can_change_the_pinned_python(
+    native: FakeCodex, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    python = tmp_path / "system/python3"
+    python.rename(tmp_path / "work/python3")
+    python.symlink_to(tmp_path / "work/python3")
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert any(f"a session can change {python}, which" in line for line in lines)
+    assert not any("prefix_rule" in line for line in lines)
 
 
 CHOSEN_BASH = "Outside the sandbox: a session can choose the `bash`"

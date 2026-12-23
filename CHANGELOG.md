@@ -30,7 +30,8 @@
   later. `coven codex doctor` says whether Codex will run it, and
   whether `coven memory save` and `sync` can write the store without asking; it exits 1 when the
   hook will not run, when the rules let too much out of the sandbox, or when a session could write a
-  folder of `PATH` in front of the first `bash`, or the shell that Codex starts hooks with.
+  folder of `PATH` in front of the first `bash`, the shell that Codex starts hooks with, or the
+  `python3` or `git` that coven's hook and its two memory commands run.
   Doctor checks the `PATH` folders up to the first one that holds `bash`, for the terminal you run
   it in; it does not see a program that `PATH` finds only in a later folder, or what your startup
   files themselves run. In Codex's sandbox the two

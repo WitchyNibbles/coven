@@ -35,6 +35,8 @@ FROM_A_PROJECT: Final = "; run this from a project folder"
 PYTHON_NEEDED: Final = "{}.{} or later".format(*PYTHON_MINIMUM)
 # The login shells Codex 0.179.0 uses as they are (`shell-command/src/shell_detect.rs`).
 LOGIN_SHELLS: Final = ("bash", "zsh", "sh")
+# What coven's hook and the pinned line look up on the pinned PATH, outside the sandbox.
+PINNED_PROGRAMS: Final = ("python3", "git")
 
 
 def rules_text(coven: Path) -> str:
@@ -156,14 +158,23 @@ def _store_writes(
         if wide
         else []
     )
+    if program := _changeable_program(folder):
+        lines.append(
+            f"Outside the sandbox: a session can change {program}, which coven's memory hook and its "
+            "two memory commands run there; move it to where no session writes, or start Codex in a "
+            "folder that does not hold it"
+        )
+    failed = bool(lines)
     released = coven is not None and allowed(*pinned.command_start(coven), *SAVE)
     other = None if coven is None else _other_version(home, coven)
     open_part = None if coven is None else _changeable_part(coven, folder)
     if coven is None or open_part:
         line, unsafe = _without_rule(open_part, folder, released)
-        return [*lines, line, *filter(None, [other])], wide or unsafe or other is not None
+        return [*lines, line, *filter(None, [other])], failed or unsafe or other is not None
     if other:
         return [*lines, other], True
+    if program:
+        return lines, True
     if why := _missing_programs():
         return [*lines, f"Store writes: {why}, so the rule would not run coven"], wide
     if wide:
@@ -216,6 +227,19 @@ def _changeable_part(coven: Path, folder: Path) -> str | None:
     # Also a session in a folder of the clone: it can write the code that runs from there.
     if _changeable(clone, folder) or folder.resolve().is_relative_to(clone.resolve()):
         return f"the clone {clone} that {coven} starts"
+    return None
+
+
+def _changeable_program(folder: Path) -> Path | None:
+    """The first `python3` or `git` of the pinned PATH that a session in `folder` could change, or
+    could put there in front of the one that is found now."""
+    for name in PINNED_PROGRAMS:
+        for entry in SEARCHED.split(os.pathsep):
+            program = Path(entry) / name
+            if _changeable(program, folder):
+                return program
+            if shutil.which(name, path=entry):
+                break
     return None
 
 

@@ -137,7 +137,8 @@ The rule names one command line, not `coven`. For a bare `coven` the session's
 `PATH` would pick the program, and coven takes `python3`, `git` and `gh` from
 `PATH` too, so a session could plant any of them and have it run outside the
 sandbox. The line therefore sets `PATH` to system folders. `python3` 3.12 or
-later and `git` must be in them.
+later and `git` must be in them. Doctor fails, and prints no rule, when a session
+here could change either of the two, or put one in front of it.
 
 What the rule allows:
 
@@ -178,6 +179,7 @@ folder and its parents up to the repo's root. It prints what they do:
 | `Store writes: a rule lets a program that Codex can change run outside the sandbox: <coven>` | `coven` is in the current or a temporary folder, or the clone it starts is within reach of a session here, and the line says `the clone ... that <coven> starts`; doctor exits 1 |
 | `Store writes: no rule for <coven>, which Codex could change` | `coven` is missing, or in the current or a temporary folder, or the clone it starts is within reach, and the line names that clone; from your home folder, run it in a project instead |
 | `Store writes: no rule, <coven> starts <program>, not this version of coven, ...` | the line would run an older or another coven, most often the installed plugin; doctor exits 1 until it is updated |
+| `Outside the sandbox: a session can change <python3 or git>, which coven's memory hook and its two memory commands run there; ...` | the program the fixed `PATH` finds is, or links to, one that a session here can write; doctor exits 1 and prints no rule |
 | `Store writes: the first python3 in ... is not 3.12 or later, or there is none, so the rule would not run coven` | no rule is printed; without `git` there the line says `no git in ...` |
 | `Store writes: unknown, Codex cannot read <file>: ...` | a rules file does not parse; doctor exits 1 |
 | `Store writes: unknown; <reason>` | the rules could not be checked; doctor exits 1 |
