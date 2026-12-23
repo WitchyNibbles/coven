@@ -662,6 +662,9 @@ requirements file makes Codex refuse every call of every user: remove the file f
 - The guard refuses such a session `codex` by that name, and the npm package `@openai/codex`. A
   program that starts Codex under another name gets through: a copy of the binary or a link to it,
   or an IDE that holds its own.
+- The other way round, it refuses such a session some lines that only name the folder or coven's
+  subcommand, as it does for `claude`: `python3 -m pytest tests/codex` or
+  `sh -c 'coven codex doctor'`. `uv run pytest tests/codex` and `coven codex doctor` pass.
 - A session with a role that is resumed or forked without `COVEN_SESSION_ROLE` is a plain one: the
   role is in the environment only.
 - The guard runs the first `git` of its `PATH` to read `guard.json` and the approvals: in Claude Code

@@ -192,6 +192,10 @@ nothing itself:
   With the guard on, you can let a PM bring the base into its own feature branch with
   `coven setup --pm-base-merge <owner>/<repo>:<base>`. These checks are best effort. Turn on
   branch protection for the default branch in GitHub (see [known gaps](docs/known-gaps.md)).
+- With the [production guard](#production-guard) on, a PM cannot start another `claude` or `codex`
+  session, nor run the `claude-code` or `@openai/codex` package: a new session would leave the one
+  the guard judges. The version queries (`claude --version`, `claude -v`, `codex --version`) and
+  `claude plugin validate|test` are let through.
 - A production step (a live change, a first push to a public repo, a release) goes to the GM.
   With no guard, it asks you every time and runs the step in your session, where you see each
   permission prompt. With a [production guard](#production-guard) the PM runs approved commands.
@@ -283,10 +287,6 @@ approval for the exact command. With no guard set up, nothing changes for you.
   folder (`~/.claude` or `CLAUDE_CONFIG_DIR`, plus `~/.claude.json`): settings, plugins, skills,
   agents, commands. A PM may read them and may write in its own repo's `.claude/worktrees/`, and
   in its own job folder (CLAUDE_JOB_DIR) and session folder, but not their `subagents/`.
-- **What a PM may not start.** Another `claude` or `codex` session: a new session would leave the
-  one the guard judges. It may not run the `claude-code` or `@openai/codex` package either. The
-  version queries (`claude --version`, `claude -v`, `codex --version`) and a plugin check
-  (`claude plugin validate|test`) are let through.
 - **Explain.** `coven guard explain "<command>"` in your own terminal shows which targets a
   command hits, which approval covers it, and whether a PM or every session would be refused. It
   writes nothing. Inside a Claude Code session, write the command to a file and use

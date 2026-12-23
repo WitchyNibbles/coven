@@ -5541,10 +5541,13 @@ CODEX_READERS = [  # nothing here runs `codex setup`
     "coven codex doctor",
     "coven codex doctor {a,b}",
     "uv run coven codex doctor",
+    "coven opencode setup",
+]
+# These run no writer, but the start rule reads their `codex` as a start, as it would `claude`.
+CODEX_READERS_REFUSED_AS_A_START = [
     "python3 -m coven codex doctor",
     "sh -c 'coven codex doctor'",
     "echo 'coven codex doctor' | sh",
-    "coven opencode setup",
 ]
 
 
@@ -5561,6 +5564,13 @@ def test_pm_cannot_run_writing_subcommands(run: Run, store: Path, command: str) 
 def test_pm_may_run_or_mention_other_subcommands(run: Run, store: Path, command: str) -> None:
     proc = run(bash(command), role="pm")
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("command", CODEX_READERS_REFUSED_AS_A_START)
+def test_pm_cannot_reach_codex_doctor_through_a_shell_or_a_module(
+    run: Run, store: Path, command: str
+) -> None:
+    assert_pm_refused_gm_not(run, command, "cannot start codex sessions")
 
 
 @pytest.mark.parametrize(

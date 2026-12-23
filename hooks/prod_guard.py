@@ -6809,12 +6809,14 @@ def _zone_rule(call: Call, store: Path, role: str, _now: datetime) -> Refused | 
 
 
 # A restricted session's Bash checks, in order: the first refusal wins. New checks are new rules.
+# The coven writer rule stands before the start rule, which reads the `codex` of `coven codex setup`
+# as a start in several forms (`env -i coven codex setup`): the writer rule says what it does.
 BASH_RULES: tuple[Rule, ...] = (
     _role_variable_rule,
     _package_rule,
+    _coven_writer_rule,
     _start_rule,
     _remote_host_rule,
-    _coven_writer_rule,
     _zone_rule,
 )
 
