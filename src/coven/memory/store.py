@@ -426,15 +426,18 @@ def sync_store(path: Path) -> list[str]:
     folder = git_dir(path)
     require_writable(folder)
     with one_writer_at_a_time(folder):
-        _require_clean(path)
-        if is_guarded(path):
-            # A guarded store stays on this machine: no fetch, no rebase onto remote history, no push.
-            return [*_rebuild_indexes(path), NOT_PUSHED_GUARDED]
+        kept_here = _keep_guarded_here(path)
+    if kept_here is not None:
+        return kept_here
     has_remote = git(path, "remote", "get-url", "origin", check=False).returncode == 0
     if has_remote:
         git(path, "fetch", "--quiet", "origin")
     upstream = _upstream(path) if has_remote else None
     with one_writer_at_a_time(folder):
+        # Again: the store was free for others during the fetch.
+        kept_here = _keep_guarded_here(path)
+        if kept_here is not None:
+            return kept_here
         report = _take_in(path, upstream)
     if not has_remote:
         return [*report, "no remote: nothing to fetch or push"]
@@ -442,9 +445,16 @@ def sync_store(path: Path) -> list[str]:
     return report or ["already up to date"]
 
 
+def _keep_guarded_here(path: Path) -> list[str] | None:
+    """All that sync does to a guarded store, which stays on this machine: no fetch, no rebase onto
+    remote history, no push. The report lines; None for a store without a guard. `CovenError` for
+    either when it has uncommitted changes."""
+    _require_clean(path)
+    return [*_rebuild_indexes(path), NOT_PUSHED_GUARDED] if is_guarded(path) else None
+
+
 def _take_in(path: Path, upstream: str | None) -> list[str]:
     """Rebase onto what was fetched and rebuild the indexes; the report lines."""
-    _require_clean(path)  # again: the work tree was free for others during the fetch
     behind = _count(path, f"HEAD..{upstream}") if upstream else 0
     if not upstream or not behind:
         return _rebuild_indexes(path)

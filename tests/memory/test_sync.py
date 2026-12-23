@@ -205,6 +205,28 @@ def test_work_that_appears_while_sync_fetches_stops_it(
     assert draft.read_text() == "draft\n"
 
 
+def test_a_guard_committed_while_sync_fetches_keeps_the_store_here(
+    lab: Lab, bare_remote: Path, tmp_path: Path
+) -> None:
+    root = behind_by_one(lab, bare_remote)
+    where = shlex.quote(str(root))
+    fetch = script(
+        tmp_path / "fetch",
+        f"mkdir {where}/systems",
+        f"echo '{{}}' > {where}/{store.GUARD_FILE}",
+        f"git -C {where} add {store.GUARD_FILE} >&2",
+        f"git -C {where} commit -q -m guard >&2",
+        'git-upload-pack "$@"',
+    )
+    lab.git(root, "config", "remote.origin.uploadpack", fetch)
+    before = heads(lab, bare_remote)
+
+    assert store.sync_store(root) == [store.NOT_PUSHED_GUARDED]
+
+    assert heads(lab, bare_remote) == before
+    assert not (root / "user/b.md").exists()  # nor rebased onto the remote's history
+
+
 def test_sync_retries_index_lock(
     lab: Lab, bare_remote: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
