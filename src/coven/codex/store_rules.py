@@ -13,6 +13,7 @@ import os
 import pwd
 import shutil
 import subprocess
+import tomllib
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
@@ -52,7 +53,7 @@ def _too_wide(coven: Path | None) -> list[tuple[str, ...]]:
     return commands
 
 
-def shell_problem(folder: Path) -> str | None:
+def shell_problem(home: Path, folder: Path) -> str | None:
     """What to say when a session in `folder` could choose or change what Codex runs outside the
     sandbox beside a pinned command; None when it cannot.
 
@@ -60,9 +61,11 @@ def shell_problem(folder: Path) -> str | None:
     zsh or sh, else with the first `bash` on the PATH it was started with (0.179.0, `shell_detect.rs`
     and `core/src/session/mod.rs`). A command that names another shell from PATH gets no release
     from a rule (`exec_policy`). Whatever the shell, its startup files and the user's other hooks run
-    programs there by name, so PATH is walked for every login shell, up to the first `bash`."""
+    programs there by name, so PATH is walked for every login shell, up to the first `bash`.
+    `CovenError` when the config of `home` does not say which folders it adds."""
+    roots = _writable(home, folder)
     shell = login_shell()
-    if shell and _changeable(shell, folder):
+    if shell and _changeable(shell, roots):
         return (
             f"Outside the sandbox: a session can change {shell}, the login shell that starts "
             "Codex's hooks and allowed commands; use a bash, zsh or sh login shell that no session "
@@ -71,11 +74,11 @@ def shell_problem(folder: Path) -> str | None:
     for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
         place = Path(entry)
         # An empty or relative entry stands for the current folder, which a session writes.
-        if not place.is_absolute() or _changeable(place, folder):
+        if not place.is_absolute() or _changeable(place, roots):
             return _through(entry, shell, folder)
         # Not `is_file`, which raises on a folder that cannot be read; Codex passes such a one over.
         if bash := shutil.which("bash", path=entry):
-            return _through(entry, shell, folder) if _changeable(Path(bash), folder) else None
+            return _through(entry, shell, folder) if _changeable(Path(bash), roots) else None
     return None
 
 
@@ -158,7 +161,8 @@ def _store_writes(
         if wide
         else []
     )
-    if program := _changeable_program(folder):
+    roots = _writable(home, folder)
+    if program := _changeable_program(roots):
         lines.append(
             f"Outside the sandbox: a session can change {program}, which coven's memory hook and its "
             "two memory commands run there; move it to where no session writes, or start Codex in a "
@@ -167,7 +171,7 @@ def _store_writes(
     failed = bool(lines)
     released = coven is not None and allowed(*pinned.command_start(coven), *SAVE)
     other = None if coven is None else _other_version(home, coven)
-    open_part = None if coven is None else _changeable_part(coven, folder)
+    open_part = None if coven is None else _changeable_part(coven, roots)
     if coven is None or open_part:
         line, unsafe = _without_rule(open_part, folder, released)
         return [*lines, line, *filter(None, [other])], failed or unsafe or other is not None
@@ -213,10 +217,10 @@ def _other_version(home: Path, coven: Path) -> str | None:
     )
 
 
-def _changeable_part(coven: Path, folder: Path) -> str | None:
-    """What a session in `folder` could change of what runs as `coven`, in words; None for nothing:
+def _changeable_part(coven: Path, roots: Sequence[Path]) -> str | None:
+    """What a session that writes `roots` could change of what runs as `coven`, in words; None for nothing:
     the program itself, or the clone its shim starts when no plugin is installed."""
-    if _changeable(coven, folder):
+    if _changeable(coven, roots):
         return str(coven)
     try:
         clone = settings.checkout_in_shim(coven.read_text(encoding="utf-8"))
@@ -224,19 +228,19 @@ def _changeable_part(coven: Path, folder: Path) -> str | None:
         return None  # no shim: a program that is not there or is no text names no clone
     if clone is None:
         return None
-    # Also a session in a folder of the clone: it can write the code that runs from there.
-    if _changeable(clone, folder) or folder.resolve().is_relative_to(clone.resolve()):
+    # Also a session that writes a folder of the clone: code of the clone runs from there.
+    if _changeable(clone, roots) or any(root.is_relative_to(clone.resolve()) for root in roots):
         return f"the clone {clone} that {coven} starts"
     return None
 
 
-def _changeable_program(folder: Path) -> Path | None:
-    """The first `python3` or `git` of the pinned PATH that a session in `folder` could change, or
-    could put there in front of the one that is found now."""
+def _changeable_program(roots: Sequence[Path]) -> Path | None:
+    """The first `python3` or `git` of the pinned PATH that a session which writes `roots` could
+    change, or could put there in front of the one that is found now."""
     for name in PINNED_PROGRAMS:
         for entry in SEARCHED.split(os.pathsep):
             program = Path(entry) / name
-            if _changeable(program, folder):
+            if _changeable(program, roots):
                 return program
             if shutil.which(name, path=entry):
                 break
@@ -282,13 +286,43 @@ def _text(home: Path, coven: Path) -> list[str]:
     ]
 
 
-def _changeable(path: Path, folder: Path) -> bool:
-    """Whether a session in `folder` could write `path`, or what the link leads to."""
+def _writable(home: Path, folder: Path) -> tuple[Path, ...]:
+    """The folders a session in `folder` writes: that one, the temporary ones and those that the
+    config of `home` adds."""
     temporary = [*TEMPORARY, *filter(None, [os.environ.get("TMPDIR")])]
-    writable = [root.resolve() for root in (folder, *map(Path, temporary))]
+    roots = (folder, *map(Path, temporary), *_added_roots(home / "config.toml"))
+    return tuple(root.resolve() for root in roots)
+
+
+def _added_roots(config: Path) -> list[Path]:
+    """`writable_roots` of `[sandbox_workspace_write]`. Codex takes `~` for the home folder, and a
+    relative one from the folder of the file (`codex-rs/config/src/types.rs`, `AbsolutePathBuf`)."""
+    try:
+        table = tomllib.loads(config.read_text(encoding="utf-8")).get("sandbox_workspace_write", {})
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as error:  # bad TOML and bad UTF-8 are ValueErrors
+        raise _unknown_roots(config, error) from error
+    if not isinstance(table, dict):
+        raise _unknown_roots(config, "sandbox_workspace_write is no table")
+    roots = table.get("writable_roots", [])
+    if not isinstance(roots, list) or not all(isinstance(root, str) for root in roots):
+        raise _unknown_roots(config, "it is no list of paths")
+    return [
+        Path(root).expanduser() if root == "~" or root.startswith("~/") else config.parent / root
+        for root in roots
+    ]
+
+
+def _unknown_roots(config: Path, reason: object) -> CovenError:
+    return CovenError(f"cannot read the writable_roots of {config}: {reason}")
+
+
+def _changeable(path: Path, roots: Sequence[Path]) -> bool:
+    """Whether a session that writes `roots` could write `path`, or what the link leads to."""
     # The link itself: its folder resolved, its name kept.
     places = (path.parent.resolve() / path.name, path.resolve())
-    return any(place.is_relative_to(root) for place in places for root in writable)
+    return any(place.is_relative_to(root) for place in places for root in roots)
 
 
 def _rule_files(home: Path, folder: Path) -> tuple[Path, ...]:

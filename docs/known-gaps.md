@@ -609,6 +609,10 @@ memory in a Codex home. The steps are in [codex/README.md](../codex/README.md).
 - For the production guard that is planned: a planted `bash` could also skip a guard hook or answer
   for it (inferred, not run). The guard on Codex will need its hooks started with the fixed `PATH`,
   and doctor's `bash` check passing.
+- Doctor counts as writable the current folder, `/tmp`, `TMPDIR` and the `writable_roots` of
+  `[sandbox_workspace_write]` in your Codex `config.toml`. It does not see folders added by
+  `--add-dir`, by a profile or `-c` given at start, by a permission profile (`default_permissions`)
+  or by the config of a project or of the machine.
 - The rule for `coven memory save` and `sync` lets a session commit and push the text of any file it
   can read, without asking.
 - That rule names one command line, with a fixed `PATH` and coven by its absolute path, so a

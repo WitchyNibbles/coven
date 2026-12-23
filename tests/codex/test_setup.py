@@ -1578,6 +1578,23 @@ def test_doctor_fails_when_a_session_can_change_the_pinned_python(
     assert not any("prefix_rule" in line for line in lines)
 
 
+def test_doctor_fails_when_the_codex_config_cannot_be_read(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    config = native.home / "config.toml"
+    config.write_text("[sandbox_workspace_write\n")
+    _rules(native)
+    save = (*pinned.command_start(COVEN), "memory", "save", "x")
+    native.decisions = {" ".join(save): "allow"}
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    said = f"Store writes: unknown; cannot read the writable_roots of {config}: "
+    assert any(line.startswith(said) for line in lines)
+
+
 CHOSEN_BASH = "Outside the sandbox: a session can choose the `bash`"
 
 

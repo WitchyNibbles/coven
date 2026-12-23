@@ -108,6 +108,12 @@ write one of those folders, it prints a line that starts with
 terminal you start Codex from, and start Codex from a terminal whose `PATH` has
 that folder after the first folder that holds `bash`, or not at all.
 
+For doctor, a session writes the current folder, `/tmp`, `TMPDIR` and the
+`writable_roots` of `[sandbox_workspace_write]` in your Codex `config.toml`. It does
+not see the folders added by `--add-dir`, by a profile or `-c` given at start, by a
+permission profile (`default_permissions`) or by the config of a project or of the
+machine (`/etc/codex`).
+
 ### Saving without a prompt
 
 Codex's sandbox keeps the commands of a session from writing the store. There

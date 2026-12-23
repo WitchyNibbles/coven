@@ -708,9 +708,10 @@ def _undo_preview(home: Path) -> list[str]:
 def _sandbox_report(home: Path) -> tuple[list[str], bool]:
     """What gets out of the sandbox of a session here, and whether doctor fails for it."""
     folder = Path.cwd()
-    # coven's plugin is installed, so Codex may run its hook, rule or no rule.
-    shell = store_rules.shell_problem(folder)
+    shell = None
     try:
+        # coven's plugin is installed, so Codex may run its hook, rule or no rule.
+        shell = store_rules.shell_problem(home, folder)
         lines, failed = store_rules.report(home, folder, pinned.pinned_coven())
     except CovenError as error:
         lines, failed = [f"Store writes: unknown; {error}"], True

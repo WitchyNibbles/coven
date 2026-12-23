@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import pwd
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -382,6 +383,97 @@ def test_a_folder_behind_the_pinned_programs_does_no_harm(
     assert codex.report() == (["Store writes: without asking"], False)
 
 
+# Codex lets a session write the folders its config adds, too.
+
+
+def _config(codex: Codex, text: str) -> Path:
+    config = codex.home / "config.toml"
+    config.write_text(text)
+    return config
+
+
+def _writable(codex: Codex, root: str | Path) -> None:
+    _config(codex, f"[sandbox_workspace_write]\nwritable_roots = [{json.dumps(str(root))}]\n")
+
+
+@pytest.mark.parametrize("root", ["{home}/tools", "~/tools", "../user-home/tools"])
+def test_a_coven_in_an_extra_writable_folder_gets_no_rule(codex: Codex, root: str) -> None:
+    coven = _program(codex.user_home / "tools/bin/coven")
+    _writable(codex, root.format(home=codex.user_home))
+    codex.answers({_pinned("memory", "save", "x", coven=coven): "allow"})
+
+    assert codex.report(coven) == (
+        [
+            "Store writes: a rule lets a program that Codex can change run outside the sandbox: "
+            f"{coven}"
+        ],
+        True,
+    )
+
+
+def test_a_clone_with_an_extra_writable_folder_in_it_gets_no_rule(
+    codex: Codex, tmp_path: Path
+) -> None:
+    clone = tmp_path / "clone"
+    shim = _shim_of(codex, clone)
+    _writable(codex, clone / "src")
+
+    what = f"the clone {clone} that {shim} starts"
+    assert codex.report(shim)[0] == [f"Store writes: no rule for {what}, which Codex could change"]
+
+
+def test_a_pinned_program_in_an_extra_writable_folder_fails(codex: Codex) -> None:
+    _writable(codex, codex.system)
+
+    assert codex.report() == ([_open_program(codex.system / "python3")], True)
+
+
+def test_a_path_folder_that_the_config_makes_writable_is_a_problem(
+    fish: Codex, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    tools = tmp_path / "tools"
+    _search(monkeypatch, fish, tools)
+    assert _problem(fish) is None
+
+    _writable(fish, tools)
+
+    assert _problem(fish) == _chosen(tools)
+
+
+@pytest.mark.parametrize(
+    "text", ["", "[sandbox_workspace_write]\nnetwork_access = true\n", 'model = "x"\n']
+)
+def test_a_config_without_extra_folders_changes_nothing(codex: Codex, text: str) -> None:
+    _config(codex, text)
+    codex.answers({SAVE: "allow"})
+
+    assert codex.report() == (["Store writes: without asking"], False)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[sandbox_workspace_write\n",
+        "sandbox_workspace_write = 1\n",
+        '[sandbox_workspace_write]\nwritable_roots = "/opt"\n',
+        "[sandbox_workspace_write]\nwritable_roots = [1]\n",
+    ],
+)
+def test_a_config_that_cannot_be_read_is_said(codex: Codex, text: str) -> None:
+    config = _config(codex, text)
+    codex.answers({SAVE: "allow"})
+
+    with pytest.raises(CovenError, match=f"writable_roots of {re.escape(str(config))}"):
+        codex.report()
+
+
+def test_a_config_that_is_a_folder_is_said(codex: Codex) -> None:
+    (codex.home / "config.toml").mkdir()
+
+    with pytest.raises(CovenError, match="Is a directory"):
+        codex.report()
+
+
 def test_a_changeable_program_is_said_without_a_coven_too(codex: Codex) -> None:
     (codex.system / "git").unlink()
     (codex.system / "git").symlink_to(codex.project / "git")
@@ -536,7 +628,7 @@ def _search(monkeypatch: pytest.MonkeyPatch, codex: Codex, *entries: str | Path)
 
 
 def _problem(codex: Codex) -> str | None:
-    return store_rules.shell_problem(codex.project)
+    return store_rules.shell_problem(codex.home, codex.project)
 
 
 @pytest.mark.parametrize(
@@ -710,7 +802,10 @@ def test_a_folder_of_the_home_folder_is_left_to_a_project_folder(
 
     line = _planted(entry) if taken else _chosen(entry)
 
-    assert store_rules.shell_problem(fish.user_home) == f"{line}; run this from a project folder"
+    assert (
+        store_rules.shell_problem(fish.home, fish.user_home)
+        == f"{line}; run this from a project folder"
+    )
 
 
 @pytest.mark.parametrize(
@@ -725,7 +820,9 @@ def test_a_project_folder_is_not_offered_where_it_would_not_help(
     _program(fish.system / "bash")
     _search(monkeypatch, fish, entry.format(scratch=scratch), fish.system)
 
-    assert store_rules.shell_problem(fish.user_home) == _chosen(where.format(scratch=scratch))
+    assert store_rules.shell_problem(fish.home, fish.user_home) == _chosen(
+        where.format(scratch=scratch)
+    )
 
 
 # A shim written by `coven setup` in a clone starts that clone when no plugin is installed.
