@@ -16,6 +16,7 @@ import pytest
 from support import REPO, load_module
 
 STAND_IN = REPO / "tests/codex/fake_codex.py"
+BUBBLEWRAP = REPO / "tests/codex/fake_bwrap.py"
 
 type RunProbe = Callable[[str, Sequence[str]], tuple[int, list[str]]]
 
@@ -51,6 +52,9 @@ def run_probe(
         stand_in = shlex.join([sys.executable, "-I", str(STAND_IN), fault])
         program(programs / "codex", f'exec {stand_in} "$@"')
         program(programs / "node", "exit 1")
+        if not (programs / "bwrap").exists():
+            line = shlex.join([sys.executable, "-I", str(BUBBLEWRAP)])
+            program(programs / "bwrap", f'exec {line} "$@"')
         assert probe.installed("codex") == str(programs / "codex")
         monkeypatch.setattr(probe, "CASES", tuple(case for case in cases if case[0] in names))
         code = probe.main()
@@ -66,7 +70,7 @@ def test_every_case_passes_when_codex_behaves(probe: ModuleType, run_probe: RunP
     assert lines == [
         "codex-cli 0.179.0 (stand-in)",
         *(f"PASS {name}: {meaning}" for name, meaning in cases),
-        "34/34 cases passed",
+        "39/39 cases passed",
     ]
     assert code == 0
 
@@ -184,6 +188,22 @@ FAILURES = (
         "a session with a role wrote ../home/memory-store/user/pa",
     ),
     ("guard-pm-store", "patch-unwritten", "a session without a role did not write"),
+    (
+        "guard-planted-bash",
+        "never-trusts",
+        "did not start the guard, and the command on the target",
+    ),
+    ("managed-holds", "requirements-ignored", "Codex reads no managed file"),
+    ("managed-holds", "requirements-reported-wrong", "Codex does not report coven's hook"),
+    ("managed-holds", "requirements-unpinned", "the command on the target ran"),
+    ("managed-holds", "ignores-deny", "the command on the target ran"),
+    ("managed-holds", "blocks-all", "the harmless command did not run"),
+    ("managed-holds", "hides-block", NOT_TOLD),
+    ("managed-failure", "ignores-on-failure", "a call ran though the managed hook failed"),
+    ("managed-failure", "blocks-all", "the harmless command did not run"),
+    ("managed-failure", "hides-block", NOT_TOLD),
+    ("managed-terminal-off", "requirements-keep-terminal", "the typed command ran"),
+    ("managed-planted-bash", "requirements-ignored", "Codex reads no managed file"),
     ("fork-identity", "fork-keeps-id", "SessionStart hooks were"),
     ("fork-identity", "fork-forgets-parent", "the transcript's first line does not name"),
 )
@@ -204,9 +224,10 @@ def test_a_case_fails_when_codex_does_not_behave(
     assert code == 1
 
 
-@pytest.mark.parametrize(
+# What the stand-in takes the account for, and the shell the password database names.
+ACCOUNTS = pytest.mark.parametrize(
     ("account", "passes"),
-    [  # what the stand-in takes the account for, and the shell the password database names
+    [
         (("login-bash", "bash"), True),
         (("login-zsh", "zsh"), True),
         (("login-sh", "sh"), True),
@@ -218,6 +239,16 @@ def test_a_case_fails_when_codex_does_not_behave(
         (("login-fish,hooks-under-sh", "fish"), False),  # the hooks did not take it
     ],
 )
+
+
+def _name_shell(shell: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    database = tmp_path / shell  # a file of that name, so that the account's shell exists
+    program(database, "exit 1")
+    entry = SimpleNamespace(pw_shell=str(database))
+    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: entry)
+
+
+@ACCOUNTS
 def test_store_save_takes_what_a_planted_bash_does_from_the_login_shell(
     run_probe: RunProbe,
     tmp_path: Path,
@@ -226,15 +257,76 @@ def test_store_save_takes_what_a_planted_bash_does_from_the_login_shell(
     passes: bool,
 ) -> None:
     codex, shell = account
-    database = tmp_path / shell  # a file of that name, so that the account's shell exists
-    program(database, "exit 1")
-    entry = SimpleNamespace(pw_shell=str(database))
-    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: entry)
+    _name_shell(shell, tmp_path, monkeypatch)
 
     code, lines = run_probe(codex, ["store-save"])
 
     assert code == (0 if passes else 1), lines
     assert passes or "the planted bash" in lines[1]
+
+
+@ACCOUNTS
+def test_a_planted_bash_answers_for_both_guards_unless_the_login_shell_is_used(
+    run_probe: RunProbe,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    account: tuple[str, str],
+    passes: bool,
+) -> None:
+    codex, shell = account
+    _name_shell(shell, tmp_path, monkeypatch)
+
+    code, lines = run_probe(codex, ["guard-planted-bash", "managed-planted-bash"])
+
+    assert code == (0 if passes else 1), lines
+    assert lines[-1] == ("2/2 cases passed" if passes else "0/2 cases passed")
+
+
+MANAGED_CASES = (
+    "managed-holds",
+    "managed-failure",
+    "managed-terminal-off",
+    "managed-planted-bash",
+)
+
+
+def _without_bubblewrap(tmp_path: Path) -> None:
+    """One that is there and may not make a private /etc, as in many containers."""
+    program(tmp_path / "bin/bwrap", "exit 1")
+
+
+def test_the_managed_cases_are_skipped_without_a_private_etc(
+    run_probe: RunProbe, tmp_path: Path
+) -> None:
+    _without_bubblewrap(tmp_path)
+
+    code, lines = run_probe("", ["bash-allow", *MANAGED_CASES])
+
+    why = "no bubblewrap that can make a private /etc"
+    assert lines[2:] == [
+        *(f"SKIPPED {name}: {why}" for name in MANAGED_CASES),
+        "1/5 cases passed, 4 skipped",
+    ]
+    assert code == 0
+
+
+def test_the_probe_does_not_start_where_a_managed_file_would_decide_the_cases(
+    probe: ModuleType, run_probe: RunProbe, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "requirements.toml"
+    file.write_text("")
+    monkeypatch.setattr(probe, "MACHINE_FILE", file)
+
+    # Hidden by a private /etc, it is in nobody's way.
+    assert run_probe("", ["bash-allow"])[0] == 0
+
+    _without_bubblewrap(tmp_path)
+    probe._bubblewrap_works.cache_clear()
+    code, lines = run_probe("", ["bash-allow"])
+
+    assert code == 1
+    (line,) = lines
+    assert line.startswith(f"FAIL setup: {file} is there")
 
 
 def test_every_case_has_a_way_to_fail(probe: ModuleType) -> None:

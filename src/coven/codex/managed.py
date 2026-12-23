@@ -157,13 +157,14 @@ def problems(
     one line per reason. `requirements` is what Codex reports of the file."""
     if requirements is None:
         return [f"Codex reads no {root / FILE}"]
-    found = [
-        _handler_problem(requirements, root),
-        _pin_problem(requirements, root),
-        _copy_problem(package, root / COPY),
-        _owner_problem(root),
-    ]
-    return [problem for problem in found if problem is not None]
+    files = (_copy_problem(package, root / COPY), _owner_problem(root))
+    return [*reported_problems(requirements, root / FILE), *filter(None, files)]
+
+
+def reported_problems(requirements: Mapping[str, object], file: Path = ROOT / FILE) -> list[str]:
+    """How what Codex reports of `file` differs from what coven's text asks for."""
+    found = (_handler_problem(requirements, file), _pin_problem(requirements, file))
+    return list(filter(None, found))
 
 
 def _records(raw: object) -> list[dict[str, object]]:
@@ -175,19 +176,19 @@ def _groups(requirements: Mapping[str, object]) -> list[dict[str, object]]:
     return _records(hooks.get("PreToolUse")) if isinstance(hooks, dict) else []
 
 
-def _handler_problem(requirements: Mapping[str, object], root: Path) -> str | None:
+def _handler_problem(requirements: Mapping[str, object], file: Path) -> str | None:
     for group in _groups(requirements):
         for handler in _records(group.get("hooks")):
             reported = {name: handler.get(name) for name in HANDLER}
             if group.get("matcher") is None and reported == HANDLER:
                 return None
     return (
-        f"Codex does not report coven's hook from {root / FILE}: a PreToolUse hook without a "
+        f"Codex does not report coven's hook from {file}: a PreToolUse hook without a "
         "matcher, with coven's command, timeout and onFailure"
     )
 
 
-def _pin_problem(requirements: Mapping[str, object], root: Path) -> str | None:
+def _pin_problem(requirements: Mapping[str, object], file: Path) -> str | None:
     reported = requirements.get("featureRequirements")
     pinned = reported if isinstance(reported, dict) else {}
     missing = [
@@ -197,7 +198,7 @@ def _pin_problem(requirements: Mapping[str, object], root: Path) -> str | None:
     ]
     if not missing:
         return None
-    return f"{root / FILE}: [features] does not pin {', '.join(missing)}"
+    return f"{file}: [features] does not pin {', '.join(missing)}"
 
 
 def _copy_problem(package: Path, copy: Path) -> str | None:

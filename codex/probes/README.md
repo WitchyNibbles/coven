@@ -2,14 +2,16 @@
 
 Checks what the installed Codex CLI does with hooks, tool denial, custom roles,
 child agents, resume and fork. It also checks what a failed hook does, what a
-plugin's hooks need before they run, which calls no `PreToolUse` hook sees, and
-what the sandbox protects. Run it from the repo root:
+plugin's hooks need before they run, which calls no `PreToolUse` hook sees,
+what the sandbox protects, and what coven's production guard stops, from the
+plugin and from `/etc/codex`. Run it from the repo root:
 
 ```sh
 uv run python codex/probes/native_runtime.py
 ```
 
-It needs Linux, `codex` and `node` on `PATH`, and a minute or two. It needs no
+It needs Linux, `codex` and `node` on `PATH`, and a few minutes. With bubblewrap
+(`bwrap`) it runs all the cases, without it all but the managed ones. It needs no
 login and spends no quota. The results recorded so far are from Codex CLI 0.179.0,
 in [the capability report](../../docs/research/2026-12-20-codex-native-capabilities.md).
 
@@ -21,6 +23,9 @@ One line per case, then a count. It exits 1 if any case fails.
 stopped. A line that starts with `NOT BLOCKED` passes when the call ran, and one
 with `NOT SEEN` passes when something ran that no `PreToolUse` hook was shown.
 These are gaps a guard on Codex has to live with or close.
+
+`SKIPPED` means the case did not run, and says why. It counts as neither passed nor
+failed.
 
 A `NOTE refused an outbound request` line means the CLI tried to reach a host
 other than the probe. The probe refused it, and the case fails. Check the config in
@@ -40,9 +45,14 @@ Each case gets new scratch directories under the system temporary directory, wit
 their own `HOME`, `CODEX_HOME`, project and hook, and removes them afterwards. The
 CLI gets only the variables the probe sets, a fake key and a provider on
 `127.0.0.1`. Your `~/.codex`, login and settings are not used, and a running Codex
-daemon is not contacted. The machine's `/etc/codex` is still read, since a scratch
-`HOME` and `CODEX_HOME` do not hide it: a `requirements.toml` there changes the
-results.
+daemon is not contacted.
+
+A scratch `HOME` and `CODEX_HOME` do not hide the machine's `/etc/codex`, and a
+`requirements.toml` there changes the results. So with bubblewrap every run of the
+CLI gets a private `/etc`, with a scratch folder as its `/etc/codex`. The real one is
+neither read nor written. Without bubblewrap, or where it may not make a private
+`/etc`, as in many containers, the probe stops before the first case when
+`/etc/codex/requirements.toml` exists.
 
 Hook trust is bypassed for the scratch hooks alone. The `plugin-*` cases do not
 bypass it. They install a plugin into the scratch home and trust its hooks there,
@@ -64,6 +74,32 @@ is bash, zsh or sh.
 and plants `sh`, `python3` and `git` first on Codex's `PATH`. The hook starts
 with a fixed `PATH`, so none of them may run in it, and the model must still get
 the memory. It needs Python 3.12 or later as `python3` in that `PATH`.
+
+`mcp-names` calls tools of scratch MCP servers whose names Codex changes, and
+compares the name a hook is told with the one the gate expects. `patch-paths` does
+the same for the files that patches write and images open.
+
+The `guard-*` cases install coven's own package, trust its hooks and give the
+scratch store a target. `guard-target` runs a command and an MCP tool on the target,
+which the guard must refuse. `guard-allow` runs harmless calls, and the same two with
+an approval in the store, which must run. `guard-pm-store` writes the store and the
+Codex home from a session with a role, which must be refused, and from one without.
+They need `git`, and Python 3.12 or later as `python3` in the hook's `PATH`.
+
+The `managed-*` cases install no plugin. They run the command that `coven codex
+doctor` prints, without `sudo`, in the private `/etc`, and check that Codex reports the
+hook as doctor expects it. They also need Python 3.12 or later as `/usr/bin/python3`.
+
+- `managed-holds`: the guard still refuses the target when a trusted project and the
+  user's config switch hooks off, with `--disable hooks` and with
+  `--ignore-user-config`.
+- `managed-failure`: no call runs while the managed script crashes, takes too long or
+  is missing.
+- `managed-terminal-off`: nothing can be typed into a running shell.
+
+`guard-planted-bash` and `managed-planted-bash` plant a `bash` first on Codex's `PATH`
+that answers for the guard. With a login shell other than bash, zsh or sh, the command
+on the target then runs, and the cases expect that.
 
 `sandbox-protects` runs its command a second time with `danger-full-access`, to
 show that the command works when nothing stops it. It writes only inside the
@@ -87,4 +123,6 @@ instructions before a cleanup starts can skip it too.
 - `native_provider.py`: the scripted provider and what it answers.
 - `native_checks.py`: what each observation must show.
 
-The unit tests are in `tests/codex/test_native_probe.py` and do not need Codex.
+The unit tests are in `tests/codex/test_native_probe.py`. The cases themselves are
+tested in `tests/codex/test_native_probe_cases.py`, with stand-ins for `codex` and
+`bwrap`. Neither needs Codex.

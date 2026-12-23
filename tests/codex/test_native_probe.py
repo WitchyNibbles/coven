@@ -1348,9 +1348,9 @@ def test_the_home_hook_records_its_own_home(probe: ModuleType, tmp_path: Path) -
     assert event["probe_home"] == os.environ.get("HOME")
 
 
-def test_the_probe_runs_34_cases_with_distinct_names(probe: ModuleType) -> None:
+def test_the_probe_runs_39_cases_with_distinct_names(probe: ModuleType) -> None:
     names = [name for name, _case, _meaning in probe.CASES]
-    assert len(names) == len(set(names)) == 34
+    assert len(names) == len(set(names)) == 39
 
 
 def test_an_app_server_error_fails_its_case_and_the_rest_still_run(
