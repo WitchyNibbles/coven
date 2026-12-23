@@ -242,7 +242,7 @@ prefix_rule(pattern = ["/usr/bin/env", "PATH=/opt/homebrew/bin:/usr/local/bin:/u
 
 Doctor checks the `PATH` folders up to the first one that holds `bash`, for the terminal you run it in; it does not see a program that `PATH` finds only in a later folder, or what your startup files themselves run.
 
-The hook's `python3` is the first one in the pinned folders, so that is the one doctor checks; with none there, or an old one, it says that the hook skips the memory block until there is one.
+The hook's `python3` is the first one in the pinned folders, so that is the one doctor checks; with none there, or an old one, it says that the hook skips the memory block until the first one there is 3.12 or later.
 
 Undo prints `rm <CODEX_HOME>/rules/coven.rules` when that file exists.
 

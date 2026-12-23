@@ -32,6 +32,7 @@ SEARCHED: str = pinned.PINNED_PATH
 ROOT_MARKER: str = ".git"  # what makes a folder the root of its project
 # What doctor adds where a session in the home folder could write what one in a project cannot.
 FROM_A_PROJECT: Final = "; run this from a project folder"
+PYTHON_NEEDED: Final = "{}.{} or later".format(*PYTHON_MINIMUM)
 # The login shells Codex 0.179.0 uses as they are (`shell-command/src/shell_detect.rs`).
 LOGIN_SHELLS: Final = ("bash", "zsh", "sh")
 
@@ -209,8 +210,7 @@ def python_problem() -> str | None:
     python = shutil.which("python3", path=SEARCHED)
     if python is not None and _recent(python):
         return None
-    minimum = "{}.{}".format(*PYTHON_MINIMUM)
-    return f"the first python3 in {SEARCHED} is not {minimum} or later, or there is none"
+    return f"the first python3 in {SEARCHED} is not {PYTHON_NEEDED}, or there is none"
 
 
 def has_git() -> bool:

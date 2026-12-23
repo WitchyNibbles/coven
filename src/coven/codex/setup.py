@@ -721,7 +721,8 @@ def _hook_problems(home: Path, source: Source) -> list[str]:
     """Why sessions would not get the shared memory, one line per reason."""
     found = []
     if python := store_rules.python_problem():  # the hook starts with the pinned PATH
-        found.append(f"{python}; the hook skips the memory block until the first one there is")
+        until = f"until the first one there is {store_rules.PYTHON_NEEDED}"
+        found.append(f"{python}; the hook skips the memory block {until}")
     try:
         expected = hook_state.expected_keys(source.root / PACKAGE)
         state = hook_state.load(home, (home, Path.cwd()))
