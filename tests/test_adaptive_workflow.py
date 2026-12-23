@@ -285,15 +285,9 @@ def test_the_docs_say_when_the_pm_may_choose_the_route_and_how_to_stop_it() -> N
     assert "To keep a task on the full pipeline, say so in the task." in text
     assert (
         "With no mark, the PM may still choose this workflow for a small, low-risk task: one "
-        "cohesive change with clear acceptance criteria that a revert undoes. Never for a "
-        "production step, a change to permissions or security, anything that changes saved data, "
-        "or a task that asks for the full pipeline."
+        "cohesive change with clear acceptance criteria that a revert undoes."
     ) in text
-    assert (
-        "A task chosen this way keeps one independent review of the whole change, also when the PM "
-        "does the work itself, and `DONE` names the choice. When it outgrows these limits, it goes "
-        "back to full SDD."
-    ) in text
+    assert " ".join(OWN_CHOICE[1:]).format(sdd="full SDD") in text
     assert "the default, which stays for every task that is not small and low-risk" in text
 
 

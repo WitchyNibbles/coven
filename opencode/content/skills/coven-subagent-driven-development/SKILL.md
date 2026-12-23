@@ -71,8 +71,8 @@ digraph process {
     subgraph cluster_per_task {
         label="Per Task";
         "Dispatch implementer subagent (./implementer-prompt.md)" [shape=box];
-        "Implementer asks questions?" [shape=diamond];
-        "Answer questions, provide context" [shape=box];
+        "Implementer stops with a question?" [shape=diamond];
+        "Answer it, re-dispatch" [shape=box];
         "Implementer implements, tests, commits, self-reviews" [shape=box];
         "Generate review package, dispatch task reviewer (./task-reviewer-prompt.md)" [shape=box];
         "Spec ✅ and quality approved?" [shape=diamond];
@@ -97,10 +97,10 @@ digraph process {
     "Use superpowers-finishing-a-development-branch" [shape=box style=filled fillcolor=lightgreen];
 
     "Setup: worktree, ledger check, read plan, pre-flight review" -> "Dispatch implementer subagent (./implementer-prompt.md)";
-    "Dispatch implementer subagent (./implementer-prompt.md)" -> "Implementer asks questions?";
-    "Implementer asks questions?" -> "Answer questions, provide context" [label="yes"];
-    "Answer questions, provide context" -> "Implementer implements, tests, commits, self-reviews";
-    "Implementer asks questions?" -> "Implementer implements, tests, commits, self-reviews" [label="no"];
+    "Dispatch implementer subagent (./implementer-prompt.md)" -> "Implementer stops with a question?";
+    "Implementer stops with a question?" -> "Answer it, re-dispatch" [label="yes"];
+    "Answer it, re-dispatch" -> "Implementer implements, tests, commits, self-reviews";
+    "Implementer stops with a question?" -> "Implementer implements, tests, commits, self-reviews" [label="no"];
     "Implementer implements, tests, commits, self-reviews" -> "Generate review package, dispatch task reviewer (./task-reviewer-prompt.md)";
     "Generate review package, dispatch task reviewer (./task-reviewer-prompt.md)" -> "Spec ✅ and quality approved?";
     "Spec ✅ and quality approved?" -> "Append completion to ledger, mark todo complete" [label="yes"];
@@ -354,10 +354,6 @@ Implementer subagents report one of four statuses. Handle each appropriately:
 4. If the plan itself is wrong, rule on the correction, ledger it, and re-dispatch with the ruling carried in the dispatch
 
 **Never** ignore an escalation or force the same model to retry without changes. If the implementer said it's stuck, something needs to change.
-
-If the implementer asks questions — before starting or mid-task — answer
-clearly and completely, provide additional context if needed, and don't
-rush it into implementation.
 
 ### 3. Review the task
 
@@ -613,7 +609,7 @@ Task 2: Recovery modes
 
 [Run task-brief for Task 2; dispatch the implementer (`subagent`, `agent: "implementer"`) with brief + report paths + context; ledger its `sessionID`; `await_agents` on it]
 
-Implementer: [No questions]
+Implementer: [Later]
   - Added verify/repair modes
   - 8/8 tests passing
   - Committed

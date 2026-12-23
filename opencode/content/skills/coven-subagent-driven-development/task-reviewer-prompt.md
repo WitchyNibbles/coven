@@ -222,7 +222,7 @@ subagent (agent: reviewer):
   are already in this template)
 - `[REPORT_FILE]` — REQUIRED: the file the implementer wrote its detailed
   report to; one path per task when several tasks are reviewed as one package
-- `[BASE_SHA]` — commit before this task
+- `[BASE_SHA]` — commit before this task, or before the first of several
 - `[HEAD_SHA]` — current commit
 - `[DIFF_FILE]` — REQUIRED: the path the controller gives you for the review package it
   wrote (the package never enters the controller's context)

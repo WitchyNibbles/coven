@@ -24,9 +24,15 @@ subagent (agent: implementer):
     [At most 5 lines, each the trap and how to avoid it. With none, leave this
     part out]
 
+    ## Refused Calls
+
+    [In a project manager session: both kinds of the role's "Refused calls" part,
+    word for word, with "report it as BLOCKED" for sending it to the GM. Else
+    leave this part out]
+
     ## Before You Begin
 
-    Read the brief against the code. Three things stop you:
+    Read the brief against the code. Three things stop you, now and while you work:
     - The brief contradicts the code or itself, so that following it would build the wrong thing.
     - The next step is hard to undo: it deletes data, touches production or sends something outside
       this machine.
@@ -147,8 +153,7 @@ subagent (agent: implementer):
     - **Status:** DONE | DONE_WITH_CONCERNS | BLOCKED | NEEDS_CONTEXT
     - Commits created (short SHA + subject)
     - One-line test summary (e.g. "14/14 passing, output pristine")
-    - Choices you made that the brief left open, one line each with the reason, the
-      ones that change behaviour first
+    - The choices of the report, line for line
     - Your concerns, if any
     - The report file path
 

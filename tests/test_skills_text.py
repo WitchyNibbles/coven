@@ -1627,9 +1627,19 @@ def test_the_development_skill_searches_for_traps_before_it_dispatches(harness: 
 @HARNESSES
 def test_the_implementer_template_has_the_optional_traps_after_the_context(harness: str) -> None:
     path = TEMPLATE_FOLDERS[harness] / "implementer-prompt.md"
-    context = section(path, "## Context", "## Before You Begin")
+    context = section(path, "## Context", "## Refused Calls")
     assert "## Known traps" in context
     assert "leave this part out" in context
+
+
+@HARNESSES
+def test_the_implementer_template_has_a_place_for_the_two_kinds_of_refusal(harness: str) -> None:
+    path = TEMPLATE_FOLDERS[harness] / "implementer-prompt.md"
+    assert (
+        '## Refused Calls [In a project manager session: both kinds of the role\'s "Refused calls"'
+        ' part, word for word, with "report it as BLOCKED" for sending it to the GM. Else leave this'
+        " part out]"
+    ) in section(path, "## Known traps", "## Before You Begin")
 
 
 @HARNESSES
@@ -2004,8 +2014,8 @@ FORM_REFUSAL = (
     " refuses, and a second refusal, are the first kind."
 )
 ROLE_AGENTS_REFUSAL = (
-    "Your role agents follow the same rule: say so in their prompts, and a refusal of the first"
-    " kind comes back to you."
+    "Your role agents follow the same rule: put both kinds in their prompts, and a refusal of the"
+    " first kind comes back to you."
 )
 
 
@@ -2021,25 +2031,11 @@ def test_a_pm_tells_a_refusal_about_the_action_from_one_about_the_form(harness: 
 def test_no_older_rule_on_a_refused_command_stands_beside_the_two_kinds(harness: str) -> None:
     text = flat(PM_SOURCES[harness])
     assert text.count("not retried or rephrased") == 1
-    assert "When a refusal names parts" not in text
     assert "names parts of a mixed line" not in text
-    assert "the other parts are the first kind" not in text
     assert (
         "For a production step, do not rephrase, wrap or reroute a refused command to get around"
         " the refusal, and never route it through a file, a generated script or another tool."
     ) in section(PM_SOURCES[harness], "Production. Any change", "Outside the machine:")
-
-
-@HARNESSES
-def test_only_a_write_to_a_protected_place_is_refused_for_the_action(harness: str) -> None:
-    action = section(PM_SOURCES[harness], "- About the action:", "- About the form:")
-    assert "a write to a protected place" in action
-
-
-@HARNESSES
-def test_a_way_the_message_shows_is_taken_though_it_names_the_gm_too(harness: str) -> None:
-    form = section(PM_SOURCES[harness], "- About the form:", "Your role agents follow")
-    assert "even when it also says to ask the GM" in form
 
 
 def test_the_changelog_says_the_two_kinds_as_the_role_does() -> None:
@@ -2204,8 +2200,18 @@ def test_the_worked_example_stops_on_a_contradiction(harness: str, redispatch: s
     assert "user or system level" not in example
 
 
+@HARNESSES
+def test_no_step_waits_for_questions_before_the_work_starts(harness: str) -> None:
+    text = flat(SDD_SOURCES[harness])
+    assert "asks questions" not in text
+    assert "[No questions]" not in text
+    asks = '"Implementer stops with a question?"'
+    assert f'{asks} -> "Answer it, re-dispatch" [label="yes"];' in text
+
+
 THREE_REASONS_TO_STOP = (
-    "## Before You Begin Read the brief against the code. Three things stop you:"
+    "## Before You Begin Read the brief against the code. Three things stop you, now and while you"
+    " work:"
     " - The brief contradicts the code or itself, so that following it would build the wrong thing."
     " - The next step is hard to undo: it deletes data, touches production or sends something"
     " outside this machine."
@@ -2264,7 +2270,7 @@ def test_the_implementer_lists_its_choices_in_the_report_and_the_reply(harness: 
     report = section(path, "## Report Format", "Then report back with ONLY")
     assert f"{CHOICES_LINE} - Any issues or concerns" in report
     reply = section(path, "Then report back with ONLY", "If BLOCKED or NEEDS_CONTEXT, put")
-    assert f"{CHOICES_LINE} - Your concerns, if any" in reply
+    assert "- The choices of the report, line for line - Your concerns, if any" in reply
     assert "**Status:** DONE | DONE_WITH_CONCERNS | BLOCKED | NEEDS_CONTEXT" in reply
     assert (
         "Then report back with ONLY (under 15 lines, not counting the choices — the detail lives"
@@ -2347,8 +2353,8 @@ HEAD_PARENT_AS_A_BASE = re.compile(
 def test_a_review_starts_at_the_merge_base_or_the_commit_before_the_task(harness: str) -> None:
     text = flat(REVIEW_SKILLS[harness])
     assert (
-        "BASE_SHA=$(git merge-base origin/main HEAD) # for one task: the commit recorded before"
-        " the task HEAD_SHA=$(git rev-parse HEAD)"
+        "# origin/main: your default branch. For one task: the commit recorded before the task"
+        " BASE_SHA=$(git merge-base origin/main HEAD) HEAD_SHA=$(git rev-parse HEAD)"
     ) in text
     assert "BASE_SHA=a7981ec # the commit recorded before Task 2 HEAD_SHA=" in text
 

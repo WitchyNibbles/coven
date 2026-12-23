@@ -272,21 +272,6 @@ def test_the_first_message_is_the_planned_one(rig: Rig) -> None:
     )
 
 
-def test_the_default_arm_asks_for_the_full_pipeline_where_the_other_has_its_marker(
-    rig: Rig,
-) -> None:
-    task = rig.task("bugfix")
-
-    default = rig.play.brief(task, 1, "default", Path("/work"))
-    adaptive = rig.play.brief(task, 1, "adaptive", Path("/work"))
-
-    line = "\n\nRun task 1 with the full pipeline.\n\nTasks, word for word:\n"
-    assert line in default
-    assert default == adaptive.replace(
-        "Execution strategy: adaptive (task 1)", "Run task 1 with the full pipeline."
-    )
-
-
 def test_a_later_text_of_the_default_arm_asks_for_the_full_pipeline(rig: Rig) -> None:
     task = rig.task("maintenance")
 

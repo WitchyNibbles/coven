@@ -75,8 +75,8 @@ OpenCode override follows by hand with its new hash, and `opencode/content/` is 
   >   Bash call, or write out the folder of the `cd`. A part that the message refuses, and a second
   >   refusal, are the first kind.
   >
-  > Your role agents follow the same rule: say so in their prompts, and a refusal of the first kind
-  > comes back to you.
+  > Your role agents follow the same rule: put both kinds in their prompts, and a refusal of the first
+  > kind comes back to you.
 
   The parts of a mixed line that do need approval still go to the GM as today. Keep "Do not rephrase,
   wrap or reroute a refused command to get around the refusal, and never route it through a file, a
@@ -161,7 +161,8 @@ OpenCode override follows by hand with its new hash, and `opencode/content/` is 
 - [ ] **Three reasons to stop** in `implementer-prompt.md`. The heading "Before You Begin" stays, and its
   text, the "While you work" paragraph and the "STOP and escalate when" list become one rule:
 
-  > Read the brief against the code. Three things stop you:
+  > Read the brief against the code. Three things stop you, now and while you
+  > work:
   > - The brief contradicts the code or itself, so that following it would build the wrong thing.
   > - The next step is hard to undo: it deletes data, touches production or sends something outside
   >   this machine.
