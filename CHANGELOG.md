@@ -14,6 +14,9 @@
   merge that base into its own feature branch. The hook refuses `git pull`. Fetch and merge in
   separate commands. **Before going back to 0.4.0**, remove `pm_base_merge` from the config or
   run `coven setup --undo` with the newer version. Version 0.4.0 stops on an unknown key.
+- The CI workflow reads `COVEN_CHECK_STAGE_TIMEOUT` from the repository's variables, so a suite that
+  needs more than an hour can have a longer limit without editing the workflow. `coven project`
+  shows the new line as drift until you install it again.
 - Experimental: `coven:adaptive-development`, a second way for a project manager to run a task. It
   picks direct work, one owner with review, parallel delegation or the full pipeline by risk and
   dependencies. It is off unless the general manager marks a task for it; every other task runs as

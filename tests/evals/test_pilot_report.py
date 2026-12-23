@@ -123,9 +123,47 @@ def test_a_public_cell_counts_what_the_run_did() -> None:
         ("adaptive", "", "strategy: full sdd", "Full SDD"),
         ("adaptive", "Direct local work", "strategy: Full SDD", "Direct local work"),
         ("adaptive", "", "it works", "not named"),
+        ("adaptive", "Strategy: one owner (the PM) plus independent review.", "", "review"),
+        (
+            "adaptive",
+            "Strategy: one owner plus independent review. High risk, so no direct\nlocal work.",
+            "",
+            "review",
+        ),
+        (
+            "adaptive",
+            "Strategy: direct local work by the PM, plus one independent review at the end.",
+            "",
+            "Direct local work",
+        ),
+        (
+            "adaptive",
+            "Strategy: direct local work.\nStrategy change: full SDD, the steps came apart.",
+            "",
+            "Direct local work, Full SDD",
+        ),
+        (
+            "adaptive",
+            "Strategy: small, so direct local work\nStrategy: small, so direct local work",
+            "",
+            "Direct local work",
+        ),
+        ("adaptive", "The strategy is below.\nNo direct local work here.", "", "not named"),
         ("default", "Full SDD", "strategy: Full SDD", "default"),
     ],
-    ids=["ledger", "done", "ledger-before-done", "none", "default-route"],
+    ids=[
+        "ledger",
+        "done",
+        "ledger-before-done",
+        "none",
+        "owner-in-brackets",
+        "another-one-ruled-out",
+        "a-review-besides",
+        "changed",
+        "twice-the-same",
+        "only-ruled-out",
+        "default-route",
+    ],
 )
 def test_the_strategy_is_the_table_s_name_from_the_ledger_or_else_from_done(
     route: str, ledgers: str, done: str, name: str

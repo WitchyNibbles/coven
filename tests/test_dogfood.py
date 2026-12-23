@@ -51,6 +51,14 @@ def test_workflow_template_runs_the_installed_check():
     assert "python3 .coven/check.py full" in text
 
 
+def test_workflow_takes_the_stage_limit_from_a_repository_variable():
+    # An unset variable reads as an empty string, and check.py keeps its default for that.
+    assert (
+        "          COVEN_CHECK_STAGE_TIMEOUT: ${{ vars.COVEN_CHECK_STAGE_TIMEOUT }}\n"
+        in step_named("Run the full check")
+    )
+
+
 MOD_MANIFEST = "hashFiles('**/.claude-plugin/plugin.json') != ''"
 
 

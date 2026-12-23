@@ -46,6 +46,8 @@ not run on this workflow.
 
 ## Status
 
-This is an opt-in pilot. No live comparison has shown a quality or cost advantage yet. See the
+This is an opt-in pilot. In [twelve runs](research/2026-12-23-adaptive-pilot.md), one for each of six
+small tasks on each workflow, both solved every task and the adaptive one cost 40% less. That is too
+few runs to change the default. See the
 [experiment design](specs/2026-12-20-adaptive-autonomous-harness-design.md) and the
 [research report](research/2026-12-20-frontier-agent-development-workflows.md).
