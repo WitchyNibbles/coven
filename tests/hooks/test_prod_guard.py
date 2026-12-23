@@ -4270,6 +4270,71 @@ def test_pm_may_name_claude_as_data_beside_a_redirect(run: Run, store: Path, com
     assert proc.returncode == 0, proc.stderr
 
 
+WRITER_BESIDE_A_REDIRECT = [
+    "coven approve<f x",
+    "coven approve <f x",
+    "coven approve x<f",
+    "coven<f approve x",
+    "coven setup>/dev/null",
+    "coven setup>>out",
+    "coven setup&>out",
+    "coven setup>|out",
+    ">|out coven setup",
+    "coven>|out setup",
+    "coven setup 2>out",
+    "coven 2>&1 setup",
+    "coven setup 0<f",
+    "coven setup<&3",
+    "coven setup<(cat f)",
+    "coven setup<<<yes",
+    "coven memory save>/dev/null x",
+    "coven memory>/dev/null save x",
+    "coven codex setup>f",
+    "coven codex<f setup",
+    "cd x && coven setup>out",
+    "env coven setup>out",
+    "nohup>out coven setup",
+    "/opt/bin/coven setup>out",
+    "'coven' 'setup'>out",
+    "bash -c 'coven setup>out'",
+    "bash<<<'coven setup'",
+    "x=$(coven setup<f)",
+    "python3 -m coven setup>out",
+    "python3 -m coven>out setup",
+    "uv run coven setup>out",
+]
+WRITER_AS_DATA_BESIDE_A_REDIRECT = [
+    "coven pm status>out",
+    "coven status 2>&1 | head",
+    "coven guard explain --file x>out",
+    "coven guard explain 'coven setup'>out",
+    "coven memory search setup<f>out",
+    "coven codex doctor>|out",
+    "uv run coven codex doctor&>out",
+    "rg 'coven approve'<f",
+    "rg '<coven> approve' src",
+    "echo coven approve>out",
+    "git commit -m 'coven approve<f is refused'",
+    "cat<coven",
+    "coven-tools setup>out",
+]
+
+
+@pytest.mark.parametrize("command", WRITER_BESIDE_A_REDIRECT)
+def test_pm_cannot_run_a_coven_writer_beside_a_redirect(
+    run: Run, store: Path, command: str
+) -> None:
+    assert_pm_refused_gm_not(run, command, "cannot run coven")
+
+
+@pytest.mark.parametrize("command", WRITER_AS_DATA_BESIDE_A_REDIRECT)
+def test_pm_may_run_or_name_the_rest_of_coven_beside_a_redirect(
+    run: Run, store: Path, command: str
+) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
 # The added reads are linear: a line of 4n words of each shape takes about 4 times as long as one
 # of n words (a quadratic read takes 16 times). The test asserts that growth, not a wall-clock
 # bound, so that a loaded machine does not flake it; the best of a few runs drops a noisy one. The
@@ -4294,6 +4359,13 @@ def test_the_added_reads_are_linear_on_a_long_line(shape: str) -> None:
     small = best_decision_time(LINE_SHAPES[shape](SMALL))
     large = best_decision_time(LINE_SHAPES[shape](LARGE))
     assert large < 8 * small + 0.05, f"{shape}: {small:.2f} s for {SMALL} words, {large:.2f} s"
+
+
+@pytest.mark.parametrize("word", ["<f", "<f ", "A=1 "])
+def test_the_coven_writer_check_is_linear_on_a_long_line(word: str) -> None:
+    small = best_time(lambda: pg._coven_writer(word * SMALL), 3)
+    large = best_time(lambda: pg._coven_writer(word * LARGE), 3)
+    assert large < 8 * small + 0.05, f"{word!r}: {small:.2f} s for {SMALL} words, {large:.2f} s"
 
 
 @pytest.mark.parametrize("line", ["tmux" + " <f a" * LARGE, "tmux" + " <f" * LARGE])

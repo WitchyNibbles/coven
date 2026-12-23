@@ -6650,9 +6650,12 @@ def _writer_at(
     name, dollar, _ = word.partition("$")
     if dollar and _names_coven(name):
         return UNTOLD_SUBCOMMAND
+    named = _names_coven(word)
+    if not named and not dollar:
+        return None  # before the words after it are read: a long line may have many candidates
     sub = _subcommand(words, index)
-    if not _names_coven(word):
-        return sub if "$" in word and sub in REFUSED_SUBCOMMANDS else None
+    if not named:
+        return sub if sub in REFUSED_SUBCOMMANDS else None
     if sub in REFUSED_SUBCOMMANDS:
         return sub
     untold_by_cut = cut and (sub is None or (sub in NESTED_COMMANDS and not glued))
@@ -6739,10 +6742,8 @@ def _view_writer(text: str) -> str | None:
 
 def _coven_writer(code: str) -> str | None:
     """The refused coven subcommand `code` runs (UNTOLD_SUBCOMMAND when it runs coven with one
-    it does not show), or None. Read with line continuations kept and joined, as the
-    claude-start check reads them."""
-    views = (code, code.replace(LINE_CONTINUATION, ""))
-    return next(filter(None, (_view_writer(view) for view in views)), None)
+    it does not show), or None, in any view of it (`_command_views`)."""
+    return next(filter(None, map(_view_writer, _command_views(code))), None)
 
 
 def _written_by(sub: str) -> str:
