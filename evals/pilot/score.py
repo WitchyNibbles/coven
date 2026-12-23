@@ -78,6 +78,7 @@ class Score:
     solved: bool  # every hidden check passes and no regression
     starting_tests_unreported: bool = False  # on the result; its regressions say nothing then
     checks_cut: tuple[str, ...] = ()  # hidden checks that the time limit cut; they count as failed
+    own_tests_unreported: bool = False  # it has a tests folder; own_tests_pass says nothing then
 
 
 @dataclass(frozen=True)
@@ -168,7 +169,8 @@ def _measured(task: Task, change: _Change, route_note: str) -> Score:
     checks = {check: passed is True for check, passed in results.items()}
     now = run_tests(change.tree, start_tests)
     regressions = tuple(test for test, passed in before.items() if passed and not now.get(test))
-    own = run_tests(change.tree, change.tree / "tests")
+    own_tests = change.tree / "tests"
+    own = run_tests(change.tree, own_tests)
     process = [path for status, path in change.files if _is_process(change, status, path)]
     drift = tuple(
         path
@@ -190,6 +192,8 @@ def _measured(task: Task, change: _Change, route_note: str) -> Score:
         # a box that was cut at its time limit, or code that ends the process of its tests
         starting_tests_unreported=not now,
         checks_cut=tuple(check for check, passed in results.items() if passed is None),
+        # no folder of its own, or a link, is a run without tests and not a doubt
+        own_tests_unreported=not own and own_tests.is_dir() and not own_tests.is_symlink(),
     )
 
 

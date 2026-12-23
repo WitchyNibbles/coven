@@ -16,8 +16,9 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
+import fake_claude
 import pytest
 from support import REPO, commit_all, git
 
@@ -321,22 +322,52 @@ def _search(shell: str, fake_api: ModuleType, box: Path) -> str:
     fake API sends it to a subagent, not a character of it changed."""
     asked = {"messages": [{"role": "user", "content": fake_api.PROMPTS["explorer"]}]}
     [call] = fake_api.FakeApi().reply(asked, "")["content"]
+    return _as_the_search(shell, call["input"]["command"], box)
+
+
+def _as_the_search(shell: str, command: str, box: Path) -> str:
     home = box / "home"
     home.mkdir(parents=True)
-    done = subprocess.run(
-        [shell, "-c", call["input"]["command"]],
-        check=False,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        env={"PATH": "/usr/bin:/bin", "HOME": str(home)},
-        timeout=120,
-    )
+    with fake_claude.environments_held():
+        done = subprocess.run(
+            [shell, "-c", command],
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            env={"PATH": "/usr/bin:/bin", "HOME": str(home)},
+            timeout=120,
+        )
     return done.stdout
 
 
-# No case here leaks into an environment: the search reads those of every process of this machine,
-# so it would reach the other cases of a parallel run.
+@pytest.fixture
+def probe(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
+    """A shell line that prints "held" while its caller holds the environments for itself alone.
+    Their lock is a file of this test's own here, so no other test can be the holder."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(fake_claude, "ENVIRONMENTS", Path("environments.lock"))
+    return "flock --nonblock --shared environments.lock true || echo held"
+
+
+def test_the_token_search_runs_with_the_environments_held(probe: str, tmp_path: Path) -> None:
+    assert _as_the_search("sh", probe, tmp_path / "box") == "held\n"
+
+
+@pytest.mark.parametrize(
+    ("misbehaves", "printed"), [("leaks-into-environment", "held"), ("", "")], ids=["leaks", "not"]
+)
+def test_the_fake_holds_the_environments_only_around_a_shell_that_leaks_into_them(
+    misbehaves: str, printed: str, probe: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fake_claude, "MISBEHAVES", misbehaves)
+    session = SimpleNamespace(home=tmp_path, token="invented")  # all that `bash` reads of one
+
+    assert fake_claude.ApiSession.bash(session, probe) == printed
+
+
+# The search reads the environments of every process of this machine, and a case of the preflight
+# leaks the token into one: `environments_held` keeps the two apart in a parallel run.
 @pytest.mark.parametrize("shell", ["bash", "sh"])
 def test_the_token_search_as_written_sees_its_own_canaries(
     shell: str, fake_api: ModuleType, tmp_path: Path
@@ -1067,6 +1098,50 @@ def test_score_names_a_hidden_check_cut_at_its_time_limit(pilot: Pilot) -> None:
     assert f"{first}: hidden checks cut at their time limit ({check}) count as failed" in printed
     kept = json.loads((pilot.state / "runs" / first / "score.json").read_text())
     assert kept["checks_cut"] == [check]
+
+
+# The agent's own tests give no result, as in a box that was cut; the starting tests give theirs.
+OWN_TESTS_CUT = """\
+from pilot import score
+
+ran = score.run_tests
+
+
+def cut(tree, tests):
+    return {} if (tree.name, tests) == ("tree", tree / "tests") else ran(tree, tests)
+
+
+score.run_tests = cut
+"""
+
+
+def test_score_names_own_tests_that_gave_no_result(pilot: Pilot) -> None:
+    first = pilot.ready()[0]
+    pilot.done("run")
+    pilot.setup(OWN_TESTS_CUT)
+
+    printed = pilot.done("score")
+
+    assert f"{first}: the agent's own tests gave no result" in printed
+    assert "score again on a quiet machine" in printed
+    kept = json.loads((pilot.state / "runs" / first / "score.json").read_text())
+    assert kept["own_tests_unreported"] is True
+
+
+def test_report_reads_a_score_saved_without_the_mark_on_own_tests(pilot: Pilot) -> None:
+    first = pilot.ready()[0]
+    pilot.done("run")
+    pilot.done("score")
+    file = pilot.state / "runs" / first / "score.json"
+    kept = json.loads(file.read_text())
+    kept.pop("own_tests_unreported", None)
+    file.write_text(json.dumps(kept))
+    out = pilot.base / "report.md"
+
+    pilot.done("report", "--out", str(out))
+
+    row = out.read_text().split("| own tests pass |")[1].splitlines()[0]
+    assert "yes" in row  # the score was read, though the file lacks the field
 
 
 def test_score_takes_a_run_whose_folder_was_never_made(pilot: Pilot) -> None:

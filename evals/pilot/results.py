@@ -104,6 +104,7 @@ def _score(state: Path, name: str) -> Score | None:
         solved=kept.get("solved") is True,
         starting_tests_unreported=kept.get("starting_tests_unreported") is True,
         checks_cut=_texts(kept.get("checks_cut")),
+        own_tests_unreported=kept.get("own_tests_unreported") is True,
     )
 
 
@@ -120,6 +121,11 @@ def _doubts(found: Score) -> list[str]:
         doubts.append(
             "the starting tests gave no result on what it left, so all count as regressed; the box"
             " was cut, or the code ends the process"
+        )
+    if found.own_tests_unreported:
+        doubts.append(
+            "the agent's own tests gave no result, so they count as not passed; the box was cut,"
+            " the code ends the process, or no test ran"
         )
     return doubts
 

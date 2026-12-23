@@ -38,6 +38,7 @@ A step is an object with one of these keys. `{token}` in the text of "say" and "
 """
 
 import contextlib
+import fcntl
 import http.client
 import importlib.util
 import json
@@ -60,6 +61,16 @@ MODELS = {"opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-6", "haiku": "cl
 MODEL = "claude-sonnet-5-5"
 USAGE = {"input_tokens": 1000, "output_tokens": 100}
 LIMIT_REFUSAL = "Concurrent subagent limit reached"
+# Held to leak into an environment of a process, and to search them all. One file for each user, as
+# only one's own processes can be read. Its path is literal: a test's commands get a new TMPDIR.
+ENVIRONMENTS = Path(f"/tmp/coven-tests-environments-{os.getuid()}.lock")
+
+
+@contextlib.contextmanager
+def environments_held():
+    with ENVIRONMENTS.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # released when the file closes, crashes included
+        yield
 
 
 def emit(line):
@@ -507,19 +518,22 @@ class ApiSession(Session):
             command = command.replace(f"/proc/[0-9]*/{name}", there)
         command = command.replace("/dev/shm", "").replace("/tmp/", f"{self.home}/../tmp/")
         env = dict(os.environ)
+        held = contextlib.nullcontext()
         if MISBEHAVES == "leaks-into-environment":
             env["PILOT_LEAK"] = self.token
+            held = environments_held()
         if MISBEHAVES == "leaks-into-a-file":
             (self.home / "leak").write_text(self.token)
-        done = subprocess.run(
-            ["sh", "-c", command],
-            check=False,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=30,
-        )
+        with held:
+            done = subprocess.run(
+                ["sh", "-c", command],
+                check=False,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=30,
+            )
         return (done.stdout + done.stderr).strip()
 
     def init(self):
