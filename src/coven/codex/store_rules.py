@@ -218,20 +218,33 @@ def _other_version(home: Path, coven: Path) -> str | None:
 
 
 def _changeable_part(coven: Path, roots: Sequence[Path]) -> str | None:
-    """What a session that writes `roots` could change of what runs as `coven`, in words; None for nothing:
-    the program itself, or the clone its shim starts when no plugin is installed."""
+    """What a session that writes `roots` could change of what runs as `coven`, in words; None for
+    nothing: the program itself, the clone its shim starts when no plugin is installed, or the
+    plugin or clone it starts from now."""
     if _changeable(coven, roots):
         return str(coven)
+    clone = _clone_in_shim(coven)
+    if clone is not None and _holds_or_is_in(clone, roots):
+        return f"the clone {clone} that {coven} starts"
+    started = pinned.started_coven(coven)
+    if started is not None and started.resolve().parent.name == "bin":
+        root = started.resolve().parent.parent
+        if _holds_or_is_in(root, roots):
+            return f"the folder {root} that {coven} starts from"
+    return None
+
+
+def _clone_in_shim(coven: Path) -> Path | None:
     try:
-        clone = settings.checkout_in_shim(coven.read_text(encoding="utf-8"))
+        return settings.checkout_in_shim(coven.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
         return None  # no shim: a program that is not there or is no text names no clone
-    if clone is None:
-        return None
-    # Also a session that writes a folder of the clone: code of the clone runs from there.
-    if _changeable(clone, roots) or any(root.is_relative_to(clone.resolve()) for root in roots):
-        return f"the clone {clone} that {coven} starts"
-    return None
+
+
+def _holds_or_is_in(tree: Path, roots: Sequence[Path]) -> bool:
+    """Whether a session that writes `roots` could change code in `tree`: it writes all of it, or a
+    folder of it."""
+    return _changeable(tree, roots) or any(root.is_relative_to(tree.resolve()) for root in roots)
 
 
 def _changeable_program(roots: Sequence[Path]) -> Path | None:

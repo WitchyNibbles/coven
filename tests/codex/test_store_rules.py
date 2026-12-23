@@ -976,6 +976,46 @@ def test_a_coven_that_is_another_program_gets_no_rule_and_fails(
     assert installed.report(coven) == ([_other_version(installed, coven, str(coven))], True)
 
 
+def test_a_coven_run_from_its_clone_gets_no_rule_for_a_session_in_a_folder_of_it(
+    installed: Codex, tmp_path: Path
+) -> None:
+    coven = _coven_tree(tmp_path / "clone")
+    source = tmp_path / "clone/src"
+    source.mkdir()
+
+    lines, failed = store_rules.report(installed.home, source, coven)
+
+    what = f"the folder {tmp_path / 'clone'} that {coven} starts from"
+    assert lines == [f"Store writes: no rule for {what}, which Codex could change"]
+    assert not failed
+
+
+def test_a_link_to_a_clone_gets_no_rule_for_a_session_in_a_folder_of_the_clone(
+    installed: Codex, tmp_path: Path
+) -> None:
+    link = tmp_path / "links/coven"
+    link.parent.mkdir()
+    link.symlink_to(_coven_tree(tmp_path / "clone"))
+    source = tmp_path / "clone/src"
+    source.mkdir()
+
+    lines, _ = store_rules.report(installed.home, source, link)
+
+    what = f"the folder {tmp_path / 'clone'} that {link} starts from"
+    assert lines == [f"Store writes: no rule for {what}, which Codex could change"]
+
+
+def test_a_plugin_that_a_session_can_change_gets_no_rule(installed: Codex, tmp_path: Path) -> None:
+    shim = _shim_of(installed, tmp_path / "clone")
+    _coven_tree(installed.project / "plugin")
+    _install_plugin(installed.project / "plugin")
+
+    lines, _ = installed.report(shim)
+
+    what = f"the folder {installed.project / 'plugin'} that {shim} starts from"
+    assert lines == [f"Store writes: no rule for {what}, which Codex could change"]
+
+
 def test_a_shim_that_starts_nothing_gets_no_rule_and_fails(installed: Codex) -> None:
     shim = installed.user_home / ".local/bin/coven"
     shim.parent.mkdir(parents=True)

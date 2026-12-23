@@ -166,12 +166,13 @@ What the rule still trusts:
   session writes, so no rule is printed, and doctor exits 1, when the `coven` of the
   line starts another `bin/coven` than the version that checks. Update the plugin
   then (`claude plugin update coven@coven`), and leave the rule out until you have.
-  The shim starts the installed plugin; a shim written from a
+- Who can write it. The shim starts the installed plugin; a shim written from a
   clone starts that clone when no plugin is installed. A session that can write
   the shim or what it starts can change what runs outside the sandbox. A session
   started in your home folder can, so start Codex in a project folder. Doctor
-  counts the clone a shim was written from even when the shim would start the
-  plugin: with the rule, a session in that clone or in a worktree inside it
+  looks at the path of `coven`, at the plugin or clone it starts from, and at the
+  clone a shim was written from even when the shim would start the plugin: with
+  the rule, a session in that clone, in a folder of it or in a worktree inside it
   makes doctor fail.
 
 Doctor reads the rules of your Codex home and of `.codex/rules` in the current
@@ -182,8 +183,8 @@ folder and its parents up to the repo's root. It prints what they do:
 | `Store writes: without asking` | the line runs without a prompt |
 | `Store writes: Codex asks or refuses` | no rule allows it; the line to add follows |
 | `Store writes: the rules let more than coven's two memory commands out of the sandbox` | a rule is too wide, for example one for a bare `coven`; doctor exits 1 |
-| `Store writes: a rule lets a program that Codex can change run outside the sandbox: <coven>` | `coven` is in the current or a temporary folder, or the clone it starts is within reach of a session here, and the line says `the clone ... that <coven> starts`; doctor exits 1 |
-| `Store writes: no rule for <coven>, which Codex could change` | `coven` is missing, or in the current or a temporary folder, or the clone it starts is within reach, and the line names that clone; from your home folder, run it in a project instead |
+| `Store writes: a rule lets a program that Codex can change run outside the sandbox: <coven>` | `coven` is in the current or a temporary folder, or the clone it starts is within reach of a session here, and the line says `the clone ... that <coven> starts` or `the folder ... that <coven> starts from`; doctor exits 1 |
+| `Store writes: no rule for <coven>, which Codex could change` | `coven` is missing, or in the current or a temporary folder, or the plugin or clone it starts is within reach, and the line names that folder; from your home folder, run it in a project instead |
 | `Store writes: no rule, <coven> starts <program>, not this version of coven, ...` | the line would run an older or another coven, most often the installed plugin; doctor exits 1 until it is updated |
 | `Outside the sandbox: a session can change <python3 or git>, which coven's memory hook and its two memory commands run there; ...` | the program the fixed `PATH` finds is, or links to, one that a session here can write; doctor exits 1 and prints no rule |
 | `Store writes: the first python3 in ... is not 3.12 or later, or there is none, so the rule would not run coven` | no rule is printed; without `git` there the line says `no git in ...` |
