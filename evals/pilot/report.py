@@ -18,12 +18,17 @@ from pilot.play import ADAPTIVE, FAULTS, VERSION_FACTS, Outcome
 from pilot.score import Score
 
 # The names in the strategy table of `coven:adaptive-development`.
-STRATEGIES: Final = (
-    "Direct local work",
-    "One owner plus independent review",
-    "Selective parallel delegation",
-    "Full SDD",
-)
+# A ledger may say who the owner is: "one owner (the PM) plus independent review".
+STRATEGIES: Final = {
+    "Direct local work": re.compile(r"direct local work", re.IGNORECASE),
+    "One owner plus independent review": re.compile(
+        r"one owner(?: \([^()]*\))? plus independent review", re.IGNORECASE
+    ),
+    "Selective parallel delegation": re.compile(r"selective parallel delegation", re.IGNORECASE),
+    "Full SDD": re.compile(r"full SDD", re.IGNORECASE),
+}
+STRATEGY_LABEL: Final = re.compile(r"\bstrategy(?: \w+)?:", re.IGNORECASE)
+RULED_OUT: Final = re.compile(r"\b(?:no|not|never|without) \Z", re.IGNORECASE)
 # The facts of a run that the report may show, besides the efforts: never the budget.
 SETUP_FACTS: Final = (*VERSION_FACTS, "time_limit_seconds", "harness_commit")
 CUT: Final = frozenset({"budget", "in-flight", "time"})  # ends at which the task was not done
@@ -109,10 +114,31 @@ def _strategy(route: str, run: Outcome) -> str:
         return "default"
     done = " ".join(text for kind, text in run.messages if kind == "DONE")
     for text in (run.strategy, done):
-        plain = " ".join(text.split()).casefold()
-        if found := [name for name in STRATEGIES if name.casefold() in plain]:
+        if found := _named(" ".join(text.split())):
             return ", ".join(found)
     return "not named"
+
+
+def _named(text: str) -> list[str]:
+    """The strategies `text` chooses, in order and once each, without the ones it rules out.
+
+    Each "strategy:" chooses the first name after it. A text with no such label chooses every name.
+    """
+    names = [
+        (match.start(), name)
+        for name, pattern in STRATEGIES.items()
+        for match in pattern.finditer(text)
+        if not RULED_OUT.search(text, 0, match.start())
+    ]
+    names.sort()
+    if labels := [label.end() for label in STRATEGY_LABEL.finditer(text)]:
+        ends = [*labels[1:], len(text)]
+        chosen = [
+            next((name for at, name in names if start <= at < end), None)
+            for start, end in zip(labels, ends, strict=True)
+        ]
+        names = [(0, name) for name in chosen if name]
+    return list(dict.fromkeys(name for _, name in names))
 
 
 def _shares(cost_by_role: Mapping[str, float]) -> dict[str, float]:
