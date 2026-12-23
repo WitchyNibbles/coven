@@ -224,8 +224,9 @@ you work; `python3 .coven/check.py full --base <ref>` is for the pull request, i
 Each tool the check runs gets its own process group, reads `/dev/null`, and is killed with
 everything it started when its stage ends. A stage's tool is stopped after 3600 seconds; set
 `COVEN_CHECK_STAGE_TIMEOUT` (seconds) for a suite that needs longer. A value that is not a positive
-number is refused with a setup error, and an empty one keeps the 3600. The check's own `git` calls
-are stopped after 120 seconds the same way (the check then ends with a setup error); set
+number is refused with a setup error, and an empty one keeps the 3600. In CI, set it as a repository
+variable of the same name (`gh variable set COVEN_CHECK_STAGE_TIMEOUT --body 7200`). The check's own
+`git` calls are stopped after 120 seconds the same way (the check then ends with a setup error); set
 `COVEN_CHECK_GIT_TIMEOUT` (seconds) for a repo big enough to need longer. It is refused with a
 setup error when it is not a positive number too, and an empty one keeps the 120.
 

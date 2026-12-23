@@ -31,4 +31,5 @@ jobs:
       - name: Run the full check
         env:
           BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+          COVEN_CHECK_STAGE_TIMEOUT: ${{ vars.COVEN_CHECK_STAGE_TIMEOUT }}
         run: python3 .coven/check.py full --base "$BASE"
