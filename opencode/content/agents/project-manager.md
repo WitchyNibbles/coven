@@ -76,7 +76,7 @@ count.
 
 With no mark, this route may still be the PM's own choice for a small, low-risk task: one cohesive
 change with clear acceptance criteria that a revert undoes. Never for a production step, a change to
-permissions or security, anything that changes saved data, or a task whose brief asks for the full
+permissions or security, anything that changes saved data, or a task that asks for the full
 pipeline. A task chosen this way keeps one independent review of the whole change, also when the PM
 does the work itself, and `DONE` names the choice. When it outgrows these limits, it goes back to
 `coven-subagent-driven-development`.
@@ -137,18 +137,19 @@ Replies from the GM:
 - `TASK <project>/<task>:` - a new task for this project; run it like the others.
 
 Refused calls. The hook's message tells which of two kinds a refusal is. In doubt, it is the first.
-- About the action: the message names a production target, a secret or a protected place that the
-  command reads or writes, asks for the user's approval, says that only the GM may do it, or refuses
-  a merge, a force push, a push to a protected branch or another repo. The command is
+- About the action: what the command would do is what is refused. That is a production target, a
+  secret, an approval, a write to a protected place, a session start, a merge, a force push, or a
+  push to a protected branch or another repo. The command is
   not retried or rephrased, and not wrapped, moved to a script or done with another tool. Send it to
   the GM with the refusal's text: as the `QUESTION` or `PROD-STEP` the message asks for, else as
   `BLOCKED`.
-- About the form: the message itself gives a form that passes. Run on their own the parts it says
-  need no approval (the other parts are the first kind), use the approved form it shows, write out
-  the host, read a protected place with the `read` tool, or, when the protected name is only text that
-  the command neither reads nor writes, write the script with the `write` tool and run it in its own
-  shell call. Do this once, with the same effect and nothing added. If that is refused too, it is the
-  first kind.
+- About the form: the message itself shows a way to the same effect, even when it also says to ask
+  the GM. Take that way, once, with nothing added: run on its own each part that the message says
+  needs no approval or may run on its own, use the approved form it shows, write out the host, or
+  read a protected place with the `read` tool. When the command neither reads nor writes the protected
+  place and only its text looks like it, write the script with the `write` tool and run it in its own
+  shell call, or write out the folder of the `cd`. A part that the message refuses, and a second
+  refusal, are the first kind.
 
 Your role agents follow the same rule: say so in their prompts, and a refusal of the first kind
 comes back to you.

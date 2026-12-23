@@ -55,7 +55,7 @@ OWN_CHOICE = (
     "With no mark, this route may still be the PM's own choice for a small, low-risk task: one "
     "cohesive change with clear acceptance criteria that a revert undoes.",
     "Never for a production step, a change to permissions or security, anything that changes saved "
-    "data, or a task whose brief asks for the full pipeline.",
+    "data, or a task that asks for the full pipeline.",
     "A task chosen this way keeps one independent review of the whole change, also when the PM does "
     "the work itself, and `DONE` names the choice.",
     "When it outgrows these limits, it goes back to {sdd}.",
@@ -287,17 +287,34 @@ def test_the_docs_say_when_the_pm_may_choose_the_route_and_how_to_stop_it() -> N
         "With no mark, the PM may still choose this workflow for a small, low-risk task: one "
         "cohesive change with clear acceptance criteria that a revert undoes. Never for a "
         "production step, a change to permissions or security, anything that changes saved data, "
-        "or a task whose brief asks for the full pipeline."
+        "or a task that asks for the full pipeline."
     ) in text
-    assert "one independent review of the whole change, also when the PM does the work itself" in (
-        text
-    )
+    assert (
+        "A task chosen this way keeps one independent review of the whole change, also when the PM "
+        "does the work itself, and `DONE` names the choice. When it outgrows these limits, it goes "
+        "back to full SDD."
+    ) in text
     assert "the default, which stays for every task that is not small and low-risk" in text
 
 
-@pytest.mark.parametrize("name", ["README.md", "CHANGELOG.md"])
-def test_the_experiment_says_the_pm_may_choose_it(name: str) -> None:
-    assert "may choose it for a small, low-risk task" in words(REPO / name)
+@pytest.mark.parametrize(
+    ("name", "entry"),
+    [
+        (
+            "README.md",
+            "and a PM may choose it for a small, low-risk task. There the PM picks how to run it by "
+            "risk and dependencies. Every other task runs as usual.",
+        ),
+        (
+            "CHANGELOG.md",
+            "and a project manager may choose it for a small, low-risk task, never for a "
+            "production step, permissions, security, saved data or a task that asks for the full "
+            "pipeline. Every other task runs as before.",
+        ),
+    ],
+)
+def test_the_experiment_says_when_the_pm_may_choose_it(name: str, entry: str) -> None:
+    assert entry in words(REPO / name)
 
 
 @pytest.mark.parametrize("name", ["README.md", "CHANGELOG.md"])

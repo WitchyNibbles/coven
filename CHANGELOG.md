@@ -23,10 +23,11 @@
   a small, low-risk task, never for a production step, permissions, security, saved data or a task that
   asks for the full pipeline. Every other task runs as before. [How to use it](docs/adaptive-workflow.md).
 - A project manager now tells two kinds of refused call apart. A refusal about the action (production,
-  a secret, a protected place, a merge or a push it may not make) goes to the general manager and is
-  never reworded. For a refusal about the form of a command, it does once what the message says. Its rules
-  for decisions now win by name over "Rulings, not stalls" in `coven:subagent-driven-development`, and
-  parallel implementers each get their own files or worktree.
+  a secret, an approval, a write to a protected place, a session start, a merge or a push it may not
+  make) goes to the general manager and is never reworded. When the refusal message shows another way
+  to the same effect, it takes that way once. Its rules for decisions now win by name over "Rulings,
+  not stalls" in `coven:subagent-driven-development`, and parallel implementers each get their own
+  files or worktree.
 - `coven codex setup --yes` installs coven's development skills and roles in Codex CLI 0.179.0 or
   later on Linux, through Codex's own plugin commands. Without `--yes` it lists what it would
   install. `coven codex doctor` checks the result. `coven codex setup --undo --yes` removes what
