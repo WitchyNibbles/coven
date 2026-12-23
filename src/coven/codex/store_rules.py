@@ -14,7 +14,7 @@ import pwd
 import shutil
 import subprocess
 import tomllib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -38,6 +38,7 @@ PYTHON_NEEDED: Final = "{}.{} or later".format(*PYTHON_MINIMUM)
 LOGIN_SHELLS: Final = ("bash", "zsh", "sh")
 # What coven's hook and the pinned line look up on the pinned PATH, outside the sandbox.
 PINNED_PROGRAMS: Final = ("python3", "git")
+MAX_LINKS: Final = 40  # what Linux follows in one path
 
 
 def rules_text(coven: Path) -> str:
@@ -332,10 +333,31 @@ def _unknown_roots(config: Path, reason: object) -> CovenError:
 
 
 def _changeable(path: Path, roots: Sequence[Path]) -> bool:
-    """Whether a session that writes `roots` could write `path`, or what the link leads to."""
-    # The link itself: its folder resolved, its name kept.
-    places = (path.parent.resolve() / path.name, path.resolve())
-    return any(place.is_relative_to(root) for place in places for root in roots)
+    """Whether a session that writes `roots` could write `path`, or a link on the way to it."""
+    return any(place.is_relative_to(root) for place in _passed(path) for root in roots)
+
+
+def _passed(path: Path) -> Iterator[Path]:
+    """Every folder, link and file on the way from the root to what `path` leads to, each in its
+    real folder. Ends after `MAX_LINKS` links, as the system does, so a loop of them ends too."""
+    start = path.absolute()
+    place, ahead, links = Path(start.anchor), list(start.parts[1:]), 0
+    while ahead:
+        part = ahead.pop(0)
+        if part == os.pardir:
+            place = place.parent
+            continue
+        here = place / part
+        yield here
+        try:
+            target = here.readlink()
+        except OSError:  # no link, or nothing there
+            place = here
+            continue
+        links += 1
+        if links > MAX_LINKS:
+            return
+        ahead = [*target.parts, *ahead]  # an absolute target starts over: `place / "/"` is "/"
 
 
 def _rule_files(home: Path, folder: Path) -> tuple[Path, ...]:

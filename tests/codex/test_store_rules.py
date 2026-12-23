@@ -365,6 +365,42 @@ def test_a_pinned_program_that_is_a_link_into_the_project_fails(codex: Codex) ->
     assert codex.report() == ([_open_program(link)], True)
 
 
+@pytest.mark.parametrize("linked", ["file", "folder"])
+def test_a_pinned_program_behind_a_link_in_the_project_fails(codex: Codex, linked: str) -> None:
+    """A session can point the link in the middle elsewhere, though the chain ends out of reach."""
+    outside = _program(codex.user_home / "real/python3")
+    program = codex.system / "python3"
+    program.unlink()
+    if linked == "file":
+        (codex.project / "py").symlink_to(outside)
+        program.symlink_to(codex.project / "py")
+    else:
+        (codex.project / "m").symlink_to(outside.parent)
+        program.symlink_to(codex.project / "m/python3")
+
+    assert codex.report() == ([_open_program(program)], True)
+
+
+def test_a_relative_link_is_followed_from_its_own_folder(codex: Codex) -> None:
+    program = codex.system / "python3"
+    program.unlink()
+    (codex.project / "py").symlink_to(_program(codex.user_home / "real/python3"))
+    program.symlink_to("../project/py")
+
+    assert codex.report() == ([_open_program(program)], True)
+
+
+def test_links_that_go_round_end(codex: Codex) -> None:
+    (codex.system / "git").unlink()
+    (codex.system / "git").symlink_to(codex.system / "other")
+    (codex.system / "other").symlink_to(codex.system / "git")
+
+    assert codex.report() == (
+        [f"Store writes: no git in {codex.system}, so the rule would not run coven"],
+        False,
+    )
+
+
 def test_a_pinned_program_that_a_session_can_plant_in_front_fails(
     codex: Codex, monkeypatch: pytest.MonkeyPatch
 ) -> None:
