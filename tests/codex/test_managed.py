@@ -549,6 +549,17 @@ def test_each_file_link_and_folder_on_the_way_must_be_root_s_alone(
     assert str(open_one.name) in problem
 
 
+def test_the_program_that_starts_the_interpreter_must_be_root_s_alone(
+    package: Path, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _copy_by_hand(package, root)
+    monkeypatch.setattr(managed, "_others_can_write", lambda path: path == Path("/usr/bin/env"))
+
+    assert managed.problems(_reported(), package, root) == [
+        "others than root can write /usr/bin/env"
+    ]
+
+
 def test_bytecode_that_links_out_of_the_copy_is_followed(
     package: Path, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

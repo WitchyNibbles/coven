@@ -1940,6 +1940,19 @@ def test_doctor_says_best_effort_for_a_right_managed_copy(
     assert lines[-1] == UNSUPPORTED
 
 
+def test_a_right_copy_beside_the_owner_s_own_requirements_is_accepted(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    (managed.ROOT / "requirements.toml").write_text(f"{managed.REQUIREMENTS}[models]\n")
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert BEST_EFFORT in lines
+
+
 @pytest.mark.parametrize("installed", [False, True], ids=["no copy", "older copy"])
 def test_doctor_gives_the_text_to_merge_into_a_file_of_the_owner(
     native: FakeCodex, capsys: pytest.CaptureFixture[str], installed: bool
