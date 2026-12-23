@@ -174,7 +174,7 @@ folder and its parents up to the repo's root. It prints what they do:
 | `Store writes: the rules let more than coven's two memory commands out of the sandbox` | a rule is too wide, for example one for a bare `coven`; doctor exits 1 |
 | `Store writes: a rule lets a program that Codex can change run outside the sandbox: <coven>` | `coven` is in the current or a temporary folder, or the clone it starts is within reach of a session here, and the line says `the clone ... that <coven> starts`; doctor exits 1 |
 | `Store writes: no rule for <coven>, which Codex could change` | `coven` is missing, or in the current or a temporary folder, or the clone it starts is within reach, and the line names that clone; from your home folder, run it in a project instead |
-| `Store writes: no python3 3.12 or later in ..., so the rule would not run coven` | that folder list has no new enough `python3`, or no `git`; no rule is printed |
+| `Store writes: the first python3 in ... is not 3.12 or later, or there is none, so the rule would not run coven` | no rule is printed; without `git` there the line says `no git in ...` |
 | `Store writes: unknown, Codex cannot read <file>: ...` | a rules file does not parse; doctor exits 1 |
 | `Store writes: unknown; <reason>` | the rules could not be checked; doctor exits 1 |
 | `a rule lets python3 run outside the sandbox in <folder>; ...` | a script can write the store |

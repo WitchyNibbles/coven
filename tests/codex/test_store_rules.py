@@ -281,17 +281,20 @@ def test_the_home_folder_is_told_to_ask_from_a_project(
     assert not failed
 
 
+OLD_PYTHON = "the first python3 in {0} is not 3.12 or later, or there is none"
+
+
 @pytest.mark.parametrize(
-    ("python", "git", "missing"),
+    ("python", "git", "why"),
     [
-        (None, True, "python3 3.12 or later"),
-        ("exit 1", True, "python3 3.12 or later"),  # too old
-        ("exit 0", False, "git"),
-        (None, False, "python3 3.12 or later and no git"),
+        (None, True, OLD_PYTHON),
+        ("exit 1", True, OLD_PYTHON),  # too old
+        ("exit 0", False, "no git in {0}"),
+        (None, False, OLD_PYTHON + ", and there is no git there"),
     ],
 )
 def test_no_rule_is_printed_when_its_path_lacks_a_program(
-    codex: Codex, python: str | None, git: bool, missing: str
+    codex: Codex, python: str | None, git: bool, why: str
 ) -> None:
     (codex.system / "python3").unlink()
     if python is not None:
@@ -301,7 +304,7 @@ def test_no_rule_is_printed_when_its_path_lacks_a_program(
     codex.answers({SAVE: "allow"})
 
     assert codex.report() == (
-        [f"Store writes: no {missing} in {codex.system}, so the rule would not run coven"],
+        [f"Store writes: {why.format(codex.system)}, so the rule would not run coven"],
         False,
     )
 

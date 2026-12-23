@@ -22,7 +22,6 @@ from coven.codex import hook_state, pinned, runner, store_rules
 from coven.codex.content import PACKAGE, ROLES, SKILLS
 from coven.codex.hook_state import PLUGIN
 from coven.content import split_frontmatter
-from coven.doctor import PYTHON_MINIMUM
 from coven.errors import CovenError
 
 MARKET: Final = "coven-native"
@@ -721,12 +720,8 @@ def _sandbox_report(home: Path) -> tuple[list[str], bool]:
 def _hook_problems(home: Path, source: Source) -> list[str]:
     """Why sessions would not get the shared memory, one line per reason."""
     found = []
-    if not store_rules.has_recent_python():  # the hook starts with the pinned PATH
-        found.append(
-            f"the first python3 in {store_rules.SEARCHED} is not "
-            + "{}.{} or later, or there is none; ".format(*PYTHON_MINIMUM)
-            + "the hook skips the memory block until the first one there is"
-        )
+    if python := store_rules.python_problem():  # the hook starts with the pinned PATH
+        found.append(f"{python}; the hook skips the memory block until the first one there is")
     try:
         expected = hook_state.expected_keys(source.root / PACKAGE)
         state = hook_state.load(home, (home, Path.cwd()))

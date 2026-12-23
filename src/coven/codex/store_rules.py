@@ -146,11 +146,8 @@ def _store_writes(
     if coven is None or open_part:
         line, unsafe = _without_rule(open_part, folder, released)
         return [*lines, line], wide or unsafe
-    if missing := _missing_programs():
-        *first, last = SEARCHED.split(os.pathsep)
-        folders = f"{', '.join(first)} or {last}" if first else last
-        line = f"Store writes: no {missing} in {folders}, so the rule would not run coven"
-        return [*lines, line], wide
+    if why := _missing_programs():
+        return [*lines, f"Store writes: {why}, so the rule would not run coven"], wide
     if wide:
         lines += _text(home, coven)
     elif not released:
@@ -192,19 +189,22 @@ def _changeable_part(coven: Path, folder: Path) -> str | None:
     return None
 
 
-def has_recent_python() -> bool:
-    """Whether the `python3` of the pinned PATH, the one a pinned command runs, is new enough."""
+def python_problem() -> str | None:
+    """Why the `python3` of the pinned PATH, the one a pinned command runs, will not do; None when
+    it will."""
     python = shutil.which("python3", path=SEARCHED)
-    return python is not None and _recent(python)
+    if python is not None and _recent(python):
+        return None
+    minimum = "{}.{}".format(*PYTHON_MINIMUM)
+    return f"the first python3 in {SEARCHED} is not {minimum} or later, or there is none"
 
 
-def _missing_programs() -> str:
-    """What coven would not find under the rule's PATH, as words that follow "no"; "" when it
-    finds both."""
-    missing = [] if has_recent_python() else ["python3 {}.{} or later".format(*PYTHON_MINIMUM)]
-    if shutil.which("git", path=SEARCHED) is None:
-        missing.append("git")
-    return " and no ".join(missing)
+def _missing_programs() -> str | None:
+    """Why coven would not run under the rule's PATH; None when it would."""
+    python = python_problem()
+    if shutil.which("git", path=SEARCHED) is not None:
+        return python
+    return f"{python}, and there is no git there" if python else f"no git in {SEARCHED}"
 
 
 def _recent(python: str) -> bool:
