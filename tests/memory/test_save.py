@@ -211,6 +211,10 @@ def test_a_message_that_starts_with_a_dash_is_a_message(memory: Memory, message:
         "user/prod-deploy.md",
         "user/PROD-deploy.md",
         "user/Prod-deploy.md",
+        "user/coven-autonomy-policy.md",
+        "user/coven-autonomy-proposal.md",
+        "user/Coven-AUTONOMY-policy.md",
+        "user/coven-autonomy.md",
         "projects/shop/shop-state.md",
         "projects/shop/Shop-STATE.md",
     ],
@@ -226,7 +230,13 @@ def test_only_entries_are_written(memory: Memory, entry: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "entry", ["systems/defects.md", "user/prod-deploy.md", "projects/shop/shop-state.md"]
+    "entry",
+    [
+        "systems/defects.md",
+        "user/prod-deploy.md",
+        "user/coven-autonomy-policy.md",
+        "projects/shop/shop-state.md",
+    ],
 )
 def test_what_decides_approvals_is_not_deleted_either(memory: Memory, entry: str) -> None:
     memory.put(entry, OLD_TEXT)

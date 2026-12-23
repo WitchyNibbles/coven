@@ -77,8 +77,8 @@ def register(subparsers: Any) -> None:
     save_parser = commands.add_parser("save", help="write or delete one entry and commit it")
     save_parser.add_argument(
         "entry",
-        help="user/<name>.md or projects/<key>/<name>.md; not user/prod-*.md and not a "
-        "*-state.md of a project, which the general manager writes",
+        help="user/<name>.md or projects/<key>/<name>.md; not user/prod-*.md, "
+        "user/coven-autonomy*.md or a *-state.md of a project, which the general manager writes",
     )
     change = save_parser.add_mutually_exclusive_group(required=True)
     change.add_argument(

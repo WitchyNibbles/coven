@@ -33,8 +33,9 @@ NEW_ENTRY_MODE: Final = 0o644
 PATTERN_CHARACTERS: Final = frozenset("*?[\\")
 NOT_ENTRY_NAMES: Final = frozenset(name.casefold() for name in entries.NOT_ENTRIES)
 NOT_KEYS: Final = frozenset({"", ".", "..", ".git"})
-# `user/prod-<kind>.md` holds the answers the manager gives for production steps.
-PRODUCTION_PREFIX: Final = "prod-"
+# `user/` entries: `prod-<kind>.md` holds the answers the manager gives for production steps, and
+# `coven-autonomy-policy.md` what it approves by itself.
+APPROVAL_PREFIXES: Final = ("prod-", "coven-autonomy")
 IN_PROGRESS: Final = (
     "MERGE_HEAD",
     "CHERRY_PICK_HEAD",
@@ -67,7 +68,7 @@ def _decides_approvals(parts: Sequence[str]) -> bool:
         case ["systems", _]:
             return True
         case ["user", _]:
-            return name.startswith(PRODUCTION_PREFIX)
+            return name.startswith(APPROVAL_PREFIXES)
         case _:
             return name.endswith(adopt.STATE_SUFFIX)
 
@@ -90,7 +91,8 @@ def _entry_parts(entry: str) -> list[str]:
     if _decides_approvals(parts):
         raise CovenError(
             f"{entry!r} is not an entry save writes: the general manager writes systems/ entries, "
-            "user/prod-*.md and projects/<key>/*-state.md, which decide production approvals"
+            "user/prod-*.md, user/coven-autonomy*.md and projects/<key>/*-state.md, which decide "
+            "production approvals"
         )
     return parts
 

@@ -46,8 +46,8 @@
   `` coven memory `printf sync` ``, which it let pass before.
 - `coven memory save <entry> (--from <file> | --delete) -m <message>` writes or deletes one memory
   entry under `user/` or `projects/<key>/` and commits it with its index. Approvals, `systems/`,
-  `user/prod-*.md`, project state files and git's own files are out of its reach. It refuses to
-  write over an uncommitted change and to commit a message with a token in it, and a refused commit
+  `user/prod-*.md`, `user/coven-autonomy*.md` (what the general manager approves by itself),
+  project state files and git's own files are out of its reach. It refuses to write over an uncommitted change and to commit a message with a token in it, and a refused commit
   leaves the store as it was.
 - `coven memory search WORD... [--all]` finds the entries of the memory store that hold the words
   and prints each one's path, its description and the matching lines with their numbers. A word

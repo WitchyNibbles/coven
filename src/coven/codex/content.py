@@ -82,8 +82,8 @@ rest of the protocol.
   `memory sync` for the rest of the session. Keep that command plain: no `cd`, variable, pipe or
   redirect, or Codex runs it in the sandbox. If it still fails there, ask for approval to run it
   outside. The store's pre-commit hook refuses text that looks like a token and rebuilds the
-  indexes. `save` refuses `systems/` entries, `user/prod-*.md` and `projects/<key>/*-state.md`:
-  only the general manager writes those.
+  indexes. `save` refuses `systems/` entries, `user/prod-*.md`, `user/coven-autonomy*.md` and
+  `projects/<key>/*-state.md`: only the general manager writes those.
 """,
     ),
     ("the `coven:manager` skill writes", "the general manager writes"),

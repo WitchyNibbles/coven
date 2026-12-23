@@ -277,7 +277,9 @@ def test_the_codex_skill_writes_only_through_save(tmp_path: Path) -> None:
     assert "git -C" not in skill
     assert "git rm" not in skill
     assert "the Read tool" not in skill
-    assert "`user/prod-*.md`" in skill  # what save refuses is the general manager's
+    # what save refuses is the general manager's
+    assert "`user/prod-*.md`" in skill
+    assert "`user/coven-autonomy*.md`" in skill
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")

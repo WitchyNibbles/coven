@@ -42,8 +42,8 @@ it). Below, `<store>` is that path.
   `memory sync` for the rest of the session. Keep that command plain: no `cd`, variable, pipe or
   redirect, or Codex runs it in the sandbox. If it still fails there, ask for approval to run it
   outside. The store's pre-commit hook refuses text that looks like a token and rebuilds the
-  indexes. `save` refuses `systems/` entries, `user/prod-*.md` and `projects/<key>/*-state.md`:
-  only the general manager writes those.
+  indexes. `save` refuses `systems/` entries, `user/prod-*.md`, `user/coven-autonomy*.md` and
+  `projects/<key>/*-state.md`: only the general manager writes those.
 - **Sync after the commit:** run `coven memory sync`. It fetches, rebases onto the upstream,
   rebuilds the indexes and pushes (without a remote it only rebuilds them). If it reports a
   conflict or a failure, say so and keep going: the commit is enough for the next session on this
