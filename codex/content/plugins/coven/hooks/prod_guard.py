@@ -105,8 +105,8 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   that prints (`_printing_commands`) on a line with no `$`, backtick, `<` or unquoted
   parenthesis (`_file_name_words`); written to a file, piped to a shell, `xargs` or a writer, or
   captured, it may become a command, so it stays refused;
-- run `coven approve`, `coven setup`, `coven codex setup`, `coven memory adopt|init|sync`, or
-  `coven` with a subcommand the guard cannot tell;
+- run `coven approve`, `coven setup`, `coven codex setup`, `coven memory adopt|init|save|sync`,
+  or `coven` with a subcommand the guard cannot tell;
 - run a remote CLI (ssh, scp, rsync, psql, curl and the like) whose host is not written out in the
   command, since a target pattern could not see it.
 
@@ -863,7 +863,7 @@ PATH_KEYS = frozenset({"file_path", "notebook_path", "path"})
 # that write the memory store or coven's config, and those that write the Codex home (CODEX_HOME).
 # `memory` and `codex` take a second word: only the ones named here write.
 STORE_WRITING_SUBCOMMANDS = frozenset(
-    {"approve", "setup", "memory adopt", "memory init", "memory sync"}
+    {"approve", "setup", "memory adopt", "memory init", "memory save", "memory sync"}
 )
 CODEX_HOME_SUBCOMMANDS = frozenset({"codex setup"})
 REFUSED_SUBCOMMANDS = STORE_WRITING_SUBCOMMANDS | CODEX_HOME_SUBCOMMANDS
@@ -884,7 +884,7 @@ CONTINUED = frozenset(")`}")
 BACKTICK = "`"
 UNTOLD_SUBCOMMAND = (
     "with a subcommand it cannot tell"
-    " (it may be approve, setup, codex setup or memory adopt|init|sync)"
+    " (it may be approve, setup, codex setup or memory adopt|init|save|sync)"
 )
 
 
@@ -6739,8 +6739,8 @@ def _written_by(sub: str) -> str:
 
 
 def _coven_writer_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
-    """coven approve, setup and memory adopt|init|sync, which change the memory store or coven's
-    config, and coven codex setup, which changes the Codex home, in a code position."""
+    """coven approve, setup and memory adopt|init|save|sync, which change the memory store or
+    coven's config, and coven codex setup, which changes the Codex home, in a code position."""
     sub = _coven_writer(_bash(call).code)
     if sub is None:
         return None
