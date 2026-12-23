@@ -402,6 +402,10 @@ REDIRECT_OPERATOR = re.compile(r"\d*(?:[<>]{1,3}[&|]?|&>{1,2})")
 # A redirect's operator with the digits that belong to it (`0<`, not the 2 of `a2>`), in the parts
 # `_redirects_apart` writes it from. The `&` and `|` around it end no command.
 REDIRECT_PARTS = re.compile(r"((?<!\S)\d+)?(?:&(?=>))?([<>]+)[&|]?")
+# The file of a redirect, one word with whatever its quotes and backslashes hold.
+REDIRECT_FILE = re.compile(
+    r"""(?<=[<>])([&|]?[ \t]*)(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\;&|<>()`])+"""
+)
 CHANGE_DIR = frozenset({"cd", "pushd"})
 # A `cd` or `pushd` word of a text, quotes and all, bounded as SHELL_SPLIT bounds a word ...
 CD_WORD = re.compile(r"(?<![^\s;&|<>()`'\"=,{}])(?:cd|pushd)(?![^\s;&|<>()`'\"=,{}])")
@@ -1683,11 +1687,13 @@ def _redirects_apart(text: str) -> str:
 
 def _command_views(command: str) -> tuple[str, ...]:
     """The texts to look for a command in: `command` with its line continuations kept and joined,
-    and both again with their redirects apart. Joined, `cla\\` newline `ude` is claude; kept, a
-    newline after an escaped backslash (`echo a\\\\` newline `claude`) or after one in a comment
-    still ends a command."""
+    both again with their redirects apart, and so with a plain word for the file of each redirect
+    (`<'my file' claude`: read without its quotes, a file with a blank is two words). Joined,
+    `cla\\` newline `ude` is claude; kept, a newline after an escaped backslash (`echo a\\\\`
+    newline `claude`) or after one in a comment still ends a command."""
     views = (command, command.replace(LINE_CONTINUATION, ""))
-    return tuple(dict.fromkeys((*views, *map(_redirects_apart, views))))
+    plain = (REDIRECT_FILE.sub(r"\1_", view) for view in views)
+    return tuple(dict.fromkeys((*views, *map(_redirects_apart, (*views, *plain)))))
 
 
 def _starts_claude(command: str) -> bool:
@@ -6650,9 +6656,12 @@ def _writer_at(
     name, dollar, _ = word.partition("$")
     if dollar and _names_coven(name):
         return UNTOLD_SUBCOMMAND
+    named = _names_coven(word)
+    if not named and not dollar:
+        return None  # before the words after it are read: a long line may have many candidates
     sub = _subcommand(words, index)
-    if not _names_coven(word):
-        return sub if "$" in word and sub in REFUSED_SUBCOMMANDS else None
+    if not named:
+        return sub if sub in REFUSED_SUBCOMMANDS else None
     if sub in REFUSED_SUBCOMMANDS:
         return sub
     untold_by_cut = cut and (sub is None or (sub in NESTED_COMMANDS and not glued))
@@ -6739,10 +6748,8 @@ def _view_writer(text: str) -> str | None:
 
 def _coven_writer(code: str) -> str | None:
     """The refused coven subcommand `code` runs (UNTOLD_SUBCOMMAND when it runs coven with one
-    it does not show), or None. Read with line continuations kept and joined, as the
-    claude-start check reads them."""
-    views = (code, code.replace(LINE_CONTINUATION, ""))
-    return next(filter(None, (_view_writer(view) for view in views)), None)
+    it does not show), or None, in any view of it (`_command_views`)."""
+    return next(filter(None, map(_view_writer, _command_views(code))), None)
 
 
 def _written_by(sub: str) -> str:
