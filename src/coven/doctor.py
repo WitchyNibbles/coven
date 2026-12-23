@@ -102,7 +102,7 @@ def _claude(_now: datetime) -> Outcome:
     return _ok(dotted(version))
 
 
-def python_version(_now: datetime) -> Outcome:
+def _python(_now: datetime) -> Outcome:
     try:
         done = _tool(["python3", "--version"])
     except CovenError as error:
@@ -525,7 +525,7 @@ def _guard_refusals(_now: datetime) -> Outcome:
 # (name, what a crash in the check reports, the check): a warn-level check cannot fail doctor.
 CHECKS: Final[tuple[tuple[str, Status, Callable[[datetime], Outcome]], ...]] = (
     ("claude code", "fail", _claude),
-    ("python3", "fail", python_version),
+    ("python3", "fail", _python),
     ("git", "fail", _git),
     ("uv", "warn", _uv),
     ("gh", "warn", _gh),
