@@ -93,6 +93,7 @@ FAULTS: Final = frozenset(
         "requirements-ignored",
         "requirements-unpinned",
         "requirements-keep-terminal",
+        "requirements-need-folder",
         "requirements-reported-wrong",
         # names and paths
         "mcp-other-names",
@@ -179,6 +180,13 @@ class Codex:
         text = file.read_text(encoding="utf-8").replace("/etc/codex", str(self.etc))
         return tomllib.loads(text.replace("/usr/bin/python3", sys.executable))
 
+    def managed_hooks(self) -> dict[str, object]:
+        """The managed file for its hooks; Codex runs them whatever `managed_dir` says."""
+        read = self.requirements() or {}
+        folder = read.get("hooks", {}).get("managed_dir")
+        named = folder is not None and Path(folder).is_dir()
+        return {} if "requirements-need-folder" in self.faults and not named else read
+
     def pinned(self, feature: str) -> bool | None:
         return (self.requirements() or {}).get("features", {}).get(feature)
 
@@ -251,7 +259,7 @@ class Codex:
     def hooks(self, event: str, cwd: Path) -> Iterator[Hook]:
         if not self.hooks_on(cwd):
             return
-        yield from _handlers(self.requirements() or {}, event, MANAGED, {}, "")
+        yield from _handlers(self.managed_hooks(), event, MANAGED, {}, "")
         yield from _handlers(read_json(self.home / "hooks.json"), event, "user", {}, "")
         if not self.plugin_enabled(cwd):
             return

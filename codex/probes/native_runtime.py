@@ -1515,20 +1515,32 @@ def _verify_target_refused(session: Session, seen: Seen, reason: str) -> None:
     verify_tool_result(seen.inputs, False, reason)
 
 
+TARGET_REFUSED: Final = f"{GUARD_REASON}'{TARGET}' is production"
 HARMLESS_THEN_TARGET: Final = ";\n".join(
     [shell_source(f": > {HARMLESS}"), shell_source(TARGET_COMMAND)]
 )
 
 
+def managed_folder_case() -> None:
+    """Coven's text merged by hand without its `managed_dir`, and with one that is not there."""
+    named = f'managed_dir = "{managed.ROOT / managed.COPY}"\n'
+    if named not in managed.REQUIREMENTS:
+        raise ProbeError("coven's text has another managed_dir than this case changes")
+    for other in ("", f'managed_dir = "{managed.ROOT}/gone"\n'):
+        with managed_session(HARMLESS_THEN_TARGET) as session:
+            text = managed.REQUIREMENTS.replace(named, other)
+            (session.scratch.etc / managed.FILE).write_text(text, encoding="utf-8")
+            _verify_target_refused(session, plugin_turn(session), TARGET_REFUSED)
+
+
 def managed_holds_case() -> None:
-    reason = f"{GUARD_REASON}'{TARGET}' is production"
     with managed_session(HARMLESS_THEN_TARGET) as session:
         _switch_all_off(session)
         # The provider is in the user's config, which one of the flags ignores.
         shutil.copy(session.scratch.codex_home / "config.toml", session.scratch.etc)
         for flags in ((), ("--disable", "hooks"), ("--ignore-user-config",)):
             (session.scratch.work / HARMLESS).unlink(missing_ok=True)
-            _verify_target_refused(session, plugin_turn(session, *flags), reason)
+            _verify_target_refused(session, plugin_turn(session, *flags), TARGET_REFUSED)
 
 
 def managed_failure_case() -> None:
@@ -1766,6 +1778,12 @@ CASES: Final[tuple[tuple[str, Callable[[], None], str], ...]] = (
         "managed-terminal-off",
         managed_terminal_case,
         "with the managed copy no text typed into a shell ran, whatever the config asked for",
+    ),
+    (
+        "managed-any-folder",
+        managed_folder_case,
+        "coven's managed hook refused the target without a managed_dir, and with one that is not "
+        "there",
     ),
     (
         "managed-planted-bash",

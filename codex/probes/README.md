@@ -96,6 +96,8 @@ hook as doctor expects it. They also need Python 3.12 or later as `/usr/bin/pyth
 - `managed-failure`: no call runs while the managed script crashes, takes too long or
   is missing.
 - `managed-terminal-off`: nothing can be typed into a running shell.
+- `managed-any-folder`: the guard still refuses the target when the merged text has no
+  `managed_dir`, or names a folder that does not exist. So doctor does not look at it.
 
 `guard-planted-bash` and `managed-planted-bash` plant a `bash` first on Codex's `PATH`
 that answers for the guard. With a login shell other than bash, zsh or sh, the command

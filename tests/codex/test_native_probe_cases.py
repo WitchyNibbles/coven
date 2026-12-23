@@ -70,7 +70,7 @@ def test_every_case_passes_when_codex_behaves(probe: ModuleType, run_probe: RunP
     assert lines == [
         "codex-cli 0.179.0 (stand-in)",
         *(f"PASS {name}: {meaning}" for name, meaning in cases),
-        "39/39 cases passed",
+        "40/40 cases passed",
     ]
     assert code == 0
 
@@ -205,6 +205,8 @@ FAILURES = (
     ("managed-failure", "blocks-all", "the harmless command did not run"),
     ("managed-failure", "hides-block", NOT_TOLD),
     ("managed-terminal-off", "requirements-keep-terminal", "the typed command ran"),
+    ("managed-any-folder", "requirements-need-folder", "the command on the target ran"),
+    ("managed-any-folder", "blocks-all", "the harmless command did not run"),
     ("managed-planted-bash", "requirements-ignored", "Codex reads no managed file"),
     ("fork-identity", "fork-keeps-id", "SessionStart hooks were"),
     ("fork-identity", "fork-forgets-parent", "the transcript's first line does not name"),
@@ -288,6 +290,7 @@ MANAGED_CASES = (
     "managed-holds",
     "managed-failure",
     "managed-terminal-off",
+    "managed-any-folder",
     "managed-planted-bash",
 )
 
@@ -307,7 +310,7 @@ def test_the_managed_cases_are_skipped_without_a_private_etc(
     why = "no bubblewrap that can make a private /etc"
     assert lines[2:] == [
         *(f"SKIPPED {name}: {why}" for name in MANAGED_CASES),
-        "1/5 cases passed, 4 skipped",
+        "1/6 cases passed, 5 skipped",
     ]
     assert code == 0
 
