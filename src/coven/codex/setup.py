@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import tomllib
@@ -16,14 +17,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
-from coven import paths, safe_json, settings
+from coven import paths, settings
+from coven.codex import hook_state, pinned, runner, store_rules
 from coven.codex.content import PACKAGE, ROLES, SKILLS
+from coven.codex.hook_state import PLUGIN
 from coven.content import split_frontmatter
 from coven.errors import CovenError
-from coven.proc import run_reaped
 
 MARKET: Final = "coven-native"
-PLUGIN: Final = "coven@coven-native"
 MANIFEST: Final = ".codex-plugin/plugin.json"
 ROLE_FILES: Final = frozenset(f"coven-{role}.toml" for role in ROLES)
 OWNERSHIP: Final = "coven-native-ownership.json"
@@ -33,7 +34,6 @@ UNNAMED: Final = re.compile(r"coven-[a-z0-9_]{8}\.tmp")  # what write_atomic ren
 VERSION: Final = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 DIGEST: Final = re.compile(r"[0-9a-f]{64}")
 MINIMUM: Final = (0, 179, 0)
-TIMEOUT: Final = 30.0
 UNDO: Final = "coven codex setup --undo --yes"
 NO_RECORD: Final = "No Coven native Codex ownership record; nothing to undo"
 
@@ -60,12 +60,7 @@ def _home() -> Path:
 
 def _run(home: Path, *args: str) -> str:
     try:
-        result = run_reaped(
-            ["codex", *args],
-            cwd=home,
-            timeout=TIMEOUT,
-            env={**os.environ, "CODEX_HOME": str(home)},
-        )
+        result = runner.run(home, *args)
     except FileNotFoundError as error:
         raise CovenError("Codex CLI not found; install Codex 0.179.0 or later") from error
     except subprocess.TimeoutExpired as error:
@@ -75,35 +70,8 @@ def _run(home: Path, *args: str) -> str:
     return result.stdout
 
 
-def _object(raw: object, context: str) -> dict[str, object]:
-    if not isinstance(raw, dict):
-        raise CovenError(f"{context}: expected a JSON object")
-    if any(not isinstance(key, str) for key in raw):
-        raise CovenError(f"{context}: expected string keys")
-    return raw
-
-
-def _json(raw: str, context: str) -> dict[str, object]:
-    try:
-        return _object(safe_json.loads(raw), context)
-    except ValueError as error:
-        raise CovenError(f"{context}: invalid JSON") from error
-
-
-def _text(raw: object, context: str) -> str:
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
-        raise CovenError(f"{context}: expected nonempty string")
-    return raw
-
-
-def _boolean(raw: object, context: str) -> bool:
-    if not isinstance(raw, bool):
-        raise CovenError(f"{context}: expected boolean")
-    return raw
-
-
 def _version(raw: object) -> str:
-    version = _text(raw, "plugin version")
+    version = runner.as_text(raw, "plugin version")
     if not VERSION.fullmatch(version):
         raise CovenError("invalid plugin version")
     return version
@@ -120,24 +88,18 @@ def _minimum(home: Path) -> None:
         raise CovenError("Codex 0.179.0 or later is required")
 
 
-def _entries(raw: object, field: str) -> list[dict[str, object]]:
-    if not isinstance(raw, list):
-        raise CovenError(f"Codex {field}: expected a list")
-    return [_object(item, field) for item in raw]
-
-
 def _one(entries: list[dict[str, object]], field: str, value: str) -> dict[str, object] | None:
-    matches = [item for item in entries if _text(item.get(field), field) == value]
+    matches = [item for item in entries if runner.as_text(item.get(field), field) == value]
     if len(matches) > 1:
         raise CovenError(f"duplicate Codex {field}: {value}")
     return matches[0] if matches else None
 
 
 def _local_source(raw: object, field: str, expected: str) -> Path:
-    source = _object(raw, "Codex source")
+    source = runner.as_object(raw, "Codex source")
     if source.get(field) != "local":
         raise CovenError("Coven marketplace/plugin is not a local source")
-    path = Path(_text(source.get(expected), "Codex source path"))
+    path = Path(runner.as_text(source.get(expected), "Codex source path"))
     if not path.is_absolute():
         raise CovenError("Codex source path is not absolute")
     return path.resolve()
@@ -153,23 +115,27 @@ class NativeState:
 
     @classmethod
     def load(cls, home: Path) -> NativeState:
-        markets = _json(_run(home, "plugin", "marketplace", "list", "--json"), "marketplace list")
-        market = _one(_entries(markets.get("marketplaces"), "marketplaces"), "name", MARKET)
-        plugins = _json(
+        markets = runner.parse_object(
+            _run(home, "plugin", "marketplace", "list", "--json"), "marketplace list"
+        )
+        market = _one(
+            runner.as_objects(markets.get("marketplaces"), "marketplaces"), "name", MARKET
+        )
+        plugins = runner.parse_object(
             _run(home, "plugin", "list", "--marketplace", MARKET, "--json"), "plugin list"
         )
-        installed = _entries(plugins.get("installed"), "installed")
+        installed = runner.as_objects(plugins.get("installed"), "installed")
         plugin = _one(installed, "pluginId", PLUGIN)
-        ids = (_text(item.get("pluginId"), "pluginId") for item in installed)
+        ids = (runner.as_text(item.get("pluginId"), "pluginId") for item in installed)
         others = tuple(sorted(name for name in ids if name != PLUGIN))
         root = None
         if market is not None:
             root = _local_source(market.get("marketplaceSource"), "sourceType", "source")
-            if Path(_text(market.get("root"), "marketplace root")).resolve() != root:
+            if Path(runner.as_text(market.get("root"), "marketplace root")).resolve() != root:
                 raise CovenError("Coven marketplace root does not match registered source")
         if plugin is None:
             return cls(root, None, False, None, others)
-        if not _boolean(plugin.get("installed"), "installed"):
+        if not runner.as_bool(plugin.get("installed"), "installed"):
             raise CovenError("Codex returned an uninstalled plugin in its installed list")
         if root is None:
             raise CovenError("Coven plugin is installed without its marketplace; inspect Codex")
@@ -178,7 +144,7 @@ class NativeState:
         return cls(
             root,
             _version(plugin.get("version")),
-            _boolean(plugin.get("enabled"), "enabled"),
+            runner.as_bool(plugin.get("enabled"), "enabled"),
             _local_source(plugin.get("source"), "source", "path"),
             others,
         )
@@ -194,6 +160,11 @@ def _file_bytes(path: Path) -> bytes:
     return path.read_bytes()
 
 
+def _is_bytecode(path: Path) -> bool:
+    """Whether `path` is what Python writes beside a hook that ran; Codex's trust skips it too."""
+    return path.suffix == ".pyc" and path.parent.name == "__pycache__" and path.is_file()
+
+
 def _tree_digest(root: Path) -> str:
     if root.is_symlink() or not root.is_dir():
         raise CovenError(f"{root}: expected a package directory, no symlinks")
@@ -201,7 +172,7 @@ def _tree_digest(root: Path) -> str:
     for path in sorted(root.rglob("*")):
         if path.is_symlink():
             raise CovenError(f"{path}: package contains a symlink")
-        if path.is_dir():
+        if path.is_dir() or _is_bytecode(path):
             continue
         entries[path.relative_to(root).as_posix()] = _hash(_file_bytes(path))
     if not entries:
@@ -210,7 +181,7 @@ def _tree_digest(root: Path) -> str:
 
 
 def _digest(raw: object) -> str:
-    value = _text(raw, "ownership digest")
+    value = runner.as_text(raw, "ownership digest")
     if not DIGEST.fullmatch(value):
         raise CovenError("invalid ownership digest")
     return value
@@ -224,10 +195,10 @@ def _role_hash(path: Path) -> str:
         raise CovenError(f"{path}: invalid native role TOML") from error
     if set(role) != {"name", "description", "developer_instructions"}:
         raise CovenError(f"{path}: unexpected native role metadata")
-    if _text(role["name"], "role name") != path.stem:
+    if runner.as_text(role["name"], "role name") != path.stem:
         raise CovenError(f"{path}: unexpected native role name")
     for key in ("description", "developer_instructions"):
-        _text(role[key], f"{path}: {key}")
+        runner.as_text(role[key], f"{path}: {key}")
     return _hash(payload)
 
 
@@ -244,7 +215,7 @@ def _check_skills(package: Path) -> None:
 
 def _manifest(package: Path) -> dict[str, object]:
     raw = _file_bytes(package / MANIFEST).decode()
-    return _json(raw, "native plugin manifest")
+    return runner.parse_object(raw, "native plugin manifest")
 
 
 @dataclass(frozen=True)
@@ -262,10 +233,10 @@ class Source:
         meta = _manifest(root / PACKAGE)
         if meta.get("name") != "coven" or meta.get("skills") != "./skills/":
             raise CovenError("unexpected native plugin manifest")
-        market = _json(
+        market = runner.parse_object(
             _file_bytes(root / ".agents/plugins/marketplace.json").decode(), "native marketplace"
         )
-        plugin = _one(_entries(market.get("plugins"), "plugins"), "name", "coven")
+        plugin = _one(runner.as_objects(market.get("plugins"), "plugins"), "name", "coven")
         if (
             market.get("name") != MARKET
             or plugin is None
@@ -294,7 +265,7 @@ class Ownership:
         path = home / OWNERSHIP
         if not path.exists() and not path.is_symlink():
             return None
-        raw = _json(_file_bytes(path).decode(), "Codex ownership record")
+        raw = runner.parse_object(_file_bytes(path).decode(), "Codex ownership record")
         expected = {
             "schema",
             "root",
@@ -307,10 +278,10 @@ class Ownership:
         }
         if set(raw) != expected or type(raw.get("schema")) is not int or raw["schema"] != 1:
             raise CovenError("invalid Codex ownership record; inspect it before setup or undo")
-        root = Path(_text(raw["root"], "ownership root"))
+        root = Path(runner.as_text(raw["root"], "ownership root"))
         if not root.is_absolute() or ".." in root.parts:
             raise CovenError("invalid ownership root")
-        role_hashes = _object(raw["role_hashes"], "ownership role hashes")
+        role_hashes = runner.as_object(raw["role_hashes"], "ownership role hashes")
         if set(role_hashes) != ROLE_FILES:
             raise CovenError("invalid ownership role names")
         roles = raw["roles"]
@@ -328,8 +299,8 @@ class Ownership:
         return cls(
             source,
             root,
-            _boolean(raw["market"], "market ownership"),
-            _boolean(raw["plugin"], "plugin ownership"),
+            runner.as_bool(raw["market"], "market ownership"),
+            runner.as_bool(raw["plugin"], "plugin ownership"),
             owned,
         )
 
@@ -516,7 +487,7 @@ def _install(home: Path) -> None:
     if state.market is None:
         _run(home, "plugin", "marketplace", "add", str(source.root))
     if state.plugin_version is None:
-        result = _json(_run(home, "plugin", "add", PLUGIN, "--json"), "plugin add")
+        result = runner.parse_object(_run(home, "plugin", "add", PLUGIN, "--json"), "plugin add")
         if (
             result.get("pluginId") != PLUGIN
             or result.get("version") != source.version
@@ -625,7 +596,7 @@ def _identity(package: Path) -> tuple[str, str]:
 
 
 def _uninstall_plugin(home: Path, owned: Ownership, cache: Path) -> NativeState:
-    result = _json(_run(home, "plugin", "remove", PLUGIN, "--json"), "plugin remove")
+    result = runner.parse_object(_run(home, "plugin", "remove", PLUGIN, "--json"), "plugin remove")
     if result.get("pluginId") != PLUGIN:
         raise CovenError("Codex plugin removal returned unexpected identity")
     remaining = _undo_state(home, owned)
@@ -659,7 +630,7 @@ def _remove_marketplace(home: Path, state: NativeState) -> None:
             "marketplace preserved, it holds content that the ownership record does not own:"
             f" {', '.join(state.others)}"
         )
-    result = _json(
+    result = runner.parse_object(
         _run(home, "plugin", "marketplace", "remove", MARKET, "--json"), "marketplace remove"
     )
     if result.get("marketplaceName") != MARKET or NativeState.load(home).market is not None:
@@ -734,6 +705,52 @@ def _undo_preview(home: Path) -> list[str]:
     ]
 
 
+def _sandbox_report(home: Path) -> tuple[list[str], bool]:
+    """What gets out of the sandbox of a session here, and whether doctor fails for it."""
+    folder = Path.cwd()
+    shell = None
+    try:
+        # coven's plugin is installed, so Codex may run its hook, rule or no rule.
+        shell = store_rules.shell_problem(home, folder)
+        lines, failed = store_rules.report(home, folder, pinned.pinned_coven())
+    except CovenError as error:
+        lines, failed = [f"Store writes: unknown; {error}"], True
+    return ([shell, *lines], True) if shell else (lines, failed)
+
+
+def _hook_problems(home: Path, source: Source) -> list[str]:
+    """Why sessions would not get the shared memory, one line per reason."""
+    found = []
+    if python := store_rules.python_problem():  # the hook starts with the pinned PATH
+        until = f"until the first one there is {store_rules.PYTHON_NEEDED}"
+        found.append(f"{python}; the hook skips the memory block {until}")
+    try:
+        expected = hook_state.expected_keys(source.root / PACKAGE)
+        state = hook_state.load(home, (home, Path.cwd()))
+    except CovenError as error:
+        return [*found, f"Codex did not say which hooks it runs: {error}"]
+    return found + hook_state.problems(state, expected)
+
+
+def _after_install(home: Path) -> None:
+    print(
+        "Codex runs coven's hooks only after you review them: open codex, run /hooks and review "
+        "coven's hooks. Sessions already open stay as they are."
+    )
+    # The install has worked by now: a report that cannot be made must not read as a failed setup.
+    try:
+        lines = _sandbox_report(home)[0]
+    except (OSError, UnicodeDecodeError) as error:
+        lines = [f"Store writes: unknown; {error}"]
+    print("\n".join(lines))
+
+
+def _after_undo(home: Path) -> None:
+    rules = store_rules.rules_file(home)
+    if rules.exists():
+        print(f"The rules file is yours; to remove it: rm {shlex.quote(str(rules))}")
+
+
 def setup(*, yes: bool, undo: bool) -> int:
     home = _home()
     try:
@@ -747,8 +764,10 @@ def setup(*, yes: bool, undo: bool) -> int:
         with _locked(home):
             if undo:
                 _undo(home)
+                _after_undo(home)
             else:
                 _install(home)
+                _after_install(home)
     except (OSError, UnicodeDecodeError) as error:
         raise CovenError(f"native Codex setup failed: {error}") from error
     return 0
@@ -768,8 +787,19 @@ def doctor() -> int:
             )
         _minimum(home)
         _ready(home, source, owns_plugin=owned is not None and owned.plugin)
+        print("Coven native Codex local development configuration ready")
+        if problems := _hook_problems(home, source):
+            print("\n".join(["Shared memory: not active", *problems]))
+        else:
+            print("Shared memory: active in sessions started from now on")
+        if not store_rules.has_git():  # the hook still gives the memory, under another name
+            print(
+                f"no git in {store_rules.SEARCHED}, so the memory block names the project by its "
+                "folder"
+            )
+        report, unsafe = _sandbox_report(home)
+        print("\n".join(report))
     except (OSError, UnicodeDecodeError) as error:
         raise CovenError(f"native Codex doctor failed: {error}") from error
-    print("Coven native Codex local development configuration ready")
     print("Guarded production and persistent GM/PM: unsupported")
-    return 0
+    return 1 if problems or unsafe else 0

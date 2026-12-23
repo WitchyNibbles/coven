@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import contextlib
+import errno
+import fcntl
 import json
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 from coven import paths, proc
@@ -40,9 +44,52 @@ REPO_VARIABLES = frozenset(
         "GIT_DISCOVERY_ACROSS_FILESYSTEM",
     }
 )
+# Python's own variables (PYTHONPATH and the like). git starts the store's pre-commit hook with
+# `python3` and no `-I`, and this may run outside a sandbox whose session writes a folder of them.
+PYTHON_PREFIX = "PYTHON"
+LOCK_NAME = "coven-save.lock"  # in the git folder of the store
 GIT_TIMEOUT = 60  # seconds per git command
 GH_TIMEOUT = 30  # seconds for the gh call that checks a remote's visibility
 LOCK_RETRY_DELAY = 0.5  # seconds before the one retry of a command that met `index.lock`
+
+
+class ReadOnlyStore(CovenError):
+    """The store takes no write, as in a sandbox that keeps it read-only, or by its permissions."""
+
+
+def git_dir(path: Path) -> Path:
+    return Path(git(path, "rev-parse", "--absolute-git-dir").stdout.rstrip("\n"))
+
+
+def require_writable(folder: Path) -> None:
+    """`ReadOnlyStore` when `folder`, the git folder of a store, refuses a new file. Any other
+    failure is left to the write that needs the folder."""
+    try:
+        with tempfile.NamedTemporaryFile(dir=folder, prefix="coven-write-"):
+            pass
+    except OSError as error:
+        if error.errno in (errno.EROFS, errno.EACCES, errno.EPERM):
+            raise ReadOnlyStore(
+                f"the store is read-only here ({folder}: {error.strerror}), so nothing was changed"
+            ) from error
+
+
+@contextlib.contextmanager
+def one_writer_at_a_time(git_dir: Path) -> Iterator[None]:
+    """Hold the lock of coven's own writes to the store, or `CovenError` at once when another
+    `save` or `sync` holds it. It never waits. A plain `git commit` does not take it."""
+    try:
+        lock = (git_dir / LOCK_NAME).open("a")
+    except OSError as error:
+        raise CovenError(f"cannot lock the memory store: {error}") from error
+    with lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise CovenError(
+                "another coven memory save or sync is running; run this one again"
+            ) from error
+        yield
 
 
 def remote_warning(remote: str) -> str | None:
@@ -71,6 +118,16 @@ def hook_version(text: str) -> int | None:
     """The number of the `# coven-hook-version: <n>` line of a hook script, None without one."""
     found = HOOK_VERSION_LINE.search(text)
     return int(found.group(1)) if found else None
+
+
+def global_git_configs() -> list[Path]:
+    """The user's git config files, there or not: the one GIT_CONFIG_GLOBAL names, else both that
+    git reads (git-config(1), FILES)."""
+    if (named := os.environ.get("GIT_CONFIG_GLOBAL")) is not None:
+        return [Path(named)] if named else []
+    configured = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(configured) if configured else Path.home() / ".config"
+    return [base / "git" / "config", Path.home() / ".gitconfig"]
 
 
 def is_store(path: Path) -> bool:
@@ -110,7 +167,12 @@ def pause() -> None:
 
 
 def _run(path: Path, args: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
-    env = {k: v for k, v in os.environ.items() if k not in REPO_VARIABLES}
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in REPO_VARIABLES and not name.startswith(PYTHON_PREFIX)
+    }
+    env["PYTHONNOUSERSITE"] = "1"  # the same, for the user's own site-packages folder
     env["GIT_TERMINAL_PROMPT"] = "0"
     # A replace ref swaps the objects git reads without a commit: `is_guarded` must not be fooled.
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
@@ -147,12 +209,13 @@ def git(path: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
     return done
 
 
-def _commit(path: Path, message: str) -> None:
+def commit(path: Path, message: str) -> None:
     done = git(path, "commit", "-q", "-m", message, check=False)
     if done.returncode != 0:
         detail = (done.stderr or done.stdout).strip() or "no output"
         raise CovenError(
-            f"git commit failed in {path} (git needs user.name and user.email set): {detail}"
+            f"git commit failed in {path}: {detail}\n"
+            "(if git could not tell who you are, set user.name and user.email)"
         )
 
 
@@ -244,7 +307,7 @@ def init_store(path: Path, remote: str | None) -> None:
         _create_layout(path)
     if git(path, "rev-parse", "--verify", "--quiet", "HEAD", check=False).returncode != 0:
         git(path, "add", "-A")
-        _commit(path, "init memory store")
+        commit(path, "init memory store")
     install_hook(path)
     pin_hooks_path(path)
     if remote:
@@ -311,7 +374,7 @@ def _rebuild_indexes(path: Path) -> list[str]:
         return []
     try:
         git(path, "add", "-A", "--", *changed)
-        _commit(path, "rebuild memory indexes")
+        commit(path, "rebuild memory indexes")
     except CovenError:
         git(path, "reset", "-q", "--hard", check=False)
         git(path, "clean", "-fdq", "--", *changed, check=False)
@@ -363,27 +426,48 @@ def sync_store(path: Path) -> list[str]:
 
     On a rebase conflict the rebase is aborted and `CovenError` lists the files and the resolve
     command. A push is refused when the store's pre-commit hook is missing or older than coven's.
+
+    No `save` runs while this changes the work tree, git's index or HEAD. One may run during the
+    fetch and the push, which can be slow and change none of them.
     """
     if not is_store(path):
         raise CovenError(
             f"{path} is not a coven memory store; run coven memory init --path {shlex.quote(str(path))}"
         )
-    _require_clean(path)
-    report: list[str] = []
-    if is_guarded(path):
-        # A guarded store stays on this machine: no fetch, no rebase onto remote history, no push.
-        return [*_rebuild_indexes(path), NOT_PUSHED_GUARDED]
+    folder = git_dir(path)
+    require_writable(folder)
+    with one_writer_at_a_time(folder):
+        kept_here = _keep_guarded_here(path)
+    if kept_here is not None:
+        return kept_here
     has_remote = git(path, "remote", "get-url", "origin", check=False).returncode == 0
-    upstream = None
     if has_remote:
         git(path, "fetch", "--quiet", "origin")
-        upstream = _upstream(path)
-        behind = _count(path, f"HEAD..{upstream}") if upstream else 0
-        if upstream and behind:
-            _rebase(path, upstream)
-            report.append(f"pulled {behind} commit(s)")
-    report += _rebuild_indexes(path)
+    upstream = _upstream(path) if has_remote else None
+    with one_writer_at_a_time(folder):
+        # Again: the store was free for others during the fetch.
+        kept_here = _keep_guarded_here(path)
+        if kept_here is not None:
+            return kept_here
+        report = _take_in(path, upstream)
     if not has_remote:
         return [*report, "no remote: nothing to fetch or push"]
     report += _push(path, upstream)
     return report or ["already up to date"]
+
+
+def _keep_guarded_here(path: Path) -> list[str] | None:
+    """All that sync does to a guarded store, which stays on this machine: no fetch, no rebase onto
+    remote history, no push. The report lines; None for a store without a guard. `CovenError` for
+    either when it has uncommitted changes."""
+    _require_clean(path)
+    return [*_rebuild_indexes(path), NOT_PUSHED_GUARDED] if is_guarded(path) else None
+
+
+def _take_in(path: Path, upstream: str | None) -> list[str]:
+    """Rebase onto what was fetched and rebuild the indexes; the report lines."""
+    behind = _count(path, f"HEAD..{upstream}") if upstream else 0
+    if not upstream or not behind:
+        return _rebuild_indexes(path)
+    _rebase(path, upstream)
+    return [f"pulled {behind} commit(s)", *_rebuild_indexes(path)]

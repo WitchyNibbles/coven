@@ -23,10 +23,41 @@
   install. `coven codex doctor` checks the result. `coven codex setup --undo --yes` removes what
   coven installed and keeps what was changed since. It works from any copy of coven, also when the
   one that installed it is gone. There is no production guard on Codex. See [codex/README.md](codex/README.md).
-- The production guard now refuses `coven codex setup` to a project manager, as it does
-  `coven setup`; `coven codex doctor` stays allowed. It also refuses backticks that give the
-  second word of `coven codex` or `coven memory` after a space, as in
-  `` coven memory `printf sync` ``, which it let pass before.
+- A Codex session can read the shared memory: the package now has the `shared-memory` skill and a
+  session-start hook that gives the model the store's indexes. The hook does nothing until you
+  review it in Codex with `/hooks`. The hook takes the programs it runs from system folders, so the
+  first `python3` in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `/bin` has to be 3.12 or
+  later. `coven codex doctor` says whether Codex will run it, and
+  whether `coven memory save` and `sync` can write the store without asking; it exits 1 when the
+  hook will not run, when the rules let too much out of the sandbox, or when a session could write a
+  folder of `PATH` in front of the first `bash`, the shell that Codex starts hooks with, or the
+  `python3` or `git` that coven's hook and its two memory commands run. It also exits 1 when a
+  session could write the memory store, coven's config or another file that decides what those
+  commands run, as every session started in your home folder can. It counts the `writable_roots` of
+  your Codex `config.toml` as folders a session writes.
+  Doctor checks the `PATH` folders up to the first one that holds `bash`, for the terminal you run
+  it in; it does not see a program that `PATH` finds only in a later folder, or what your startup
+  files themselves run. In Codex's sandbox the two
+  commands change nothing and print the one command line to run instead. To let that line run
+  without asking, you put the rule that setup and doctor print in your Codex rules; coven never
+  writes it. No rule is printed, and doctor exits 1, when that line would start another version of
+  coven than the one you run setup or doctor with, such as an installed plugin you have not updated.
+- `coven` no longer imports python modules from the folder you run it in, and `coven memory` no
+  longer passes `PYTHONPATH` to git and the store's hook. What that git starts does not read
+  python's user site folder either, so a git helper installed with `pip install --user` does not
+  find its modules in `coven memory sync`.
+- The production guard now refuses `coven codex setup` and `coven memory save` to a project
+  manager, as it does `coven setup` and `coven memory sync`; `coven codex doctor` stays allowed. It
+  also refuses backticks that give the second word of `coven codex` or `coven memory` after a
+  space, as in `` coven memory `printf sync` ``, which it let pass before.
+- `coven memory save <entry> (--from <file> | --delete) -m <message>` writes or deletes one memory
+  entry under `user/` or `projects/<key>/` and commits it with its index. Approvals, `systems/`,
+  `user/prod-*.md`, `user/coven-autonomy*.md` (what the general manager approves by itself),
+  project state files and git's own files are out of its reach. It refuses to write
+  over an uncommitted change and to commit a message with a token in it, and a refused commit
+  leaves the store as it was, but for what another process, such as your own `git commit`, changed
+  meanwhile. When putting it back fails too, the error says what is left. A `save` and a `sync` no
+  longer change the store at the same time: the second one stops at once and says to run it again.
 - `coven memory search WORD... [--all]` finds the entries of the memory store that hold the words
   and prints each one's path, its description and the matching lines with their numbers. A word
   matches anywhere inside another one, without case or accents. It searches `user/`, `systems/` and

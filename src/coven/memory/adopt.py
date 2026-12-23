@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from coven import settings
-from coven.config import GUARD_REQUIRED, load_config
+from coven.config import GUARD_REQUIRED, ROLE_VAR, load_config
 from coven.errors import CovenError, warn
 from coven.memory import entries, keys, store
 
@@ -35,7 +35,6 @@ SCOPES = ("user", "systems", "projects", "handoffs")
 KEYED_SCOPES = ("projects", "handoffs")
 APPROVALS = "approvals"
 KNOWN_FOLDERS = frozenset({*SCOPES, APPROVALS, ".git"})
-ROLE_VAR = "COVEN_SESSION_ROLE"
 HOOK_NAME = "pre-commit"
 MOVED_HOOK_PREFIX = f"{HOOK_NAME}.pre-adopt-"
 TEMP_SUFFIX = ".adopt-tmp"

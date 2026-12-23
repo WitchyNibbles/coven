@@ -584,10 +584,58 @@ spliced names, short names, defaults and Grep and Glob braces). What is still op
 
 ## Codex
 
-`coven codex setup` installs six skills and four roles in a Codex home. The steps are in
-[codex/README.md](../codex/README.md).
+`coven codex setup` installs seven skills, four roles and a session-start hook for the shared
+memory in a Codex home. The steps are in [codex/README.md](../codex/README.md).
 
 - There is no production guard on Codex, and no general or project managers.
+- The memory hook does nothing until you review it with `/hooks`, and sessions already open stay as
+  they were. A change to any file of the plugin asks for the review again.
+- A trusted project can switch hooks or plugins off in its own config, and the session says nothing.
+  `coven codex doctor` names it only when you run it in that folder.
+- Codex runs outside its sandbox, without asking, the hooks you reviewed, coven's included, and the
+  commands a rule allows. coven's hook and the line of its rule take their programs from fixed
+  system folders. What starts them does not: with a login shell other than bash, zsh or sh (fish,
+  say) Codex takes the first `bash` on the `PATH` it was started with, so a session that can write a
+  `PATH` folder in front of that `bash` can run code outside the sandbox in the next session. A
+  program planted in such a folder also runs when you type its name. `coven codex doctor` fails in
+  that state, for the `PATH` of the terminal you run it in.
+- A shell reads its startup files before the command: the rule's line is by default run by a login
+  shell, which reads your profile files, and zsh reads `~/.zshenv` for every command. A program one
+  of those files names without a path is taken from Codex's `PATH`, so a planted one runs outside
+  the sandbox. Your other reviewed hooks take the programs they name without a path from there too.
+  Doctor checks the `PATH` folders up to the first one that holds `bash`, for the terminal you run
+  it in; it does not see a program that `PATH` finds only in a later folder, or what your startup
+  files themselves run.
+- For the production guard that is planned: a planted `bash` could also skip a guard hook or answer
+  for it (inferred, not run). The guard on Codex will need its hooks started with the fixed `PATH`,
+  and doctor's `bash` check passing.
+- Doctor counts as writable the current folder, `/tmp`, `TMPDIR` and the `writable_roots` of
+  `[sandbox_workspace_write]` in your Codex `config.toml`. It does not see folders added by
+  `--add-dir`, by a profile or `-c` given at start, by a permission profile (`default_permissions`)
+  or by the config of a project or of the machine.
+- The rule for `coven memory save` and `sync` lets a session commit and push the text of any file it
+  can read, without asking.
+- A `systems/guard.json` committed in the store while `coven memory sync` is already pushing can still
+  be pushed: `sync` looks for a guard before and after its fetch, not during the push.
+- That rule names one command line, with a fixed `PATH` and coven by its absolute path, so a
+  `coven`, `python3` or `git` planted on the session's `PATH` stays in the sandbox (a planted `bash`
+  and the startup files are the cases above). It still trusts the other variables of the environment Codex was started with (`HOME`, `GIT_*`).
+- A session that can write what the line runs can change what runs outside the sandbox: one started
+  in your home folder can rewrite the shim in `~/.local/bin`. Doctor looks at the path of the shim
+  or `coven` it names, at the plugin or clone that starts from there, and at the clone a shim was
+  written from. It also looks at the memory store, coven's config, the list of installed plugins,
+  your global git config, `~/.ssh/config` and the startup files of bash and zsh. It does not see a
+  change made before you run it, except to `bin/coven` itself, or the files and programs those
+  configs name (git's `include.path`, ssh's `Include`, what a startup file sources, gpg's own
+  config), the libraries of `python3` and `git`, or the machine's config in `/etc`.
+- A rule that allows an interpreter (`python3`, `bash`, `sh`, `node`) lets a script write the store
+  in any session the rule applies to.
+- `coven codex doctor` asks Codex about a few commands, not about every one. A rules file can let
+  more out in a way it does not ask about, for example a rule for another program's full path or for
+  an interpreter by its full path.
+- Doctor also reads the `.codex/rules` of the folder and its parents up to the repo's root when Codex
+  does not trust the project and so ignores them: `Store writes: without asking` can then be wrong.
+- `coven codex setup --undo` leaves the rules file, and Codex's trust entries in `config.toml`.
 - The production guard in Claude Code does not protect the Codex home (`CODEX_HOME`, by default
   `~/.codex`). It refuses `coven codex setup` to a project manager, not other writes there.
 - Role files inherit the parent's sandbox and approval settings. The explorer and the reviewer are

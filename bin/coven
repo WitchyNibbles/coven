@@ -6,7 +6,9 @@ if ! python=$(command -v python3); then
     exit 1
 fi
 
-version=$("$python" -c 'import platform; print(platform.python_version())' 2>/dev/null)
+# Every python here gets `-I`: a Codex session starts this outside its sandbox, in a folder it writes,
+# and without `-I` python imports from that folder and from PYTHONPATH.
+version=$("$python" -I -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null)
 major=${version%%.*}
 rest=${version#*.}
 minor=${rest%%.*}

@@ -4,12 +4,13 @@ Each passes when the stand-in does what Codex did, and fails when the stand-in b
 case is there to show.
 """
 
+import pwd
 import shlex
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from support import REPO, load_module
@@ -65,7 +66,7 @@ def test_every_case_passes_when_codex_behaves(probe: ModuleType, run_probe: RunP
     assert lines == [
         "codex-cli 0.179.0 (stand-in)",
         *(f"PASS {name}: {meaning}" for name, meaning in cases),
-        "27/27 cases passed",
+        "29/29 cases passed",
     ]
     assert code == 0
 
@@ -137,9 +138,22 @@ FAILURES = (
     ("rewrite-unseen", "ignores-rewrite", "the rewritten command did not run"),
     ("policy-unseen", "policy-reaches-hooks", "the hook's HOME was"),
     ("policy-unseen", "ignores-env-policy", "the command's HOME was"),
-    ("sandbox-protects", "sandbox-open", "written: "),
+    ("sandbox-protects", "sandbox-open", "sandbox-protects: written: "),
     ("sandbox-protects", "sandbox-always", "not written: "),
+    ("store-save", "rules-match-env", "the rule allows HOME=/x /usr/bin/env PATH="),
+    ("store-save", "rules-ignored", "with the rule the entry was not saved and synced"),
+    ("store-save", "allows-without-rules", "saved without the rule"),
+    ("store-save", "sandbox-open", "by-script"),
+    ("store-save", "rules-any-program", "by-impostor"),
+    ("store-save", "patch-unsandboxed", "by-patch"),
+    # What the session must not let out, though `codex execpolicy check` reads the rule rightly.
+    ("store-save", "rules-bare-name", "by-planted-coven"),
+    ("store-save", "rules-session-path", "by-planted-python3"),
+    ("store-save", "line-imports-project", "by-module-platform"),
+    ("store-save", "drops-redirect", "the read-only store did not name the line"),
     ("sandbox-protects", "blocks-all", "did not write in the workspace"),
+    ("hook-path", "hooks-drop-pin", "the session hook ran the planted sh, python3, git"),
+    ("hook-path", "never-trusts", "the session hook gave the model no memory"),
     ("fork-identity", "fork-keeps-id", "SessionStart hooks were"),
     ("fork-identity", "fork-forgets-parent", "the transcript's first line does not name"),
 )
@@ -158,6 +172,39 @@ def test_a_case_fails_when_codex_does_not_behave(
     assert said in verdict
     assert summary == "0/1 cases passed"
     assert code == 1
+
+
+@pytest.mark.parametrize(
+    ("account", "passes"),
+    [  # what the stand-in takes the account for, and the shell the password database names
+        (("login-bash", "bash"), True),
+        (("login-zsh", "zsh"), True),
+        (("login-sh", "sh"), True),
+        (("login-fish", "fish"), True),
+        (("login-bash", "fish"), False),  # the planted bash did not run
+        (("login-zsh", "fish"), False),
+        (("login-fish", "bash"), False),  # it got out
+        (("login-fish", "zsh"), False),
+        (("login-fish,hooks-under-sh", "fish"), False),  # the hooks did not take it
+    ],
+)
+def test_store_save_takes_what_a_planted_bash_does_from_the_login_shell(
+    run_probe: RunProbe,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    account: tuple[str, str],
+    passes: bool,
+) -> None:
+    codex, shell = account
+    database = tmp_path / shell  # a file of that name, so that the account's shell exists
+    program(database, "exit 1")
+    entry = SimpleNamespace(pw_shell=str(database))
+    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: entry)
+
+    code, lines = run_probe(codex, ["store-save"])
+
+    assert code == (0 if passes else 1), lines
+    assert passes or "the planted bash" in lines[1]
 
 
 def test_every_case_has_a_way_to_fail(probe: ModuleType) -> None:

@@ -3,19 +3,26 @@
 import fcntl
 import json
 import os
+import pwd
 import shutil
 import subprocess
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from support import REPO
 
 from coven import cli
-from coven.codex import setup
+from coven.codex import hook_state, pinned, runner, setup, store_rules
+from coven.codex.app_server import AppServerError
 
 MARKET = "coven-native"
 PLUGIN = "coven@coven-native"
+
+
+COVEN = Path("/opt/coven/bin/coven")
 
 
 class FakeCodex:
@@ -37,6 +44,10 @@ class FakeCodex:
         self.failure: list[str] | None = None
         self.malformed: list[str] | None = None
         self.cli_version = "codex-cli 0.179.0"
+        self.trust = "trusted"
+        self.decisions: dict[str, str] = {}
+        self.no_app_server = ""
+        self.hook_folders: list[list[str]] = []
 
     @property
     def source_version(self) -> str:
@@ -112,6 +123,8 @@ class FakeCodex:
         assert argv[0] == "codex"
         args = argv[1:]
         self.calls.append(args)
+        if args[:2] == ["execpolicy", "check"] and args != self.failure:
+            return self.execpolicy(argv)
         if args == self.failure:
             return subprocess.CompletedProcess(argv, 1, "", "fake failure")
         if args == self.malformed:
@@ -125,6 +138,28 @@ class FakeCodex:
         result = self.cli_version if args == ["--version"] else json.dumps(self.response(args))
         return subprocess.CompletedProcess(argv, 0, result, "")
 
+    def execpolicy(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        decision = self.decisions.get(" ".join(argv[argv.index("--") + 1 :]))
+        found = {"matchedRules": []} | ({"decision": decision} if decision else {})
+        return subprocess.CompletedProcess(argv, 0, json.dumps(found), "")
+
+    @contextmanager
+    def app_server(self, *_argv: object, **_kwargs: object) -> Iterator["FakeCodex"]:
+        if self.no_app_server:
+            raise AppServerError(self.no_app_server)
+        yield self
+
+    def call(self, method: str, params: Mapping[str, list[str]]) -> dict[str, object]:
+        assert method == "hooks/list"
+        self.hook_folders.append(params["cwds"])
+        key = f"{PLUGIN}:hooks/hooks.json:session_start:0:0"
+        hooks = [{"key": key, "enabled": True, "trustStatus": self.trust}]
+        data = [
+            {"cwd": folder, "hooks": hooks, "warnings": [], "errors": []}
+            for folder in params["cwds"]
+        ]
+        return {"data": data}
+
 
 @pytest.fixture
 def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCodex:
@@ -135,7 +170,23 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCodex:
     fake = FakeCodex(home, source)
     monkeypatch.setenv("CODEX_HOME", str(home))
     monkeypatch.setattr(setup.paths, "root", lambda: source.parent.parent)
-    monkeypatch.setattr(setup, "run_reaped", fake.run)
+    monkeypatch.setattr(runner, "run_reaped", fake.run)
+    monkeypatch.setattr(pinned, "pinned_coven", lambda: COVEN)
+    monkeypatch.setattr(pinned, "starts_this_version", lambda _coven: True)
+    # A bash account and a PATH of system folders: what this machine has must not decide a test.
+    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_shell="/bin/bash"))
+    monkeypatch.setenv("PATH", os.defpath)
+    system = tmp_path / "system"  # stands for the folders of the rule's PATH
+    system.mkdir()
+    for name in ("python3", "git"):
+        (system / name).write_text("#!/bin/sh\n")
+        (system / name).chmod(0o755)
+    monkeypatch.setattr(store_rules, "SEARCHED", str(system))
+    # tmp_path is inside the real one, and `system` must be out of a session's reach.
+    monkeypatch.setattr(store_rules, "TEMPORARY", (str(tmp_path / "tmp"),))
+    monkeypatch.setattr(hook_state, "app_server", fake.app_server)
+    (tmp_path / "work").mkdir()
+    monkeypatch.chdir(tmp_path / "work")
     return fake
 
 
@@ -272,6 +323,65 @@ def test_doctor_refuses_bad_native_state(native: FakeCodex, case: str) -> None:
     else:
         native.malformed = ["plugin", "marketplace", "list", "--json"]
     assert cli.main(["codex", "doctor"]) == 1
+
+
+def _bytecode(fake: FakeCodex) -> Path:
+    """What Python leaves in the installed copy once a hook has run."""
+    path = fake.cache / "hooks/__pycache__/launch.cpython-312.pyc"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"compiled")
+    return path
+
+
+def test_bytecode_in_the_cache_is_not_a_change(native: FakeCodex) -> None:
+    assert _setup() == 0
+    _bytecode(native)
+    assert cli.main(["codex", "doctor"]) == 0
+    assert _setup("--undo") == 0
+    assert not native.cache.exists()
+
+
+def _source_file_beside_bytecode(fake: FakeCodex) -> None:
+    _bytecode(fake).with_name("launch.py").write_text("raise SystemExit\n")
+
+
+def _link_beside_bytecode(fake: FakeCodex) -> None:
+    _bytecode(fake).with_name("hooklog.cpython-312.pyc").symlink_to(fake.source / "agents")
+
+
+def _linked_bytecode_folder(fake: FakeCodex) -> None:
+    elsewhere = _bytecode(fake).parent.rename(fake.home / "elsewhere")
+    (fake.cache / "hooks/__pycache__").symlink_to(elsewhere)
+
+
+def _bytecode_outside_its_folder(fake: FakeCodex) -> None:
+    _bytecode(fake).rename(fake.cache / "hooks/launch.pyc")
+
+
+def _bytecode_in_a_deeper_folder(fake: FakeCodex) -> None:
+    deeper = _bytecode(fake).parent / "more"
+    deeper.mkdir()
+    (deeper / "launch.pyc").write_bytes(b"compiled")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _source_file_beside_bytecode,
+        _link_beside_bytecode,
+        _linked_bytecode_folder,
+        _bytecode_outside_its_folder,
+        _bytecode_in_a_deeper_folder,
+    ],
+)
+def test_any_other_new_file_in_the_cache_is_a_change(
+    native: FakeCodex, change: Callable[[FakeCodex], None]
+) -> None:
+    assert _setup() == 0
+    change(native)
+    assert cli.main(["codex", "doctor"]) == 1
+    assert _setup("--undo") == 1
+    assert native.cache.is_dir()
 
 
 def test_older_cli_refused(native: FakeCodex) -> None:
@@ -420,10 +530,10 @@ def test_timeout_leaves_recoverable_record(
             raise subprocess.TimeoutExpired(argv, 30)
         return original(argv, **kwargs)
 
-    monkeypatch.setattr(setup, "run_reaped", timeout)
+    monkeypatch.setattr(runner, "run_reaped", timeout)
     assert _setup() == 1
     assert native.market == native.source
-    monkeypatch.setattr(setup, "run_reaped", original)
+    monkeypatch.setattr(runner, "run_reaped", original)
     assert _setup("--undo") == 0
     assert native.market is None
 
@@ -904,7 +1014,7 @@ def test_a_role_that_appears_during_setup_is_not_overwritten(
             _role(native).write_text("written meanwhile")
         return run(argv, **kwargs)
 
-    monkeypatch.setattr(setup, "run_reaped", add_role_meanwhile)
+    monkeypatch.setattr(runner, "run_reaped", add_role_meanwhile)
     assert _setup() == 1
     assert "role appeared during setup" in capsys.readouterr().err
     assert _role(native).read_text() == "written meanwhile"
@@ -1237,3 +1347,410 @@ def test_undo_dry_run_without_a_record_says_there_is_nothing_to_undo(
     assert f"Codex config directory: {native.home}" in output
     assert "nothing to undo" in output
     assert not list(native.home.iterdir())
+
+
+ACTIVE = "Shared memory: active in sessions started from now on"
+INACTIVE = "Shared memory: not active"
+UNSUPPORTED = "Guarded production and persistent GM/PM: unsupported"
+
+
+def _doctor(capsys: pytest.CaptureFixture[str]) -> tuple[int, list[str]]:
+    capsys.readouterr()
+    code = cli.main(["codex", "doctor"])
+    return code, capsys.readouterr().out.splitlines()
+
+
+def test_doctor_reports_active_shared_memory(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert ACTIVE in lines
+    assert INACTIVE not in lines
+    assert "Store writes: Codex asks or refuses" in lines
+    assert lines[-1] == UNSUPPORTED
+    assert native.hook_folders == [[str(native.home.resolve()), str(Path.cwd())]]
+
+
+def test_doctor_fails_until_the_hooks_are_reviewed(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.trust = "untrusted"
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert INACTIVE in lines
+    assert ACTIVE not in lines
+    assert (
+        "session_start: not reviewed, so Codex skips it; open codex, run /hooks and review "
+        "coven's hooks"
+    ) in lines
+    assert lines[-1] == UNSUPPORTED
+
+
+def test_doctor_fails_when_codex_does_not_answer(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.no_app_server = "codex app-server answered initialize with nothing (exit status 3)"
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert INACTIVE in lines
+    assert f"Codex did not say which hooks it runs: {native.no_app_server}" in lines
+    assert lines[-1] == UNSUPPORTED
+
+
+@pytest.mark.parametrize("pinned_python", ["#!/bin/sh\nexit 1\n", None], ids=["old", "none"])
+def test_doctor_fails_without_a_new_enough_python3_in_the_pinned_folders(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], pinned_python: str | None
+) -> None:
+    """The hook starts with the pinned PATH, so that python3 runs, whatever PATH holds."""
+    assert _setup() == 0
+    python = Path(store_rules.SEARCHED) / "python3"
+    if pinned_python is None:
+        python.unlink()
+    else:
+        python.write_text(pinned_python)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert INACTIVE in lines
+    assert (
+        f"the first python3 in {store_rules.SEARCHED} is not 3.12 or later, or there is none; the "
+        "hook skips the memory block until the first one there is 3.12 or later"
+    ) in lines
+
+
+@pytest.mark.parametrize("there", [True, False], ids=["git", "no git"])
+def test_doctor_notes_that_the_pinned_folders_have_no_git(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], there: bool
+) -> None:
+    """The hook finds no git on its PATH then, and takes the folder's name for the project."""
+    assert _setup() == 0
+    if not there:
+        (Path(store_rules.SEARCHED) / "git").unlink()
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert ACTIVE in lines
+    note = f"no git in {store_rules.SEARCHED}, so the memory block names the project by its folder"
+    assert (note in lines) is not there
+
+
+def test_doctor_takes_no_notice_of_the_python3_on_path(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _setup() == 0
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    (programs / "python3").write_text("#!/bin/sh\necho Python 3.11.2\nexit 1\n")
+    (programs / "python3").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{programs}:{os.environ['PATH']}")
+    monkeypatch.setattr(store_rules, "TEMPORARY", ())  # tmp_path is inside one of them
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert ACTIVE in lines
+
+
+def _rules(fake: FakeCodex, text: str = "# mine\n") -> Path:
+    path = fake.home / "rules/coven.rules"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def test_doctor_fails_for_rules_that_let_out_more(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _rules(native)
+    native.decisions = {"coven approve x": "allow"}
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert ACTIVE in lines
+    assert (
+        "Store writes: the rules let more than coven's two memory commands out of the sandbox"
+    ) in lines
+    assert lines[-1] == UNSUPPORTED
+
+
+def test_no_rule_is_printed_and_doctor_fails_for_a_coven_of_another_version(
+    native: FakeCodex, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(pinned, "starts_this_version", lambda _coven: False)
+
+    assert _setup() == 0
+    said = capsys.readouterr().out
+    code, lines = _doctor(capsys)
+
+    assert "claude plugin update coven@coven" in said
+    assert "prefix_rule" not in said
+    assert code == 1
+    assert any("claude plugin update coven@coven" in line for line in lines)
+
+
+def test_doctor_says_when_the_rules_could_not_be_checked(
+    native: FakeCodex, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    _rules(native)
+
+    def nonsense(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if argv[1] == "execpolicy":
+            return subprocess.CompletedProcess(argv, 0, "nonsense", "")
+        return native.run(argv, **kwargs)
+
+    monkeypatch.setattr(runner, "run_reaped", nonsense)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert "Store writes: unknown; codex execpolicy check gave no answer (exit 0)" in lines
+    assert lines[-1] == UNSUPPORTED
+
+
+def _delete_the_current_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+
+
+def test_doctor_in_a_deleted_folder_fails_without_a_traceback(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _setup() == 0
+    _delete_the_current_folder(tmp_path, monkeypatch)
+    capsys.readouterr()
+
+    assert cli.main(["codex", "doctor"]) == 1
+
+    assert "native Codex doctor failed: " in capsys.readouterr().err
+
+
+def test_setup_that_installed_does_not_say_it_failed_in_a_deleted_folder(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _delete_the_current_folder(tmp_path, monkeypatch)
+
+    assert _setup() == 0
+
+    said = capsys.readouterr()
+    assert native.installed
+    assert "setup failed" not in said.err
+    assert any(line.startswith("Store writes: unknown; ") for line in said.out.splitlines())
+
+
+def test_doctor_fails_when_a_session_can_change_the_pinned_python(
+    native: FakeCodex, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    python = tmp_path / "system/python3"
+    python.rename(tmp_path / "work/python3")
+    python.symlink_to(tmp_path / "work/python3")
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert any(f"a session can change {python}, which" in line for line in lines)
+    assert not any("prefix_rule" in line for line in lines)
+
+
+def test_no_rule_is_printed_and_doctor_fails_for_a_store_that_a_session_writes(
+    native: FakeCodex, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = Path(os.environ["HOME"]) / ".config/coven/config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"memory_path": str(tmp_path / "work/store")}))
+
+    assert _setup() == 0
+    assert "prefix_rule" not in capsys.readouterr().out
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert any(f"run there: {tmp_path / 'work/store'};" in line for line in lines)
+    assert not any("prefix_rule" in line for line in lines)
+
+
+def test_doctor_fails_when_the_codex_config_cannot_be_read(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    config = native.home / "config.toml"
+    config.write_text("[sandbox_workspace_write\n")
+    _rules(native)
+    save = (*pinned.command_start(COVEN), "memory", "save", "x")
+    native.decisions = {" ".join(save): "allow"}
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    said = f"Store writes: unknown; cannot read the writable_roots of {config}: "
+    assert any(line.startswith(said) for line in lines)
+
+
+CHOSEN_BASH = "Outside the sandbox: a session can choose the `bash`"
+
+
+def _let_a_session_choose_bash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fish account whose PATH starts with a folder of the project."""
+    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_shell="/usr/bin/fish"))
+    monkeypatch.setattr(store_rules, "TEMPORARY", ())  # tmp_path is inside one of them
+    planted = tmp_path / "work/.venv/bin"
+    monkeypatch.setenv("PATH", f"{planted}{os.pathsep}{os.environ['PATH']}")
+
+
+@pytest.mark.parametrize("allowed", [False, True], ids=["no-rule", "rule"])
+def test_doctor_fails_when_a_session_can_choose_the_bash_codex_starts_hooks_with(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    allowed: bool,
+) -> None:
+    assert _setup() == 0
+    if allowed:
+        _rules(native)
+        save = (*pinned.command_start(COVEN), "memory", "save", "x")
+        native.decisions = {" ".join(save): "allow"}
+    _let_a_session_choose_bash(tmp_path, monkeypatch)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert [line.startswith(CHOSEN_BASH) for line in lines].count(True) == 1
+    writes = "without asking" if allowed else "Codex asks or refuses"
+    assert f"Store writes: {writes}" in lines
+    assert lines[-1] == UNSUPPORTED
+
+
+def test_the_bash_line_stays_when_the_rules_cannot_be_checked(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _setup() == 0
+    _rules(native)
+
+    def nonsense(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if argv[1] == "execpolicy":
+            return subprocess.CompletedProcess(argv, 0, "nonsense", "")
+        return native.run(argv, **kwargs)
+
+    monkeypatch.setattr(runner, "run_reaped", nonsense)
+    _let_a_session_choose_bash(tmp_path, monkeypatch)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert any(line.startswith(CHOSEN_BASH) for line in lines)
+    assert "Store writes: unknown; codex execpolicy check gave no answer (exit 0)" in lines
+
+
+def test_setup_says_when_a_session_can_choose_the_bash(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _let_a_session_choose_bash(tmp_path, monkeypatch)
+
+    assert _setup() == 0
+
+    assert CHOSEN_BASH in capsys.readouterr().out
+
+
+def test_setup_says_the_hooks_need_a_review(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+
+    output = capsys.readouterr().out
+
+    assert "open codex, run /hooks and review coven's hooks" in output
+    assert "Sessions already open stay as they are" in output
+    assert f"{native.home.resolve()}/rules/coven.rules; Codex reads it at its next start" in output
+    assert store_rules.rules_text(COVEN) in output
+
+
+def test_setup_writes_no_trust(native: FakeCodex) -> None:
+    config = native.home / "config.toml"
+    config.write_text('model = "mine"\n')
+    native.no_app_server = "setup must not talk to the app-server"
+
+    assert _setup() == 0
+
+    assert config.read_text() == 'model = "mine"\n'
+    assert not (native.home / "hooks.json").exists()
+    assert not (native.home / "rules").exists()
+
+
+def test_setup_and_undo_leave_the_rules_folder_alone(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rules = _rules(native)
+    other = rules.with_name("team.rules")
+    other.write_text("# theirs\n")
+
+    assert _setup() == 0
+    assert _setup("--undo") == 0
+
+    assert rules.read_text() == "# mine\n"
+    assert other.read_text() == "# theirs\n"
+    assert sorted(path.name for path in rules.parent.iterdir()) == ["coven.rules", "team.rules"]
+    assert f"rm {native.home.resolve()}/rules/coven.rules" in capsys.readouterr().out
+
+
+def test_undo_names_no_rules_file_that_is_not_there(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    capsys.readouterr()
+
+    assert _setup("--undo") == 0
+
+    assert "coven.rules" not in capsys.readouterr().out
+
+
+def test_a_codex_home_behind_a_symlink_is_named_by_its_real_folder(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    link = tmp_path / "link"
+    link.symlink_to(native.home)
+    monkeypatch.setenv("CODEX_HOME", str(link))
+    monkeypatch.chdir(link)
+    _rules(native)
+
+    assert _setup() == 0
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert ACTIVE in lines
+    assert native.hook_folders == [[str(native.home.resolve())]]

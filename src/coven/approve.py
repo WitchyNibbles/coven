@@ -31,12 +31,11 @@ from types import ModuleType
 from typing import Any
 
 from coven import defects, guard
-from coven.config import load_config
+from coven.config import ROLE_VAR, load_config
 from coven.defects import Defect, Statement
 from coven.errors import CovenError, warn
 from coven.memory import store as memory_store
 
-ROLE_VAR = "COVEN_SESSION_ROLE"
 APPROVALS_DIR = "approvals"
 STEP_SUFFIX = ".step"
 JSON_SUFFIX = ".json"

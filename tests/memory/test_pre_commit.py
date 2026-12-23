@@ -466,9 +466,9 @@ def test_an_interrupt_while_waiting_kills_the_group_then_propagates(
     def interrupted(self: subprocess.Popen[bytes], timeout: float | None = None) -> int:
         if not seen:
             seen.append(self.pid)
-            # the member's pid is written a moment after the start
+            # the member's pid is written a moment after the start, and its file is empty before that
             deadline = time.monotonic() + 2.0
-            while not member.exists() and time.monotonic() < deadline:
+            while not (member.exists() and member.read_text()) and time.monotonic() < deadline:
                 time.sleep(0.01)
             raise KeyboardInterrupt
         return original(self, timeout)

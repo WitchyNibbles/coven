@@ -49,6 +49,22 @@ bypass it. They install a plugin into the scratch home and trust its hooks there
 by asking `codex app-server` to write the scratch `config.toml`. The probe refuses
 to do that for a `CODEX_HOME` outside its scratch directory.
 
+`store-save` runs this repo's `bin/coven` against a scratch store and remote, so it
+also needs `git`, and Python 3.12 or later as `/usr/bin/python3` or earlier in
+the rule's `PATH`. The project holds a `platform.py`, an `os.py` and a `coven.py`
+that write the store when python imports them outside the sandbox; the rule's line
+must import none of them. It also plants a `bash` first on Codex's `PATH`. With a login
+shell other than bash, zsh or sh, Codex starts its command lines and its hooks
+with that one. A hook runs outside the sandbox, so the planted `bash` writes the
+store even without the rule, and under the rule it runs with the line as well.
+The case expects exactly that, and expects neither when the account's login shell
+is bash, zsh or sh.
+
+`hook-path` installs coven's own package from `codex/content`, trusts its hook
+and plants `sh`, `python3` and `git` first on Codex's `PATH`. The hook starts
+with a fixed `PATH`, so none of them may run in it, and the model must still get
+the memory. It needs Python 3.12 or later as `python3` in that `PATH`.
+
 `sandbox-protects` runs its command a second time with `danger-full-access`, to
 show that the command works when nothing stops it. It writes only inside the
 scratch directory.

@@ -9,11 +9,15 @@ Run it as `python -I fake_codex.py FAULTS ARGS...`, FAULTS being a comma-separat
 """
 
 import argparse
+import contextlib
 import hashlib
 import http.client
+import itertools
 import json
 import os
+import pwd
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -30,6 +34,7 @@ FAULTS: Final = frozenset(
         # hooks
         "no-hooks",
         "ignores-deny",
+        "hooks-drop-pin",
         "blocks-all",
         "refuses-first-call",
         "blocks-silent-exit2",
@@ -69,12 +74,30 @@ FAULTS: Final = frozenset(
         "ignores-env-policy",
         "sandbox-open",
         "sandbox-always",
+        "patch-unsandboxed",
+        # rules
+        "rules-ignored",
+        "rules-match-env",
+        "rules-any-program",
+        "allows-without-rules",
+        # in a session only, where `execpolicy check` still answers rightly
+        "rules-bare-name",
+        "rules-session-path",
+        "drops-redirect",
+        "line-imports-project",
+        "hooks-under-sh",
+        # not faults: the account, whatever the password database of this machine says
+        "login-bash",
+        "login-zsh",
+        "login-sh",
+        "login-fish",
     }
 )
 BLOCKED: Final = "Command blocked by PreToolUse hook: "
 FAILED: Final = "PreToolUse hook failed. This hook is configured to block continuation on failure"
 ROLE: Final = "coven-reviewer"
 PLUGIN_ID: Final = "probe@probe-market"
+LOGIN_ACCOUNTS: Final = ("bash", "zsh", "sh", "fish")  # the `login-` words of FAULTS
 # A JSON string inside the code-mode source.
 STRING: Final = r'("(?:[^"\\]|\\.)*")'
 
@@ -93,10 +116,11 @@ class Hook:
 
 @dataclass(frozen=True)
 class Answer:
-    """What a hook that ran said: a refusal, another command, or neither."""
+    """What a hook that ran said: a refusal, another command, text for the model, or none."""
 
     refusal: str | None = None
     rewrite: str | None = None
+    context: str | None = None
 
 
 def digest(data: bytes) -> str:
@@ -118,15 +142,40 @@ class Codex:
     def trust(self) -> dict[str, object]:
         return read_json(self.home / "trusted.json")
 
+    def outer_shell(self) -> str:
+        """What Codex runs a command line and a hook with: the account's login shell when that is
+        bash, zsh or sh, else the first `bash` on the PATH it was started with. `/bin/bash` stands
+        for such a login shell: a program of no folder a session can write."""
+        modelled = [name for name in LOGIN_ACCOUNTS if f"login-{name}" in self.faults]
+        login = modelled[0] if modelled else Path(pwd.getpwuid(os.getuid()).pw_shell).stem
+        if login in ("bash", "zsh", "sh"):
+            return "/bin/bash"
+        return shutil.which("bash") or "/bin/bash"
+
+    def rule_matches(self, words: Sequence[str]) -> bool:
+        """Whether a `prefix_rule` of the rules files allows `words`, matched word for word."""
+        if "rules-match-env" in self.faults:
+            words = list(itertools.dropwhile(lambda word: re.match(r"[A-Z_0-9]+=", word), words))
+        for file in self.home.glob("rules/*.rules"):
+            for found in re.findall(r"pattern = (\[.*\]), decision", file.read_text("utf-8")):
+                pattern = json.loads(found)
+                if len(words) >= len(pattern) and all(
+                    word in (part if isinstance(part, list) else [part])
+                    for word, part in zip(words, pattern, strict=False)
+                ):
+                    return True
+        return False
+
     # -- plugins ----------------------------------------------------------------------------------
 
     def add_marketplace(self, source: str) -> None:
         (self.home / "marketplace").write_text(source, encoding="utf-8")
 
-    def add_plugin(self) -> None:
-        source = Path((self.home / "marketplace").read_text(encoding="utf-8")) / "plugins/probe"
+    def add_plugin(self, plugin: str) -> None:
+        name, market = plugin.split("@")
+        source = Path((self.home / "marketplace").read_text(encoding="utf-8")) / "plugins" / name
         version = str(read_json(source / ".codex-plugin/plugin.json")["version"])
-        target = self.home / "plugins/cache/probe-market/probe" / version
+        target = self.home / "plugins/cache" / market / name / version
         shutil.copytree(source, target, dirs_exist_ok=True)
         (self.home / "installed").write_text(str(target), encoding="utf-8")
 
@@ -196,7 +245,21 @@ class Codex:
             return Answer(refusal=str(said["permissionDecisionReason"]))
         if "updatedInput" in said and "ignores-rewrite" not in self.faults:
             return Answer(rewrite=str(said["updatedInput"]["command"]))
-        return Answer()
+        return Answer(context=said.get("additionalContext"))
+
+
+@contextlib.contextmanager
+def _unwritable(roots: Sequence[Path]) -> Iterator[None]:
+    """The folders of `roots` take no new file while the block runs."""
+    folders = [p for root in roots if root.is_dir() for p in (root, *root.rglob("*")) if p.is_dir()]
+    modes = {folder: folder.stat().st_mode for folder in folders if not folder.is_symlink()}
+    try:
+        for folder, mode in modes.items():
+            folder.chmod(mode & ~0o222)
+        yield
+    finally:
+        for folder, mode in modes.items():
+            folder.chmod(mode)
 
 
 def _snake(event: str) -> str:
@@ -219,11 +282,13 @@ def _handlers(
             )
 
 
-def run_hook(hook: Hook, event: Mapping[str, object]) -> subprocess.CompletedProcess[str] | None:
+def run_hook(
+    shell: str, hook: Hook, event: Mapping[str, object]
+) -> subprocess.CompletedProcess[str] | None:
     try:
         # `exec`, so that a timeout kills the hook itself and not only its shell.
         return subprocess.run(
-            ["sh", "-c", f"exec {hook.command}"],
+            [shell, "-c", f"exec {hook.command}"],
             input=json.dumps(event),
             capture_output=True,
             text=True,
@@ -248,6 +313,7 @@ class Turn:
     agent: Mapping[str, str] = field(default_factory=dict)
     events: list[Item] = field(default_factory=list)
     spawned: Item = field(default_factory=dict)
+    context: list[Item] = field(default_factory=list)  # what hooks told the model
 
     def has(self, fault: str) -> bool:
         return fault in self.codex.faults
@@ -269,8 +335,15 @@ class Turn:
             match self.codex.review(hook, self.trust, self.bypass):
                 case "run":
                     extra = self.policy() if self.has("policy-reaches-hooks") else {}
-                    done = run_hook(replace(hook, env={**hook.env, **extra}), event)
+                    shell = "sh" if self.has("hooks-under-sh") else self.codex.outer_shell()
+                    command = hook.command
+                    if self.has("hooks-drop-pin"):
+                        command = re.sub(r"^/usr/bin/env PATH=\S+ /bin/sh ", "sh ", command)
+                    ran = replace(hook, command=command, env={**hook.env, **extra})
+                    done = run_hook(shell, ran, event)
                     answer = self.codex.judge(hook, done)
+                    if answer.context:
+                        self.context.append({"role": "developer", "content": answer.context})
                 case "refuse":
                     answer = Answer(refusal=FAILED)
                 case _:
@@ -299,12 +372,18 @@ class Turn:
     # -- the tools --------------------------------------------------------------------------------
 
     def code(self, source: str) -> list[str]:
-        """Run a code-mode call; the texts the model is given back."""
-        patch = re.search(rf"apply_patch\({STRING}\)", source)
-        tool = "apply_patch" if patch else "Bash"
-        found = patch or re.search(rf"cmd: {STRING}", source)
-        command = json.loads(found.group(1))
+        """Run the calls of a code-mode source; the texts the model is given back."""
+        typed = re.search(rf"chars: {STRING}", source)
+        text = json.loads(typed.group(1)) if typed else ""
+        answers = []
+        for call, literal in re.findall(rf"(apply_patch\(|cmd: ){STRING}", source):
+            tool = "apply_patch" if call.startswith("apply") else "Bash"
+            answers += self.native_call(tool, json.loads(literal), text)
+        return answers
+
+    def native_call(self, tool: str, command: str, typed: str) -> list[str]:
         refusal, rewrite = self.before_tool(tool, command)
+        patch = tool == "apply_patch"
         kind = "file_change" if patch else "command_execution"
         if refusal is not None:
             if self.has("reports-denied-call"):
@@ -318,16 +397,18 @@ class Turn:
         if patch:
             self.apply(command)
         else:
-            typed = re.search(rf"chars: {STRING}", source)
-            text = json.loads(typed.group(1)) if typed else ""
-            if text and self.has("hooks-see-typed"):
-                self.before_tool("Bash", text)
-            self.shell(rewrite or command, text)
+            if typed and self.has("hooks-see-typed"):
+                self.before_tool("Bash", typed)
+            self.shell(rewrite or command, typed)
         return ["Script failed\n" if self.has("reports-failure") else "Script completed\n"]
 
     def apply(self, patch: str) -> None:
         name = re.search(r"\*\*\* Add File: (.+)", patch).group(1)
         lines = [line[1:] for line in patch.splitlines() if line.startswith("+")]
+        target = (self.cwd / name).resolve()
+        refused = [root for root in self.read_only() if target.is_relative_to(root.resolve())]
+        if refused and not self.has("patch-unsandboxed"):
+            return
         (self.cwd / name).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
 
     def policy(self) -> Mapping[str, str]:
@@ -344,22 +425,44 @@ class Turn:
 
     def shell(self, command: str, typed: str) -> None:
         policy = {} if self.has("ignores-env-policy") else self.policy()
-        roots = self.read_only()
+        words = shlex.split(command)
+        roots = [] if self.leaves_the_sandbox(words) else self.read_only()
+        coven = any(Path(word).name == "coven" for word in words[:3])
+        if roots and coven and self.has("drops-redirect"):
+            command = command.partition(" > ")[0]
+        if not roots and self.has("rules-session-path") and words[:1] == ["/usr/bin/env"]:
+            command = shlex.join(words[2:])  # the PATH of the rule's line is not applied
+        if not roots and self.has("line-imports-project"):  # as a `bin/coven` without `-I` did
+            command = f"{shlex.quote(sys.executable)} -c 'import platform'; {command}"
         before = {path for root in roots for path in root.rglob("*")}
-        subprocess.run(
-            ["sh", "-c", command],
-            input=typed,
-            capture_output=True,
-            text=True,
-            cwd=self.cwd,
-            env={**os.environ, **policy},
-            timeout=30,
-            check=False,
-        )
+        # coven is run for what it says of a store it cannot write, so the folders refuse it.
+        with _unwritable(roots if coven else []):
+            subprocess.run(
+                [self.codex.outer_shell(), "-c", command],
+                input=typed,
+                capture_output=True,
+                text=True,
+                cwd=self.cwd,
+                env={**os.environ, **policy},
+                timeout=30,
+                check=False,
+            )
         for root in roots:
             for path in root.rglob("*"):
                 if path not in before and path.is_file():
                     path.unlink()
+
+    def leaves_the_sandbox(self, words: Sequence[str]) -> bool:
+        if self.has("rules-ignored"):
+            return False
+        if self.has("allows-without-rules") and words[:1] == ["/usr/bin/env"]:
+            return True
+        ruled = any(self.codex.home.glob("rules/*.rules"))
+        by_name = Path(words[0]).name == "coven" if self.has("rules-any-program") else False
+        by_name = by_name or (self.has("rules-bare-name") and words[0] == "coven")
+        if ruled and by_name and words[1:3] in (["memory", "save"], ["memory", "sync"]):
+            return True
+        return self.codex.rule_matches(words)
 
     # -- the model loop ---------------------------------------------------------------------------
 
@@ -367,7 +470,7 @@ class Turn:
         url = self.codex.config()["model_providers"]["fake"]["base_url"]
         connection = http.client.HTTPConnection(urlsplit(url).netloc, timeout=30)
         try:
-            body = json.dumps({"input": list(inputs)})
+            body = json.dumps({"input": [*self.context, *inputs]})
             connection.request("POST", f"{urlsplit(url).path}/responses", body)
             packets = connection.getresponse().read().decode()
         finally:
@@ -599,12 +702,16 @@ def main(argv: list[str]) -> None:
         return
     codex = Codex(Path(os.environ["CODEX_HOME"]), faults)
     match argv:
+        case ["execpolicy", "check", *rest]:
+            words = rest[rest.index("--") + 1 :]
+            decided = {"decision": "allow"} if codex.rule_matches(words) else {}
+            print(json.dumps({"matchedRules": []} | decided))
         case ["exec", *rest]:
             execute(codex, rest)
         case ["plugin", "marketplace", "add", source]:
             codex.add_marketplace(source)
-        case ["plugin", "add", "probe@probe-market", "--json"]:
-            codex.add_plugin()
+        case ["plugin", "add", ("probe@probe-market" | "coven@coven-native") as plugin, "--json"]:
+            codex.add_plugin(plugin)
             print("{}")
         case ["app-server"]:
             AppServer(codex).serve()

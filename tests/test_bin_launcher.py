@@ -3,17 +3,24 @@ import stat
 import subprocess
 from pathlib import Path
 
+import pytest
 from support import REPO
 
 BIN = REPO / "bin" / "coven"
 
 
 def run(
-    *args: str, path: str | None = None, launcher: Path = BIN
+    *args: str,
+    path: str | None = None,
+    launcher: Path = BIN,
+    cwd: Path | None = None,
+    python_path: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "PATH": path if path is not None else os.environ["PATH"]}
+    if python_path is not None:
+        env["PYTHONPATH"] = str(python_path)
     return subprocess.run(
-        [str(launcher), *args], capture_output=True, text=True, env=env, check=False
+        [str(launcher), *args], capture_output=True, text=True, env=env, cwd=cwd, check=False
     )
 
 
@@ -90,3 +97,27 @@ def test_bin_passes_the_exit_code_and_error_through(tmp_path: Path):
     assert done.returncode == 1
     assert done.stderr.startswith("coven: ")
     assert "Traceback" not in done.stderr
+
+
+# A sandboxed Codex session writes its project folder and starts `coven memory save` there, outside
+# the sandbox: a module of that folder must never be imported.
+@pytest.mark.parametrize("by_variable", [False, True], ids=["current folder", "PYTHONPATH"])
+def test_bin_imports_nothing_from_the_folder_it_is_run_in(tmp_path: Path, by_variable: bool):
+    planted = tmp_path / "project"
+    marker = "import pathlib\npathlib.Path(__file__).with_suffix('.ran').touch()\n"
+    for module in ("platform.py", "os.py", "sys.py", "argparse.py", "coven/__init__.py"):
+        (planted / module).parent.mkdir(parents=True, exist_ok=True)
+        (planted / module).write_text(marker)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    done = run(
+        "memory",
+        "--help",
+        cwd=elsewhere if by_variable else planted,
+        python_path=planted if by_variable else None,
+    )
+
+    assert sorted(path.name for path in planted.rglob("*.ran")) == []
+    assert done.returncode == 0
+    assert "usage: coven memory" in done.stdout
