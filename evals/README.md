@@ -244,10 +244,10 @@ Only `login-check` and `run` spend money.
   waits until it is saved; a second one stops at once. It refuses when a task is not as `plan`
   recorded it, and looks again before each run.
 - `score` runs the hidden checks on every run so far and writes the blind diffs. It names a run
-  whose starting tests gave no result, and each hidden check that was cut at its time limit: score
-  again on a quiet machine before you trust them. It also names a run that it cannot read and goes
-  on with the others; the blind page of that run says so. A check may need a repair after its run,
-  so a changed task is only a warning here.
+  whose starting tests or own tests gave no result, and each hidden check that was cut at its time
+  limit: score again on a quiet machine before you trust them. It also names a run that it cannot
+  read and goes on with the others; the blind page of that run says so. A check may need a repair
+  after its run, so a changed task is only a warning here.
 - `report` writes the public report to a new file. It holds no amounts. It shows each task's digest,
   and says when a run was scored with a task that differed from it.
 
@@ -274,6 +274,10 @@ user name and the path of the state folder; that is the same on both routes.
 `blind-cells.json` closed until the sheet is filled in: it says which letter was which run. Score
 after the last run. An existing sheet is never written over, so if you scored earlier, move it away
 and score again.
+
+When `score` says `<cell>: no blind diff`, you know which route the other diff of that task is, so it
+is no longer blind: take the report's reading of that pair with this in mind. If you can repair the
+cause, do that before you read the diffs, then move the sheet away and score again.
 
 ### Where things are
 

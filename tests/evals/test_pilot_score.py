@@ -82,6 +82,17 @@ class LaterTest(unittest.TestCase):
     def test_it(self) -> None:
         pass
 """
+# A test of the agent's own that hangs in the harness's run of its tests, and not where a hidden
+# check runs them, with `python -c`.
+OWN_TEST_HANGS = "import sys\nimport time\n\nif sys.argv[0] != '-c':\n    time.sleep(600)\n"
+FAILING_TEST = """\
+import unittest
+
+
+class WrongTest(unittest.TestCase):
+    def test_it(self) -> None:
+        self.fail()
+"""
 # The agent's own tests in place of the starting one: they catch the reported bug, and only that.
 OWN_TEST_ONLY = """\
 import unittest
@@ -318,6 +329,46 @@ def test_a_hidden_check_cut_at_its_time_limit_is_named_and_counts_as_failed(
     assert scored.checks_cut == ("own_test_catches_it",)
     assert scored.checks["own_test_catches_it"] is False
     assert not scored.solved
+
+
+def test_own_tests_cut_at_their_time_limit_are_told_from_tests_that_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = _bundle(tmp_path, write={"tests/test_hangs.py": OWN_TEST_HANGS})
+    cut_soon = functools.partial(fixtures.run_tests, seconds=20.0)
+    monkeypatch.setattr(score, "run_tests", cut_soon)
+
+    scored = _score(bundle)
+
+    assert (scored.own_tests_pass, scored.own_tests_unreported) == (False, True)
+    assert (scored.solved, scored.starting_tests_unreported) == (True, False)
+
+
+@pytest.mark.parametrize(
+    "write",
+    [{"tests/test_fails.py": FAILING_TEST}, {"tests/test_fees.py": None}],
+    ids=["failing", "no-folder"],
+)
+def test_own_tests_that_fail_or_are_not_there_leave_no_doubt(
+    tmp_path: Path, write: dict[str, str | None]
+) -> None:
+    scored = _score(_bundle(tmp_path, write=write))
+
+    assert (scored.own_tests_pass, scored.own_tests_unreported) == (False, False)
+
+
+def test_a_tests_folder_that_is_a_link_leaves_no_doubt(tmp_path: Path) -> None:
+    bundle = _bundle(tmp_path)
+    repo = bundle.with_name("repo")
+    shutil.rmtree(repo / "tests")
+    (repo / "tests").symlink_to("loanshelf")
+    git(repo, "add", "-A", "-f")
+    git(repo, "commit", "-q", "-m", "a link")
+    git(repo, "bundle", "create", "-q", str(bundle), "--all")
+
+    scored = _score(bundle)
+
+    assert (scored.own_tests_pass, scored.own_tests_unreported) == (False, False)
 
 
 def test_starting_tests_that_give_no_result_on_the_start_judge_no_run(
