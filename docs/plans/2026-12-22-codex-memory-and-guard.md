@@ -335,32 +335,9 @@ timeout = 60
 onFailure = "block"
 ```
 
-Doctor prints this command, and coven never runs it. `<names>` are the `.py` files of `HOOK_FILES`; `<package>`, the last argument and quoted, is `codex/content/plugins/coven` of the coven that runs, and so are the hashes. Neither comes from the plugin cache.
+Doctor prints the command that installs the copy, and coven never runs it. Its text is in `managed.install_command`; the first version, which stood here, could overwrite another `requirements.toml`. `<package>`, its last argument, is `codex/content/plugins/coven` of the coven that runs, and so are the hashes in it. Neither comes from the plugin cache.
 
-```sh
-sudo sh -euc '
-umask 022
-mkdir -p /etc/codex
-old=$(readlink /etc/codex/coven || true)
-for d in /etc/codex/coven.??????; do [ "$d" = "$old" ] || rm -rf "$d"; done
-new=$(mktemp -d /etc/codex/coven.XXXXXX)
-cd $new
-for f in <names>; do install -m 644 "$1/hooks/$f" .; done
-sha256sum --quiet --strict -c <<END
-<sha256>  <name>
-END
-cat >requirements.toml <<END
-<the text above>
-END
-/usr/bin/python3 -I -m compileall -q .
-chmod 755 .
-ln -sfn $new /etc/codex/coven.next
-mv -T /etc/codex/coven.next /etc/codex/coven
-mv requirements.toml /etc/codex
-' sh <package>
-```
-
-It stops at the first failure and leaves the live copy alone. `coven` is a link, so an update swaps it in one step; the folder it replaces stays until the next update, for calls that still read it. `requirements.toml` goes last, because without the folder it blocks every call. When that file exists with another text, doctor leaves out the `cat` and the last `mv`, prints the text to merge, and warns that a file that does not parse stops Codex for every user. To remove the copy: `sudo rm /etc/codex/requirements.toml`, or coven's lines in it, and only then `sudo rm -r /etc/codex/coven /etc/codex/coven.*`.
+It stops at the first failure, and when `requirements.toml` holds another text, and leaves the live copy alone. `coven` is a link, so an update swaps it in one step; the folder it replaces stays until the next update, for calls that still read it. `requirements.toml` goes last, because without the folder it blocks every call. When that file already holds another text, doctor prints a command that leaves it alone, the text to merge, and a warning that a file that does not parse stops Codex for every user. `managed.removal_commands` removes the copy, the file first.
 
 **Interfaces:**
 - `managed.py`: `REQUIREMENTS: Final[str]`, `python_problem() -> str | None`, `install_command(package: Path, *, write_file: bool) -> str`, `removal_commands() -> list[str]`, `problems(requirements: Mapping[str, object] | None, package: Path, root: Path = Path("/etc/codex")) -> list[str]`.

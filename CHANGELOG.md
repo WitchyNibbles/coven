@@ -27,15 +27,18 @@
   coven installed and keeps what was changed since. It works from any copy of coven, also when the
   one that installed it is gone. See [codex/README.md](codex/README.md).
 - The production guard runs on Codex. A second hook of the package judges each command, patch and MCP
-  call by the rules and approvals that Claude Code uses, and a session started with
-  `COVEN_SESSION_ROLE=pm codex --no-daemon` gets a project manager's limits. A session is **not
-  guarded until reviewed**: open Codex, run `/hooks` and review coven's hooks, after the first
-  install and after each release that adds a hook.
+  call by the rules and approvals that Claude Code uses, once a guard is set up in the store. It
+  knows a project manager's limits too, but they are not enforced yet: see
+  [known gaps](docs/known-gaps.md#codex). A session is **not guarded until reviewed**: open Codex,
+  run `/hooks` and review coven's hooks, after the first install and after each release that adds a
+  hook. With or without a guard set up, the hook also refuses reads and copies of `.env` files and
+  of the key folders (`~/.ssh` and the like); the managed copy below does so for every user of the
+  machine, those who never installed coven included.
 - A flag, a trusted project's config or text typed into a terminal gets past the plugin's hook, so
   `coven codex doctor` also prints a command that installs a copy of it in `/etc/codex`, for you to
   run as root. Codex then runs it in every session. Doctor checks that copy on each run and exits 1
   when it is not this version's, others than root can write it, or Codex does not start it. Only with
-  a right copy does it say `Guarded production: best effort`;
+  a right copy and a guard that is on does it say `Guarded production: best effort`;
   [known gaps](docs/known-gaps.md#codex) lists what stays open.
 - A Codex session can read the shared memory: the package now has the `shared-memory` skill and a
   session-start hook that gives the model the store's indexes. The hook does nothing until you

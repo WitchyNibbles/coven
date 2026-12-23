@@ -621,8 +621,10 @@ With it doctor says `best effort`, because this stays open:
   another way. The checks are from Codex CLI 0.179.0.
 - A private mount namespace (`bwrap`, `unshare`), in which a session starts a Codex that sees another
   `/etc`.
-- coven's config, the memory store with its `guard.json` and approvals, and the role records. They
-  are your files, and a session outside the sandbox can write them.
+- coven's config and the memory store with its `guard.json` and approvals. They are your files, and a
+  session outside the sandbox can write them.
+- A Codex started with another `HOME`, as in `HOME=/tmp/x codex exec hi`, also from a session with a
+  role. Its hook reads coven's config from that folder, so the guard can be off in it.
 - The checkout that prints the install command. The command holds the hashes of that checkout's
   files, so it proves that nothing changed after doctor read them, not that they were good. Run
   doctor from a coven you trust.
@@ -658,6 +660,12 @@ requirements file makes Codex refuse every call of every user: remove the file f
   `codex plugin marketplace remove`, `codex mcp add`, `codex queue`, and a write to a project's
   `.codex/config.toml` or to `/etc/codex`. In any session, a read of `$CODEX_HOME/auth.json` is let
   through too.
+- A session with a role that is resumed or forked without `COVEN_SESSION_ROLE` is a plain one: the
+  role is in the environment only.
+- The guard runs the first `git` of its `PATH` to read `guard.json` and the approvals: in Claude Code
+  that is the session's `PATH`, on Codex the fixed one of both hooks (`/opt/homebrew/bin`,
+  `/usr/local/bin`, `/usr/bin`, `/bin`). Nobody checks who owns that `git` or its folder, and a
+  replaced one could give the guard a false `guard.json`.
 
 ### What runs outside the sandbox
 
