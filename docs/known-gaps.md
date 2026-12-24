@@ -704,6 +704,10 @@ requirements file makes Codex refuse every call of every user: remove the file f
   `sh -c 'coven codex doctor'`. `uv run pytest tests/codex` and `coven codex doctor` pass.
 - A session with a role keeps it when it is resumed or forked without `COVEN_SESSION_ROLE`. `/clear`
   and `/new` in that resumed session start another, empty one without a role, as a new `codex` would.
+- A plain session that is resumed with the variable keeps the role once coven has written it down, at
+  the start or else at the first call. It is plain again without the variable when neither happened:
+  no hook of coven ran and no call was judged, or coven could not write the file. In the second case
+  it warned at the start, and refused every call made with the variable.
 - Nothing stops a session that should have a role and has none, such as one that joined a daemon
   started without the variable. The line `coven: restricted session` after the first message is the
   only sign, so its absence is yours to notice.

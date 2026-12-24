@@ -16,7 +16,8 @@ What Codex means by a path or a name differs from what the engines read (seen wi
 A shell command that runs `apply_patch` passes only when it shows every file it names.
 
 The role of the session comes from its record (codex_thread.py) or from COVEN_SESSION_ROLE, which
-then holds it for the engines. A session that coven knows nothing of has a project manager's limits.
+then holds it for the engines. A role that only the variable has goes on record first, and the call
+is refused when it cannot. A session that coven knows nothing of has a project manager's limits.
 
 A session with a role is judged a second time, with the Codex home in the place of Claude Code's
 user folder, so that the rules that close the one close the other. A Bash command is then read a

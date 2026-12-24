@@ -2,7 +2,9 @@
 
 COVEN_SESSION_ROLE is in the environment of one `codex` process. A resume or a fork started without
 it would be a plain session, so codex_session.py writes the role down when a session starts, and
-codex_tool_gate.py looks it up on every call. A record never goes from restricted to plain.
+codex_tool_gate.py looks it up on every call. That hook may have failed, or never have run: a call
+that comes with the variable then writes it down, or is refused. A record never goes from restricted
+to plain.
 
 One file per thread, `codex-threads/<session_id>` beside coven's config, holds
 `{"schema": 1, "role": "pm"}`, or `"role": null` for a plain session. Anything else in its place is
@@ -39,7 +41,7 @@ class ThreadError(Exception):
 
 
 def bind(payload: Mapping[str, object], environ: Mapping[str, str]) -> Thread | None:
-    """Put the role of the session that starts on record; None when nothing is known of it."""
+    """Put the role of the session on record; None when nothing is known of it."""
     file = _file(payload.get("session_id"))
     held = _read(file)
     if held is not None and held.role is not None:
@@ -57,10 +59,9 @@ def bind(payload: Mapping[str, object], environ: Mapping[str, str]) -> Thread | 
 
 def lookup(payload: Mapping[str, object], environ: Mapping[str, str]) -> Thread | None:
     """The role to judge a call of the session with; None when nothing is known of it."""
-    held = _read(_file(payload.get("session_id")))
-    if ROLE_VAR in environ and (held is None or held.role is None):
-        return Thread(environ[ROLE_VAR])
-    return held
+    if ROLE_VAR in environ:
+        return bind(payload, environ)
+    return _read(_file(payload.get("session_id")))
 
 
 def _file(thread_id: object) -> str:
@@ -109,7 +110,10 @@ def _write(file: str, thread: Thread) -> Thread | None:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(temporary)
     except OSError as error:
-        raise ThreadError(f"{file} cannot be written: {error.strerror}") from error
+        raise ThreadError(
+            f"{file} cannot be written: {error.strerror}; coven must be able to write it: check "
+            "its folder and the disk, then try again"
+        ) from error
     return _read(file)
 
 

@@ -42,8 +42,8 @@
   included.
 - A Codex session started with a role keeps that role's limits when it is resumed or forked without
   `COVEN_SESSION_ROLE`. A new hook writes the role down when the session starts, and Codex then shows
-  `coven: restricted session (role 'pm')` under your first message. A session without that line is
-  not restricted: stop it. Review the hooks again in Codex with `/hooks` after this update. A session
+  `coven: restricted session (role 'pm')` under your first message. Take a session without that
+  line as not restricted, and stop it. Review the hooks again in Codex with `/hooks` after this update. A session
   from before it has no role on record, so it gets a project manager's limits when you resume it.
   [How to start one](codex/README.md#sessions-with-a-role).
 - A flag, a trusted project's config or text typed into a terminal gets past the plugin's hook, so

@@ -33,6 +33,11 @@ UNKNOWN = (
     "(coven has no role on record for this session, so a project manager's limits apply; "
     "start a new session)"
 )
+SOME_CALLS = (
+    " coven will refuse the calls of this session, or at least those that a project manager may "
+    "not make."
+)
+EVERY_CALL = " coven will refuse every call of this session until it can."
 PLAIN = {"schema": 1, "role": None}
 PM = {"schema": 1, "role": "pm"}
 
@@ -176,13 +181,24 @@ def assert_says_restricted(done: Done) -> None:
     }
 
 
-def assert_warns(done: Done, cause: str) -> None:
-    """The session goes on, since one that a hook blocks at its start ends without a word."""
+def assert_warns(done: Done, cause: str, role: str | None = None) -> None:
+    """The session goes on, since one that a hook blocks at its start ends without a word. `role` is
+    the one that it was started with: without it some calls may still pass."""
     assert done.returncode == 0
     said = json.loads(done.stdout)
     assert set(said) == {"systemMessage"}
     assert cause in said["systemMessage"]
-    assert "coven will refuse the calls of this session" in said["systemMessage"]
+    assert said["systemMessage"].endswith(SOME_CALLS if role is None else EVERY_CALL)
+
+
+def assert_only_the_record(threads: Path) -> None:
+    """No temporary file is left beside it."""
+    assert [file.name for file in threads.iterdir()] == [THREAD]
+
+
+def last_writes(threads: Path) -> list[tuple[int, int]]:
+    """What changes when anything is written, made or replaced in the folder of the records."""
+    return [(path.stat().st_ino, path.stat().st_mtime_ns) for path in (threads, *threads.iterdir())]
 
 
 # -- what a start records ---------------------------------------------------------------------------
@@ -321,7 +337,7 @@ def test_a_damaged_record_is_kept_and_every_call_refused(
     file = threads / THREAD
     file.write_bytes(content)
 
-    assert_warns(start("startup", role=role), str(file))
+    assert_warns(start("startup", role=role), str(file), role)
     assert file.read_bytes() == content
     done = judge(*shell("echo fine"), role=role)
     assert_refused(done, UNCHECKED)
@@ -365,7 +381,7 @@ def test_what_is_no_readable_file_of_its_own_counts_as_damaged(
     make(file)
     before = file.lstat()
 
-    assert_warns(start("startup", role=role), str(file))
+    assert_warns(start("startup", role=role), str(file), role)
     assert file.lstat() == before
     assert_refused(judge(*shell("echo fine"), role=role), str(file))
 
@@ -404,7 +420,7 @@ def test_an_id_that_is_a_path_writes_nothing(
     config.parent.mkdir(parents=True)
     config.write_text(json.dumps(PLAIN))
     for role in (None, "pm"):
-        assert_warns(start("startup", thread, role=role), "session_id")
+        assert_warns(start("startup", thread, role=role), "session_id", role)
         assert_refused(judge(*shell("echo fine"), thread, role=role), UNCHECKED)
     assert [path.name for path in config.parent.rglob("*")] == ["config.json"]
     assert json.loads(config.read_text()) == PLAIN
@@ -413,7 +429,7 @@ def test_an_id_that_is_a_path_writes_nothing(
 @pytest.mark.parametrize("payload", ["", "[]", "{}", "[" * 100_000])
 def test_a_payload_that_cannot_be_read_is_said(run_hook: Run, threads: Path, payload: str) -> None:
     done = run_hook(SESSION, payload, {ROLE: "pm"})
-    assert_warns(done, "coven: could not record the role of this session (")
+    assert_warns(done, "coven: could not record the role of this session (", "pm")
     assert not threads.exists()
 
 
@@ -428,7 +444,7 @@ def test_a_broken_package_never_ends_the_session(
     else:
         (package / name).write_text(source)
     done = start("startup", role="pm", script=package / SESSION.name)
-    assert_warns(done, "coven: could not record the role of this session (")
+    assert_warns(done, "coven: could not record the role of this session (", "pm")
 
 
 # -- two hooks at once ------------------------------------------------------------------------------
@@ -475,7 +491,37 @@ def test_a_session_with_a_role_is_restricted_whoever_writes_last(
             starts = [pool.submit(start, "startup", role=role) for role in (None, "pm", None, "pm")]
             assert {done.result().returncode for done in starts} == {0}
         assert records.of() == PM
-        assert [file.name for file in threads.iterdir()] == [THREAD]
+        assert_only_the_record(threads)
+        (threads / THREAD).unlink()
+
+
+@pytest.mark.parametrize("before", [None, PLAIN], ids=["new", "plain"])
+def test_calls_with_a_role_at_the_same_time_leave_a_restricted_record(
+    judge: Run, records: Records, threads: Path, before: Record | None
+) -> None:
+    for _ in range(4):
+        if before is not None:
+            records.add(before)
+        with ThreadPoolExecutor(4) as pool:
+            calls = [pool.submit(judge, *shell("echo fine"), role="pm") for _ in range(4)]
+            for done in calls:
+                assert_quiet(done.result())
+        assert records.of() == PM
+        assert_only_the_record(threads)
+        (threads / THREAD).unlink()
+
+
+@pytest.mark.parametrize("role", [None, "pm"])
+def test_a_call_with_a_role_and_a_start_at_the_same_time_leave_a_restricted_record(
+    start: Run, judge: Run, records: Records, threads: Path, role: str | None
+) -> None:
+    for _ in range(4):
+        with ThreadPoolExecutor(4) as pool:
+            starts = [pool.submit(start, "startup", role=role) for _ in range(2)]
+            calls = [pool.submit(judge, *shell("echo fine"), role="pm") for _ in range(2)]
+            assert {done.result().returncode for done in starts + calls} == {0}
+        assert records.of() == PM
+        assert_only_the_record(threads)
         (threads / THREAD).unlink()
 
 
@@ -501,6 +547,54 @@ def test_a_role_in_the_environment_counts_without_a_record(judge: Run, store: Pa
     done = judge(*patch(store / "user/x.md"), role="pm")
     assert_refused(done, RESTRICTED)
     assert UNKNOWN not in done.stderr
+
+
+@pytest.mark.parametrize("before", [None, PLAIN], ids=["new", "plain"])
+@pytest.mark.parametrize(
+    ("call", "code"),
+    [
+        (shell("echo fine"), 0),
+        (shell("git push origin main"), 2),
+        (("update_plan", {"plan": []}), 0),
+    ],
+    ids=["passes", "refused", "judged by no engine"],
+)
+def test_a_call_puts_the_role_in_the_environment_on_record(
+    judge: Run, records: Records, call: tuple[str, Record], code: int, before: Record | None
+) -> None:
+    """The start hook may have failed, or never have run."""
+    if before is not None:
+        records.add(before)
+    assert judge(*call, role="pm").returncode == code
+    assert records.of() == PM
+    assert stat.S_IMODE((records.folder / THREAD).stat().st_mode) == 0o600
+    assert_only_the_record(records.folder)
+
+
+@pytest.mark.parametrize("role", [None, "", "gm", "pm"])
+def test_a_call_leaves_a_restricted_record_alone(
+    judge: Run, records: Records, threads: Path, role: str | None
+) -> None:
+    records.add(PM)
+    before = last_writes(threads)
+    judge(*shell("echo fine"), role=role)
+    assert last_writes(threads) == before
+    assert records.of() == PM
+
+
+def test_a_call_of_a_plain_session_writes_nothing(
+    judge: Run, records: Records, threads: Path
+) -> None:
+    records.add(PLAIN)
+    before = last_writes(threads)
+    assert_quiet(judge(*shell("echo fine")))
+    assert last_writes(threads) == before
+    assert records.of() == PLAIN
+
+
+def test_a_call_of_an_unknown_session_writes_nothing(judge: Run, threads: Path) -> None:
+    assert_quiet(judge(*shell("echo fine")))
+    assert not threads.exists()
 
 
 @pytest.mark.usefixtures("store")
@@ -544,6 +638,44 @@ def test_a_resume_without_the_variable_stays_restricted(
     done = judge(*patch(store / "user/x.md"))
     assert_refused(done, RESTRICTED)
     assert UNKNOWN not in done.stderr
+
+
+def test_a_role_that_no_start_recorded_outlives_the_variable(
+    start: Run, judge: Run, store: Path
+) -> None:
+    """A plain session goes on with the variable, and the start hook does not run."""
+    assert_quiet(start("startup"))
+    assert_quiet(judge(*shell("echo fine"), role="pm"))
+
+    assert_says_restricted(start("resume"))
+    assert_refused(judge(*patch(store / "user/x.md")), RESTRICTED)
+    assert_says_restricted(start("fork", FORK, parent=THREAD))
+    assert_refused(judge(*patch(store / "user/x.md"), FORK), RESTRICTED)
+
+
+@NOT_AS_ROOT
+@pytest.mark.parametrize("before", [None, PLAIN], ids=["new", "plain"])
+def test_no_call_passes_while_its_role_cannot_be_recorded(
+    start: Run, judge: Run, records: Records, store: Path, before: Record | None
+) -> None:
+    records.folder.mkdir(parents=True)
+    if before is not None:
+        records.add(before)
+    records.folder.chmod(0o500)
+    file = str(records.folder / THREAD)
+    try:
+        assert_warns(start("resume", role="pm"), file, "pm")
+        for call in (shell("echo fine"), patch(store / "user/x.md")):
+            done = judge(*call, role="pm")
+            assert_refused(done, f"{UNCHECKED}{file} cannot be written: ")
+            assert "; coven must be able to write it: check its folder" in done.stderr
+        assert records.of() == before
+    finally:
+        records.folder.chmod(0o700)
+
+    assert_quiet(judge(*shell("echo fine"), role="pm"))
+    assert_says_restricted(start("resume"))
+    assert_refused(judge(*patch(store / "user/x.md")), RESTRICTED)
 
 
 def test_a_fork_without_the_variable_stays_restricted(start: Run, judge: Run, store: Path) -> None:

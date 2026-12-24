@@ -19,10 +19,11 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 HOOK = "codex-session"
 RESTRICTED = "coven: restricted session (role {role!r})"
-FAILED = (
-    "coven: could not record the role of this session ({cause}). coven will refuse the calls of "
-    "this session, or at least those that a project manager may not make."
-)
+ROLE_VAR = "COVEN_SESSION_ROLE"  # as in codex_thread.py, which may be what is broken
+FAILED = "coven: could not record the role of this session ({cause}). coven will refuse {calls}."
+# With the variable the gate tries again on each call, and refuses it when that fails too.
+EVERY_CALL = "every call of this session until it can"
+SOME_CALLS = "the calls of this session, or at least those that a project manager may not make"
 
 
 def _answer(text: str) -> dict[str, object] | None:
@@ -46,7 +47,8 @@ def _failure(error: BaseException) -> dict[str, object]:
         import hook_support
 
         hook_support.log_failure(HOOK, cause)
-    return {"systemMessage": FAILED.format(cause=cause)}
+    calls = EVERY_CALL if ROLE_VAR in os.environ else SOME_CALLS
+    return {"systemMessage": FAILED.format(cause=cause, calls=calls)}
 
 
 def main() -> int:

@@ -151,8 +151,8 @@ COVEN_SESSION_ROLE=pm codex --no-daemon --sandbox workspace-write
 ```
 
 Your first message starts the session, and under it Codex must show the line
-`coven: restricted session (role 'pm')`. A session without that line is not
-restricted: stop it. One cause is a missing `--no-daemon`: the TUI can then join a
+`coven: restricted session (role 'pm')`. Take a session without that line as not
+restricted, and stop it. One cause is a missing `--no-daemon`: the TUI can then join a
 daemon that was started without the role, and opens a plain session.
 
 Keep the `workspace-write` sandbox. The guard judges the text of a command, so it
@@ -164,10 +164,16 @@ and of anything under `/etc/codex`.
 
 A hook writes the role down when the session starts, in a file per session in
 `codex-threads`, next to coven's config. So the session keeps its limits when it is
-resumed or forked without the variable, and so do its subagents. A plain session
-that you resume with the variable gets the limits, and keeps them too. `/clear` and
-`/new` start another, empty session, which has the limits only when `codex` was
-started with the variable.
+resumed or forked without the variable, and so do its subagents. `/clear` and `/new`
+start another, empty session, which has the limits only when `codex` was started with
+the variable.
+
+A plain session that you resume with the variable gets the limits, and keeps them
+once the role is in its file. The hook writes it there when the session goes on. If
+that did not happen, the guard writes it at the first call. When coven cannot write
+the file, it warns you at the start and refuses every call made with the variable,
+naming the file. Put that right before you go on: until then the file still says
+plain, and the session has no limits if you resume it without the variable.
 
 A session with nothing on record gets the limits too, and each refusal then says so.
 That is any session from before this release, or from before you reviewed the hooks,
