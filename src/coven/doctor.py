@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, Protocol
 
 from coven import claude_version, guard, paths, safe_json, settings
 from coven.claude_version import dotted
@@ -409,7 +409,16 @@ def _remote_warning(store_path: Path) -> list[str]:
     ]
 
 
-def _guard_on(hook: ModuleType, config: Any, now: datetime) -> Outcome:
+class HookConfig(Protocol):
+    """What is read of the hook's own GuardConfig."""
+
+    @property
+    def store(self) -> Path: ...
+    @property
+    def latch(self) -> bool: ...
+
+
+def _guard_on(hook: ModuleType, config: HookConfig, now: datetime) -> Outcome:
     try:
         committed, lines = _guard_targets(hook, config.store)
         lines += _live_approvals(hook, config.store, now)
@@ -435,7 +444,7 @@ def _guard_on(hook: ModuleType, config: Any, now: datetime) -> Outcome:
 class GuardSwitch:
     """Whether the guard judges calls on this machine, as the hook itself decides it."""
 
-    config: Any  # the hook's own GuardConfig
+    config: HookConfig
     off: str | None  # why it does not; None when it does
     forgotten: bool  # guard.json is committed at HEAD, yet nothing switches the hook on
 

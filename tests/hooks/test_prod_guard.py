@@ -2891,6 +2891,88 @@ def test_pm_may_mention_claude_code_as_data(run: Run, store: Path, command: str)
 @pytest.mark.parametrize(
     "command",
     [
+        "codex",
+        "codex exec hi",
+        "codex exec --disable hooks hi",
+        "codex features disable hooks",
+        "codex plugin remove coven",
+        "codex mcp add x -- y",
+        "codex app-server",
+        "codex -V",
+        "codex --version; codex exec hi",
+        "echo $(codex --version)",
+        "codex --version 2>&1",
+        "CODEX_HOME=/tmp/x codex exec hi",
+        "HOME=/tmp/x codex exec hi",
+        "~/.local/bin/codex exec hi",
+        "timeout 5 codex exec hi",
+        "npx codex",
+        "sh -c 'codex exec hi'",
+        'cod"ex" exec hi',
+        "echo 'codex exec hi' | sh",
+        "$(which codex) exec hi",
+        # no plugin check is excepted for codex, as `claude plugin validate` is
+        "codex plugin validate x",
+    ],
+)
+def test_pm_cannot_start_codex(run: Run, store: Path, command: str) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    refusal = "a 'pm' session cannot start codex sessions; ask the GM to start one"
+    assert f"coven prod-guard: {refusal}" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npx @openai/codex exec hi",
+        "npm i -g @openai/codex@latest",
+        'npx @openai/co"dex"',
+        "bunx @openai/codex-linux-x64",
+    ],
+)
+def test_pm_cannot_run_the_codex_package(run: Run, store: Path, command: str) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 2
+    assert "coven prod-guard: a 'pm' session cannot run @openai/codex; ask the GM" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "codex --version",
+        "which codex",
+        "command -v codex && git status",
+        "coven codex doctor",
+        "uv run coven codex doctor",
+        "cd codex && ls",
+        "ls codex | xargs wc -l",
+        "python3 codex/probes/x.py",
+        "uv run python -m coven.codex.content",
+        "git checkout -b feat/codex",
+        "git commit -m 'feat(codex): run codex exec'",
+        "rg -n 'codex exec' docs",
+        "for d in codex opencode; do ls $d; done",
+        "diff -r hooks codex/content/plugins/coven/hooks",
+        "git diff --stat -- codex",
+        "ls -la codex",
+        "python3 .coven/check.py fast tests/codex",
+        "cat > notes.md <<'EOF'\ncodex exec hi\nEOF",
+    ],
+)
+def test_pm_may_name_codex(run: Run, store: Path, command: str) -> None:
+    proc = run(bash(command), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_a_plain_session_may_start_codex(run: Run, store: Path) -> None:
+    proc = run(bash("codex exec hi"))
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "cat /home/user/apps/claude-code-guard.js",
         "diff a/claude-code-guard.js b/claude-code-guard.js",
         "grep -n x opencode/.opencode/plugins/claude-code-guard.ts",
@@ -4282,7 +4364,7 @@ FILES_WITH_A_BLANK = [
 
 @pytest.mark.parametrize("redirect", FILES_WITH_A_BLANK)
 def test_a_command_behind_a_file_with_a_blank_is_seen(redirect: str) -> None:
-    assert pg._starts_claude(f"{redirect} claude")
+    assert pg._starts(f"{redirect} claude", "claude")
     assert pg._coven_writer(f"cd x && {redirect} coven approve x") == "approve"
     assert ("tool", "--mode") in pg.programs(f"{redirect} tool {redirect} --mode")
 
@@ -4290,7 +4372,7 @@ def test_a_command_behind_a_file_with_a_blank_is_seen(redirect: str) -> None:
 @pytest.mark.parametrize("redirect", FILES_WITH_A_BLANK)
 def test_a_name_in_such_a_file_or_behind_another_command_is_data(redirect: str) -> None:
     command = f"{redirect} rg 'coven approve' tool claude {redirect} >'x claude coven setup tool'"
-    assert not pg._starts_claude(command)
+    assert not pg._starts(command, "claude")
     assert pg._coven_writer(command) is None
     assert "tool" not in {word for word, *_after in pg.programs(command)}
 
@@ -4376,7 +4458,8 @@ LINE_SHAPES = {
 
 
 def best_decision_time(line: str, runs: int = 3) -> float:
-    return best_time(lambda: pg._starts_claude(line), runs)
+    """The start rule's read of `line`, once for each program the rule looks for."""
+    return best_time(lambda: [pg._starts(line, name) for name in pg.STARTED_PROGRAMS], runs)
 
 
 @pytest.mark.parametrize("shape", LINE_SHAPES)
@@ -5462,10 +5545,13 @@ CODEX_READERS = [  # nothing here runs `codex setup`
     "coven codex doctor",
     "coven codex doctor {a,b}",
     "uv run coven codex doctor",
+    "coven opencode setup",
+]
+# These run no writer, but the start rule reads their `codex` as a start, as it would `claude`.
+CODEX_READERS_REFUSED_AS_A_START = [
     "python3 -m coven codex doctor",
     "sh -c 'coven codex doctor'",
     "echo 'coven codex doctor' | sh",
-    "coven opencode setup",
 ]
 
 
@@ -5482,6 +5568,13 @@ def test_pm_cannot_run_writing_subcommands(run: Run, store: Path, command: str) 
 def test_pm_may_run_or_mention_other_subcommands(run: Run, store: Path, command: str) -> None:
     proc = run(bash(command), role="pm")
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("command", CODEX_READERS_REFUSED_AS_A_START)
+def test_pm_cannot_reach_codex_doctor_through_a_shell_or_a_module(
+    run: Run, store: Path, command: str
+) -> None:
+    assert_pm_refused_gm_not(run, command, "cannot start codex sessions")
 
 
 @pytest.mark.parametrize(
@@ -6075,6 +6168,201 @@ def test_a_restricted_session_reads_claude_settings_and_runs_ordinary_commands(
 ) -> None:
     text = json.dumps(payload).replace("CLAUDE", str(claude_dir()))
     proc = run(json.loads(text), role="pm")
+    assert proc.returncode == 0, proc.stderr
+
+
+# --- Codex's settings and managed hooks: a restricted session cannot switch Codex's hooks off ---
+
+CODEX_SETTINGS_REFUSAL = f"{PREFIX} a 'pm' session cannot write to Codex's settings files"
+CODEX_MANAGED_REFUSAL = (
+    f"{PREFIX} a 'pm' session cannot write to Codex's managed hooks (/etc/codex)"
+)
+
+
+@pytest.fixture
+def codex_folder(monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The default Codex home, which no variable names."""
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    return home() / ".codex"
+
+
+def codex_calls(repo: Path, folder: Path) -> dict[str, tuple[Payload, str]]:
+    """Calls that change Codex's settings or managed hooks, each with the refusal it must meet."""
+    config, hooks = folder / "config.toml", folder / "hooks.json"
+    project = repo / ".codex" / "config.toml"
+    settings = {
+        "redirect-tilde": bash("echo 'x = 1' > ~/.codex/config.toml"),
+        "write": tool("Write", file_path=str(config), content="x = 1"),
+        "edit-hooks": tool("Edit", file_path=str(hooks), old_string="a", new_string="b"),
+        "notebook-edit": tool("NotebookEdit", notebook_path=str(config)),
+        "mcp-path": {"tool_name": "mcp__fs__write", "tool_input": {"args": {"path": str(hooks)}}},
+        "write-project": tool("Write", file_path=str(project), content="x = 1"),
+        "write-project-relative": {
+            **tool("Write", file_path=".codex/hooks.json"),
+            "cwd": str(repo),
+        },
+        "redirect-project": bash("echo 'x = 1' > .codex/config.toml", cwd=str(repo)),
+        "redirect-project-absolute": bash(f"echo 'x = 1' > {project}"),
+        "cd-into-project-folder": bash("cd .codex && echo '{}' > hooks.json", cwd=str(repo)),
+        "cwd-in-project-folder": bash("echo 'x = 1' > config.toml", cwd=str(repo / ".codex")),
+        "cd-into-folder": bash("cd ~/.codex && echo 'x = 1' > config.toml"),
+        "cd-into-folder-hooks": bash("cd ~/.codex; echo '{}' > hooks.json"),
+        "glob": bash("rm -f ~/.codex/config*"),
+        "glob-dotted-parent": bash("rm -f ~/.co*/config.toml"),
+        "cp": bash("cp /tmp/c.toml ~/.codex/config.toml"),
+        "tee": bash("echo '{}' | tee ~/.codex/hooks.json"),
+        "ln": bash("ln -sf /tmp/c.toml ~/.codex/config.toml"),
+        "mv": bash("mv ~/.codex/config.toml /tmp/c.toml"),
+        "home-variable": bash("echo 'x = 1' >$HOME/.codex/config.toml"),
+        "codex-home-variable": bash("echo 'x = 1' > $CODEX_HOME/config.toml"),
+        "codex-home-default": bash("echo '{}' > ${CODEX_HOME:-~/.codex}/hooks.json"),
+        "rm-project-folder": bash("rm -rf .codex", cwd=str(repo)),
+        "program-that-reads": bash(
+            "python3 -c \"print(open('.codex/config.toml').read())\"", cwd=str(repo)
+        ),
+        "script-given-the-file": bash("python3 /tmp/edit.py .codex/config.toml", cwd=str(repo)),
+        "find-into-xargs": bash("find .codex -name config.toml | xargs rm", cwd=str(repo)),
+    }
+    managed = {
+        "cp-requirements": bash("cp x /etc/codex/requirements.toml"),
+        "sudo-rm": bash("sudo rm -rf /etc/codex"),
+        "cd-etc-rm": bash("cd /etc && rm -r codex"),
+        "write-hook": tool("Write", file_path="/etc/codex/coven/prod_guard.py", content="x"),
+        "cd-etc-rm-inside": bash("cd /etc && rm codex/requirements.toml"),
+        "cd-etc-sudo-tee": bash("cd /etc && echo x | sudo tee codex/requirements.toml"),
+        "cd-twice": bash("cd /etc && cd codex && echo x > requirements.toml"),
+        "env-chdir": bash("env -C /etc rm -rf codex"),
+        "cd-root": bash("cd / && rm etc/codex/requirements.toml"),
+        "cd-root-bare-star": bash("cd / && rm etc/codex/*"),
+        "cd-root-star-parent": bash("cd / && rm */codex/*"),
+        "cd-unknown-bare-star": bash("cd $X && rm etc/codex/*"),
+        "cd-etc-bare-star": bash("cd /etc && rm codex/*"),
+        "cd-etc-ssl-dotdot": bash("cd /etc/ssl && rm ../codex/*"),
+        # only the bare-`*` entry match reads these two
+        "cd-root-star-parent-piped": bash("cd / && ls */codex/* | xargs rm"),
+        "cd-root-bare-star-loop": bash("cd / && for f in etc/codex/*; do rm $f; done"),
+        # `..` from a folder below /etc, which the text names
+        "dotdot-piped": bash("cd /etc/ssl && ls ../codex/* | xargs rm -rf"),
+        "dotdot-loop": bash("cd /etc/ssl && for f in ../codex/*; do sudo rm -rf $f; done"),
+        "dotdot-find-exec": bash("cd /etc/ssl && find . -exec rm ../codex/* \\;"),
+        "dotdot-if": bash("if cd /etc/ssl; then rm ../codex/*; fi"),
+        "dotdot-down-and-up": bash("cd / && ls etc/ssl/../codex/* | xargs rm"),
+        "dotdot-env-chdir": bash("env -C /etc/ssl rm ../codex/requirements.toml"),
+        "dotdot-env-chdir-joined": bash("env --chdir=/etc/ssl rm ../codex/requirements.toml"),
+        "dotdot-git-chdir": bash("git -C /etc/ssl rm ../codex/requirements.toml"),
+    }
+    return {
+        **{name: (payload, CODEX_SETTINGS_REFUSAL) for name, payload in settings.items()},
+        **{name: (payload, CODEX_MANAGED_REFUSAL) for name, payload in managed.items()},
+    }
+
+
+CODEX_IDS = list(codex_calls(Path("/x"), Path("/y")))
+
+
+@pytest.mark.parametrize("name", CODEX_IDS)
+def test_a_restricted_session_cannot_change_codex_settings_or_managed_hooks(
+    run: Run, store: Path, codex_folder: Path, name: str
+) -> None:
+    payload, refusal = codex_calls(project_dir(), codex_folder)[name]
+    proc = run(payload, role="pm")
+    assert proc.returncode == 2
+    assert refusal in proc.stderr
+    assert run(payload).returncode == 0
+
+
+def test_a_custom_codex_home_is_guarded_where_it_is(
+    run: Run, store: Path, codex_folder: Path, tmp_path: Path
+) -> None:
+    folder = tmp_path / "cx-home"
+    env = {"CODEX_HOME": str(folder)}
+    for payload in (
+        bash(f"echo 'x = 1' > {folder}/config.toml"),
+        bash(f"cd {folder} && echo '{{}}' > hooks.json"),
+        tool("Write", file_path=f"{folder}/config.toml", content="x = 1"),
+        bash("echo 'x = 1' > $CODEX_HOME/config.toml"),
+        bash("CODEX_HOME=/tmp/other; rm $CODEX_HOME/hooks.json"),
+        bash(f"CODEX_HOME={codex_folder}; echo 'x = 1' > $CODEX_HOME/config.toml"),
+        bash("echo '{}' > \"${CODEX_HOME:-/tmp/other}/hooks.json\""),
+        # the default home stays guarded under another CODEX_HOME
+        bash("echo 'x = 1' > ~/.codex/config.toml"),
+    ):
+        proc = run(payload, role="pm", env=env)
+        assert proc.returncode == 2, payload
+        assert CODEX_SETTINGS_REFUSAL in proc.stderr
+        assert run(payload, env=env).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        tool("Write", file_path="hooks/hooks.json", content="{}"),
+        tool("Write", file_path=".streamlit/config.toml", content="x = 1"),
+        tool("Write", file_path="/tmp/config.toml", content="x = 1"),
+        bash("echo '{}' > hooks/hooks.json"),
+        bash("cd hooks && echo '{}' > hooks.json"),
+        bash("echo 'see .codex/config.toml' >> notes.md"),
+        bash("cat .codex/config.toml"),
+        bash("grep model ~/.codex/config.toml"),
+        bash("cat /etc/codex/requirements.toml"),
+        bash("ls /etc/codex/coven"),
+        bash("ls /etc && ls codex"),
+        bash("mkdir -p codex/etc"),
+        bash("mkdir -p tests/fixtures/etc/codex"),
+        bash("cd /etc && ls codex"),
+        # a bare `*` in a project's own `codex/` folder is not the managed hooks' folder
+        bash("cd /tmp/repo && git add codex/*"),
+        bash("cd /tmp/repo && uv run pytest tests/codex/*"),
+        bash("cd /tmp/repo && git diff -- codex/*"),
+        bash("cd /tmp/repo && git log --oneline -- 'codex/*'"),
+        bash("cd /tmp/repo && cp codex/* /tmp/x"),
+        bash("cd /tmp/repo && for f in codex/*; do wc -l $f; done"),
+        {
+            "tool_name": "mcp__github__create_issue",
+            "tool_input": {"title": "x", "body": "See codex/* for the files"},
+        },
+        # `..` in a project, where nothing names a path below /etc
+        bash("cd /tmp/repo/sub && git add ../codex/*"),
+        bash("cd /tmp/repo/sub && rm ../codex/notes.md"),
+        # a path below /etc alone names nothing, an absolute `..` climbs nowhere, and a path
+        # that only passes through /etc ends outside it
+        bash("cp /etc/hosts codex/", cwd="/tmp/repo/sub"),
+        bash("cp /etc/ssl/../hosts codex/", cwd="/tmp/repo/sub"),
+        bash("cp ../notes /etc/../tmp/x codex/", cwd="/tmp/repo/sub"),
+    ],
+    ids=[
+        "write-plugin-hooks",
+        "write-another-config-toml",
+        "write-scratch-config-toml",
+        "redirect-plugin-hooks",
+        "cd-into-hooks",
+        "echo-text",
+        "read-project-settings",
+        "read-home-settings",
+        "read-managed-requirements",
+        "list-managed-copy",
+        "list-etc-and-codex",
+        "codex-folder-with-etc",
+        "etc-codex-in-a-project",
+        "cd-etc-and-list",
+        "cd-add-codex-files",
+        "cd-test-codex-folder",
+        "cd-diff-codex-files",
+        "cd-log-codex-files",
+        "cd-copy-codex-files",
+        "cd-loop-over-codex-files",
+        "mcp-text-naming-codex-files",
+        "cd-add-codex-files-from-below",
+        "cd-remove-codex-note-from-below",
+        "copy-etc-file-into-codex",
+        "copy-through-etc-dotdot-into-codex",
+        "copy-up-and-past-etc-into-codex",
+    ],
+)
+def test_pm_may_write_other_settings(
+    run: Run, store: Path, codex_folder: Path, payload: Payload
+) -> None:
+    proc = run({"cwd": str(project_dir()), **payload}, role="pm")
     assert proc.returncode == 0, proc.stderr
 
 
@@ -9675,12 +9963,17 @@ RULE_CALLS = {
     "role-change": bash("unset COVEN_SESSION_ROLE"),
     "installer": bash("npx claude-code --version"),
     "claude-start": bash("claude -p hi"),
+    "codex-start": bash("codex exec hi"),
+    # a second call of the `installer` rule: what follows the `/` only tells the rows apart
+    "installer/codex": bash("npx @openai/codex"),
     "remote-host": bash("ssh $DB_HOST"),
     "coven-write": bash("coven approve step-1"),
     "store-write": tool("Write", file_path="~/coven-memory/user/note.md"),
     "config-write": tool("Write", file_path="~/.config/coven/config.json"),
     "claude-settings": tool("Write", file_path="~/.claude/settings.json"),
     "claude-plugins": tool("Write", file_path="~/.claude/plugins/x/hook.py"),
+    "codex-settings": tool("Write", file_path="~/.codex/config.toml"),
+    "codex-managed": tool("Write", file_path="/etc/codex/requirements.toml"),
 }
 
 
@@ -9689,7 +9982,7 @@ def test_a_restricted_refusal_names_its_rule_as_the_system(store: Path, name: st
     payload = json.loads(json.dumps(RULE_CALLS[name]).replace("~", str(home())))
     found = explanation(payload, store, "pm")
     assert found.message is not None
-    assert found.system == name
+    assert found.system == name.partition("/")[0]
 
 
 def test_a_target_refusal_names_the_target_system(store: Path) -> None:
@@ -9736,7 +10029,7 @@ def test_the_log_holds_the_rule_name_of_a_refusal(run: Run, store: Path, name: s
     payload = json.loads(json.dumps(RULE_CALLS[name]).replace("~", str(home())))
     assert run(payload, role="pm").returncode == 2
     (record,) = read_log()
-    assert (record["decision"], record["system"]) == ("deny", name)
+    assert (record["decision"], record["system"]) == ("deny", name.partition("/")[0])
 
 
 def test_the_log_holds_the_target_system_of_a_refusal(run: Run, store: Path) -> None:

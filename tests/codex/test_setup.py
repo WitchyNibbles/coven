@@ -1896,6 +1896,7 @@ def test_doctor_prints_the_command_when_there_is_no_managed_copy(
     native: FakeCodex, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert _setup() == 0
+    _set_up_guard()
 
     code, lines = _doctor(capsys)
 
@@ -1913,6 +1914,8 @@ def test_doctor_prints_no_command_that_would_block_every_user(
     assert _setup() == 0
     if installed:
         _manage(native)
+    else:
+        _set_up_guard()
     managed.PYTHON.write_text("#!/bin/sh\nexit 1\n")
 
     code, lines = _doctor(capsys)
@@ -2141,6 +2144,23 @@ def test_doctor_fails_when_the_guard_cannot_be_checked(
     assert "Production guard: unknown; cannot load the production guard" in lines
     assert UNGUARDED in lines
     assert BEST_EFFORT not in lines
+
+
+def test_a_guard_that_takes_too_long_is_unknown(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+
+    def too_long(_function: Callable[[], object]) -> object:
+        raise CovenError(setup.guard.TIMED_OUT)
+
+    monkeypatch.setattr(setup.guard, "run_with_deadline", too_long)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert any(line.startswith("Production guard: unknown; ") for line in lines)
 
 
 def test_the_latch_alone_is_a_guard_that_is_on(

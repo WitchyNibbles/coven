@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- No session reads Claude Code's `.credentials.json` or Codex's `auth.json` any more, yours
+  included. The deny-secrets hook refuses a read of either: each holds a token that starts sessions
+  in your name. Another project's `auth.json` stays readable unless the command also names a Codex
+  home or runs inside one. [What still gets through](docs/known-gaps.md).
 - Managers can take a reasoned recommendation within the task when a revert undoes its effects
   and it touches no production, sends nothing outside the machine and deletes no data. Business
   rules, known defects and conflicting readings of the task still come to you. The general
@@ -28,18 +32,28 @@
   one that installed it is gone. See [codex/README.md](codex/README.md).
 - The production guard runs on Codex. A second hook of the package judges each command, patch and MCP
   call by the rules and approvals that Claude Code uses, once a guard is set up in the store. It
-  knows a project manager's limits too, but they are not enforced yet: see
-  [known gaps](docs/known-gaps.md#codex). A session is **not guarded until reviewed**: open Codex,
+  also holds a session started with a role to a project manager's limits, as best effort:
+  [known gaps](docs/known-gaps.md#codex) lists what gets through. A session is **not guarded until
+  reviewed**: open Codex,
   run `/hooks` and review coven's hooks, after the first install and after each release that adds a
-  hook. With or without a guard set up, the hook also refuses reads and copies of `.env` files and
-  of the key folders (`~/.ssh` and the like); the managed copy below does so for every user of the
-  machine, those who never installed coven included.
+  hook. With or without a guard set up, the hook also refuses reads and copies of `.env` files, of
+  the login files of Claude Code and Codex and of the key folders (`~/.ssh` and the like); the
+  managed copy below does so for every user of the machine, those who never installed coven
+  included.
 - A flag, a trusted project's config or text typed into a terminal gets past the plugin's hook, so
   `coven codex doctor` also prints a command that installs a copy of it in `/etc/codex`, for you to
   run as root. Codex then runs it in every session. Doctor checks that copy on each run and exits 1
   when it is not this version's, others than root can write it, or Codex does not start it. Only with
   a right copy and a guard that is on does it say `Guarded production: best effort`;
   [known gaps](docs/known-gaps.md#codex) lists what stays open.
+- With the guard on, a session with a role, such as a project manager, cannot start Codex, as it
+  cannot start Claude Code: every `codex` command but `codex --version` is refused, and so is the
+  `@openai/codex` package. A new session would leave the one the guard judges. Your own sessions are
+  not affected.
+- With the guard on, a session with a role cannot write Codex's settings (`config.toml` and
+  `hooks.json` in the Codex home and in any `.codex` folder), which can switch hooks off, nor
+  anything under `/etc/codex`. It can read both with `cat`, `ls` or `grep`. This holds on Claude
+  Code too.
 - A Codex session can read the shared memory: the package now has the `shared-memory` skill and a
   session-start hook that gives the model the store's indexes. The hook does nothing until you
   review it in Codex with `/hooks`. The hook takes the programs it runs from system folders, so the

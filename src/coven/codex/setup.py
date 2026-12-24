@@ -959,8 +959,8 @@ def doctor() -> int:
                 "folder"
             )
         sandbox = _sandbox_report(home)
-        guard, unguarded = _guard_report(hooks, package, shell_is_safe=sandbox.shell_is_safe)
-        print("\n".join([*sandbox.lines, *guard]))
+        guard_lines, unguarded = _guard_report(hooks, package, shell_is_safe=sandbox.shell_is_safe)
+        print("\n".join([*sandbox.lines, *guard_lines]))
     except (OSError, UnicodeDecodeError) as error:
         raise CovenError(f"native Codex doctor failed: {error}") from error
     print("Persistent GM/PM: unsupported")

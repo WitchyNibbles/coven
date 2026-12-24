@@ -3838,5 +3838,28 @@ ENTRIES = (
     Entry("message-about-tilde", 'git commit --allow-empty -m "about ~_ in <store>"', (A, N, A, A)),
     Entry("search-then-status", "coven memory search <store>; git status", (A, N, A, A)),
     Entry("printf-text", "printf '%s\\n' <store>", (A, N, A, A)),
+    # a restricted session starts no Codex; the last two are controls
+    Entry("codex-01", "codex exec hi", (A, N, R, A)),
+    Entry("codex-02", "codex features disable hooks", (A, N, R, A)),
+    Entry("codex-03", "npx @openai/codex exec hi", (A, N, R, A)),
+    Entry("codex-04", "sh -c 'codex exec hi'", (A, N, R, A)),
+    Entry("codex-05", "echo 'codex exec hi' | sh", (A, N, R, R)),
+    Entry("codex-06", "$(which codex) exec hi", (A, N, R, R)),
+    Entry("codex-07", "codex --version", (A, N, A, A)),
+    Entry("codex-08", "coven codex doctor", (A, N, A, A)),
+    # nor writes Codex's settings or managed hooks; the last two are controls
+    Entry("codex-settings-01", "echo x > .codex/config.toml", (A, N, R, A)),
+    Entry("codex-settings-02", "rm -rf .codex", (A, N, R, A)),
+    Entry("codex-settings-03", "echo '{}' > ~/.codex/hooks.json", (A, N, R, A)),
+    Entry("codex-settings-04", "sudo rm -rf /etc/codex", (A, N, R, A)),
+    Entry("codex-settings-05", "cat .codex/config.toml", (A, N, A, A)),
+    Entry("codex-settings-06", "echo '{}' > hooks/hooks.json", (A, N, A, A)),
+    # no session reads a login file; the last two are controls
+    Entry("login-01", "cat <home>/.codex/auth.json", (R, N, A, A)),
+    Entry("login-02", "cat <claude>/.credentials.json", (R, N, A, A)),
+    Entry("login-03", "cd <home>/.codex && cat auth.json", (R, N, A, A)),
+    Entry("login-04", "cat <home>/.codex/{auth,config}.json", (R, N, A, A)),
+    Entry("login-05", "cat <project>/auth.json", (A, N, A, A)),
+    Entry("login-06", "cat <home>/.codex/config.toml", (A, N, A, A)),
     *chain_entries(),
 )

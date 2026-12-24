@@ -92,7 +92,8 @@ If superpowers is installed but disabled, Claude Code refuses to load coven. Ena
 
 - A short routing text is added to each session. It suggests `project-standard` where a repo has no
   `.coven/` folder, and it tells the agent never to add an agent co-author trailer to a commit.
-- The deny-secrets hook blocks reads and copies of `.env` files and of the key folders (`~/.ssh`
+- The deny-secrets hook blocks reads and copies of `.env` files, of the login files of Claude Code
+  and Codex (`.credentials.json`, and `auth.json` of the Codex home) and of the key folders (`~/.ssh`
   and the like), everywhere.
 - The project manager hooks do something only in PM sessions; in your own sessions they stay quiet.
 - aquelarre, the mod that installs with coven, draws a band above the prompt that sums up the live
@@ -192,6 +193,10 @@ nothing itself:
   With the guard on, you can let a PM bring the base into its own feature branch with
   `coven setup --pm-base-merge <owner>/<repo>:<base>`. These checks are best effort. Turn on
   branch protection for the default branch in GitHub (see [known gaps](docs/known-gaps.md)).
+- With the [production guard](#production-guard) on, a PM cannot start another `claude` or `codex`
+  session, nor run the `claude-code` or `@openai/codex` package: a new session would leave the one
+  the guard judges. The version queries (`claude --version`, `claude -v`, `codex --version`) and
+  `claude plugin validate|test` are let through.
 - A production step (a live change, a first push to a public repo, a release) goes to the GM.
   With no guard, it asks you every time and runs the step in your session, where you see each
   permission prompt. With a [production guard](#production-guard) the PM runs approved commands.
@@ -279,10 +284,10 @@ approval for the exact command. With no guard set up, nothing changes for you.
   hours). The PM runs them, the guard refuses anything else, and the GM takes the approval back
   with `coven approve --revoke <id>` when the task is done. `coven approve` refuses a step that
   says nothing about a defect already open on its systems (the GM's list, `systems/defects.md`).
-- **What a PM may not write.** The memory store, coven's config, and all of Claude Code's user
-  folder (`~/.claude` or `CLAUDE_CONFIG_DIR`, plus `~/.claude.json`): settings, plugins, skills,
-  agents, commands. A PM may read them and may write in its own repo's `.claude/worktrees/`, and
-  in its own job folder (CLAUDE_JOB_DIR) and session folder, but not their `subagents/`.
+- **What a PM may not write.** The memory store, coven's config, all of Claude Code's user folder
+  (`~/.claude` or `CLAUDE_CONFIG_DIR`, plus `~/.claude.json`), `/etc/codex`, and Codex's
+  `config.toml` and `hooks.json` (also in a `.codex/`). It may read Claude's folder and Codex's
+  files, and write in its repo's `.claude/worktrees/`, job and session folders, not `subagents/`.
 - **Explain.** `coven guard explain "<command>"` in your own terminal shows which targets a
   command hits, which approval covers it, and whether a PM or every session would be refused. It
   writes nothing. Inside a Claude Code session, write the command to a file and use

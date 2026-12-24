@@ -93,7 +93,8 @@ The guard and the limits of a role need a guard set up in the store
 (`systems/guard.json`). Without one the hooks run and let production calls
 through. The [main README](../README.md#production-guard) says how to turn it on.
 
-The hook also refuses reads and copies of `.env` files and of the key folders
+The hook also refuses reads and copies of `.env` files, of the two login files
+(Claude Code's `.credentials.json` and Codex's `auth.json`) and of the key folders
 (`~/.ssh` and the like), by a command or by the image viewer, with or without a
 guard set up. The managed copy does so for every user of the machine, those who
 never installed coven included.
@@ -105,9 +106,13 @@ writes to the store, coven's config or the Codex home, and no forced push.
 COVEN_SESSION_ROLE=pm codex --no-daemon
 ```
 
-These limits are **not enforced yet**. Such a session can still run
-`codex exec --disable hooks`, write a project's `.codex` files, and do the other
-things that [known gaps](../docs/known-gaps.md#codex) lists. A session resumed or
+The guard also refuses such a session `codex` itself (`codex --version`
+excepted), and writes of `config.toml` and `hooks.json` in any `.codex` folder
+and of anything under `/etc/codex`.
+
+These limits are best effort. A write of a project's `.codex/rules` and a Codex
+started under another name are let through.
+[Known gaps](../docs/known-gaps.md#codex) lists the rest. A session resumed or
 forked without the variable is a plain one.
 
 Without `--no-daemon` the TUI can join a daemon that was started without the
@@ -325,8 +330,8 @@ coven codex doctor
 
 Undo leaves your `coven.rules` file and the managed copy of the guard hook, and
 prints the commands that remove them. After an undo doctor no longer checks the
-managed copy, so an old one stays in use until you remove it. It also leaves the trust entries Codex
-wrote in `config.toml` when you reviewed the hooks.
+managed copy, so an old one stays in use until you remove it. Undo also leaves
+the trust entries Codex wrote in `config.toml` when you reviewed the hooks.
 
 Undo works from any Coven copy. It goes by the ownership record, so the
 checkout that ran setup may have been moved or deleted, also when a symlink
