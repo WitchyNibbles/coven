@@ -6323,6 +6323,11 @@ def test_a_custom_codex_home_is_guarded_where_it_is(
         # `..` in a project, where nothing names a path below /etc
         bash("cd /tmp/repo/sub && git add ../codex/*"),
         bash("cd /tmp/repo/sub && rm ../codex/notes.md"),
+        # a path below /etc alone names nothing, an absolute `..` climbs nowhere, and a path
+        # that only passes through /etc ends outside it
+        bash("cp /etc/hosts codex/", cwd="/tmp/repo/sub"),
+        bash("cp /etc/ssl/../hosts codex/", cwd="/tmp/repo/sub"),
+        bash("cp ../notes /etc/../tmp/x codex/", cwd="/tmp/repo/sub"),
     ],
     ids=[
         "write-plugin-hooks",
@@ -6348,6 +6353,9 @@ def test_a_custom_codex_home_is_guarded_where_it_is(
         "mcp-text-naming-codex-files",
         "cd-add-codex-files-from-below",
         "cd-remove-codex-note-from-below",
+        "copy-etc-file-into-codex",
+        "copy-through-etc-dotdot-into-codex",
+        "copy-up-and-past-etc-into-codex",
     ],
 )
 def test_pm_may_write_other_settings(

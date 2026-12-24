@@ -3153,14 +3153,18 @@ def _names_parent(words: Iterable[str], zone: _Zone) -> bool:
 
 def _climbs_to(words: Sequence[str], folder: str) -> bool:
     """Whether a relative word goes up with `..` while the text names a path below the folder,
-    where it can go up from (`cd /etc/ssl && rm ../codex/*`, `env -C /etc/ssl ...`)."""
+    where it can go up from (`cd /etc/ssl && rm ../codex/*`, `env -C /etc/ssl ...`). Only the
+    start of such a path that has as many parts as the folder is compared with it: every folder
+    above a deep path, spelled out, costs time with the square of its depth."""
     paths = [path for word in words for path in _word_paths(word)]
     goes_up = any(".." in path.split("/") for path in paths if not path.startswith(("/", "~", "$")))
-    return goes_up and any(
-        fnmatch.fnmatchcase(folder, str(above))
-        for path in paths
-        if os.path.isabs(path)
-        for above in Path(os.path.normpath(path)).parents
+    if not goes_up:
+        return False
+    depth = len(Path(folder).parts)
+    named = (Path(os.path.normpath(path)).parts for path in paths if os.path.isabs(path))
+    return any(
+        len(parts) > depth and fnmatch.fnmatchcase(folder, str(Path(*parts[:depth])))
+        for parts in named
     )
 
 
