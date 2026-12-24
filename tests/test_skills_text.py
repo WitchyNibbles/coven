@@ -411,7 +411,8 @@ def test_manager_reads_the_doctor_refusals_and_the_hook_note() -> None:
         " to you. One about the action (production, a secret, an approval, a write to a protected"
         " place, a session start, a merge or a push it may not make) that has no `BLOCKED`,"
         " `QUESTION` or `PROD-STEP` from its PM may be a PM that went around it: ask that PM about it"
-        " (`coven guard explain` shows the rule that refused it)."
+        " (`coven guard explain` shows the rule that refused it). In doubt, and for a second refusal"
+        " of the same step, it is about the action."
     ) in flat(MANAGER_SOURCES["claude"])
 
 
