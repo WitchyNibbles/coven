@@ -4458,7 +4458,8 @@ LINE_SHAPES = {
 
 
 def best_decision_time(line: str, runs: int = 3) -> float:
-    return best_time(lambda: pg._starts(line, "claude"), runs)
+    """The start rule's read of `line`, once for each program the rule looks for."""
+    return best_time(lambda: [pg._starts(line, name) for name in pg.STARTED_PROGRAMS], runs)
 
 
 @pytest.mark.parametrize("shape", LINE_SHAPES)
