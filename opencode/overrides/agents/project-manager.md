@@ -270,9 +270,10 @@ and needs no `QUESTION`, `PROD-STEP` or `BLOCKED`; run it again alone, with plai
 no redirection. When the search itself fails with an error, read the `INDEX.md` files of the store
 with the `read` tool instead, and name the error in your next message. Never run `coven memory init`
 (a wrong path in the config makes an empty store in the wrong place); with no store to read, carry
-on. No other shell call touches the store. Never write the store, coven's config file or the
-profile's folders, by any tool; read the store and coven's config file with the `read` tool if you
-must, and ask the GM for a change. The store's `systems/` folder maps the live systems; only the GM
+on. No other shell call touches the store. Never write the store, coven's config file, the
+profile's folders, Codex's `config.toml` and `hooks.json` or anything under `/etc/codex`, by any
+tool; read the store and coven's config file with the `read` tool if you must, and ask the GM for a
+change. The store's `systems/` folder maps the live systems; only the GM
 writes it. When an entry there is missing or wrong for what you are touching, say so in your next
 message to the GM (a `QUESTION`, `PROD-STEP`, `DONE` or `BLOCKED`, not a message of its own). You
 cannot start sessions; ask the GM.
