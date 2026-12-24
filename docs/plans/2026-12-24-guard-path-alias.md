@@ -111,7 +111,8 @@ list of the constraints).
   fd/../cwd/F`, each also with `>` and `mytool --out`.
 - [ ] Tests, bracket sets: `[^x]` and `[[:alpha:]]` for one letter of the protected name, in each
   protected place, as the last component and with more path after it, absolute and after `cd ~`:
-  refused. `rm -rf /tmp/[^x]*` and `rm -f ./[[:digit:]]*.log` keep today's answer.
+  refused. `rm -rf /tmp/out/[^x]*`, `rm -f ./[[:digit:]]*.log` and `cd /tmp && rm -f [[:digit:]]*.log`
+  keep today's answer; so does `rm -rf /tmp/[^x]*` with a made-up home that is not under `/tmp`.
 - [ ] Tests, today's answers that stay: `HARMLESS`, Review Focus 1, 2 and 5, and a session with no
   role. Also, from real sessions, a process's folder as the operand of a reader:
   `for p in $(pgrep -f pytest); do readlink /proc/$p/cwd; done`,
@@ -130,7 +131,10 @@ list of the constraints).
   scratch folders keeps its exemption.
 - [ ] Rule 3, bracket sets: one helper matches a name against a glob component (today's reading or
   the walker's, which `path_walk.py` makes public), and the zone checks use it in place of their own
-  `fnmatch` calls.
+  `fnmatch` calls. In that reading a set that holds a class by name stands for any one character; what
+  still holds a class after that is read as its literal start and then anything.
+- [ ] Rule 3, a literal place found for a glob is judged exactly as that path written plainly, a parent of
+  a protected place included.
 - [ ] Cost: a glob may give some thousands of places. The roots are resolved once per word, not once
   per place. A test: a hook call with a glob over 3,000 folders answers within 2 s.
 - [ ] The refusal says: "write the folder's own path, not one under /proc or /dev/fd", when only
