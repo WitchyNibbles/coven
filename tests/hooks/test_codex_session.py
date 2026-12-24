@@ -618,6 +618,89 @@ def test_a_thread_without_a_record_gets_a_managers_limits(judge: Run, store: Pat
     assert_quiet(judge(*shell("echo fine")))
 
 
+# One refusal per judge that only a session with a role meets: the push rules, the guard's own
+# rules for a role, and the second judgement with the Codex home in the place of Claude Code's.
+ROLE_ONLY = [
+    pytest.param("git push origin main", "coven pm-permissions:", id="push-rules"),
+    pytest.param("echo x > ~/coven-memory/user/x.md", "write to the memory store", id="guard"),
+    pytest.param("echo x > ~/.codex/notes.md", "the Codex home", id="second-judgement"),
+]
+# Refusals that a plain session meets too, so a new session would not help.
+FOR_EVERY_SESSION = [
+    pytest.param("psql -h db.example -c 'select 1'", "needs the user's approval", id="target"),
+    pytest.param("cat .env", "coven deny-secrets:", id="secret"),
+]
+
+
+@pytest.mark.usefixtures("store")
+@pytest.mark.parametrize(("command", "reason"), ROLE_ONLY)
+def test_a_limit_of_a_role_says_that_none_is_on_record(
+    judge: Run, command: str, reason: str
+) -> None:
+    done = judge(*shell(command))
+    assert_refused(done, reason)
+    assert done.stderr.endswith(f" {UNKNOWN}\n")
+
+
+@pytest.mark.usefixtures("store")
+@pytest.mark.parametrize(("command", "reason"), ROLE_ONLY)
+def test_a_session_with_a_known_role_is_not_told_that_none_is_on_record(
+    judge: Run, command: str, reason: str
+) -> None:
+    done = judge(*shell(command), role="pm")
+    assert_refused(done, reason)
+    assert UNKNOWN not in done.stderr
+
+
+@pytest.mark.usefixtures("store")
+@pytest.mark.parametrize(("command", "reason"), FOR_EVERY_SESSION)
+def test_a_refusal_for_every_session_does_not_send_to_a_new_one(
+    judge: Run, command: str, reason: str
+) -> None:
+    done = judge(*shell(command))
+    assert_refused(done, reason)
+    assert UNKNOWN not in done.stderr
+
+
+def test_a_config_that_only_a_role_is_stopped_by_says_that_none_is_on_record(
+    judge: Run, home: Path
+) -> None:
+    config = home / ".config/coven/config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text("{")
+    done = judge(*shell("echo fine"))
+    assert_refused(done, "Bash and MCP tools are blocked in this session")
+    assert done.stderr.endswith(f" {UNKNOWN}\n")
+
+
+def with_explain(tmp_path: Path, body: str) -> Path:
+    """The gate of a copy of the hooks, whose guard explains every call with `body`."""
+    package = Path(shutil.copytree(HOOKS, tmp_path / "hooks"))
+    broken = f"def explain(*_args, **_kwargs):\n    {body}\n\n\ndef unused(\n"
+    guard = package / "prod_guard.py"
+    guard.write_text(guard.read_text().replace("def explain(\n", broken, 1))
+    return package / GATE.name
+
+
+@pytest.mark.usefixtures("store")
+def test_a_refusal_that_cannot_be_explained_keeps_its_reason(judge: Run, tmp_path: Path) -> None:
+    gate = with_explain(tmp_path, "raise RuntimeError('boom')")
+    done = judge(*shell("echo fine"), script=gate)
+    assert_refused(done, "coven prod-guard: internal error (RuntimeError('boom'))")
+    assert UNCHECKED not in done.stderr
+    assert UNKNOWN not in done.stderr
+
+
+@pytest.mark.usefixtures("store")
+def test_a_check_that_ran_out_of_time_is_not_run_again(judge: Run, tmp_path: Path) -> None:
+    calls = tmp_path / "calls"
+    body = f"open({str(calls)!r}, 'a').write('x')\n    raise DeadlineError"
+    done = judge(*shell("echo fine"), script=with_explain(tmp_path, body))
+    assert_refused(done, "coven prod-guard: the check took too long")
+    assert UNKNOWN not in done.stderr
+    assert calls.read_text() == "x"
+
+
 # -- from the start to the call ---------------------------------------------------------------------
 
 

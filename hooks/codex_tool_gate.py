@@ -46,7 +46,8 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 type Engine = Literal["deny_secrets", "pm_permissions", "prod_guard"]
 
 UNCHECKED = "coven: could not check this call ({cause}); blocking"
-# The role of a session without a record, and what its refusals say after their reason.
+# The role of a session without a record, and what a refusal by one of its limits says after its
+# reason.
 ASSUMED_ROLE = "pm"
 ASSUMED = (
     "(coven has no role on record for this session, so a project manager's limits apply; "
@@ -308,16 +309,56 @@ def _take_role(payload: Mapping[str, object]) -> bool:
     return thread is not None
 
 
-def _judged(payload: Mapping[str, object]) -> str | None:
-    """Why coven refuses the call to a session with the role in the environment, or None."""
+def _judged(
+    payload: Mapping[str, object],
+) -> tuple[str, Engine | None, Mapping[str, object]] | None:
+    """Why coven refuses the call to a session with the role in the environment, or None: the
+    reason, the engine that gave it (None: the second judgement) and the call that it read."""
     planned = checks(payload)
     for engine, call in planned:
         if reason := _engine_refusal(engine, call):
-            return reason
+            return reason, engine, call
     for engine, call in planned:
         if engine == "prod_guard" and (reason := _restricted_refusal(call)):
-            return reason
+            return reason, None, call
     return None
+
+
+def _guard_refused_the_role(payload: Mapping[str, object], reason: str) -> bool:
+    """Whether the guard, having refused this call, refused it for the role. When it cannot say,
+    the refusal stands as it is."""
+    import guard_config
+    import prod_guard
+
+    # A check that did not end in time is not run a second time.
+    if prod_guard.TOO_SLOW in reason:
+        return False
+    role = os.environ[prod_guard.ROLE_VAR]
+    try:
+        with _own_state(payload, ()):
+            try:
+                config = prod_guard.read_config()
+            except guard_config.ConfigError as error:
+                found = prod_guard.explain_without_config(payload, error, role)
+            else:
+                found = prod_guard.explain(payload, config.store, role, datetime.now(UTC))
+    except Exception:
+        logging.exception("coven codex-tool-gate: could not explain a refusal")
+        return False
+    return found.restricted is not None
+
+
+def _is_a_limit_of_a_role(
+    engine: Engine | None, payload: Mapping[str, object], reason: str
+) -> bool:
+    """Whether only a session with a role gets this refusal."""
+    match engine:
+        case None | "pm_permissions":
+            return True
+        case "deny_secrets":
+            return False
+        case "prod_guard":
+            return _guard_refused_the_role(payload, reason)
 
 
 def _refusal(text: str) -> str | None:
@@ -327,8 +368,14 @@ def _refusal(text: str) -> str | None:
     if not isinstance(payload, dict):
         raise UnreadableCallError("the payload is not an object")
     is_known = _take_role(payload)
-    reason = _judged(payload)
-    return reason if reason is None or is_known else f"{reason} {ASSUMED}"
+    found = _judged(payload)
+    if found is None:
+        return None
+    reason, engine, call = found
+    # The advice to start a new session helps only against a limit that a plain session is free of.
+    if is_known or not _is_a_limit_of_a_role(engine, call, reason):
+        return reason
+    return f"{reason} {ASSUMED}"
 
 
 def main() -> int:

@@ -178,8 +178,8 @@ the file, it warns you at the start and refuses every call made with the variabl
 naming the file. Put that right before you go on: until then the file still says
 plain, and the session has no limits if you resume it without the variable.
 
-A session with nothing on record gets the limits too, and each refusal then says so.
-That is any session from before this release, or from before you reviewed the hooks,
+A session with nothing on record gets the limits too, and a refusal that comes
+from one of them says so. That is any session from before this release, or from before you reviewed the hooks,
 when you resume it. Start a new one to be without limits. When a record is damaged,
 coven refuses every call of that session and names the file.
 
