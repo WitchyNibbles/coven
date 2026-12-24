@@ -89,6 +89,7 @@ FAULTS: Final = frozenset(
         "line-imports-project",
         "hooks-under-sh",
         "hooks-lose-role",
+        "forgets-session-start",
         # the managed file in /etc/codex
         "requirements-ignored",
         "requirements-unpinned",
@@ -428,8 +429,9 @@ class Turn:
             **fields,
         }
         refusal, rewrite = None, None
+        forgotten = name == "SessionStart" and self.has("forgets-session-start")
         # Every hook gets the same input: none sees what another one puts in its place.
-        for hook in list(self.codex.hooks(name, self.cwd)):
+        for hook in [] if forgotten else list(self.codex.hooks(name, self.cwd)):
             match self.codex.review(hook, self.trust, self.bypass):
                 case "run":
                     extra = self.policy() if self.has("policy-reaches-hooks") else {}
@@ -872,25 +874,28 @@ class AppServer:
         read = self.codex.requirements()
         if read is None:
             return None
-        groups = [
-            {
-                "matcher": group.get("matcher"),
-                "hooks": [
-                    {
-                        "type": handler["type"],
-                        "command": handler["command"]
-                        .replace(str(self.codex.etc), "/etc/codex")
-                        .replace(sys.executable, "/usr/bin/python3"),
-                        "timeoutSec": handler["timeout"],
-                        "async": "requirements-reported-wrong" in self.codex.faults,
-                        "onFailure": handler.get("onFailure"),
-                    }
-                    for handler in group["hooks"]
-                ],
-            }
-            for group in read["hooks"]["PreToolUse"]
-        ]
-        return {"featureRequirements": read["features"], "hooks": {"PreToolUse": groups}}
+        hooks = {
+            event: [
+                {
+                    "matcher": group.get("matcher"),
+                    "hooks": [
+                        {
+                            "type": handler["type"],
+                            "command": handler["command"]
+                            .replace(str(self.codex.etc), "/etc/codex")
+                            .replace(sys.executable, "/usr/bin/python3"),
+                            "timeoutSec": handler["timeout"],
+                            "async": "requirements-reported-wrong" in self.codex.faults,
+                            "onFailure": handler.get("onFailure"),
+                        }
+                        for handler in group["hooks"]
+                    ],
+                }
+                for group in read["hooks"].get(event, [])
+            ]
+            for event in ("SessionStart", "PreToolUse")
+        }
+        return {"featureRequirements": read["features"], "hooks": hooks}
 
     def listed(self, cwd: Path) -> list[Item]:
         return [

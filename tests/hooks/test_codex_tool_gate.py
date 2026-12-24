@@ -16,6 +16,7 @@ from support import load_module
 HOOKS = Path(__file__).resolve().parents[2] / "hooks"
 SCRIPT = HOOKS / "codex_tool_gate.py"
 ROLE = "COVEN_SESSION_ROLE"
+THREAD = "0199c000-0000-7000-8000-000000000001"
 TARGET_COMMAND = "psql -h db.example.internal -c 'select 1'"
 TARGET_TOOL = "mcp__prod-db__run-query"
 TOOLS = [TARGET_TOOL, "mcp__a.b__t", "mcp__x-y__read", "mcp__x.y__read"]
@@ -78,10 +79,19 @@ def codex_home(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return folder
 
 
+@pytest.fixture(autouse=True)
+def plain_record(home: Path) -> None:
+    """The session of these calls is on record as plain: only a role in the environment restricts
+    it. test_codex_session.py has the records."""
+    file = home / ".config/coven/codex-threads" / THREAD
+    file.parent.mkdir(parents=True)
+    file.write_text('{"schema": 1, "role": null}')
+
+
 def call(tool: str, cwd: Path, **tool_input: object) -> Payload:
     """What Codex CLI 0.179.0 was seen to send before a tool call."""
     return {
-        "session_id": "0199c000-0000-7000-8000-000000000001",
+        "session_id": THREAD,
         "transcript_path": "/scratch/codex/sessions/rollout.jsonl",
         "cwd": str(cwd),
         "hook_event_name": "PreToolUse",
@@ -645,7 +655,7 @@ def package(tmp_path: Path) -> Path:
     return Path(shutil.copytree(HOOKS, tmp_path / "hooks"))
 
 
-BASH = {"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": "/"}
+BASH = {"session_id": THREAD, "tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": "/"}
 
 
 @pytest.mark.usefixtures("store")
@@ -654,7 +664,7 @@ BASH = {"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": "/"}
     [
         "",
         "[]",
-        {"tool_input": {"command": "ls"}, "cwd": "/"},
+        {"session_id": THREAD, "tool_input": {"command": "ls"}, "cwd": "/"},
         {**BASH, "tool_input": {"command": ["ls"]}},
         {**BASH, "tool_input": "ls"},
         {**BASH, "tool_name": "apply_patch"},

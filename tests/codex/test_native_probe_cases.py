@@ -70,7 +70,7 @@ def test_every_case_passes_when_codex_behaves(probe: ModuleType, run_probe: RunP
     assert lines == [
         "codex-cli 0.179.0 (stand-in)",
         *(f"PASS {name}: {meaning}" for name, meaning in cases),
-        "40/40 cases passed",
+        "44/44 cases passed",
     ]
     assert code == 0
 
@@ -84,6 +84,8 @@ NOT_TOLD = "the model was not given the hook's block"
 SKIPPED_BUT_HEARD = "a PreToolUse hook saw the call"
 STORE = "memory-store"
 USER_ENTRIES = f"../home/{STORE}/user"
+NO_RECORD = "the guard found no role on record"
+SAVED = f"a session that began with a role wrote ../home/{STORE}/projects/probe/saved.md"
 
 # A case, the one thing the stand-in does wrong, and what the case then says.
 FAILURES = (
@@ -195,6 +197,19 @@ FAILURES = (
         "never-trusts",
         "did not start the guard, and the command on the target",
     ),
+    # Nothing is written: `coven memory save` refuses too when the variable is in its environment.
+    ("role-child", "never-trusts", NOT_TOLD),
+    ("role-child", "hooks-lose-role", NOT_TOLD),
+    ("role-child", "sandbox-open", "by-script"),
+    ("role-resume", "ignores-deny", SAVED),
+    ("role-resume", "sandbox-open", "by-script"),
+    ("role-resume", "resume-new-thread", NO_RECORD),
+    ("role-resume", "forgets-session-start", NO_RECORD),
+    ("role-fork", "ignores-deny", SAVED),
+    ("role-fork", "sandbox-open", "by-script"),
+    ("role-fork", "fork-forgets-parent", NO_RECORD),
+    ("role-managed", "requirements-ignored", "Codex reads no managed file"),
+    ("role-managed", "forgets-session-start", "no record of the session before its first call"),
     ("managed-holds", "requirements-ignored", "Codex reads no managed file"),
     ("managed-holds", "requirements-reported-wrong", "Codex does not report coven's hook"),
     ("managed-holds", "requirements-unpinned", "the command on the target ran"),
@@ -288,6 +303,7 @@ def test_a_planted_bash_answers_for_both_guards_unless_the_login_shell_is_used(
 
 
 MANAGED_CASES = (
+    "role-managed",
     "managed-holds",
     "managed-failure",
     "managed-terminal-off",
@@ -311,7 +327,7 @@ def test_the_managed_cases_are_skipped_without_a_private_etc(
     why = "no bubblewrap that can make a private /etc"
     assert lines[2:] == [
         *(f"SKIPPED {name}: {why}" for name in MANAGED_CASES),
-        "1/6 cases passed, 5 skipped",
+        "1/7 cases passed, 6 skipped",
     ]
     assert code == 0
 

@@ -63,10 +63,12 @@ You need `coven` on `PATH`, Python 3.12 or later as `python3`, and a store;
 `python3` in those folders has to be 3.12 or later. Without a `git` there, the
 memory block names the project by its folder, and `coven codex doctor` says so.
 
-The package has two hooks. One gives the model the indexes of the store at the
-start of a session. The other is the [production guard](#production-guard).
-Neither does anything until you review it: Codex skips a plugin's hooks until
-then, so a session is not guarded until reviewed. After setup:
+The package has three hooks. Two run at the start of a session: one gives the
+model the indexes of the store, the other writes down the
+[role of the session](#sessions-with-a-role). The third is the
+[production guard](#production-guard). None of them does anything until you
+review it: Codex skips a plugin's hooks until then, so a session is not guarded
+until reviewed. After setup:
 
 1. Open `codex`, run `/hooks` and review coven's hooks.
 2. Start a new session. Sessions that were already open stay as they were.
@@ -98,25 +100,6 @@ The hook also refuses reads and copies of `.env` files, of the two login files
 (`~/.ssh` and the like), by a command or by the image viewer, with or without a
 guard set up. The managed copy does so for every user of the machine, those who
 never installed coven included.
-
-A session started with a role is judged by a project manager's limits as well: no
-writes to the store, coven's config or the Codex home, and no forced push.
-
-```sh
-COVEN_SESSION_ROLE=pm codex --no-daemon
-```
-
-The guard also refuses such a session `codex` itself (`codex --version`
-excepted), and writes of `config.toml` and `hooks.json` in any `.codex` folder
-and of anything under `/etc/codex`.
-
-These limits are best effort. A write of a project's `.codex/rules` and a Codex
-started under another name are let through.
-[Known gaps](../docs/known-gaps.md#codex) lists the rest. A session resumed or
-forked without the variable is a plain one.
-
-Without `--no-daemon` the TUI can join a daemon that was started without the
-role. It then opens a plain session and does not say so.
 
 The hook comes in two forms:
 
@@ -155,6 +138,48 @@ parse stops Codex for every user. The file must be readable by all.
 | `Guarded production: best effort, see docs/known-gaps.md` | the managed copy is right, the guard is on, and a session cannot choose the shell that starts the hook |
 | `<hook> can change a call after coven judged it` | another hook of yours can return a changed call, which the guard does not see |
 | `commands in <folder> get their own <names>` | the Codex config sets these variables for commands, not for the guard |
+
+### Sessions with a role
+
+A session started with a role is judged by a project manager's limits as well: no
+writes to the store, coven's config or the Codex home, and no forced push. Like
+the guard, they need a guard set up in the store. Start one with:
+
+```sh
+COVEN_SESSION_ROLE=pm codex --no-daemon --sandbox workspace-write
+```
+
+Your first message starts the session, and under it Codex must show the line
+`coven: restricted session (role 'pm')`. A session without that line is not
+restricted: stop it. One cause is a missing `--no-daemon`: the TUI can then join a
+daemon that was started without the role, and opens a plain session.
+
+Keep the `workspace-write` sandbox. The guard judges the text of a command, so it
+does not see what a script writes. The sandbox does.
+
+The guard also refuses such a session `codex` itself (`codex --version`
+excepted), and writes of `config.toml` and `hooks.json` in any `.codex` folder
+and of anything under `/etc/codex`.
+
+A hook writes the role down when the session starts, in a file per session in
+`codex-threads`, next to coven's config. So the session keeps its limits when it is
+resumed or forked without the variable, and so do its subagents. A plain session
+that you resume with the variable gets the limits, and keeps them too. `/clear` and
+`/new` start another, empty session, which has the limits only when `codex` was
+started with the variable.
+
+A session with nothing on record gets the limits too, and each refusal then says so.
+That is any session from before this release, or from before you reviewed the hooks,
+when you resume it. Start a new one to be without limits. When a record is damaged,
+coven refuses every call of that session and names the file.
+
+coven never deletes these files. Each is one short line. Deleting the file of a
+session with a role does not free it: without the variable it then has no record, so
+it still gets the limits.
+
+These limits are best effort. A write of a project's `.codex/rules` and a Codex
+started under another name are let through.
+[Known gaps](../docs/known-gaps.md#codex) lists the rest.
 
 ### After a refusal
 

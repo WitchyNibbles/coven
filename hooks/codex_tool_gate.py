@@ -15,6 +15,9 @@ What Codex means by a path or a name differs from what the engines read (seen wi
 
 A shell command that runs `apply_patch` passes only when it shows every file it names.
 
+The role of the session comes from its record (codex_thread.py) or from COVEN_SESSION_ROLE, which
+then holds it for the engines. A session that coven knows nothing of has a project manager's limits.
+
 A session with a role is judged a second time, with the Codex home in the place of Claude Code's
 user folder, so that the rules that close the one close the other. A Bash command is then read a
 third time with the Codex home's folder name written as `.claude`, the name those rules look for in
@@ -42,6 +45,12 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 type Engine = Literal["deny_secrets", "pm_permissions", "prod_guard"]
 
 UNCHECKED = "coven: could not check this call ({cause}); blocking"
+# The role of a session without a record, and what its refusals say after their reason.
+ASSUMED_ROLE = "pm"
+ASSUMED = (
+    "(coven has no role on record for this session, so a project manager's limits apply; "
+    "start a new session)"
+)
 # The module that runs each engine, and its arguments, as in Claude Code's hooks.json.
 ENTRIES: Mapping[Engine, tuple[str, tuple[str, ...]]] = {
     "deny_secrets": ("deny_secrets", ()),
@@ -283,12 +292,23 @@ def _restricted_refusal(payload: Mapping[str, object]) -> str | None:
     return None
 
 
-def _refusal(text: str) -> str | None:
-    import hook_support
+def _take_role(payload: Mapping[str, object]) -> bool:
+    """Put the role that this call is judged with where every engine reads it. Returns whether coven
+    knows the session."""
+    import codex_thread
 
-    payload = hook_support.loads(text)
-    if not isinstance(payload, dict):
-        raise UnreadableCallError("the payload is not an object")
+    try:
+        thread = codex_thread.lookup(payload, os.environ)
+    except codex_thread.ThreadError as error:
+        raise UnreadableCallError(str(error)) from error
+    role = ASSUMED_ROLE if thread is None else thread.role
+    if role is not None:  # a plain session is one without the variable
+        os.environ[codex_thread.ROLE_VAR] = role
+    return thread is not None
+
+
+def _judged(payload: Mapping[str, object]) -> str | None:
+    """Why coven refuses the call to a session with the role in the environment, or None."""
     planned = checks(payload)
     for engine, call in planned:
         if reason := _engine_refusal(engine, call):
@@ -297,6 +317,17 @@ def _refusal(text: str) -> str | None:
         if engine == "prod_guard" and (reason := _restricted_refusal(call)):
             return reason
     return None
+
+
+def _refusal(text: str) -> str | None:
+    import hook_support
+
+    payload = hook_support.loads(text)
+    if not isinstance(payload, dict):
+        raise UnreadableCallError("the payload is not an object")
+    is_known = _take_role(payload)
+    reason = _judged(payload)
+    return reason if reason is None or is_known else f"{reason} {ASSUMED}"
 
 
 def main() -> int:

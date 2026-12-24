@@ -166,9 +166,13 @@ class FakeCodex:
         assert isinstance(folders, list)
         self.hook_folders.append(folders)
         hooks = [
-            {"key": f"{PLUGIN}:hooks/hooks.json:{event}:0:0", "enabled": True, "eventName": name}
+            {"key": f"{PLUGIN}:hooks/hooks.json:{event}:0:{n}", "enabled": True, "eventName": name}
             | {"trustStatus": self.trusts.get(event, self.trust), "command": "python3 x"}
-            for event, name in (("session_start", "sessionStart"), ("pre_tool_use", "preToolUse"))
+            for event, name, handlers in (
+                ("session_start", "sessionStart", 2),
+                ("pre_tool_use", "preToolUse", 1),
+            )
+            for n in range(handlers)
         ]
         data = [
             {"cwd": folder, "hooks": hooks + self.other_hooks, "warnings": [], "errors": []}
@@ -1818,10 +1822,12 @@ def _manage(fake: FakeCodex) -> Path:
         shutil.copyfile(_package(fake) / "hooks" / name, folder / name)
     (managed.ROOT / "coven").symlink_to(folder)
     (managed.ROOT / "requirements.toml").write_text(managed.REQUIREMENTS)
-    handler = dict(managed.HANDLER)
     fake.requirements = {
         "featureRequirements": dict(managed.PINS),
-        "hooks": {"PreToolUse": [{"matcher": None, "hooks": [handler]}]},
+        "hooks": {
+            event: [{"matcher": None, "hooks": [dict(handler)]}]
+            for event, handler in managed.HANDLERS.items()
+        },
     }
     return folder
 

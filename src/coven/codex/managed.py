@@ -29,10 +29,13 @@ FILE: Final = "requirements.toml"
 COPY: Final = "coven"  # a link to the folder that holds the copy
 ENV: Final = Path("/usr/bin/env")
 PYTHON: Final = Path("/usr/bin/python3")
-COMMAND: Final = (
-    f"/usr/bin/env PATH={PINNED_PATH} /usr/bin/python3 -I /etc/codex/coven/codex_tool_gate.py"
-)
+_START: Final = f"/usr/bin/env PATH={PINNED_PATH} /usr/bin/python3 -I /etc/codex/coven"
+COMMAND: Final = f"{_START}/codex_tool_gate.py"
 TIMEOUT: Final = 60
+# Without it a session of somebody who has no coven plugin has no role on record, and the guard
+# gives it a project manager's limits.
+SESSION_COMMAND: Final = f"{_START}/codex_session.py"
+SESSION_TIMEOUT: Final = 30
 REQUIREMENTS: Final = f"""\
 [features]
 hooks = true
@@ -45,14 +48,28 @@ type = "command"
 command = "{COMMAND}"
 timeout = {TIMEOUT}
 onFailure = "block"
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "{SESSION_COMMAND}"
+timeout = {SESSION_TIMEOUT}
 """
-# The same, as `configRequirements/read` of Codex 0.179.0 reports it.
-HANDLER: Final[Mapping[str, object]] = {
-    "type": "command",
-    "command": COMMAND,
-    "timeoutSec": TIMEOUT,
-    "onFailure": "block",
-    "async": False,
+# The handler of each event, as `configRequirements/read` of Codex 0.179.0 reports it.
+HANDLERS: Final[Mapping[str, Mapping[str, object]]] = {
+    "PreToolUse": {
+        "type": "command",
+        "command": COMMAND,
+        "timeoutSec": TIMEOUT,
+        "onFailure": "block",
+        "async": False,
+    },
+    "SessionStart": {
+        "type": "command",
+        "command": SESSION_COMMAND,
+        "timeoutSec": SESSION_TIMEOUT,
+        "onFailure": None,  # a session that its start hook blocks ends without a message
+        "async": False,
+    },
 }
 # For a person who merges the text; the script prints it too, inside its quotes.
 MERGE_ADVICE: Final = (
@@ -188,7 +205,8 @@ def is_installed(requirements: Mapping[str, object] | None) -> bool:
     one."""
     return requirements is not None and any(
         "/etc/codex/coven/" in str(handler.get("command"))
-        for group in _groups(requirements)
+        for event in HANDLERS
+        for group in _groups(requirements, event)
         for handler in _records(group.get("hooks"))
     )
 
@@ -209,8 +227,8 @@ def problems(
 
 def reported_problems(requirements: Mapping[str, object], file: Path = ROOT / FILE) -> list[str]:
     """How what Codex reports of `file` differs from what coven's text asks for."""
-    found = (_handler_problem(requirements, file), _pin_problem(requirements, file))
-    return list(filter(None, found))
+    handlers = (_handler_problem(requirements, event, file) for event in HANDLERS)
+    return list(filter(None, [*handlers, _pin_problem(requirements, file)]))
 
 
 def _missing_step(root: Path) -> str | None:
@@ -228,21 +246,27 @@ def _records(raw: object) -> list[dict[str, object]]:
     return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
 
 
-def _groups(requirements: Mapping[str, object]) -> list[dict[str, object]]:
+def _groups(requirements: Mapping[str, object], event: str) -> list[dict[str, object]]:
     hooks = requirements.get("hooks")
-    return _records(hooks.get("PreToolUse")) if isinstance(hooks, dict) else []
+    return _records(hooks.get(event)) if isinstance(hooks, dict) else []
 
 
-def _handler_problem(requirements: Mapping[str, object], file: Path) -> str | None:
-    for group in _groups(requirements):
+def _handler_problem(requirements: Mapping[str, object], event: str, file: Path) -> str | None:
+    wanted = HANDLERS[event]
+    for group in _groups(requirements, event):
         for handler in _records(group.get("hooks")):
-            reported = {name: handler.get(name) for name in HANDLER}
-            if group.get("matcher") is None and reported == HANDLER:
+            reported = {name: handler.get(name) for name in wanted}
+            if group.get("matcher") is None and reported == wanted:
                 return None
     return (
-        f"Codex does not report coven's hook from {file}: a PreToolUse hook without a "
-        "matcher, with coven's command, timeout and onFailure"
+        f"Codex does not report coven's hook from {file}: a {event} hook without a "
+        f"matcher, with coven's command and timeout, {_on_failure(wanted)}"
     )
+
+
+def _on_failure(handler: Mapping[str, object]) -> str:
+    value = handler["onFailure"]
+    return "without onFailure" if value is None else f'with onFailure = "{value}"'
 
 
 def _pin_problem(requirements: Mapping[str, object], file: Path) -> str | None:

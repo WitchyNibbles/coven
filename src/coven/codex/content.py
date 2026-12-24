@@ -26,6 +26,8 @@ PACKAGE: Final = Path("plugins/coven")
 HOOKS: Final = Path("hooks/hooks.json")
 # The engines of `hooks/` that the plugin ships, copied byte for byte.
 HOOK_FILES: Final[tuple[str, ...]] = (
+    "codex_session.py",
+    "codex_thread.py",
     "codex_tool_gate.py",
     "deny_secrets.py",
     "fail-closed.sh",
@@ -62,10 +64,15 @@ HOOK_EVENTS: Final = {
                 "hooks": [
                     {
                         "type": "command",
+                        "command": _command_line("codex_session.py"),
+                        "timeout": 30,
+                    },
+                    {
+                        "type": "command",
                         "command": _command_line("memory_context.py"),
                         "timeout": 30,
                         "additionalContextLimit": 0,
-                    }
+                    },
                 ]
             }
         ],

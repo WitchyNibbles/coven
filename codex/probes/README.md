@@ -86,6 +86,13 @@ an approval in the store, which must run. `guard-pm-store` writes the store and 
 Codex home from a session with a role, which must be refused, and from one without.
 They need `git`, and Python 3.12 or later as `python3` in the hook's `PATH`.
 
+`role-child`, `role-resume` and `role-fork` add coven's rule for the store and start a
+session with a role. A child of it, the same session resumed without the variable and
+a fork made without it each try to write the store with a patch, with `coven memory
+save` and with a script. The guard must refuse the first two for the role on record,
+and the sandbox must stop the script. `role-managed` has the managed copy and no
+plugin: its first call must find the session already on record.
+
 The `managed-*` cases install no plugin. They run the command that `coven codex
 doctor` prints, without `sudo`, in the private `/etc`, and check that Codex reports the
 hook as doctor expects it. They also need Python 3.12 or later as `/usr/bin/python3`.

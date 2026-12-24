@@ -37,7 +37,13 @@ type = "command"
 command = "/usr/bin/env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /usr/bin/python3 -I /etc/codex/coven/codex_tool_gate.py"
 timeout = 60
 onFailure = "block"
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "/usr/bin/env PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /usr/bin/python3 -I /etc/codex/coven/codex_session.py"
+timeout = 30
 """
+EVENTS = ("PreToolUse", "SessionStart")
 gnu_tools = pytest.mark.skipif(
     sys.platform != "linux", reason="the install command uses GNU tools (mv -T, sha256sum --quiet)"
 )
@@ -83,7 +89,7 @@ def _run(command: str, root: Path) -> subprocess.CompletedProcess[str]:
 
 def _reported() -> dict[str, object]:
     """`requirements` as Codex 0.179.0 answered `configRequirements/read` for coven's file."""
-    handler = {
+    gate = {
         "type": "command",
         "command": managed.COMMAND,
         "commandWindows": None,
@@ -93,13 +99,19 @@ def _reported() -> dict[str, object]:
         "onFailure": "block",
         "additionalContextLimit": None,
     }
+    start = {
+        **gate,
+        "command": managed.SESSION_COMMAND,
+        "timeoutSec": 30,
+        "onFailure": None,
+    }
     return {
         "allowManagedHooksOnly": None,
         "featureRequirements": {"hooks": True, "unified_exec_tty": False},
         "hooks": {
             "managedDir": "/etc/codex/coven",
-            "PreToolUse": [{"matcher": None, "hooks": [handler]}],
-            "SessionStart": [],
+            "PreToolUse": [{"matcher": None, "hooks": [gate]}],
+            "SessionStart": [{"matcher": None, "hooks": [start]}],
         },
     }
 
@@ -395,31 +407,44 @@ def test_a_copy_without_its_text_names_the_missing_step(
     assert first == f"the copy is there, but nothing starts it yet: add coven's text to {file}"
 
 
-def _handler(reported: dict[str, object]) -> dict[str, object]:
-    return reported["hooks"]["PreToolUse"][0]["hooks"][0]
+def _handler(reported: dict[str, object], event: str = "PreToolUse") -> dict[str, object]:
+    return reported["hooks"][event][0]["hooks"][0]
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
+    ("event", "field", "value"),
     [
-        ("command", "/usr/bin/true"),
-        ("command", f"{managed.COMMAND} || true"),
-        ("timeoutSec", 600),
-        ("timeoutSec", None),
-        ("onFailure", None),
-        ("onFailure", "continue"),
-        ("async", True),
-        ("type", "prompt"),
+        *(
+            (event, field, value)
+            for event in EVENTS
+            for field, value in (
+                ("command", "/usr/bin/true"),
+                ("command", f"{managed.COMMAND} || true"),
+                ("timeoutSec", 600),
+                ("timeoutSec", None),
+                ("onFailure", "continue"),
+                ("async", True),
+                ("type", "prompt"),
+            )
+        ),
+        ("PreToolUse", "onFailure", None),
+        # A session that its start hook blocks ends without a word.
+        ("SessionStart", "onFailure", "block"),
+        ("SessionStart", "command", managed.COMMAND),
+        ("PreToolUse", "command", managed.SESSION_COMMAND),
     ],
 )
-def test_another_handler_is_a_problem(package: Path, root: Path, field: str, value: object) -> None:
+def test_another_handler_is_a_problem(
+    package: Path, root: Path, event: str, field: str, value: object
+) -> None:
     _copy_by_hand(package, root)
     reported = _reported()
-    _handler(reported)[field] = value
+    _handler(reported, event)[field] = value
 
     (problem,) = managed.problems(reported, package, root)
 
     assert "does not report coven's hook" in problem
+    assert f"a {event} hook without a matcher" in problem
 
 
 def _edited(edit: Callable[[dict[str, object]], object]) -> dict[str, object]:
@@ -428,32 +453,47 @@ def _edited(edit: Callable[[dict[str, object]], object]) -> dict[str, object]:
     return reported
 
 
+@pytest.mark.parametrize("event", EVENTS)
 @pytest.mark.parametrize(
     "edit",
     [
-        lambda reported: reported["hooks"]["PreToolUse"][0].update(matcher="Bash"),
-        lambda reported: reported["hooks"]["PreToolUse"][0].update(matcher=""),
-        lambda reported: reported["hooks"]["PreToolUse"].clear(),
-        lambda reported: reported["hooks"].pop("PreToolUse"),
-        lambda reported: reported.update(hooks=None),
-        lambda reported: reported["hooks"].update(PreToolUse="nonsense"),
+        lambda hooks, event: hooks[event][0].update(matcher="Bash"),
+        lambda hooks, event: hooks[event][0].update(matcher=""),
+        lambda hooks, event: hooks[event].clear(),
+        lambda hooks, event: hooks.pop(event),
+        lambda hooks, event: hooks.update({event: "nonsense"}),
     ],
-    ids=["matcher", "empty matcher", "no group", "no event", "no hooks", "nonsense"],
+    ids=["matcher", "empty matcher", "no group", "no event", "nonsense"],
 )
 def test_a_handler_for_some_calls_or_none_is_a_problem(
-    package: Path, root: Path, edit: Callable[[dict[str, object]], object]
+    package: Path,
+    root: Path,
+    edit: Callable[[dict[str, object], str], object],
+    event: str,
 ) -> None:
     _copy_by_hand(package, root)
 
-    (problem,) = managed.problems(_edited(edit), package, root)
+    (problem,) = managed.problems(
+        _edited(lambda reported: edit(reported["hooks"], event)), package, root
+    )
 
-    assert "does not report coven's hook" in problem
+    assert f"does not report coven's hook from {root / 'requirements.toml'}: a {event}" in problem
 
 
-def test_coven_s_hook_beside_another_one_is_enough(package: Path, root: Path) -> None:
+def test_a_file_without_hooks_misses_both(package: Path, root: Path) -> None:
+    _copy_by_hand(package, root)
+    reported = _edited(lambda reported: reported.update(hooks=None))
+
+    problems = managed.problems(reported, package, root)
+
+    assert [event in line for event, line in zip(EVENTS, problems, strict=True)] == [True, True]
+
+
+@pytest.mark.parametrize("event", EVENTS)
+def test_coven_s_hook_beside_another_one_is_enough(package: Path, root: Path, event: str) -> None:
     _copy_by_hand(package, root)
     other = {"matcher": "Bash", "hooks": [{"type": "command", "command": "/usr/bin/true"}]}
-    reported = _edited(lambda reported: reported["hooks"]["PreToolUse"].insert(0, other))
+    reported = _edited(lambda reported: reported["hooks"][event].insert(0, other))
 
     assert managed.problems(reported, package, root) == []
 
@@ -478,37 +518,59 @@ def test_a_missing_pin_is_a_problem(package: Path, root: Path, pins: object, mis
     assert problem.endswith(f"[features] does not pin {missing}")
 
 
-def test_the_reported_handler_is_the_one_the_file_asks_for() -> None:
+@pytest.mark.parametrize("event", EVENTS)
+def test_the_reported_handler_is_the_one_the_file_asks_for(event: str) -> None:
     asked = tomllib.loads(managed.REQUIREMENTS)
-    (group,) = asked["hooks"]["PreToolUse"]
+    (group,) = asked["hooks"][event]
     (handler,) = group["hooks"]
-    reported = _handler(_reported())
+    reported = _handler(_reported(), event)
 
     assert set(group) == {"hooks"}
     assert handler.pop("timeout") == reported["timeoutSec"]
+    assert handler.get("onFailure") == reported["onFailure"]
     assert handler == {name: reported[name] for name in handler}
     assert asked["features"] == _reported()["featureRequirements"]
+
+
+def _alone(event: str, **changes: object) -> dict[str, object]:
+    """What Codex reports of a file that has the hook of `event` only, with these changes."""
+
+    def edit(reported: dict[str, object]) -> None:
+        _handler(reported, event).update(changes)
+        for other in set(EVENTS) - {event}:
+            reported["hooks"][other].clear()
+
+    return _edited(edit)
+
+
+def _without_hooks(reported: dict[str, object]) -> None:
+    for event in EVENTS:
+        reported["hooks"][event].clear()
 
 
 @pytest.mark.parametrize(
     ("reported", "there"),
     [
         (None, False),
-        (_edited(lambda reported: reported["hooks"]["PreToolUse"].clear()), False),
+        (_edited(_without_hooks), False),
         (_reported(), True),
         # An older copy, or one that was edited: it is there, and it has problems.
-        (_edited(lambda reported: _handler(reported).update(timeoutSec=1)), True),
-        (
-            _edited(
-                lambda reported: _handler(reported).update(
-                    command="python3 /etc/codex/coven/old.py"
-                )
-            ),
-            True,
-        ),
-        (_edited(lambda reported: _handler(reported).update(command="/usr/bin/true")), False),
+        (_alone("PreToolUse"), True),
+        (_alone("SessionStart"), True),
+        (_alone("PreToolUse", timeoutSec=1), True),
+        (_alone("PreToolUse", command="python3 /etc/codex/coven/old.py"), True),
+        (_alone("PreToolUse", command="/usr/bin/true"), False),
     ],
-    ids=["no file", "no hook", "coven's", "another timeout", "another script", "theirs"],
+    ids=[
+        "no file",
+        "no hook",
+        "coven's",
+        "before the role record",
+        "start only",
+        "another timeout",
+        "another script",
+        "theirs",
+    ],
 )
 def test_a_copy_is_there_when_codex_starts_something_from_its_folder(
     reported: dict[str, object] | None, there: bool

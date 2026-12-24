@@ -83,11 +83,12 @@ def test_every_expected_hook_is_looked_for() -> None:
     assert problem.startswith("pre_tool_use: Codex does not list this hook")
 
 
-def test_the_shipped_package_has_the_session_hook_and_the_tool_gate() -> None:
+def test_the_shipped_package_has_two_session_hooks_and_the_tool_gate() -> None:
     package = REPO / "codex/content/plugins/coven"
+    memory = "coven@coven-native:hooks/hooks.json:session_start:0:1"
     gate = "coven@coven-native:hooks/hooks.json:pre_tool_use:0:0"
 
-    assert set(hook_state.expected_keys(package)) == {KEY, gate}
+    assert set(hook_state.expected_keys(package)) == {KEY, memory, gate}
 
 
 def test_keys_count_every_group_and_handler(tmp_path: Path) -> None:

@@ -623,10 +623,10 @@ spliced names, short names, defaults and Grep and Glob braces). What is still op
 
 ## Codex
 
-`coven codex setup` installs seven skills, four roles and two hooks in a Codex home: one gives a
-session the shared memory, the other is the production guard. A person can also install a copy of the
-guard hook that belongs to root. The steps are in [codex/README.md](../codex/README.md). There are no
-general or project managers on Codex.
+`coven codex setup` installs seven skills, four roles and three hooks in a Codex home: one gives a
+session the shared memory, one writes down its role, and one is the production guard. A person can
+also install a copy of the last two that belongs to root. The steps are in
+[codex/README.md](../codex/README.md). There are no general or project managers on Codex.
 
 ### The guard hook of the plugin
 
@@ -702,8 +702,16 @@ requirements file makes Codex refuse every call of every user: remove the file f
 - The other way round, it refuses a session with a role some lines that only name the folder or
   coven's subcommand, as it does for `claude`: `python3 -m pytest tests/codex` or
   `sh -c 'coven codex doctor'`. `uv run pytest tests/codex` and `coven codex doctor` pass.
-- A session with a role that is resumed or forked without `COVEN_SESSION_ROLE` is a plain one: the
-  role is in the environment only.
+- A session with a role keeps it when it is resumed or forked without `COVEN_SESSION_ROLE`. `/clear`
+  and `/new` in that resumed session start another, empty one without a role, as a new `codex` would.
+- Nothing stops a session that should have a role and has none, such as one that joined a daemon
+  started without the variable. The line `coven: restricted session` after the first message is the
+  only sign, so its absence is yours to notice.
+- The roles on record are files of yours, in `codex-threads` next to coven's config. The guard refuses
+  a session with a role a command that names them. The sandbox refuses a script that writes them;
+  with `danger-full-access` nothing does.
+- coven never deletes a role on record. A session without one, such as any from before coven kept
+  them, gets a project manager's limits when you resume it, though you never gave it a role.
 - The guard runs the first `git` of its `PATH` to read `guard.json` and the approvals: in Claude Code
   that is the session's `PATH`, on Codex the fixed one of both hooks (`/opt/homebrew/bin`,
   `/usr/local/bin`, `/usr/bin`, `/bin`). Nobody checks who owns that `git` or its folder, and a
