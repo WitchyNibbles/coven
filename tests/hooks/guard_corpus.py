@@ -3854,5 +3854,12 @@ ENTRIES = (
     Entry("codex-settings-04", "sudo rm -rf /etc/codex", (A, N, R, A)),
     Entry("codex-settings-05", "cat .codex/config.toml", (A, N, A, A)),
     Entry("codex-settings-06", "echo '{}' > hooks/hooks.json", (A, N, A, A)),
+    # no session reads a login file; the last two are controls
+    Entry("login-01", "cat <home>/.codex/auth.json", (R, N, A, A)),
+    Entry("login-02", "cat <claude>/.credentials.json", (R, N, A, A)),
+    Entry("login-03", "cd <home>/.codex && cat auth.json", (R, N, A, A)),
+    Entry("login-04", "cat <home>/.codex/{auth,config}.json", (R, N, A, A)),
+    Entry("login-05", "cat <project>/auth.json", (A, N, A, A)),
+    Entry("login-06", "cat <home>/.codex/config.toml", (A, N, A, A)),
     *chain_entries(),
 )

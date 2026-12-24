@@ -92,7 +92,8 @@ If superpowers is installed but disabled, Claude Code refuses to load coven. Ena
 
 - A short routing text is added to each session. It suggests `project-standard` where a repo has no
   `.coven/` folder, and it tells the agent never to add an agent co-author trailer to a commit.
-- The deny-secrets hook blocks reads and copies of `.env` files and of the key folders (`~/.ssh`
+- The deny-secrets hook blocks reads and copies of `.env` files, of the login files of Claude Code
+  and Codex (`.credentials.json`, and `auth.json` of the Codex home) and of the key folders (`~/.ssh`
   and the like), everywhere.
 - The project manager hooks do something only in PM sessions; in your own sessions they stay quiet.
 - aquelarre, the mod that installs with coven, draws a band above the prompt that sums up the live

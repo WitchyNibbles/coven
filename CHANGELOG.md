@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- No session reads a login file any more, yours included. The deny-secrets hook refuses a read of
+  Claude Code's `.credentials.json` and of Codex's `auth.json`, which hold a token that starts
+  sessions in your name. Another project's `auth.json` stays readable unless the command also names
+  a Codex home or runs inside one. [What still gets through](docs/known-gaps.md).
 - Managers can take a reasoned recommendation within the task when a revert undoes its effects
   and it touches no production, sends nothing outside the machine and deletes no data. Business
   rules, known defects and conflicting readings of the task still come to you. The general

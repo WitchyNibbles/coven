@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: block tool calls that touch .env files or ~/.ssh.
+"""PreToolUse hook: block tool calls that touch .env files or ~/.ssh, or that read a login file.
 
 Reads the hook payload on stdin. Exit 2 blocks the call and shows stderr to the agent.
 Unparseable input and unexpected errors are blocked too (fail closed). The plugin runs this script
@@ -38,6 +38,27 @@ the end of the word or a character no name has (`.e$y`, `.ss${h}/id_rsa`), or an
 name starts, then at least two literal characters that end one (`${x}nv`, `${x}sh`). The text
 inside an expansion is read the same way as a command. A Grep `glob` and a Glob `pattern` are read
 as written and as the words their braces make, and are refused when the braces cannot be expanded.
+
+No session reads a login file: Claude Code's `.credentials.json` and Codex's `auth.json` hold a
+token that starts sessions in the owner's name. `.credentials.json` is a guarded name wherever it
+is a word, by the rule for `.ssh` (`my.credentials.json` and `.credentials.json.md` pass).
+`auth.json` is a name many projects have, so it counts only with a Codex home: `~/.codex`, and
+CODEX_HOME when it is set and not empty.
+
+- A Read, Grep or Glob path is refused when it is, or links to, a `.credentials.json`, or an
+  `auth.json` directly in a folder named `.codex` or in a Codex home (also one that is itself a
+  link). A relative path is read from the call's `cwd`.
+- A Bash command is refused when it has `auth.json` as a word and it names `.codex` (a word, as
+  `.ssh`), `CODEX_HOME` or a Codex home's own path, runs in one (its `cwd` or `workdir`), or has a
+  word that leads into one from there. This is judged over the whole command, so a project's
+  `auth.json` beside another word for the Codex home is refused too (`ls .codex; cat auth.json`).
+
+Both names are read through quotes and braces as above, but not spelled across an expansion. A
+write is not checked for them. These get through: a search or a copy of a whole folder
+(`rg token ~/.codex`, `tar c ~/.codex`), a program that builds the path, a glob (`auth.*`), a link
+to a login file that a Bash command names otherwise, `cd` steps that only a shell can follow,
+another case or a DOS short name on a filesystem that takes it, and the keyring, which no hook
+sees.
 
 An Edit, Write, NotebookEdit or MultiEdit call is checked by the path it writes to and nothing
 else: its `file_path` and `notebook_path`. What it writes (`content`, `old_string`, `new_string`,
@@ -119,6 +140,20 @@ hook_support = importlib.import_module("hook_support")
 HOOK = "deny-secrets"
 ENV_FILE = re.compile(r"(?<![\w.\-])(?<![\w.\-]\\)(\.env[\w.\-]*)(?=$|[^\w.\-])")
 SSH_DIR = re.compile(r"(?<![\w.\-])(?<![\w.\-]\\)(\.ssh)(?=$|[^\w.\-])")
+# The two files that hold a login, which starts sessions in the owner's name: Claude Code's and
+# Codex's. Only a read is refused: a repo may keep a fixture of either name.
+CREDENTIALS = ".credentials.json"
+CREDENTIALS_FILE = re.compile(r"(?<![\w.\-])(?<![\w.\-]\\)(\.credentials\.json)(?=$|[^\w.\-])")
+# `auth.json` is a name many projects have: it counts only with a Codex home.
+AUTH = "auth.json"
+AUTH_FILE = re.compile(r"(?<![\w.\-])(?<![\w.\-]\\)(auth\.json)(?=$|[^\w.\-])")
+CODEX_FOLDER = ".codex"
+CODEX_DIR = re.compile(r"(?<![\w.\-])(?<![\w.\-]\\)(\.codex)(?=$|[^\w.\-])")
+CODEX_HOME_NAME = re.compile(r"(?<![A-Za-z0-9_])CODEX_HOME(?![A-Za-z0-9_])")
+# The names looked for in every string of a call, and in what a Bash command says.
+SECRET_WORDS = (ENV_FILE, SSH_DIR, CREDENTIALS_FILE)
+# A home directory as a command spells it: `$HOME`, `${HOME}`, or `~` as a word or its start.
+HOME_IN_COMMAND = re.compile(r"\$\{HOME\}|\$HOME(?!\w)|(?<![\w.\-/])~(?=$|[/\s\"';&|()<>])")
 # A `)` or `]` before a name closes a call or an index when the bracket opens right after a name
 # (`load(`, `rows[`) that is not a shell variable (`$rows[`, zsh's subscript), and holds only
 # letters, digits, `_`, `.`, `,` and `-`: anything else (a quote, a blank, `#`, `|`, a newline)
@@ -462,10 +497,13 @@ def unglued_match(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
     return next((m for m in matches if not follows_call_or_index(text, m.start())), None)
 
 
-def secret_name(text: str, kind: str) -> str | None:
-    """The guarded name in one string: a `.env…` or `.ssh` word (an attribute of a call or an index
-    does not count), or a short name in a path or in a word of a command."""
-    for pattern in (ENV_FILE, SSH_DIR):
+def secret_name(
+    text: str, kind: str, patterns: tuple[re.Pattern[str], ...] = SECRET_WORDS
+) -> str | None:
+    """The guarded name in one string: a word of one of `patterns` (an env file, `.ssh` or
+    `.credentials.json`; an attribute of a call or an index does not count), or a short name in a
+    path or in a word of a command."""
+    for pattern in patterns:
         match = unglued_match(pattern, text)
         if match:
             return match.group(1)
@@ -712,6 +750,12 @@ def other_readings(text: str) -> list[str]:
     return found
 
 
+@functools.cache
+def all_readings(text: str) -> tuple[str, ...]:
+    """`readings` and `other_readings` of a text, read once: a command is looked at more than once."""
+    return (*readings(text), *other_readings(text))
+
+
 def starts_name(reading: str, at: int) -> bool:
     """A name may start at `reading[at]`: not glued to a name character before it (an expansion
     before it may end in a blank or a slash)."""
@@ -855,20 +899,21 @@ def spelled_name(reading: str) -> str | None:
     return spelled_short_name(reading)
 
 
-def quoted_name(text: str) -> str | None:
+def quoted_name(text: str, patterns: tuple[re.Pattern[str], ...] = SECRET_WORDS) -> str | None:
     """A guarded name in a Bash text that its quotes or an expansion in it hide: in one of its
     `readings`, with each expansion as one name character (what `secret_name` reads: a short name
     `ENV${y}~1` too), or spelled across an expansion in it."""
     if not QUOTE_OR_EXPANSION.search(text):
         return None
-    for reading in [*readings(text), *other_readings(text)]:
-        name = secret_name(reading.replace(WILD, FILLER), COMMAND) or spelled_name(reading)
+    for reading in all_readings(text):
+        name = secret_name(reading.replace(WILD, FILLER), COMMAND, patterns)
+        name = name or spelled_name(reading)
         if name:
             return name
     return None
 
 
-def brace_hit(command: str) -> Hit | None:
+def brace_hit(command: str, patterns: tuple[re.Pattern[str], ...] = SECRET_WORDS) -> Hit | None:
     """A word of a command that holds a brace, read as the words the shell makes of it
     (shell_words.brace_words): a guarded name in one of them, or a word that cannot be expanded
     (more than the cap, a range that holds a variable), which is refused."""
@@ -877,43 +922,131 @@ def brace_hit(command: str) -> Hit | None:
         made: list[str] | None = expand(word)
         if made is None:
             return Hit(f"{word[:BRACE_WORD_SHOWN]}...", UNREADABLE_BRACES)
-        name = next(filter(None, (command_name(one) for one in made)), None)
+        name = next(filter(None, (command_name(one, patterns) for one in made)), None)
         if name:
             return Hit(name, "secrets")
     return None
 
 
-def command_name(text: str) -> str | None:
+def command_name(text: str, patterns: tuple[re.Pattern[str], ...] = SECRET_WORDS) -> str | None:
     """The guarded name in a Bash text: as written, or as its quotes and expansions read."""
-    return secret_name(text, COMMAND) or quoted_name(text)
+    return secret_name(text, COMMAND, patterns) or quoted_name(text, patterns)
 
 
-def text_hit(checked: Checked, cwd: object, home: Path) -> Hit | None:
-    """A `.env…` or `.ssh` word in one string of a Read, Grep, Glob or Bash call, or a short name
-    in one of its paths or as a word of its command (the data parts blanked, as for `.env`). The
-    basename of a path that is an env template is left out. A word of a command that holds a brace
-    is read as the names it expands to too, and a command as its quotes and expansions read it
-    (`quoted_name`)."""
+def codex_homes(home: Path) -> tuple[str, ...]:
+    """Codex's home folders, `~/.codex` and CODEX_HOME when it is set and not empty, each as
+    written and with its links resolved. One that cannot be made absolute is left out: the name
+    `.codex` still guards."""
+    found: list[str] = []
+    for folder in filter(None, (str(home / CODEX_FOLDER), os.environ.get("CODEX_HOME"))):
+        try:
+            found.extend(_forms(os.path.abspath(folder)))
+        except OSError:  # a relative one, and the working directory is gone
+            continue
+    return tuple(dict.fromkeys(found))
+
+
+def is_codex_login_folder(folder: str, home: Path) -> bool:
+    """An `auth.json` directly in `folder` is a login: the folder is named `.codex` or is a Codex
+    home. A `**` at its end may stand for no folder at all."""
+    while os.path.basename(folder) == "**":
+        folder = os.path.dirname(folder)
+    return os.path.basename(folder) == CODEX_FOLDER or folder in codex_homes(home)
+
+
+def login_in_path(path: str, folder: str, home: Path) -> str | None:
+    """The login file that a Read, Grep or Glob path names or links to, from the call's `folder`:
+    `.credentials.json`, or `auth.json` directly in a Codex home."""
+    for spelling in dict.fromkeys((path, path.strip())):
+        for form in _forms(os.path.join(folder, _home_expanded(spelling, home))):
+            parent, name = os.path.split(form)
+            if name == CREDENTIALS or (name == AUTH and is_codex_login_folder(parent, home)):
+                return name
+    return None
+
+
+def command_spellings(command: str) -> Iterator[str]:
+    """A Bash command in each way the hook reads it: as written and as the words its braces make,
+    each also with its quotes removed and each expansion as one name character."""
+    expand = _shell_words().brace_words
+    words = (word for word in BRACE_WORD_SPLIT.split(command) if "{" in word)
+    for text in (command, *(made for word in words for made in expand(word) or [])):
+        yield text
+        if QUOTE_OR_EXPANSION.search(text):
+            yield from (reading.replace(WILD, FILLER) for reading in all_readings(text))
+
+
+def names_codex_home(text: str, homes: tuple[str, ...]) -> bool:
+    """`text` says `.codex`, `CODEX_HOME` or the own path of a Codex home."""
+    if unglued_match(CODEX_DIR, text) or CODEX_HOME_NAME.search(text):
+        return True
+    return any(re.search(rf"(?<![\w.\-]){re.escape(each)}(?![\w.\-])", text) for each in homes)
+
+
+def is_in_codex_home(path: str, homes: tuple[str, ...]) -> bool:
+    """`path` is a folder named `.codex` or a Codex home, or lies in a Codex home."""
+    return os.path.basename(path) == CODEX_FOLDER or any(
+        path == each or path.startswith(each.rstrip("/") + "/") for each in homes
+    )
+
+
+def reaches_codex_home(command: str, folder: str, workdir: object, home: Path) -> bool:
+    """A command that names a Codex home, that runs in one (the call's `folder` or `workdir`), or
+    that has a word which leads into one from the call's folder."""
+    homes = codex_homes(home)
+    texts = [HOME_IN_COMMAND.sub(lambda _: str(home), text) for text in command_spellings(command)]
+    if any(names_codex_home(text, homes) for text in texts):
+        return True
+    ran_in = _home_expanded(workdir, home) if isinstance(workdir, str) else ""
+    words = (word for text in texts for word in SHELL_WORD_BREAK.split(text))
+    return any(
+        is_in_codex_home(form, homes)
+        for path in dict.fromkeys(filter(None, (folder, ran_in, *words)))
+        for form in _forms(os.path.join(folder, path))
+    )
+
+
+def codex_login(command: str, folder: str, workdir: object, home: Path) -> Hit | None:
+    """`auth.json` in a command that reaches a Codex home."""
+    name = command_name(command, (AUTH_FILE,))
+    hit = Hit(name, "secrets") if name else brace_hit(command, (AUTH_FILE,))
+    return hit if hit and reaches_codex_home(command, folder, workdir, home) else None
+
+
+def text_hit(checked: Checked, cwd: object, workdir: object, home: Path) -> Hit | None:
+    """A guarded word (an env file, `.ssh`, `.credentials.json`) in one string of a Read, Grep,
+    Glob or Bash call, or a short name in one of its paths or as a word of its command (the data
+    parts blanked). The basename of a path that is an env template is left out. A word of a command
+    that holds a brace is read as the names it expands to too, and a command as its quotes and
+    expansions read it (`quoted_name`). A login file is also found through a link of a path, and
+    Codex's `auth.json` with a Codex home (`login_in_path`, `codex_login`)."""
     text = checked.text
     if checked.kind == BRACES:
         return Hit(f"{text[:BRACE_WORD_SHOWN]}...", UNREADABLE_BRACES)
     if checked.kind == PATH and is_template_path(text, cwd, home):
         text = os.path.dirname(text)
+    folder = cwd if isinstance(cwd, str) and cwd.startswith("/") else ""
     name = secret_name(text, checked.kind)
+    if not name and checked.kind == PATH:
+        name = login_in_path(checked.text, folder, home)
     if name:
         return Hit(name, "secrets")
     if checked.kind != COMMAND:
         return None
     name = quoted_name(text)
-    return Hit(name, "secrets") if name else brace_hit(text)
+    if name:
+        return Hit(name, "secrets")
+    return brace_hit(text) or codex_login(text, folder, workdir, home)
 
 
 def blocked(payload: dict[str, object]) -> Hit | None:
     home = Path.home()
     if payload.get("tool_name") in WRITERS:
         return write_hit(payload, home)
+    tool_input = payload.get("tool_input")
+    workdir = tool_input.get("workdir") if isinstance(tool_input, dict) else None
     for checked in checked_strings(payload):
-        secret = text_hit(checked, payload.get("cwd"), home)
+        secret = text_hit(checked, payload.get("cwd"), workdir, home)
         if secret:
             return secret
     return None

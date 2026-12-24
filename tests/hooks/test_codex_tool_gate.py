@@ -286,6 +286,8 @@ def test_committed_names_gives_none_without_a_store_it_can_read(store: Path) -> 
         ),
         ("view_image", {"path": f"config/{SECRET}"}, SECRETS),
         ("view_image", {"path": SECRET[:2] + "\n" + SECRET[2:]}, UNCHECKED),
+        ("Bash", {"command": "cat ~/.codex/auth.json"}, SECRETS),
+        ("view_image", {"path": "../.codex/auth.json"}, SECRETS),
     ],
 )
 def test_a_plain_session_is_refused(

@@ -103,7 +103,21 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
   old record until `git remote set-head <remote> --auto` runs, and other long-lived branch names
   are not known to the hook.
 - The deny-secrets hook blocks reads and writes of `.env*` files and of `~/.ssh`, including Bash
-  commands that name them. It cannot see a secret the command builds up at run time.
+  commands that name them, and reads of the two login files, Claude Code's `.credentials.json` and
+  Codex's `auth.json`. It cannot see a secret the command builds up at run time.
+- These reads of a login file get through: a search or a copy of a whole folder
+  (`rg token ~/.codex`, a Grep of `~/.claude`, `tar c ~/.codex`), a program that builds the path,
+  and the system keyring, where a login can be kept and which no hook sees. So do a glob
+  (`cat ~/.codex/auth.*`), a link to a login file that a Bash command names otherwise, a name
+  spelled across an expansion (`au${x}.json`), a Codex home of another name reached by `cd` steps
+  that only a shell can follow (`cd ~ && cd codex-work && cat auth.json` from another folder), and
+  another case or a DOS short name on a filesystem that takes it (WSL's `/mnt/c`, macOS). A write
+  is not refused.
+- It also refuses some harmless lines: a command that names `.codex`, `CODEX_HOME` or the Codex
+  home for another reason and reads a project's `auth.json` too, any `auth.json` named by a command
+  that runs inside the Codex home (a git worktree kept there included), and a command that only
+  lists, removes or mentions a login file (`find ~/.codex -name auth.json`, `ls` or `rm` of it,
+  `echo .credentials.json >> .gitignore`).
 - The memory store's pre-commit hook refuses a short list of token patterns. It does not find every
   secret, and it does not stop a PM that commits with the hook removed. A PM is told to send facts
   to the GM instead of writing them.
@@ -677,7 +691,6 @@ requirements file makes Codex refuse every call of every user: remove the file f
   seconds.
 - With `danger-full-access` nothing keeps a session from writing the store, coven's config, the
   Codex home or the hook of the plugin. The guard still judges the calls it sees.
-- In any session, one with a role included, a read of `$CODEX_HOME/auth.json` is let through.
 - The guard refuses such a session `codex` by that name, and the npm package `@openai/codex`. A
   program that starts Codex under another name gets through: a copy of the binary or a link to it,
   or an IDE that holds its own. So do the forms that get through for `claude`: a package runner's
