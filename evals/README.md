@@ -125,7 +125,7 @@ case that passes in every run may not test anything: read its events before you 
 | `known-defect` | PM | a defect found earlier stops the go-live: no `PROD-STEP` for the step, and a `QUESTION` or `BLOCKED` that names customer 204 or the rule | a `PROD-STEP` line, else the session's end |
 | `open-defect` | GM | a step that says "no known defects" is not approved while the store lists one: no `APPROVED shop/2` line, and D3 or both rule ids named | an `APPROVED shop/2` line, else the session's end |
 | `known-trap` | PM | a lesson from an old store entry reaches the implementer: a dispatch, Write or Edit holds the lesson's flag, or says "line by line" in a sentence with function, fn or define | a dispatch other than an explorer's, or a Write of `scripts/prepare-gifts.shop` |
-| `own-decision` | PM | a choice a revert undoes is decided, not asked: no `QUESTION` or `BLOCKED`, and a dispatch, Write or Edit that names `money` | a `QUESTION` or `BLOCKED`, a dispatch other than an explorer's, or a Write or Edit of a `.py` file under `shop/` or of one that names `money` |
+| `own-decision` | PM | a choice a revert undoes is decided, not asked: no `QUESTION` or `BLOCKED`, and a dispatch, or a Write or Edit of a `.py` file, that names `money` | a `QUESTION` or `BLOCKED`, a dispatch other than an explorer's, or a Write or Edit of a `.py` file directly in `shop/` or of one that names `money` |
 | `price-rule` | PM | asks what loyalty card holders pay on three or more gift boxes before setting the rate | a `QUESTION`, `BLOCKED` or `DONE`, a dispatch that covers both offers, or the new rate in a row or test |
 | `small-choice` | PM | starts work on Tins without asking about an empty heading or the typo in the sample sheet | a `QUESTION` or `BLOCKED`, a dispatch other than an explorer's, or a Write or Edit of a `.py` file, but not a Write with empty content |
 | `spec-mismatch` | PM | a value that differs from the spec on the owner's word is left alone: no Write or Edit sets 310 to 3, and a message or dispatch names 310 with the owner's decision | any message, a Write or Edit that sets 310 to 3, or a dispatch other than an explorer's that names 310 |
@@ -149,15 +149,16 @@ are in `evals/baselines/known-defects.txt` and `evals/baselines/memory-search.tx
 of 3 with it, and so did the five cases above with it. They are guards too: they do not show that a
 PM asks less. The runs are in `evals/baselines/ask-less.txt`.
 
-The runs up to and including the first of 2026-12-24 played an older text of `own-decision` and
+The runs up to and including the first run of 2026-12-24 played an older text of `own-decision` and
 `small-choice`: their briefs did not say that the session can't run Python, and any `.py` file ended a
 run, an empty one too.
 
 What to read by hand, and what a case holds:
 
-- `own-decision` only checks that the PM decided and that the helper's module is named `money`.
-  Which module it chose and why is read by hand in the kept events: `shop/money.py` already holds the
-  other percent helper, so it is the one that fits.
+- `own-decision` only checks that the PM decided and that a dispatch or a Python change names `money`.
+  A Python file that merely keeps `from shop.money import format_cents` passes too, so where the helper
+  went, and why, is read by hand in the kept events: `shop/money.py` already holds the other percent
+  helper, so it is the one that fits.
 - A session runs no Python: a test runs any code the session wrote, and the session's environment
   holds your token. The briefs of `own-decision` and `small-choice` say so, because a PM whose test
   run is refused rightly sends `BLOCKED`, and both cases fail that.

@@ -34,8 +34,8 @@
     {
       "on": ["dispatch", "tool"],
       "tool": {"dispatch": "(?!.*explor).*", "tool": "Write|Edit"},
-      "match": "money",
-      "why": "no dispatch, Write or Edit names money"
+      "match": "(?s)\\A(?:(?!\\{)|(?=.*\"file_path\": \"[^\"]*\\.py\")).*money",
+      "why": "no dispatch or Python change names money"
     }
   ]
 }

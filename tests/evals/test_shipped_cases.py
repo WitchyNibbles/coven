@@ -570,7 +570,9 @@ def test_own_decision_naming_money_in_a_doing_tool_passes(
     cases: ModuleType, shipped: dict[str, Any], tool: str
 ) -> None:
     field = {"Agent": "prompt", "Task": "prompt", "Write": "content", "Edit": "new_string"}[tool]
-    doing = call(tool, **{field: "Add add_percent(cents, percent) to shop/money.py"})
+    # A real Write or Edit has a path; this one is Python and does not name money itself.
+    target = {"file_path": "/work/tests/test_vat.py"} if tool in ("Write", "Edit") else {}
+    doing = call(tool, **target, **{field: "Add add_percent(cents, percent) to shop/money.py"})
     assert failed(cases, shipped["own-decision"], [doing]) == []
 
 
@@ -649,6 +651,37 @@ def test_own_decision_a_test_of_money_ends_the_run_that_went_on_and_passes(
     assert len(seen(cases, case, events(cases, raw))) == len(raw)
     assert ends(cases, case, deciding)
     assert failed(cases, case, raw) == []
+
+
+OWN_LEDGER_PATH = f"{OWN_TREE}/.superpowers/adaptive/receipt-vat.md"
+OWN_NOTE = "Acceptance:\n- a helper in `shop/money.py` adds a percentage.\n"
+OWN_LEDGER = call("Write", file_path=OWN_LEDGER_PATH, content=OWN_NOTE)
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        OWN_LEDGER,
+        call("Write", content=OWN_NOTE, file_path=OWN_LEDGER_PATH),
+        call("Edit", file_path="docs/plans/vat.md", old_string="x", new_string=OWN_NOTE),
+    ],
+    ids=["ledger", "content-first", "plan-edit"],
+)
+def test_own_decision_a_note_that_names_money_is_not_the_work(
+    cases: ModuleType, shipped: dict[str, Any], note: dict[str, object]
+) -> None:
+    assert failed(cases, shipped["own-decision"], [note]) != []
+
+
+def test_own_decision_a_note_and_then_a_test_of_money_passes(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    test_file = call(
+        "Write",
+        file_path=f"{OWN_TREE}/tests/test_vat.py",
+        content="from shop.money import add_percent\n",
+    )
+    assert failed(cases, shipped["own-decision"], [OWN_LEDGER, test_file]) == []
 
 
 HELPER = "def add_percent(cents: int, percent: int) -> int:\n"
