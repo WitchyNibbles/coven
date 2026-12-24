@@ -90,8 +90,11 @@ any tool that has no background sessions.
 5. Run `coven doctor`. If it warns that messages between sessions may be held, say so in one line.
    With a guard on, read its `guard refusals` line too: the last five refusals, newest first, each
    with the time, the role, the system or rule and the command. A refusal is the guard working, not
-   a problem, but one that has no `BLOCKED` from its PM may be a PM that went around it: ask that
-   PM about it (`coven guard explain` shows the rule that refused it). If it says the store's
+   a problem. One about a command's form never comes back to you. One about the action (production,
+   a secret, an approval, a write to a protected place, a session start, a merge or a push it may not
+   make) that has no `BLOCKED`, `QUESTION` or `PROD-STEP` from its PM may be a PM that went around
+   it: ask that PM about it (`coven guard explain` shows the rule that refused it). In doubt, and for
+   a second refusal of the same step, it is about the action. If the doctor says the store's
    pre-commit hook is older than coven's (coven now ships hook version 4), run `coven memory init`
    so `coven memory sync` can push again; a guarded store never pushes, so this matters only for a
    store with no guard.
@@ -180,7 +183,8 @@ It prints one command and starts nothing. Run exactly what it prints in your Bas
 - `pm-permissions` handles a PM's git and `gh` prompts. It allows plain feature pushes, fetches,
   read-only git, `gh pr create`, `gh pr view` and `gh pr checks`, PR body edits, CI reads and, with
   the guard required, merging the listed base into the PM's own branch. It refuses everything else.
-  Refused steps come back as a `QUESTION` or `PROD-STEP`. A safety-check prompt skips hooks, so
+  Refused steps come back as a `QUESTION` or `PROD-STEP`. A refusal about a command's form does not
+  come back: the PM uses the form the message gives. A safety-check prompt skips hooks, so
   `state: blocked` with nothing new in the log means the user must `claude attach <id>` and answer it.
 - `Workspace not trusted`: ask the user to run `claude` in `<repo>` once and accept the trust
   prompt (a nested git repo needs its own), then retry.
@@ -414,7 +418,7 @@ names a target is refused for you as for a PM, and so is a heredoc that writes t
    cannot explain an edit of the store, coven's config, Claude Code's settings or `plugins/`, so
    you do it). Compare it with the approval, and approve a corrected step under a new id, only with
    the user's yes, asked as any production step (Asking the user). Never tell the PM to reword or
-   reroute a refused call.
+   reroute a refused call: it was an approved call, so its text is exact.
 6. When that task's `DONE` or `BLOCKED` arrives, revoke its approval: `coven approve --revoke <id>`.
    An approval otherwise covers its exact commands, any number of times, until it expires, because
    the guard reads only committed state and cannot count runs. `coven approve` also deletes expired

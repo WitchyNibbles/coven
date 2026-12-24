@@ -305,6 +305,11 @@ def test_codex_environment_holds_nothing_from_the_host(
     assert env["NO_PROXY"] == "127.0.0.1"
 
 
+def test_codex_environment_turns_off_gh_usage_data(probe: ModuleType, tmp_path: Path) -> None:
+    env = probe.scratch_environment(probe.Scratch(tmp_path), "http://127.0.0.1:1", "/usr/bin")
+    assert env["GH_TELEMETRY"] == "false"
+
+
 def test_codex_config_uses_only_the_scripted_provider(probe: ModuleType) -> None:
     config = tomllib.loads(probe.config_toml("http://127.0.0.1:1"))
     provider = config["model_providers"][config["model_provider"]]

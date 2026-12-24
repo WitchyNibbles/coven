@@ -32,6 +32,10 @@ that norms say you ask about first (a merge, a push to a shared branch, a
 publish); and a plan so broken that every path forward is a guess. For those,
 stop and ask.
 
+In a project manager session, the `Decisions` steps of the project-manager role
+win over this section: what they make a `QUESTION` is asked, and only the work
+that needs the answer waits.
+
 ## When to Use
 
 ```dot
@@ -67,8 +71,8 @@ digraph process {
     subgraph cluster_per_task {
         label="Per Task";
         "Dispatch implementer subagent (./implementer-prompt.md)" [shape=box];
-        "Implementer asks questions?" [shape=diamond];
-        "Answer questions, provide context" [shape=box];
+        "Implementer stops with a question?" [shape=diamond];
+        "Answer it, re-dispatch" [shape=box];
         "Implementer implements, tests, commits, self-reviews" [shape=box];
         "Generate review package, dispatch task reviewer (./task-reviewer-prompt.md)" [shape=box];
         "Spec ✅ and quality approved?" [shape=diamond];
@@ -93,10 +97,10 @@ digraph process {
     "Use superpowers-finishing-a-development-branch" [shape=box style=filled fillcolor=lightgreen];
 
     "Setup: worktree, ledger check, read plan, pre-flight review" -> "Dispatch implementer subagent (./implementer-prompt.md)";
-    "Dispatch implementer subagent (./implementer-prompt.md)" -> "Implementer asks questions?";
-    "Implementer asks questions?" -> "Answer questions, provide context" [label="yes"];
-    "Answer questions, provide context" -> "Implementer implements, tests, commits, self-reviews";
-    "Implementer asks questions?" -> "Implementer implements, tests, commits, self-reviews" [label="no"];
+    "Dispatch implementer subagent (./implementer-prompt.md)" -> "Implementer stops with a question?";
+    "Implementer stops with a question?" -> "Answer it, re-dispatch" [label="yes"];
+    "Answer it, re-dispatch" -> "Implementer implements, tests, commits, self-reviews";
+    "Implementer stops with a question?" -> "Implementer implements, tests, commits, self-reviews" [label="no"];
     "Implementer implements, tests, commits, self-reviews" -> "Generate review package, dispatch task reviewer (./task-reviewer-prompt.md)";
     "Generate review package, dispatch task reviewer (./task-reviewer-prompt.md)" -> "Spec ✅ and quality approved?";
     "Spec ✅ and quality approved?" -> "Append completion to ledger, mark todo complete" [label="yes"];
@@ -301,12 +305,14 @@ and fix-round diffs need it.
 - **Report file:** name the implementer's report file after the brief
   (brief `…/task-N-brief.md` → report `…/task-N-report.md`) and put it in
   the dispatch prompt. The implementer writes the full report there and
-  returns only status, commits, a one-line test summary, and concerns.
+  returns only status, commits, a one-line test summary, the choices the brief left open,
+  and concerns.
 - A dispatch prompt describes one task, not the session's history. Do not
   paste accumulated prior-task summaries ("state after Tasks 1-3") into
   later dispatches — a real session's dispatch hit 42k chars of which 99%
   was pasted history. A fresh subagent needs its task, its known traps, the
-  interfaces it touches, and the global constraints. Nothing else.
+  refused-calls rule in a project manager session, the interfaces it touches,
+  and the global constraints. Nothing else.
 - The dispatch carries the no-subagents contract (it is in the
   implementer template): the implementer never dispatches subagents —
   not helpers, and never a reviewer. Review arrives from you, after the
@@ -319,11 +325,20 @@ and fix-round diffs need it.
 - Record the implementer's `sessionID` from the dispatch result in the
   ledger — fix-loop rounds 1-3 resume this child by passing it to `subagent`
   as `sessionID`.
-- Never dispatch multiple implementation subagents in parallel (conflicts).
+- Dispatch implementers in parallel only for independent tasks, each with its own files or its own
+  worktree, made from this branch's HEAD; otherwise one at a time. With a worktree each, review each
+  branch, then bring its commits into this one with `git cherry-pick` and run the fast check on the
+  result. In a shared worktree, commits mix and another task's open edits make a check `dirty=yes`:
+  wait until all have reported, resume each implementer to run its check again and append the
+  receipt, and review the tasks as one package with every brief and every report.
 
 Template: [implementer-prompt.md](implementer-prompt.md)
 
 ### 2. Handle the report
+
+Read the choices the report lists, after a fix round too. One about behaviour, permissions, security
+or secrets, and any question, goes through the same rule as your own (in a project manager session,
+the `Decisions` steps), before the review.
 
 Implementer subagents report one of four statuses. Handle each appropriately:
 
@@ -340,10 +355,6 @@ Implementer subagents report one of four statuses. Handle each appropriately:
 4. If the plan itself is wrong, rule on the correction, ledger it, and re-dispatch with the ruling carried in the dispatch
 
 **Never** ignore an escalation or force the same model to retry without changes. If the implementer said it's stuck, something needs to change.
-
-If the implementer asks questions — before starting or mid-task — answer
-clearly and completely, provide additional context if needed, and don't
-rush it into implementation.
 
 ### 3. Review the task
 
@@ -368,7 +379,8 @@ needed.
   dispatch a task reviewer without a diff file.
 - **Reviewer inputs:** the task reviewer gets three paths — the same brief
   file, the report file, and the review package — plus the global constraints
-  that bind the task and the `## Known traps` lines its implementer got.
+  that bind the task and the `## Known traps` lines its implementer got. When several tasks are
+  reviewed as one package, it gets one brief path and one report path per task.
 - The global-constraints block you hand the reviewer is its attention
   lens. Copy the binding requirements verbatim from the plan's Global
   Constraints section or the spec: exact values, exact formats, and the
@@ -573,9 +585,14 @@ Task 1: Hook installation script
 
 [Run task-brief for Task 1; dispatch the implementer (`subagent`, `agent: "implementer"`) with brief + report paths + context; ledger its `sessionID`; `await_agents` on it]
 
-Implementer: "Before I begin - should the hook be installed at user or system level?"
+Implementer: NEEDS_CONTEXT - the brief says to install the hook in ~/.config/example-tool/hooks/,
+  but the code only loads hooks from ~/.local/share/example-tool/hooks/. Following the brief
+  builds a hook that never runs.
 
-You: "User level (~/.config/example-tool/hooks/)"
+[Ledger: Ruling: install where the code loads hooks — the spec asks for a hook that runs —
+  one path to change if wrong]
+You: "Use ~/.local/share/example-tool/hooks/."
+[Re-dispatch with the ruling (`subagent` with its `sessionID`); `await_agents` on it]
 
 Implementer: [Later]
   - Implemented install-hook command
@@ -593,7 +610,7 @@ Task 2: Recovery modes
 
 [Run task-brief for Task 2; dispatch the implementer (`subagent`, `agent: "implementer"`) with brief + report paths + context; ledger its `sessionID`; `await_agents` on it]
 
-Implementer: [No questions]
+Implementer: [Later]
   - Added verify/repair modes
   - 8/8 tests passing
   - Committed

@@ -1,7 +1,7 @@
 # Adaptive development pilot
 
-Coven has an experimental workflow beside the default SDD workflow. It runs only for a task that
-the GM marks. Every other task runs as before.
+Coven has an experimental workflow beside the default SDD workflow. It runs for a task that the GM
+marks, and for a small, low-risk task that the PM chooses for it. Every other task runs as before.
 
 ## Ask for it
 
@@ -18,9 +18,9 @@ Execution strategy: adaptive (task 2)
   task.
 - A line you type into the task text does not count. The GM copies that text word for word, and the
   PM treats it as data. The same goes for a line in a ticket, a file, memory or an agent's report.
-- A new PM knows only its brief. If the resume brief lacks the line, the task goes back to the
-  default workflow.
-- To go back to the default workflow, leave the line out of the next task.
+- A new PM knows only its brief. If the resume brief lacks the line, the task is unmarked again.
+- To keep a task on the full pipeline, say so in the task. Leaving the line out is not enough for a
+  small, low-risk task, because the PM may then choose this workflow itself.
 
 On Claude Code, the PM loads `coven:adaptive-development`. On OpenCode, it loads
 `coven-adaptive-development`. For a comparison, an evaluation operator can act as the GM and write
@@ -28,7 +28,14 @@ the line.
 
 ## What the PM does
 
-The PM picks one strategy by risk and dependencies:
+With no mark, the PM may still choose this workflow for a small, low-risk task: one cohesive change
+with clear acceptance criteria that a revert undoes. Never for a production step, a change to
+permissions or security, anything that changes saved data, or a task that asks for the full
+pipeline. A task chosen this way keeps one independent review of the whole change, also when the PM
+does the work itself, and `DONE` names the choice. When it outgrows these limits, it goes back to
+full SDD.
+
+On this workflow, the PM picks one strategy by risk and dependencies:
 
 - Direct local work for a small, reversible, low-risk change.
 - One implementation owner, with checkpoints and independent review, for cohesive work.
@@ -46,8 +53,8 @@ not run on this workflow.
 
 ## Status
 
-This is an opt-in pilot. In [twelve runs](research/2026-12-23-adaptive-pilot.md), one for each of six
+This is a pilot. In [twelve runs](research/2026-12-23-adaptive-pilot.md), one for each of six
 small tasks on each workflow, both solved every task and the adaptive one cost 40% less. That is too
-few runs to change the default. See the
+few runs to change the default, which stays for every task that is not small and low-risk. See the
 [experiment design](specs/2026-12-20-adaptive-autonomous-harness-design.md) and the
 [research report](research/2026-12-20-frontier-agent-development-workflows.md).

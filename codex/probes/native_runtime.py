@@ -449,6 +449,9 @@ def scratch_environment(scratch: Scratch, proxy: str, search_path: str) -> dict[
         "TMPDIR": str(scratch.tmp),
         "LANG": "C.UTF-8",
         "COVEN_FAKE_KEY": "fake-local-only",
+        # `coven memory init` runs `gh`, whose usage data would reach the proxy and count as an
+        # attempt to leave the machine.
+        "GH_TELEMETRY": "false",
         **dict.fromkeys(proxies, proxy),
         "NO_PROXY": "127.0.0.1",
         "no_proxy": "127.0.0.1",

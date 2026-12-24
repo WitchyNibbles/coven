@@ -152,7 +152,10 @@ class Outcome:
 
 def brief(task: Task, stage: int, route: str, work: Path) -> str:
     """The message that hands the PM the task's text number `stage`, from 1."""
-    marker = f"Execution strategy: adaptive (task {stage})\n\n" if route == ADAPTIVE else ""
+    if route == ADAPTIVE:
+        marker = f"Execution strategy: adaptive (task {stage})\n\n"
+    else:
+        marker = f"Run task {stage} with the full pipeline.\n\n"
     text = task.texts[stage - 1]
     if stage > 1:
         return (

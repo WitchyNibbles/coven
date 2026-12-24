@@ -43,18 +43,15 @@ subagent (agent: reviewer):
     **Diff file:** [DIFF_FILE]
 
     Read the diff file once — it contains the commit list, a stat summary,
-    and the full diff with surrounding context, and it is your view of the
-    change. The diff's context lines ARE the changed files: do not Read a
-    changed file separately unless a hunk you must judge is cut off
-    mid-function — and say so in your report. Do not re-run git commands.
+    and the full diff with surrounding context.
     If the diff file is missing, fetch the diff yourself:
     `git diff --stat [BASE_SHA]..[HEAD_SHA]` and `git diff [BASE_SHA]..[HEAD_SHA]`.
-    Do not crawl the broader codebase. Inspect code outside the diff only
-    to evaluate a concrete risk you can name — one focused check per named
-    risk, and name both the risk and what you checked in your report.
-    Cross-cutting changes are legitimate named risks: if the diff changes
-    lock ordering, a function or API contract, or shared mutable state,
-    checking the call sites is the right method.
+    For a concrete risk you can name, inspect code outside the diff — one
+    focused check per named risk, and name both the risk and what you checked
+    in your report. Cross-cutting changes are legitimate named risks: if the
+    diff changes lock ordering, a function or API contract, or shared mutable
+    state, checking the call sites is the right method. So are a duplicate of
+    something the repo already has and the same mistake elsewhere.
 
     Your review is read-only on this checkout. Do not mutate the working
     tree, the index, HEAD, or branch state in any way. Running the check,
@@ -82,7 +79,8 @@ subagent (agent: reviewer):
 
     Do not trust the implementer's test claims. Run the exact
     `python3 .coven/check.py fast …` command line the implementer pasted
-    in its report next to its receipt. Your receipt must show `exit=0`,
+    in its report next to its receipt; with several reports, do this for the
+    last receipt of each. Your receipt must show `exit=0`,
     `dirty=no`, `runner=uv`, and `sha=` equal to the reviewed HEAD
     ([HEAD_SHA], 7 chars). The implementer's pasted receipt must match yours
     on `exit=`, `format=`, `lint=`, `types=`, `tests=` and `coverage=`, and
@@ -132,9 +130,8 @@ subagent (agent: reviewer):
     touches is a Missing finding, no matter how clean the rest of the
     batch looks.
 
-    If a requirement cannot be verified from this diff alone (it lives in
-    unchanged code or spans tasks), report it as a ⚠️ item instead of
-    broadening your search.
+    If a requirement lives in unchanged code or spans tasks, report it as a
+    ⚠️ item when the diff and a focused check do not settle it.
 
     ## Part 2: Code Quality
 
@@ -188,8 +185,8 @@ subagent (agent: reviewer):
 
     - ✅ Spec compliant | ❌ Issues found: [what's missing/extra/misunderstood,
       with file:line references]
-    - ⚠️ Cannot verify from diff: [requirements you could not verify from the
-      diff alone, and what the controller should check — report alongside the
+    - ⚠️ Cannot verify from diff: [requirements the diff and a focused check
+      do not settle, and what the controller should check — report alongside the
       ✅/❌ verdict for everything you could verify]
 
     ### Strengths
@@ -217,14 +214,15 @@ subagent (agent: reviewer):
   whole-branch review is not dispatched from this template: it uses the
   `final-reviewer` role and names no model
 - `[BRIEF_FILE]` — REQUIRED: the task brief file (the path the controller gives you; same
-  file the implementer worked from)
+  file the implementer worked from); one path per task when several tasks are reviewed as one
+  package
 - `[GLOBAL_CONSTRAINTS]` — the binding requirements copied verbatim from
   the plan's Global Constraints section or the spec: exact values, formats,
   and stated relationships between components (not process rules — those
   are already in this template)
 - `[REPORT_FILE]` — REQUIRED: the file the implementer wrote its detailed
-  report to
-- `[BASE_SHA]` — commit before this task
+  report to; one path per task when several tasks are reviewed as one package
+- `[BASE_SHA]` — commit before this task, or before the first of several
 - `[HEAD_SHA]` — current commit
 - `[DIFF_FILE]` — REQUIRED: the path the controller gives you for the review package it
   wrote (the package never enters the controller's context)
