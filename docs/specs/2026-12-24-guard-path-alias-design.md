@@ -41,12 +41,15 @@ today is allowed after this change. In doubt the answer is a refusal.
    stay allowed.
 2. Production guard, any other word of a command that does more than read: refused for the user
    folder when the walk goes by a process's own link. Whether an unknown program writes there cannot
-   be told, and whose folder it is cannot be told either.
+   be told, and whose folder it is cannot be told either. A word that is only the operand of a
+   reader (`readlink`, `ls`, `find` with no action) keeps today's answer, whatever else the command
+   does: looking up a process's folder and then stopping it is everyday work.
 3. Production guard, every protected place: a word, a glob or a tool's path is judged by each place
-   the walk finds, as well as by its text. The value glued to a short option (`-oFILE`) counts as a
-   word for every place, as it already does for the user folder.
+   the walk finds, as well as by its text. A bracket set in a glob is read as the shell reads it
+   (`[^...]`, a class by name).
 4. Production guard, what `tee` writes is judged after the wrappers the guard reads past and by the
-   program's own name.
+   program's own name. The value glued to a short option (`-oFILE`) counts as a word for every
+   place, as it already does for the user folder.
 5. PM permissions: a `cd`, a `git -C` or a body file whose walk goes by a process's own link or ends
    in `/proc` is not approved. Nor is a `cd` to a relative folder while `CDPATH` is set in the
    hook's environment, unless the folder starts with `./` or `../` or is `.` or `..`: the shell may
@@ -78,6 +81,8 @@ its catch-all. A package that lacks it refuses the calls that need it. It goes i
 package's file list, from which the managed copy takes its own.
 
 ## Limits
+
+A pattern that costs too much to follow ends in doubt, which refuses.
 
 A bind mount, a mount namespace and a folder that changes between the check and the run are not
 seen. `CDPATH` set as a shell variable that is not exported is not seen either. Both go into

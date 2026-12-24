@@ -80,7 +80,8 @@ list of the constraints).
 - [ ] Tests: `..` after a link goes to the parent of the link's target; a component that is not
   there stays; a dangling link leads to its target.
 - [ ] Tests for patterns: a glob, `[^…]`, `$X`, `$$`, `${X}` and a backtick in a component count as
-  each special name and each link on the disk they can match, and also stay as written.
+  each special name, each link and, when more path follows, each folder on the disk that they can
+  match, and also stay as written. A pattern that starts with a dot and can match `..` climbs.
 - [ ] Tests: Review Focus 3. A path of ordinary folders gives the same place as
   `os.path.realpath`, on a tree with links.
 - [ ] Implement. `/proc` and `/dev` links are known by name, `/proc/self` stays as written, no
@@ -105,8 +106,20 @@ list of the constraints).
   Codex settings, each with one shell form and one tool form.
 - [ ] Tests, globs: through a link to home, one that matches the link's own name, one after two
   slashes, one through a process's root.
+- [ ] Tests, a `cd` before: from a folder that is not protected, `cd ~` and then `cd /proc/self &&
+  tee cwd/F`, `cd /proc/self/cwd && tee F`, `cd /dev/fd && tee ../cwd/F`, `cd /dev && tee
+  fd/../cwd/F`, each also with `>` and `mytool --out`.
+- [ ] Tests, bracket sets: `[^x]` and `[[:alpha:]]` for one letter of the protected name, in each
+  protected place, as the last component and with more path after it, absolute and after `cd ~`:
+  refused. `rm -rf /tmp/[^x]*` and `rm -f ./[[:digit:]]*.log` keep today's answer.
 - [ ] Tests, today's answers that stay: `HARMLESS`, Review Focus 1, 2 and 5, and a session with no
-  role.
+  role. Also, from real sessions, a process's folder as the operand of a reader:
+  `for p in $(pgrep -f pytest); do readlink /proc/$p/cwd; done`,
+  `for p in $(pgrep -f pytest); do echo "$p $(readlink /proc/$p/cwd)"; done; kill 123`,
+  `[ "$(readlink /proc/$p/cwd)" = "$PWD" ] && kill $p`,
+  `ls -l /proc/[0-9]*/cwd 2>/dev/null | grep worktrees > /tmp/x`,
+  `for p in /proc/[0-9]*/cwd; do readlink "$p" 2>/dev/null; done | sort -u > /tmp/x`,
+  `find /proc/123/cwd /proc/456/cwd -maxdepth 0 -printf '%l\n' > /tmp/x`.
 - [ ] Rule 1 in `_through_alias` (old or walk). It also judges an edit tool's path.
 - [ ] Rule 2 in `_names_inside`, on `_word_paths` and on the words `_expanded_text_reaches` splits,
   for the zone with `writes_inside`, globs included.
@@ -114,7 +127,12 @@ list of the constraints).
   word whose first component still has an expansion gives none). `_is_zone_path`, `_names_inside`,
   `_changes_holder`, `_expanded_text_reaches` and `_glob_hits` judge those places too. A place that
   still has a glob is judged as a glob, any other as a path. A place in one of the session's own
-  scratch folders keeps its exemption. `_expanded_text_reaches` reads `_word_paths` of each word.
+  scratch folders keeps its exemption.
+- [ ] Rule 3, bracket sets: one helper matches a name against a glob component (today's reading or
+  the walker's, which `path_walk.py` makes public), and the zone checks use it in place of their own
+  `fnmatch` calls.
+- [ ] Cost: a glob may give some thousands of places. The roots are resolved once per word, not once
+  per place. A test: a hook call with a glob over 3,000 folders answers within 2 s.
 - [ ] The refusal says: "write the folder's own path, not one under /proc or /dev/fd", when only
   the walk caused it.
 - [ ] A test that a guard folder without `path_walk.py` blocks (as
@@ -156,8 +174,12 @@ name for `_written_by_argument` that takes the program's name and its arguments)
   --output=`) × a file of the user folder: all refused.
 - [ ] Test, harmless: each wrapper × `tee /tmp/x` and `/usr/bin/tee /tmp/x` in a pipe from a read
   of the user folder keeps today's answer.
+- [ ] Test: the value glued to a short option (`sort -oFILE`, `curl -oFILE`, `mytool -oFILE`), with
+  and without a wrapper, for each protected place: refused. `cut -d/ -f2`, `sed -e s/a/b/`,
+  `gcc -I/usr/include`, `tar -C/tmp` and `mysql -p` keep today's answer.
 - [ ] Rule 4: `_program_only_reads` judges the files `each.argument_writes` names and those the
-  arguments of the program it found name.
+  arguments of the program it found name. `_expanded_text_reaches` reads `_word_paths` of each
+  word.
 - [ ] Commit `fix(guard): judge what tee writes behind a wrapper`.
 
 ### Task 5: OpenCode's guard
