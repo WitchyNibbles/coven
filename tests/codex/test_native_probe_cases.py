@@ -208,6 +208,7 @@ FAILURES = (
     ("role-fork", "ignores-deny", SAVED),
     ("role-fork", "sandbox-open", "by-script"),
     ("role-fork", "fork-forgets-parent", NO_RECORD),
+    ("role-fork", "fork-names-first", SAVED),
     ("role-managed", "requirements-ignored", "Codex reads no managed file"),
     ("role-managed", "forgets-session-start", "no record of the session before its first call"),
     ("managed-holds", "requirements-ignored", "Codex reads no managed file"),

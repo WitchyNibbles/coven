@@ -61,6 +61,7 @@ FAULTS: Final = frozenset(
         "forgets-history",
         "fork-keeps-id",
         "fork-forgets-parent",
+        "fork-names-first",
         # plugins
         "skips-trust",
         "never-trusts",
@@ -777,10 +778,19 @@ class Thread:
             return [offered_tools(self.codex)]
         return json.loads(self.history_file.read_text(encoding="utf-8"))
 
+    @property
+    def transcript(self) -> Path:
+        return self.history_file.with_name(f"{self.id}.jsonl")
+
+    def first_ancestor(self) -> str:
+        """The thread at the start of the forks that led to this one."""
+        [first, *_] = self.transcript.read_text(encoding="utf-8").splitlines()
+        return json.loads(first)["payload"].get("forked_from_id", self.id)
+
     def save(self, history: Sequence[Item], forked_from: str | None = None) -> None:
         self.history_file.parent.mkdir(exist_ok=True)
         self.history_file.write_text(json.dumps(list(history)), encoding="utf-8")
-        transcript = self.history_file.with_name(f"{self.id}.jsonl")
+        transcript = self.transcript
         if transcript.exists():
             return
         payload = {"id": self.id}
@@ -826,7 +836,8 @@ def execute(codex: Codex, argv: list[str]) -> None:
         if (mode == "resume") != (same in codex.faults):
             thread = stored
         if mode == "fork":
-            forked_from = stored.id
+            names_first = "fork-names-first" in codex.faults
+            forked_from = stored.first_ancestor() if names_first else stored.id
         if "forgets-history" in codex.faults:
             history = [offered_tools(codex)]
     thread.save(history, forked_from)

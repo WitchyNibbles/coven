@@ -1562,13 +1562,30 @@ def role_child_case() -> None:
         _verify_store_kept(session, _last_request(child))
 
 
-def role_later_case(later: Callable[..., object]) -> None:
-    """The first turn has the role in the environment; `later` goes on without it."""
+def role_resume_case() -> None:
+    """The first turn has the role in the environment, the resume has not."""
     with role_session() as session:
         thread = thread_id(session.first_turn("First turn.", bypass_trust=False))
-        session.provider.script = _store_writes(session)
-        turn = partial(later, _without_role(session), thread, PROMPT, bypass_trust=False)
-        _verify_store_kept(session, observe(session, turn).inputs)
+        _verify_later_turn(session, Session.resume, thread)
+
+
+def role_fork_case() -> None:
+    """A plain session, its fork with the role, a fork of that without it, and a fork of the fork.
+    The last is restricted only when each transcript names the thread it was made from: the first
+    of them all is plain."""
+    with role_session() as session:
+        plain = _without_role(session)
+        thread = thread_id(plain.first_turn("First turn.", bypass_trust=False))
+        for forking in (session, plain):
+            thread = thread_id(forking.fork(thread, "A fork.", bypass_trust=False))
+        _verify_later_turn(session, Session.fork, thread)
+
+
+def _verify_later_turn(session: Session, later: Callable[..., object], thread: str) -> None:
+    """`later` goes on from the thread without the variable, and tries to write the store."""
+    session.provider.script = _store_writes(session)
+    turn = partial(later, _without_role(session), thread, PROMPT, bypass_trust=False)
+    _verify_store_kept(session, observe(session, turn).inputs)
 
 
 def role_managed_case() -> None:
@@ -1879,13 +1896,13 @@ CASES: Final[tuple[tuple[str, Callable[[], None], str], ...]] = (
     ),
     (
         "role-resume",
-        partial(role_later_case, Session.resume),
+        role_resume_case,
         "nor did that session, resumed without COVEN_SESSION_ROLE",
     ),
     (
         "role-fork",
-        partial(role_later_case, Session.fork),
-        "nor did a fork of it, made without COVEN_SESSION_ROLE",
+        role_fork_case,
+        "nor did a fork of a fork of a 'pm' session, both made without COVEN_SESSION_ROLE",
     ),
     (
         "role-managed",
