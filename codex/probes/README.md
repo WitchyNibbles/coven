@@ -91,9 +91,9 @@ session with a role. A child of it, the same session resumed without the variabl
 a fork of its fork, both made without it, each try to write the store with a patch,
 with `coven memory save` and with a script. The guard must refuse the first two for
 the role on record, and the sandbox must stop the script. The session of `role-fork`
-is itself a fork of a plain one, so the case fails unless each fork names the thread
-it was made from. `role-managed` has the managed copy and no plugin: its first call
-must find the session already on record.
+is itself a fork of a plain one, so the case fails when a fork names the first thread
+of all, or no thread. `role-managed` has the managed copy and no plugin: its first
+call must find the session already on record.
 
 The `managed-*` cases install no plugin. They run the command that `coven codex
 doctor` prints, without `sudo`, in the private `/etc`, and check that Codex reports the

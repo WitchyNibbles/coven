@@ -1574,8 +1574,7 @@ def role_resume_case() -> None:
 
 def role_fork_case() -> None:
     """A plain session, its fork with the role, a fork of that without it, and a fork of the fork.
-    The last is restricted only when each transcript names the thread it was made from: the first
-    of them all is plain."""
+    The case fails when a fork names the first thread of all, which is plain, or no thread."""
     with role_session() as session:
         plain = _without_role(session)
         thread = thread_id(plain.first_turn("First turn.", bypass_trust=False))

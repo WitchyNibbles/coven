@@ -179,8 +179,9 @@ A plain session that you resume with the variable gets the limits, and keeps the
 once the role is in its file. The hook writes it there when the session goes on. If
 that did not happen, the guard writes it at the first call. When coven cannot write
 the file, it warns you at the start and refuses every call made with the variable,
-naming the file. Put that right before you go on: until then the file still says
-plain, and the session has no limits if you resume it without the variable.
+naming the file. Put that right, and then make one more call in that session, or
+resume it with the variable. Until coven has written the role down, the file still
+says plain, and the session has no limits if you resume it without the variable.
 
 A session with nothing on record gets the limits too, and a refusal that comes
 from one of them says so. That is any session from before this release, or from before you reviewed the hooks,
