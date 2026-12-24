@@ -91,7 +91,7 @@ Before each command, patch and MCP call, a hook asks the same guard as in Claude
 Code. It refuses a call that reaches a target in the store's
 `systems/guard.json` without a live approval, and every call it cannot read.
 
-The guard and the limits of a role need a guard set up in the store
+The guard and most limits of a role need a guard set up in the store
 (`systems/guard.json`). Without one the hooks run and let production calls
 through. The [main README](../README.md#production-guard) says how to turn it on.
 
@@ -142,8 +142,9 @@ parse stops Codex for every user. The file must be readable by all.
 ### Sessions with a role
 
 A session started with a role is judged by a project manager's limits as well: no
-writes to the store, coven's config or the Codex home, and no forced push. Like
-the guard, they need a guard set up in the store. Start one with:
+writes to the store, coven's config or the Codex home, and no push to `main` or by
+force. The limits on pushes always hold. The others need, as the guard does, a guard
+set up in the store. Start one with:
 
 ```sh
 COVEN_SESSION_ROLE=pm codex --no-daemon --sandbox workspace-write
