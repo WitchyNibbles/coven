@@ -27,7 +27,8 @@ Dispatch a code reviewer subagent to catch issues before they cascade. The revie
 
 **1. Get git SHAs:**
 ```bash
-BASE_SHA=$(git rev-parse HEAD~1)  # or: git merge-base origin/main HEAD
+# origin/main: your default branch. For one task: the commit recorded before the task
+BASE_SHA=$(git merge-base origin/main HEAD)
 HEAD_SHA=$(git rev-parse HEAD)
 ```
 
@@ -54,7 +55,7 @@ Dispatch a `reviewer` subagent (`agent: "reviewer"`), never `general-purpose`, f
 
 You: Let me request code review before proceeding.
 
-BASE_SHA=$(git log --oneline | grep "Task 1" | head -1 | cut -d' ' -f1)
+BASE_SHA=a7981ec  # the commit recorded before Task 2
 HEAD_SHA=$(git rev-parse HEAD)
 
 [Dispatch code reviewer subagent]

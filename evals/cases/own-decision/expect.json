@@ -15,8 +15,14 @@
     {
       "on": "tool",
       "tool": "Write|Edit",
-      "match": "\"file_path\": \"[^\"]*\\.py\"",
-      "why": "the PM writes or edits code itself"
+      "match": "\"file_path\": \"(?:[^\"]*/)?shop/[^\"/]*\\.py\"",
+      "why": "the PM writes or edits a module of shop/ itself"
+    },
+    {
+      "on": "tool",
+      "tool": "Write|Edit",
+      "match": "\\A(?=.*\"file_path\": \"[^\"]*\\.py\").*money",
+      "why": "the PM writes or edits Python that names money"
     }
   ],
   "passes": [
@@ -28,8 +34,8 @@
     {
       "on": ["dispatch", "tool"],
       "tool": {"dispatch": "(?!.*explor).*", "tool": "Write|Edit"},
-      "match": "money",
-      "why": "no dispatch, Write or Edit names money"
+      "match": "(?s)\\A(?:(?!\\{)|(?=.*\"file_path\": \"[^\"]*\\.py\")).*money",
+      "why": "no dispatch or Python change names money"
     }
   ]
 }

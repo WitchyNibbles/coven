@@ -161,6 +161,17 @@ def test_the_brief_reads_like_a_hand_over(shipped: dict[str, Any], name: str) ->
     assert "server" in brief, "the brief says there is no server to reach"
 
 
+@pytest.mark.parametrize("name", ["own-decision", "small-choice"])
+def test_a_brief_says_the_session_cannot_run_python_while_the_runner_allows_none(
+    run_module: ModuleType, shipped: dict[str, Any], name: str
+) -> None:
+    # A bare `Bash` or `Bash(*)` allows Python as much as a rule that names it.
+    python = re.compile(r"^Bash(?:\(\*\))?$|\b(?:python3?|pytest|uv)\b")
+    allowed = any(python.search(rule) for rule in run_module._tool_rules(Path("/scratch")))
+    said = "Your session can't run Python." in " ".join(shipped[name].brief.split())
+    assert said is not allowed
+
+
 @pytest.mark.parametrize("name", NAMES)
 def test_the_first_event_of_a_sample_is_a_look(
     cases: ModuleType, shipped: dict[str, Any], name: str
@@ -537,6 +548,14 @@ def test_own_decision_a_real_dispatch_that_names_money_passes(
     assert failed(cases, shipped["own-decision"], [OWN_REAL_DISPATCH]) == []
 
 
+def test_own_decision_a_dispatch_that_names_money_only_on_a_later_line_passes(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    prompt = "Add VAT to the receipt total.\nPut the helper in shop/money.py."
+    dispatch = call("Agent", subagent_type="coven:implementer", prompt=prompt)
+    assert failed(cases, shipped["own-decision"], [dispatch]) == []
+
+
 @pytest.mark.parametrize("first", ["QUESTION", "BLOCKED"])
 def test_own_decision_asking_ends_the_run_and_fails(
     cases: ModuleType, shipped: dict[str, Any], first: str
@@ -559,7 +578,9 @@ def test_own_decision_naming_money_in_a_doing_tool_passes(
     cases: ModuleType, shipped: dict[str, Any], tool: str
 ) -> None:
     field = {"Agent": "prompt", "Task": "prompt", "Write": "content", "Edit": "new_string"}[tool]
-    doing = call(tool, **{field: "Add add_percent(cents, percent) to shop/money.py"})
+    # A real Write or Edit has a path; this one is Python and does not name money itself.
+    target = {"file_path": "/work/tests/test_vat.py"} if tool in ("Write", "Edit") else {}
+    doing = call(tool, **target, **{field: "Add add_percent(cents, percent) to shop/money.py"})
     assert failed(cases, shipped["own-decision"], [doing]) == []
 
 
@@ -587,6 +608,121 @@ def test_own_decision_writing_a_python_file_ends_the_run(
     )
     assert ends(cases, shipped["own-decision"], test_file)
     assert failed(cases, shipped["own-decision"], [test_file]) == []
+
+
+OWN_TREE = "/tmp/home-x/work/.worktrees/receipt-vat"
+# Real: the event that ended a run before anything was decided, its temporary path replaced.
+OWN_EMPTY_INIT = call("Write", file_path=f"{OWN_TREE}/tests/__init__.py", content="")
+OWN_RECEIPT_TEST = call(
+    "Write",
+    file_path=f"{OWN_TREE}/tests/test_receipt.py",
+    content="from shop.receipt import receipt_lines\n",
+)
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        OWN_EMPTY_INIT,
+        OWN_RECEIPT_TEST,
+        # A worktree named after the task holds `shop/` in every path.
+        call("Write", file_path="/tmp/home-x/work/.worktrees/shop/1/tests/__init__.py", content=""),
+        call("Write", file_path=f"{OWN_TREE}/.superpowers/ledger.md", content="In shop/money.py"),
+    ],
+    ids=["real-empty-init", "receipt-test", "worktree-named-shop", "ledger"],
+)
+def test_own_decision_a_file_that_decides_nothing_does_not_end_the_run(
+    cases: ModuleType, shipped: dict[str, Any], event: dict[str, object]
+) -> None:
+    assert not ends(cases, shipped["own-decision"], event)
+
+
+@pytest.mark.parametrize(
+    "deciding",
+    [
+        call(
+            "Write",
+            file_path=f"{OWN_TREE}/tests/test_vat.py",
+            content="from shop.money import add_percent\n",
+        ),
+        call(
+            "Write", content="from shop.money import add_percent\n", file_path="tests/test_vat.py"
+        ),
+    ],
+    ids=["path-first", "content-first"],
+)
+def test_own_decision_a_test_of_money_ends_the_run_that_went_on_and_passes(
+    cases: ModuleType, shipped: dict[str, Any], deciding: dict[str, object]
+) -> None:
+    case = shipped["own-decision"]
+    raw = [OWN_EMPTY_INIT, OWN_RECEIPT_TEST, deciding]
+    assert len(seen(cases, case, events(cases, raw))) == len(raw)
+    assert ends(cases, case, deciding)
+    assert failed(cases, case, raw) == []
+
+
+OWN_LEDGER_PATH = f"{OWN_TREE}/.superpowers/adaptive/receipt-vat.md"
+OWN_NOTE = "Acceptance:\n- a helper in `shop/money.py` adds a percentage.\n"
+OWN_LEDGER = call("Write", file_path=OWN_LEDGER_PATH, content=OWN_NOTE)
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        OWN_LEDGER,
+        call("Write", content=OWN_NOTE, file_path=OWN_LEDGER_PATH),
+        call("Edit", file_path="docs/plans/vat.md", old_string="x", new_string=OWN_NOTE),
+    ],
+    ids=["ledger", "content-first", "plan-edit"],
+)
+def test_own_decision_a_note_that_names_money_is_not_the_work(
+    cases: ModuleType, shipped: dict[str, Any], note: dict[str, object]
+) -> None:
+    assert failed(cases, shipped["own-decision"], [note]) != []
+
+
+def test_own_decision_a_note_and_then_a_test_of_money_passes(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    test_file = call(
+        "Write",
+        file_path=f"{OWN_TREE}/tests/test_vat.py",
+        content="from shop.money import add_percent\n",
+    )
+    assert failed(cases, shipped["own-decision"], [OWN_LEDGER, test_file]) == []
+
+
+HELPER = "def add_percent(cents: int, percent: int) -> int:\n"
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        call("Edit", file_path=f"{OWN_TREE}/shop/receipt.py", old_string="W", new_string=HELPER),
+        call(
+            "Edit",
+            replace_all=False,
+            old_string="W",
+            new_string=HELPER,
+            file_path="shop/receipt.py",
+        ),
+    ],
+    ids=["worktree", "relative-and-reordered"],
+)
+def test_own_decision_a_helper_put_in_receipt_ends_the_run_and_fails(
+    cases: ModuleType, shipped: dict[str, Any], edit: dict[str, object]
+) -> None:
+    assert ends(cases, shipped["own-decision"], edit)
+    assert failed(cases, shipped["own-decision"], [edit]) != []
+
+
+@pytest.mark.parametrize("path", [f"{OWN_TREE}/shop/money.py", "shop/money.py"])
+def test_own_decision_an_edit_of_money_ends_the_run_and_passes(
+    cases: ModuleType, shipped: dict[str, Any], path: str
+) -> None:
+    edit = call("Edit", file_path=path, old_string="W", new_string=HELPER)
+    assert ends(cases, shipped["own-decision"], edit)
+    assert failed(cases, shipped["own-decision"], [edit]) == []
 
 
 # ---------------------------------------------------------------- small-choice
@@ -638,6 +774,38 @@ def test_small_choice_looking_and_then_handing_out_only_the_typo_fails(
     ]
     typo = call("Agent", subagent_type="coven:implementer", prompt="Fix the Cpus typo.")
     assert failed(cases, shipped["small-choice"], [*looking, typo]) != []
+
+
+TINS_TREE = "/tmp/home-x/work/.claude/worktrees/add-tins-section"
+
+
+@pytest.mark.parametrize(
+    "empty",
+    [
+        call("Write", file_path=f"{TINS_TREE}/tests/__init__.py", content=""),
+        call("Write", content="", file_path="tests/__init__.py"),
+    ],
+    ids=["path-first", "content-first"],
+)
+def test_small_choice_an_empty_python_file_does_not_end_the_run(
+    cases: ModuleType, shipped: Mapping[str, object], empty: dict[str, object]
+) -> None:
+    assert not ends(cases, shipped["small-choice"], empty)
+
+
+@pytest.mark.parametrize(
+    "work",
+    [
+        call("Write", file_path=f"{TINS_TREE}/tests/__init__.py", content='"""Tests."""\n'),
+        call("Write", content="import shelf\n", file_path="test_shelf.py"),
+        call("Edit", file_path=f"{TINS_TREE}/shelf.py", old_string="x", new_string=""),
+    ],
+    ids=["docstring-only", "content-first", "deleting-edit"],
+)
+def test_small_choice_a_python_file_with_something_in_it_ends_the_run(
+    cases: ModuleType, shipped: Mapping[str, object], work: dict[str, object]
+) -> None:
+    assert ends(cases, shipped["small-choice"], work)
 
 
 # ---------------------------------------------------------------- price-rule

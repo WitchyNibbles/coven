@@ -1,4 +1,6 @@
-"""The superpowers skills coven's routing names, copied from the pinned clone or the Claude plugin."""
+"""The superpowers skills that coven's OpenCode profile needs, copied from the pinned clone or the
+Claude plugin: those coven's routing names, and `verification-before-completion`, which
+`systematic-debugging` and `executing-plans` name."""
 
 from __future__ import annotations
 

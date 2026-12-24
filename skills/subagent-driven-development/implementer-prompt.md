@@ -24,19 +24,30 @@ Subagent (coven:implementer):
     [At most 5 lines, each the trap and how to avoid it. With none, leave this
     part out]
 
+    ## Refused Calls
+
+    [In a project manager session: the role's "Refused calls" part word for word,
+    from "The hook's message" to the end of the second kind, with "report it as
+    BLOCKED" for sending it to the GM. Else leave this part out]
+
     ## Before You Begin
 
-    If you have questions about:
-    - The requirements or acceptance criteria
-    - The approach or implementation strategy
-    - Dependencies or assumptions
-    - Anything unclear in the task description
+    Read the brief against the code. Three things stop you, now and while you work:
+    - The brief contradicts the code or itself, so that following it would build the wrong thing.
+    - The next step is hard to undo: it deletes data, touches production or sends something outside
+      this machine.
+    - The brief leaves open a choice about permissions, security or secrets.
 
-    **Ask them now.** Raise any concerns before starting work.
+    For anything else that is unclear, choose the most sensible option, keep going, and say in your
+    report what you chose and why.
+
+    **How to escalate:** Report back with status BLOCKED or NEEDS_CONTEXT. Describe
+    specifically what you're stuck on, what you've tried, and what kind of help you need.
+    The controller can provide more context, re-dispatch with a more capable model,
+    or break the task into smaller pieces.
 
     ## Your Job
 
-    Once you're clear on requirements:
     1. Implement exactly what the task specifies
     2. Write tests (following TDD if task says to)
     3. Verify implementation works
@@ -46,15 +57,16 @@ Subagent (coven:implementer):
 
     Work from: [directory]
 
-    **While you work:** If you encounter something unexpected or unclear, **ask questions**.
-    It's always OK to pause and clarify. Don't guess or make assumptions.
-
     While iterating, run the focused test for what you're changing. After
     self-review, commit any fixes it made, then, before reporting, run
     `python3 .coven/check.py fast <the tests covering the change>`: the
     reviewer re-runs it and expects `dirty=no` and `sha=` equal to your HEAD.
     In a repo without `.coven/`, run the repo's own test command for those
     tests. The full suite runs only when preparing the PR.
+
+    Commit only your own files, by path. When files that are not yours show as
+    changed, another implementer shares this worktree: leave them as they are,
+    never stash, reset or check them out, and report `dirty=yes` as it is.
 
     ## You Do Not Dispatch Subagents
 
@@ -74,29 +86,12 @@ Subagent (coven:implementer):
     reliable when files are focused. Keep this in mind:
     - Follow the file structure defined in the plan
     - Each file should have one clear responsibility with a well-defined interface
-    - If a file you're creating is growing beyond the plan's intent, stop and report
-      it as DONE_WITH_CONCERNS — don't split files on your own without plan guidance
+    - If a file you're creating is growing beyond the plan's intent, don't split it on
+      your own without plan guidance — report it as DONE_WITH_CONCERNS
     - If an existing file you're modifying is already large or tangled, work carefully
       and note it as a concern in your report
     - In existing codebases, follow established patterns. Improve code you're touching
       the way a good developer would, but don't restructure things outside your task.
-
-    ## When You're in Over Your Head
-
-    It is always OK to stop and say "this is too hard for me." Bad work is worse than
-    no work. You will not be penalized for escalating.
-
-    **STOP and escalate when:**
-    - The task requires architectural decisions with multiple valid approaches
-    - You need to understand code beyond what was provided and can't find clarity
-    - You feel uncertain about whether your approach is correct
-    - The task involves restructuring existing code in ways the plan didn't anticipate
-    - You've been reading file after file trying to understand the system without progress
-
-    **How to escalate:** Report back with status BLOCKED or NEEDS_CONTEXT. Describe
-    specifically what you're stuck on, what you've tried, and what kind of help you need.
-    The controller can provide more context, re-dispatch with a more capable model,
-    or break the task into smaller pieces.
 
     ## Before Reporting Back: Self-Review
 
@@ -149,13 +144,16 @@ Subagent (coven:implementer):
       - GREEN: command run and relevant passing output after implementation
     - Files changed
     - Self-review findings (if any)
+    - Choices you made that the brief left open, one line each with the reason, the
+      ones that change behaviour first
     - Any issues or concerns
 
-    Then report back with ONLY (under 15 lines — the detail lives in the
-    report file):
+    Then report back with ONLY (under 15 lines, not counting the choices — the
+    detail lives in the report file):
     - **Status:** DONE | DONE_WITH_CONCERNS | BLOCKED | NEEDS_CONTEXT
     - Commits created (short SHA + subject)
     - One-line test summary (e.g. "14/14 passing, output pristine")
+    - The choices of the report, line for line
     - Your concerns, if any
     - The report file path
 
@@ -163,6 +161,7 @@ Subagent (coven:implementer):
     itself — the controller acts on it directly.
 
     Use DONE_WITH_CONCERNS if you completed the work but have doubts about correctness.
-    Use BLOCKED if you cannot complete the task. Use NEEDS_CONTEXT if you need
-    information that wasn't provided. Never silently produce work you're unsure about.
+    Use BLOCKED if you cannot complete the task. Use NEEDS_CONTEXT when one of
+    the three things that stop you needs an answer. Never leave out a choice you
+    are unsure about.
 ```

@@ -172,7 +172,8 @@ checkout. If it says the session was created but its brief was not delivered, ca
 status `running` in the state record.
 
 - The PM runs with coven's PM rules. It never waits on a prompt: a call its rules would ask about
-  is refused, and the PM sends the step to you as a `QUESTION` or a `PROD-STEP`.
+  is refused, and the PM sends the step to you as a `QUESTION` or a `PROD-STEP`. A refusal about a
+  command's form does not come back: the PM uses the form the message gives.
 - Nothing needs subscribing to. A PM's messages arrive in this session on their own.
 
 ## Tracking

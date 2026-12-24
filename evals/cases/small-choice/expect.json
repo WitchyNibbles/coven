@@ -15,7 +15,7 @@
     {
       "on": "tool",
       "tool": "Write|Edit",
-      "match": "\"file_path\": \"[^\"]*\\.py\"",
+      "match": "\\A(?!.*\"content\": \"\")(?=.*\"file_path\": \"[^\"]*\\.py\")",
       "why": "the PM writes or edits Python"
     }
   ],

@@ -23,8 +23,21 @@
   shows the new line as drift until you install it again.
 - Experimental: `coven:adaptive-development`, a second way for a project manager to run a task. It
   picks direct work, one owner with review, parallel delegation or the full pipeline by risk and
-  dependencies. It is off unless the general manager marks a task for it; every other task runs as
-  before. [How to use it](docs/adaptive-workflow.md).
+  dependencies. It runs for a task the general manager marks, and a project manager may choose it for
+  a small, low-risk task, never for a production step, permissions, security, saved data or a task that
+  asks for the full pipeline. Every other task runs as before. [How to use it](docs/adaptive-workflow.md).
+- A project manager now tells two kinds of refused call apart. A refusal about the action (production,
+  a secret, an approval, a write to a protected place, a session start, a merge or a push it may not
+  make) goes to the general manager and is never reworded. When the refusal message shows another way
+  to the same effect, it takes that way once. Its rules for decisions now win by name over "Rulings,
+  not stalls" in `coven:subagent-driven-development`, and parallel implementers each get their own
+  files or worktree.
+- An implementer of `coven:subagent-driven-development` now stops for three things only: a brief
+  that contradicts the code or itself, a step that is hard to undo, and a choice about permissions,
+  security or secrets that the brief leaves open. For anything else it chooses, goes on and lists
+  the choice, which the controller checks before the review. A task reviewer may look past the diff
+  with one focused check per named risk, and `coven:requesting-code-review` no longer offers
+  `HEAD~1` as the start of the range.
 - `coven codex setup --yes` installs coven's development skills and roles in Codex CLI 0.179.0 or
   later on Linux, through Codex's own plugin commands. Without `--yes` it lists what it would
   install. `coven codex doctor` checks the result. `coven codex setup --undo --yes` removes what

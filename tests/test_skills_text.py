@@ -401,12 +401,19 @@ def test_manager_reads_the_doctor_refusals_and_the_hook_note() -> None:
     text = body("manager")
     for needle in (
         "guard refusals",
-        "has no `BLOCKED`",
         "coven memory init",
         "coven approve --revoke <id>",
         "pre-commit hook is older than coven's",
     ):
         assert needle in text, needle
+    assert (
+        "A refusal is the guard working, not a problem. One about a command's form never comes back"
+        " to you. One about the action (production, a secret, an approval, a write to a protected"
+        " place, a session start, a merge or a push it may not make) that has no `BLOCKED`,"
+        " `QUESTION` or `PROD-STEP` from its PM may be a PM that went around it: ask that PM about it"
+        " (`coven guard explain` shows the rule that refused it). In doubt, and for a second refusal"
+        " of the same step, it is about the action."
+    ) in flat(MANAGER_SOURCES["claude"])
 
 
 def section_of(text: str, start: str, end: str) -> str:
@@ -1619,7 +1626,10 @@ def test_the_development_skill_searches_for_traps_before_it_dispatches(harness: 
     assert "at most 5 lines, each the trap and how to avoid it" in dispatch
     assert "With none, leave the part out" in dispatch
     # The rule that a dispatch holds nothing else has to let the traps through.
-    assert "A fresh subagent needs its task, its known traps," in dispatch
+    assert (
+        "A fresh subagent needs its task, its known traps, the refused-calls rule in a project"
+        " manager session, the interfaces it touches, and the global constraints. Nothing else."
+    ) in dispatch
     review = section(path, "### 3. Review the task", "### 4. The fix loop")
     assert "the `## Known traps` lines its implementer got" in review
 
@@ -1627,9 +1637,19 @@ def test_the_development_skill_searches_for_traps_before_it_dispatches(harness: 
 @HARNESSES
 def test_the_implementer_template_has_the_optional_traps_after_the_context(harness: str) -> None:
     path = TEMPLATE_FOLDERS[harness] / "implementer-prompt.md"
-    context = section(path, "## Context", "## Before You Begin")
+    context = section(path, "## Context", "## Refused Calls")
     assert "## Known traps" in context
     assert "leave this part out" in context
+
+
+@HARNESSES
+def test_the_implementer_template_has_a_place_for_the_two_kinds_of_refusal(harness: str) -> None:
+    path = TEMPLATE_FOLDERS[harness] / "implementer-prompt.md"
+    assert (
+        '## Refused Calls [In a project manager session: the role\'s "Refused calls" part word for'
+        ' word, from "The hook\'s message" to the end of the second kind, with "report it as BLOCKED"'
+        " for sending it to the GM. Else leave this part out]"
+    ) in section(path, "## Known traps", "## Before You Begin")
 
 
 @HARNESSES
@@ -1725,7 +1745,7 @@ def test_a_refused_search_is_run_again_alone_and_is_no_blocked_nor_production_st
     )
     # The rules it is an exception to stay as they are, above the Memory part.
     above = flat(pm_path).split("Memory: never write")[0]
-    assert "Do not rephrase, wrap or reroute a refused command" in above
+    assert "For a production step, do not rephrase, wrap or reroute a refused command" in above
 
 
 def test_a_pm_whose_search_fails_never_makes_a_store_and_carries_on_without_one(
@@ -1927,8 +1947,7 @@ def test_the_pm_reads_ci_and_the_gm_re_runs_a_failed_check_once(harness: str) ->
         "--branch <name>",
         "--limit <N>",
         "--json <fields>",
-        "each on its own",
-        "mixed line that need no approval",
+        "run on its own each part that the message says needs no approval or may run on its own",
         "Ask the GM to re-run",
     ):
         assert form in pm
@@ -1972,3 +1991,393 @@ def test_the_policy_keeps_messages_to_people_as_drafts() -> None:
     assert "`PROD-STEP`" in policy
     assert "messages to people" in policy.lower()
     assert "`DRAFT`" in policy
+
+
+# --- a refused call: about the action or about the form -------------------------------------------
+
+# How each harness names the Read tool, the Write tool and a shell call.
+TOOL_WORDS = {
+    "claude": ("the Read tool", "the Write tool", "Bash call"),
+    "opencode": ("the `read` tool", "the `write` tool", "shell call"),
+}
+# Where each PM text starts on production steps: the refused calls come before it.
+NO_RUN = {
+    "claude": "With no guard, you never run a production step yourself",
+    "opencode": "You never run a production step yourself",
+}
+ACTION_REFUSAL = (
+    "Refused calls. The hook's message tells which of two kinds a refusal is. In doubt, it is the"
+    " first. - About the action: what the command would do is what is refused. That is a production"
+    " target, a secret, an approval, a write to a protected place, a session start, a merge, a"
+    " force push, or a push to a protected branch or another repo. The command is not retried or"
+    " rephrased, and not wrapped, moved to a script or done with another tool. Send it to the GM"
+    " with the refusal's text: as the `QUESTION` or `PROD-STEP` the message asks for, else as"
+    " `BLOCKED`."
+)
+FORM_REFUSAL = (
+    "- About the form: the message itself shows a way to the same effect, even when it also says to"
+    " ask the GM. Take that way, once, with nothing added: run on its own each part that the"
+    " message says needs no approval or may run on its own, use the approved form it shows, write"
+    " out the host, or read a protected place with {read}. When the command neither reads nor"
+    " writes the protected place and only its text looks like it, write the script with {write} and"
+    " run it in its own {call}, or write out the folder of the `cd`. A part that the message"
+    " refuses, and a second refusal, are the first kind."
+)
+ROLE_AGENTS_REFUSAL = (
+    "Your role agents follow the same rule: put the doubt rule and both kinds in every prompt, a"
+    " reviewer's or explorer's too, and a refusal of the first kind comes back to you."
+)
+
+
+@HARNESSES
+def test_a_pm_tells_a_refusal_about_the_action_from_one_about_the_form(harness: str) -> None:
+    read, write, call = TOOL_WORDS[harness]
+    form = FORM_REFUSAL.format(read=read, write=write, call=call)
+    text = flat(PM_SOURCES[harness])
+    assert f"{ACTION_REFUSAL} {form} {ROLE_AGENTS_REFUSAL} {NO_RUN[harness]}" in text
+
+
+@HARNESSES
+def test_no_older_rule_on_a_refused_command_stands_beside_the_two_kinds(harness: str) -> None:
+    text = flat(PM_SOURCES[harness])
+    assert text.count("not retried or rephrased") == 1
+    assert "names parts of a mixed line" not in text
+    assert (
+        "For a production step, do not rephrase, wrap or reroute a refused command to get around"
+        " the refusal, and never route it through a file, a generated script or another tool."
+    ) in section(PM_SOURCES[harness], "Production. Any change", "Outside the machine:")
+
+
+def test_the_changelog_says_the_two_kinds_as_the_role_does() -> None:
+    assert (
+        "A refusal about the action (production, a secret, an approval, a write to a protected"
+        " place, a session start, a merge or a push it may not make) goes to the general manager"
+        " and is never reworded. When the refusal message shows another way to the same effect, it"
+        " takes that way once."
+    ) in flat(REPO / "CHANGELOG.md")
+
+
+def test_an_approved_call_that_is_refused_is_blocked_whatever_its_kind() -> None:
+    assert (
+        "- An approved call that the guard refuses is a `BLOCKED <project>/<task>:` with the"
+        " refusal's text, never reworded or rerouted, and never retried with changes. This holds"
+        " whatever kind the refusal is, because the approval covers the exact text."
+    ) in section(PM, "Guard on. When the reply is", "Outside the machine:")
+
+
+def test_a_pm_on_opencode_sends_a_refused_production_step_as_one() -> None:
+    assert (
+        'A shell call that the production guard refuses ("a PM on OpenCode never runs a production'
+        ' step") is the same case: send the step as a `PROD-STEP` and do not run it.'
+    ) in flat(PM_SOURCES["opencode"])
+
+
+@pytest.mark.parametrize(
+    ("harness", "skill"),
+    [
+        ("claude", "`coven:subagent-driven-development`"),
+        ("opencode", "`coven-subagent-driven-development`"),
+    ],
+)
+def test_the_pms_decision_ladder_wins_over_the_skills_rulings_by_name(
+    harness: str, skill: str
+) -> None:
+    assert (
+        "Decisions. Apply this even when a skill says to ask, to decide or to keep going, or a role"
+        f' agent needs an answer. It wins over "Rulings, not stalls" in {skill}. 1. Precedent:'
+    ) in flat(PM_SOURCES[harness])
+    assert "**Rulings, not stalls.**" in flat(SDD_SOURCES[harness])
+
+
+def test_parallel_implementers_each_have_their_own_files(pm_path: Path) -> None:
+    assert (
+        "Start independent tasks in parallel, each implementer with its own files or its own"
+        " worktree;"
+    ) in flat(pm_path)
+
+
+FORM_STAYS_WITH_THE_PM = (
+    "A refusal about a command's form does not come back: the PM uses the form the message gives."
+)
+
+
+@pytest.mark.parametrize(
+    ("harness", "before"),
+    [
+        ("claude", "Refused steps come back as a `QUESTION` or `PROD-STEP`."),
+        ("opencode", "and the PM sends the step to you as a `QUESTION` or a `PROD-STEP`."),
+    ],
+)
+def test_the_gm_knows_that_a_refusal_about_the_form_does_not_come_back(
+    harness: str, before: str
+) -> None:
+    assert f"{before} {FORM_STAYS_WITH_THE_PM}" in flat(MANAGER_SOURCES[harness])
+
+
+def test_the_gm_never_has_an_approved_call_reworded() -> None:
+    assert (
+        "Never tell the PM to reword or reroute a refused call: it was an approved call, so its"
+        " text is exact."
+    ) in flat(MANAGER_SOURCES["claude"])
+
+
+# --- the development skill: who runs side by side, who decides, when a role stops ----------------
+
+PARALLEL_IMPLEMENTERS = (
+    "- Dispatch implementers in parallel only for independent tasks, each with its own files or its"
+    " own worktree, made from this branch's HEAD; otherwise one at a time. With a worktree each,"
+    " review each branch, then bring its commits into this one with `git cherry-pick` and run the"
+    " fast check on the result. In a shared worktree, commits mix and another task's open edits make"
+    " a check `dirty=yes`: wait until all have reported, resume each implementer to run its check"
+    " again and append the receipt, and review the tasks as one package with every brief and every"
+    " report."
+)
+
+
+@HARNESSES
+def test_implementers_run_side_by_side_only_when_they_cannot_mix(harness: str) -> None:
+    path = SDD_SOURCES[harness]
+    dispatch = section(path, "### 1. Dispatch the implementer", "### 2. Handle the report")
+    assert PARALLEL_IMPLEMENTERS in dispatch
+    assert "Never dispatch multiple implementation subagents" not in flat(path)
+
+
+@HARNESSES
+def test_in_a_pm_session_the_roles_decisions_win_over_rulings_not_stalls(harness: str) -> None:
+    rulings = section(SDD_SOURCES[harness], "**Rulings, not stalls.**", "## When to Use")
+    assert (
+        "For those, stop and ask. In a project manager session, the `Decisions` steps of the"
+        " project-manager role win over this section: what they make a `QUESTION` is asked, and"
+        " only the work that needs the answer waits."
+    ) in rulings
+
+
+@HARNESSES
+def test_the_controller_checks_the_choices_before_it_reads_the_status(harness: str) -> None:
+    before = section(SDD_SOURCES[harness], "### 2. Handle the report", "**DONE:**")
+    assert (
+        "Read the choices the report lists, after a fix round too. One about behaviour,"
+        " permissions, security or secrets, and any question, goes through the same rule as your own"
+        " (in a project manager session, the `Decisions` steps), before the review."
+    ) in before
+
+
+@HARNESSES
+def test_a_shared_package_gives_the_reviewer_every_brief_and_report(harness: str) -> None:
+    review = section(SDD_SOURCES[harness], "### 3. Review the task", "### 4. The fix loop")
+    assert (
+        "and the `## Known traps` lines its implementer got. When several tasks are reviewed as one"
+        " package, it gets one brief path and one report path per task."
+    ) in review
+    template = TEMPLATE_FOLDERS[harness] / "task-reviewer-prompt.md"
+    notes = flat(template).split("**Placeholders:**", 1)[1]
+    several = "one path per task when several tasks are reviewed as one package"
+    assert f"same file the implementer worked from); {several}" in notes
+    assert f"the file the implementer wrote its detailed report to; {several}" in notes
+    assert (
+        "command line the implementer pasted in its report next to its receipt; with several"
+        " reports, do this for the last receipt of each."
+    ) in section(template, "## Tests", "## Part 1: Spec Compliance")
+
+
+@HARNESSES
+def test_the_implementer_returns_its_choices_with_the_short_reply(harness: str) -> None:
+    assert (
+        "returns only status, commits, a one-line test summary, the choices the brief left open,"
+        " and concerns."
+    ) in flat(SDD_SOURCES[harness])
+
+
+@pytest.mark.parametrize(
+    ("harness", "redispatch"),
+    [
+        ("claude", "[Re-dispatch with the ruling]"),
+        (
+            "opencode",
+            "[Re-dispatch with the ruling (`subagent` with its `sessionID`); `await_agents` on it]",
+        ),
+    ],
+)
+def test_the_worked_example_stops_on_a_contradiction(harness: str, redispatch: str) -> None:
+    example = section(SDD_SOURCES[harness], "## Example Workflow", "Task 2: Recovery modes")
+    assert (
+        "Implementer: NEEDS_CONTEXT - the brief says to install the hook in"
+        " ~/.config/example-tool/hooks/, but the code only loads hooks from"
+        " ~/.local/share/example-tool/hooks/. Following the brief builds a hook that never runs."
+        " [Ledger: Ruling: install where the code loads hooks — the spec asks for a hook that runs"
+        " — one path to change if wrong]"
+        f' You: "Use ~/.local/share/example-tool/hooks/." {redispatch} Implementer: [Later]'
+    ) in example
+    assert "user or system level" not in example
+
+
+@HARNESSES
+def test_no_step_waits_for_questions_before_the_work_starts(harness: str) -> None:
+    text = flat(SDD_SOURCES[harness])
+    assert "asks questions" not in text
+    assert "[No questions]" not in text
+    asks = '"Implementer stops with a question?"'
+    assert f'{asks} -> "Answer it, re-dispatch" [label="yes"];' in text
+
+
+THREE_REASONS_TO_STOP = (
+    "## Before You Begin Read the brief against the code. Three things stop you, now and while you"
+    " work:"
+    " - The brief contradicts the code or itself, so that following it would build the wrong thing."
+    " - The next step is hard to undo: it deletes data, touches production or sends something"
+    " outside this machine."
+    " - The brief leaves open a choice about permissions, security or secrets."
+    " For anything else that is unclear, choose the most sensible option, keep going, and say in"
+    " your report what you chose and why."
+    " **How to escalate:** Report back with status BLOCKED or NEEDS_CONTEXT."
+)
+
+STOP_WHEN_UNSURE = (
+    "Ask them now",
+    "Don't guess or make assumptions",
+    "pause and clarify",
+    "When You're in Over Your Head",
+    "STOP and escalate when",
+    "uncertain about whether your approach",
+    "Once you're clear on requirements",
+    "stop and report it as",
+    "work you're unsure about",
+    "two things",
+)
+
+
+@HARNESSES
+def test_the_implementer_has_three_reasons_to_stop(harness: str) -> None:
+    path = TEMPLATE_FOLDERS[harness] / "implementer-prompt.md"
+    assert THREE_REASONS_TO_STOP in section(path, "## Before You Begin", "## Your Job")
+    assert (
+        "Use BLOCKED if you cannot complete the task. Use NEEDS_CONTEXT when one of the three"
+        " things that stop you needs an answer. Never leave out a choice you are unsure about."
+    ) in flat(path)
+    text = flat(path).lower()
+    for phrase in STOP_WHEN_UNSURE:
+        assert phrase.lower() not in text, phrase
+
+
+@HARNESSES
+def test_an_implementer_in_a_shared_worktree_keeps_to_its_own_files(harness: str) -> None:
+    path = TEMPLATE_FOLDERS[harness] / "implementer-prompt.md"
+    assert (
+        "Commit only your own files, by path. When files that are not yours show as changed,"
+        " another implementer shares this worktree: leave them as they are, never stash, reset or"
+        " check them out, and report `dirty=yes` as it is."
+    ) in section(path, "## Your Job", "## You Do Not Dispatch Subagents")
+
+
+CHOICES_LINE = (
+    "- Choices you made that the brief left open, one line each with the reason, the ones that"
+    " change behaviour first"
+)
+
+
+@HARNESSES
+def test_the_implementer_lists_its_choices_in_the_report_and_the_reply(harness: str) -> None:
+    path = TEMPLATE_FOLDERS[harness] / "implementer-prompt.md"
+    report = section(path, "## Report Format", "Then report back with ONLY")
+    assert f"{CHOICES_LINE} - Any issues or concerns" in report
+    reply = section(path, "Then report back with ONLY", "If BLOCKED or NEEDS_CONTEXT, put")
+    assert "- The choices of the report, line for line - Your concerns, if any" in reply
+    assert "**Status:** DONE | DONE_WITH_CONCERNS | BLOCKED | NEEDS_CONTEXT" in reply
+    assert (
+        "Then report back with ONLY (under 15 lines, not counting the choices — the detail lives"
+        " in the report file):"
+    ) in reply
+
+
+# --- the reviewers look as far as a named risk takes them ---------------------------------------
+
+READ_ONLY_REVIEW = (
+    "Your review is read-only on this checkout. Do not mutate the working tree, the index, HEAD,"
+    " or branch state in any way."
+)
+
+
+@HARNESSES
+def test_the_task_reviewer_reads_the_diff_once_and_checks_each_named_risk(harness: str) -> None:
+    path = TEMPLATE_FOLDERS[harness] / "task-reviewer-prompt.md"
+    diff = section(path, "## Diff Under Review", "## You Do Not Dispatch Subagents")
+    assert (
+        "Read the diff file once — it contains the commit list, a stat summary, and the full diff"
+        " with surrounding context. If the diff file is missing, fetch the diff yourself:"
+        " `git diff --stat [BASE_SHA]..[HEAD_SHA]` and `git diff [BASE_SHA]..[HEAD_SHA]`."
+    ) in diff
+    assert (
+        "For a concrete risk you can name, inspect code outside the diff — one focused check per"
+        " named risk, and name both the risk and what you checked in your report. Cross-cutting"
+        " changes are legitimate named risks: if the diff changes lock ordering, a function or API"
+        " contract, or shared mutable state, checking the call sites is the right method. So are a"
+        " duplicate of something the repo already has and the same mistake elsewhere."
+    ) in diff
+    assert READ_ONLY_REVIEW in diff
+    assert (
+        "If a requirement lives in unchanged code or spans tasks, report it as a ⚠️ item when the"
+        " diff and a focused check do not settle it."
+    ) in flat(path)
+
+
+@HARNESSES
+def test_the_re_reviewer_reads_the_fix_diff_and_stays_read_only(harness: str) -> None:
+    path = TEMPLATE_FOLDERS[harness] / "re-review-prompt.md"
+    fix = section(path, "## The Fix", "## You Do Not Dispatch Subagents")
+    assert (
+        "Read the diff file once — it contains the fix commits, a stat summary, and the fix diff"
+        " with surrounding context. If the diff file is missing, fetch the diff yourself:"
+    ) in fix
+    assert READ_ONLY_REVIEW in fix
+
+
+def test_no_reviewer_template_forbids_a_look_around() -> None:
+    bans = re.compile(
+        r"do not (read a changed|re-run git|run git|crawl|open)|your view of the change|"
+        r"broadening your search|the diff alone, and what",
+        re.IGNORECASE,
+    )
+    folders = [
+        SDD,
+        SKILLS / "requesting-code-review",
+        TEMPLATE_FOLDERS["opencode"],
+        CONTENT / "skills" / "coven-requesting-code-review",
+    ]
+    for folder in folders:
+        for path in sorted(folder.glob("*.md")):
+            found = bans.search(flat(path))
+            assert found is None, f"{path.relative_to(REPO)}: {found and found.group(0)}"
+
+
+# --- a review starts where the task started ------------------------------------------------------
+
+REVIEW_SKILLS = {
+    "claude": SKILLS / "requesting-code-review" / "SKILL.md",
+    "opencode": CONTENT / "skills" / "coven-requesting-code-review" / "SKILL.md",
+}
+HEAD_PARENT_AS_A_BASE = re.compile(
+    r"(?:=\s*\$\(|rev-parse|git (?:diff|log)|review-package)[^\n`]*HEAD[~^]"
+)
+
+
+@HARNESSES
+def test_a_review_starts_at_the_merge_base_or_the_commit_before_the_task(harness: str) -> None:
+    text = flat(REVIEW_SKILLS[harness])
+    assert (
+        "# origin/main: your default branch. For one task: the commit recorded before the task"
+        " BASE_SHA=$(git merge-base origin/main HEAD) HEAD_SHA=$(git rev-parse HEAD)"
+    ) in text
+    assert "BASE_SHA=a7981ec # the commit recorded before Task 2 HEAD_SHA=" in text
+
+
+def test_no_text_offers_a_parent_of_head_as_the_start_of_a_range() -> None:
+    texts = [*coven_texts(), *(REPO / "instructions").glob("*.md"), *CONTENT.rglob("*.md")]
+    for path in texts:
+        found = HEAD_PARENT_AS_A_BASE.search(path.read_text(encoding="utf-8"))
+        assert found is None, f"{path.relative_to(REPO)}: {found and found.group(0)}"
+
+
+def test_the_parent_of_head_is_seen_as_an_offered_base_and_not_in_a_warning() -> None:
+    assert HEAD_PARENT_AS_A_BASE.search("BASE_SHA=$(git rev-parse HEAD~1)  # or: merge base")
+    assert HEAD_PARENT_AS_A_BASE.search("git diff HEAD^..HEAD")
+    assert not HEAD_PARENT_AS_A_BASE.search("never `HEAD~1`, which drops commits")
