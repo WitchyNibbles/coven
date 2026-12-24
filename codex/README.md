@@ -93,7 +93,8 @@ The guard and the limits of a role need a guard set up in the store
 (`systems/guard.json`). Without one the hooks run and let production calls
 through. The [main README](../README.md#production-guard) says how to turn it on.
 
-The hook also refuses reads and copies of `.env` files and of the key folders
+The hook also refuses reads and copies of `.env` files, of the two login files
+(Claude Code's `.credentials.json` and Codex's `auth.json`) and of the key folders
 (`~/.ssh` and the like), by a command or by the image viewer, with or without a
 guard set up. The managed copy does so for every user of the machine, those who
 never installed coven included.
@@ -109,10 +110,10 @@ The guard also refuses such a session `codex` itself (`codex --version`
 excepted), and writes of `config.toml` and `hooks.json` in any `.codex` folder
 and of anything under `/etc/codex`.
 
-These limits are best effort. A read of `$CODEX_HOME/auth.json` is let through,
-and so are a write of a project's `.codex/rules` and a Codex started under
-another name. [Known gaps](../docs/known-gaps.md#codex) lists the rest. A session
-resumed or forked without the variable is a plain one.
+These limits are best effort. A write of a project's `.codex/rules` and a Codex
+started under another name are let through.
+[Known gaps](../docs/known-gaps.md#codex) lists the rest. A session resumed or
+forked without the variable is a plain one.
 
 Without `--no-daemon` the TUI can join a daemon that was started without the
 role. It then opens a plain session and does not say so.

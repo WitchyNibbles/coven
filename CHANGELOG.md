@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- No session reads a login file any more, yours included. The deny-secrets hook refuses a read of
-  Claude Code's `.credentials.json` and of Codex's `auth.json`, which hold a token that starts
-  sessions in your name. Another project's `auth.json` stays readable unless the command also names
-  a Codex home or runs inside one. [What still gets through](docs/known-gaps.md).
+- No session reads Claude Code's `.credentials.json` or Codex's `auth.json` any more, yours
+  included. The deny-secrets hook refuses a read of either: each holds a token that starts sessions
+  in your name. Another project's `auth.json` stays readable unless the command also names a Codex
+  home or runs inside one. [What still gets through](docs/known-gaps.md).
 - Managers can take a reasoned recommendation within the task when a revert undoes its effects
   and it touches no production, sends nothing outside the machine and deletes no data. Business
   rules, known defects and conflicting readings of the task still come to you. The general
@@ -36,9 +36,10 @@
   [known gaps](docs/known-gaps.md#codex) lists what gets through. A session is **not guarded until
   reviewed**: open Codex,
   run `/hooks` and review coven's hooks, after the first install and after each release that adds a
-  hook. With or without a guard set up, the hook also refuses reads and copies of `.env` files and
-  of the key folders (`~/.ssh` and the like); the managed copy below does so for every user of the
-  machine, those who never installed coven included.
+  hook. With or without a guard set up, the hook also refuses reads and copies of `.env` files, of
+  the login files of Claude Code and Codex and of the key folders (`~/.ssh` and the like); the
+  managed copy below does so for every user of the machine, those who never installed coven
+  included.
 - A flag, a trusted project's config or text typed into a terminal gets past the plugin's hook, so
   `coven codex doctor` also prints a command that installs a copy of it in `/etc/codex`, for you to
   run as root. Codex then runs it in every session. Doctor checks that copy on each run and exits 1

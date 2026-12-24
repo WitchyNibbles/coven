@@ -1,4 +1,4 @@
-<!-- opencode override of agents/project-manager.md sha256:c8b8abbae9973fb24209dddffc85df0166844ad8d313c4ac5eede7e9bbf90ff3 -->
+<!-- opencode override of agents/project-manager.md sha256:4366383792be1be7920f87510bbf1ae2e30f36424a7a1238033679ad56c6a8c7 -->
 ---
 name: project-manager
 description: Project manager. Gets one project's tasks done for the general manager through role agents and comes back only with real questions and finished results. Started by the general manager with coven_pm_launch, never dispatched as a subagent.

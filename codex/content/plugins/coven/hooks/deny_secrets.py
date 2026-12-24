@@ -53,12 +53,13 @@ CODEX_HOME when it is set and not empty.
   word that leads into one from there. This is judged over the whole command, so a project's
   `auth.json` beside another word for the Codex home is refused too (`ls .codex; cat auth.json`).
 
-Both names are read through quotes and braces as above, but not spelled across an expansion. A
-write is not checked for them. These get through: a search or a copy of a whole folder
-(`rg token ~/.codex`, `tar c ~/.codex`), a program that builds the path, a glob (`auth.*`), a link
-to a login file that a Bash command names otherwise, `cd` steps that only a shell can follow,
-another case or a DOS short name on a filesystem that takes it, and the keyring, which no hook
-sees.
+Both names are read through quotes and braces as above, but not spelled across an expansion. The
+write tools (Edit, Write, NotebookEdit, MultiEdit, so a Codex patch too) are not checked for them;
+a Bash command that is refused above is refused also when it writes. These reads get through: a
+search or a copy of a whole folder (`rg token ~/.codex`, `tar c ~/.codex`), a program that builds
+the path, a glob (`auth.*`), a link to a login file that a Bash command names otherwise, `cd` steps
+that only a shell can follow, another case or a DOS short name on a filesystem that takes it, and
+the keyring, which no hook sees.
 
 An Edit, Write, NotebookEdit or MultiEdit call is checked by the path it writes to and nothing
 else: its `file_path` and `notebook_path`. What it writes (`content`, `old_string`, `new_string`,
