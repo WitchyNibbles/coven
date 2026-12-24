@@ -8,6 +8,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -303,6 +304,60 @@ def test_nothing_is_recorded_for_a_fork_whose_transcript_cannot_be_read(
     payload = {"session_id": FORK, "hook_event_name": "SessionStart", "source": "fork"}
     path = {} if transcript is None else {"transcript_path": str(tmp_path / transcript)}
     assert_quiet(run_hook(SESSION, payload | path))
+    assert not threads.exists()
+
+
+def _transcript(folder: Path, parent: str) -> Path:
+    """The transcript of the fork, as Codex writes it: a file in `folder` that names `parent`."""
+    folder.mkdir(exist_ok=True)
+    file = folder / f"rollout-{FORK}.jsonl"
+    meta = {"id": FORK, "forked_from_id": parent}
+    file.write_text(json.dumps({"type": "session_meta", "payload": meta}) + "\n")
+    return file
+
+
+def _forked(transcript: Path) -> dict[str, object]:
+    fork = {"session_id": FORK, "hook_event_name": "SessionStart", "source": "fork"}
+    return fork | {"transcript_path": str(transcript)}
+
+
+def test_a_fork_whose_transcript_is_a_link_takes_no_record(
+    run_hook: Run, records: Records, tmp_path: Path
+) -> None:
+    records.add(PLAIN)
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(_transcript(tmp_path / "sessions", THREAD))
+
+    assert_quiet(run_hook(SESSION, _forked(link)))
+    assert records.of(FORK) is None
+
+
+def test_a_transcript_in_a_linked_folder_still_names_the_parent(
+    run_hook: Run, records: Records, tmp_path: Path
+) -> None:
+    records.add(PM)
+    transcript = _transcript(tmp_path / "sessions", THREAD)
+    (tmp_path / "linked").symlink_to(transcript.parent)
+
+    assert_says_restricted(run_hook(SESSION, _forked(tmp_path / "linked" / transcript.name)))
+    assert records.of(FORK) == PM
+
+
+def test_a_transcript_that_is_a_pipe_does_not_hang_the_start(threads: Path, tmp_path: Path) -> None:
+    pipe = tmp_path / "pipe.jsonl"
+    os.mkfifo(pipe)
+
+    # `run_hook` waits for ever, and a hook that opens the pipe for reading never ends.
+    done = subprocess.run(
+        [sys.executable, "-I", str(SESSION)],
+        input=json.dumps(_forked(pipe)),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+
+    assert_quiet(done)
     assert not threads.exists()
 
 

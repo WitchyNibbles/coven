@@ -17,8 +17,9 @@ import os
 import re
 import stat
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from typing import BinaryIO
 
 import guard_config
 import hook_support
@@ -70,13 +71,20 @@ def _file(thread_id: object) -> str:
     return os.path.join(os.path.dirname(guard_config.config_path()), FOLDER, thread_id)
 
 
+@contextlib.contextmanager
+def _own_file(file: str) -> Iterator[BinaryIO]:
+    """`file` open for reading. It must be a file of its own: a link could lead to one that
+    somebody else changes, and a pipe would never end. Links in its folders are followed."""
+    with open(os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ThreadError(f"{file} is no regular file")
+        yield stream
+
+
 def _read(file: str) -> Thread | None:
-    """The record, or None when there is no file. It must be a file of its own: a link could lead
-    to a record that somebody else changes, and a pipe would never end."""
+    """The record, or None when there is no file."""
     try:
-        with open(os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise ThreadError(f"{file} is no regular file")
+        with _own_file(file) as stream:
             record = hook_support.loads(stream.read().decode())
     except FileNotFoundError:
         return None
@@ -119,13 +127,13 @@ def _write(file: str, thread: Thread) -> Thread | None:
 
 def _parent(payload: Mapping[str, object]) -> Thread | None:
     """The record of the thread that this one was forked from, which the first line of its
-    transcript names. None when there is none or it cannot be read."""
+    transcript names. None when there is none or it cannot be read; a link cannot."""
     path = payload.get("transcript_path")
     if not isinstance(path, str):
         return None
     try:
-        with open(path, encoding="utf-8") as transcript:
-            first = hook_support.loads(transcript.readline())
+        with _own_file(path) as transcript:
+            first = hook_support.loads(transcript.readline().decode())
         meta = first.get("payload") if isinstance(first, dict) else None
         return _read(_file(meta.get("forked_from_id") if isinstance(meta, dict) else None))
     except (OSError, ValueError, ThreadError):
