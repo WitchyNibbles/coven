@@ -95,11 +95,11 @@ The guard and most limits of a role need a guard set up in the store
 (`systems/guard.json`). Without one the hooks run and let production calls
 through. The [main README](../README.md#production-guard) says how to turn it on.
 
-The hook also refuses reads and copies of `.env` files, of the two login files
-(Claude Code's `.credentials.json` and Codex's `auth.json`) and of the key folders
-(`~/.ssh` and the like), by a command or by the image viewer, with or without a
-guard set up. The managed copy does so for every user of the machine, those who
-never installed coven included.
+The hook also refuses reads and copies of `.env` files, of `.ssh` folders and of
+the two login files (Claude Code's `.credentials.json` and Codex's `auth.json`),
+by a command or by the image viewer, with or without a guard set up. It refuses a
+patch of a `.env` file or of a file in `.ssh` too. The managed copy does so for
+every user of the machine, those who never installed coven included.
 
 The hook comes in two forms:
 

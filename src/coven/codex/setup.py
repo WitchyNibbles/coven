@@ -50,8 +50,9 @@ OPEN_SHELL: Final = (
     "the lines on the sandbox and the store above"
 )
 SECRETS_TOO: Final = (
-    "The managed copy also refuses reads and copies of `.env` files and of the key folders (`~/.ssh` "
-    "and the like), with or without a guard set up, for every user of this machine, those who never "
+    "The managed copy also refuses reads, copies and patches of `.env` files and of `.ssh` folders, "
+    "and reads and copies of the login files of Claude Code (`.credentials.json`) and of Codex "
+    "(`auth.json`), with or without a guard set up, for every user of this machine, those who never "
     "installed coven included."
 )
 
