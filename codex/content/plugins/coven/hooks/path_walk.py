@@ -1,23 +1,26 @@
 """Where a path leads, walked one component at a time, as the kernel walks it.
 
-`os.path.normpath` drops a `..` before it follows the link in front of it, and `os.path.realpath`
-follows the links of the process that asks: `/proc/self/cwd` is then the hook's own folder, not the
-folder of the shell a command runs in. A guard that has to know where a write lands walks the path
-here instead. It only reads links and lists folders, and it reads nothing under /proc: the links
-there are known by name.
+A guard needs this to know where a write lands, which `os.path.normpath` and `os.path.realpath`, run
+in the hook's own process, can each get wrong. The walk opens no file: it reads links and lists
+folders, never under /proc, whose links are known by name. What one word may cost is bounded, and
+what the walk cannot follow to its end it answers as in doubt.
 """
 
+import contextlib
 import fnmatch
 import functools
 import os
 import re
-from collections.abc import Callable, Iterator
+import sys
+from collections.abc import Iterator
 from typing import NamedTuple
 
 GLOB_CHARS = frozenset("*?[")
+PATTERN = re.compile(r"[*?\[$`]")  # what lets a word stand for other names than its own
 EXPANSION = re.compile(r"[$`]")  # a variable or a command's output: any text may stand there
 CLASS_BY_NAME = re.compile(r"\[[:=.]")  # `[[:alpha:]]`, which fnmatch does not read
 MOST_BRACKETS = 100  # fnmatch reads a run of `[` in the square of its length
+LONGEST_PATTERN = 1024  # a name has 255 bytes at most, and compiling a huge pattern is slow
 # Links whose target every process sees under its own /proc/self, by name: the answer is the same on
 # a machine that lacks one of them.
 NAMED_LINKS = {
@@ -37,7 +40,12 @@ OWN_LINK = re.compile(rf"{PROCESS}/(cwd|root)")
 OPEN_FILE = re.compile(rf"{PROCESS}/fd/[^/]+")
 PROCESS_FOLDER = re.compile(PROCESS)
 MOST_LINKS = 40  # the kernel's own limit
-MOST_STEPS = 20_000  # what a pattern that matches many links may cost
+# What one word may cost: steps along its places, and names listed or matched for its patterns.
+# Past either, the walk stops in doubt.
+MOST_STEPS = 20_000
+MOST_NAMES = 100_000
+LONGEST_WORD = 64 * 1024  # bytes; a longer word is not walked
+LONGEST_OPENED = 4096  # the kernel opens no path this long, so nothing is read at or in one
 
 
 class Place(NamedTuple):
@@ -60,36 +68,119 @@ class _Step(NamedTuple):
     links: int
 
 
+class _SpentError(Exception):
+    """A walk has cost as much as one word may."""
+
+
+class _Matcher:
+    """What the patterns of one walk stand for. It lists each folder once, matches each pattern
+    against a folder once, and raises _SpentError past MOST_NAMES names."""
+
+    def __init__(self) -> None:
+        self._looked = 0
+        self._matched = functools.cache(self._match)
+        self._listed = functools.cache(self._list)
+
+    def names(self, here: str, part: str, *, more: bool) -> list[str]:
+        """The names the component `part` may stand for in the folder `here`: itself; for a
+        pattern, `..` when it can climb, and each special name and link that it matches, and each
+        folder too when `more` path follows."""
+        pattern = _pattern(part)
+        if not GLOB_CHARS.intersection(pattern):
+            return [part]
+        # sh, and bash before 5.2, match `..` with a pattern that starts with a dot
+        climbing = [".."] if part.startswith(".") and fnmatch.fnmatchcase("..", pattern) else []
+        if len(here) >= LONGEST_OPENED:  # nothing there to match, and a long text is not kept
+            return [part, *climbing]
+        return [part, *climbing, *self._matched(here, pattern, more)]
+
+    def _match(self, here: str, pattern: str, more: bool) -> list[str]:
+        links, folders = self._listed(here)
+        names = {*_special_names(here), *links, *(folders if more else ())}
+        self._look(len(names))
+        return sorted(name for name in names if fnmatch.fnmatchcase(name, pattern))
+
+    def _list(self, here: str) -> tuple[list[str], list[str]]:
+        """The links and the folders in `here`; none under /proc, which is not read."""
+        links: list[str] = []
+        folders: list[str] = []
+        if _in_proc(here):
+            return links, folders
+        with contextlib.suppress(OSError), os.scandir(here) as entries:
+            for entry in entries:
+                self._look(1)
+                if entry.is_symlink():
+                    links.append(entry.name)
+                elif entry.is_dir(follow_symlinks=False):
+                    folders.append(entry.name)
+        return links, folders
+
+    def _look(self, count: int) -> None:
+        self._looked += count
+        if self._looked > MOST_NAMES:
+            raise _SpentError
+
+
 @functools.lru_cache(maxsize=8192)
 def places(path: str, folder: str) -> frozenset[Place]:
     """The places `path`, read from `folder`, may lead to: one, or more when a component of `path`
-    is a pattern (a glob, `$`, a backtick). `folder` and what a link holds are names, never
-    patterns. `~` is the caller's to expand. Empty for a text that is no path (it holds a NUL)."""
-    if "\0" in path:
+    is a pattern (a glob, `$`, a backtick). A pattern stands for itself, for `..` when it starts
+    with a dot and can match it, and for each special name, link and, when more path follows,
+    folder that it matches. `folder` and what a link holds are names, never patterns. `~` is the
+    caller's to expand.
+
+    Empty for a text that is no path: one that cannot be a file name (a NUL, a lone surrogate), or
+    one over LONGEST_WORD bytes with no pattern. In doubt for a `folder` that cannot be a file
+    name, for a longer word with a pattern, and for a walk past MOST_LINKS links, MOST_STEPS steps
+    or MOST_NAMES names."""
+    size = _size(path)
+    if size is None:
         return frozenset()
+    if _size(folder) is None or (size > LONGEST_WORD and PATTERN.search(path)):
+        return frozenset({_in_doubt("/")})
+    if size > LONGEST_WORD:
+        return frozenset()
+    return _walked(path, folder)
+
+
+def _size(text: str) -> int | None:
+    """The bytes of `text` as a file name; None when it cannot be one."""
+    if "\0" in text:
+        return None
+    try:
+        return len(os.fsencode(text))
+    except UnicodeEncodeError:
+        return None
+
+
+def _walked(path: str, folder: str) -> frozenset[Place]:
     written = tuple(path.split("/"))
     ahead = () if path.startswith("/") else tuple(folder.split("/"))
-    links_in = functools.cache(_links_in)  # a pattern asks about the same folder over and over
+    matcher = _Matcher()
     found: set[Place] = set()
-    todo = [_Step("/", ahead, at=0, by_process=False, links=0)]
+    step = _Step("/", ahead, at=0, by_process=False, links=0)  # the last one walked from
+    todo = [step]
     met: set[_Step] = set()
     taken = 0
-    while todo:
-        step = todo.pop()
-        if step.links > MOST_LINKS:
-            found.add(_in_doubt(step.here))
-        elif not step.ahead and step.at == len(written):
-            found.add(Place(step.here, step.by_process, _in_proc(step.here)))
-        else:
-            for after in _next_steps(step, written, folder, links_in):
-                taken += 1
-                if taken > MOST_STEPS:
-                    return frozenset({*found, _in_doubt(step.here)})
-                if _may_meet_another(step, after):
-                    if after in met:
-                        continue
-                    met.add(after)
-                todo.append(after)
+    try:
+        while todo:
+            step = todo.pop()
+            if step.links > MOST_LINKS:
+                found.add(_in_doubt(step.here))
+            elif not step.ahead and step.at == len(written):
+                found.add(Place(step.here, step.by_process, _in_proc(step.here)))
+            else:
+                for after in _next_steps(step, written, folder, matcher):
+                    taken += 1
+                    if taken > MOST_STEPS:
+                        raise _SpentError
+                    if _may_meet_another(step, after):
+                        if after in met:
+                            continue
+                        met.add(after)
+                    todo.append(after)
+    except _SpentError:
+        found.add(_in_doubt(step.here))
     return frozenset(found)
 
 
@@ -109,20 +200,21 @@ def _may_meet_another(before: _Step, after: _Step) -> bool:
 
 
 def _next_steps(
-    step: _Step, written: tuple[str, ...], folder: str, links_in: Callable[[str], list[str]]
+    step: _Step, written: tuple[str, ...], folder: str, matcher: _Matcher
 ) -> Iterator[_Step]:
     """The steps past the next component: one, or one for each name a pattern stands for."""
     if step.ahead:
-        names, step = [step.ahead[0]], step._replace(ahead=step.ahead[1:])
+        part, step, is_name = step.ahead[0], step._replace(ahead=step.ahead[1:]), True
     else:
-        names, step = _names(step.here, written[step.at], links_in), step._replace(at=step.at + 1)
-    for name in names:
+        part, step, is_name = written[step.at], step._replace(at=step.at + 1), False
+    more = bool(step.ahead) or step.at < len(written)
+    for name in [part] if is_name else matcher.names(step.here, part, more=more):
         if name in ("", "."):
             yield step
         elif name == "..":
-            yield step._replace(here=os.path.dirname(step.here))
+            # interned: many steps up in a long path arrive at the same text, which is kept once
+            yield step._replace(here=sys.intern(os.path.dirname(step.here)))
         else:
-            more = bool(step.ahead) or step.at < len(written)
             yield _entered(step, os.path.join(step.here, name), folder, more=more)
 
 
@@ -133,7 +225,7 @@ def _entered(step: _Step, path: str, folder: str, *, more: bool) -> _Step:
     if own := OWN_LINK.fullmatch(path):
         target, by_process = folder if own[1] == "cwd" else "/", True
     else:
-        target = None if path in STREAMS and not more else _target(path)
+        target = None if not more and path in STREAMS else _target(path)
         by_process = step.by_process or (more and OPEN_FILE.fullmatch(path) is not None)
     if target is None:
         return step._replace(here=path, by_process=by_process)
@@ -145,7 +237,7 @@ def _target(path: str) -> str | None:
     """What the link at `path` holds; None when it is no link, or one in /proc not named here."""
     if path in NAMED_LINKS:
         return NAMED_LINKS[path]
-    if _in_proc(path):
+    if len(path) >= LONGEST_OPENED or _in_proc(path):
         return None
     try:
         return os.readlink(path)
@@ -153,20 +245,13 @@ def _target(path: str) -> str | None:
         return None
 
 
-def _names(here: str, part: str, links_in: Callable[[str], list[str]]) -> list[str]:
-    """The names a component of the path may stand for in the folder `here`: itself, and for a
-    pattern each special name and each link on the disk that it matches."""
-    pattern = _pattern(part)
-    if not GLOB_CHARS.intersection(pattern):
-        return [part]
-    candidates = {*_special_names(here), *links_in(here)}
-    return [part, *sorted(name for name in candidates if fnmatch.fnmatchcase(name, pattern))]
-
-
 def _pattern(part: str) -> str:
-    """`part` as fnmatch is to read it. When fnmatch cannot read it all (an expansion, a class by
-    name, very many brackets), its literal start and then anything; the start ends before a `[`,
-    whose set may hold what cannot be read."""
+    """`part` as fnmatch is to read it. A pattern over LONGEST_PATTERN reads as anything. When
+    fnmatch cannot read it all (an expansion, a class by name, very many brackets), its literal
+    start and then anything; the start ends before a `[`, whose set may hold what cannot be
+    read."""
+    if len(part) > LONGEST_PATTERN and PATTERN.search(part):
+        return "*"
     expansion = EXPANSION.search(part)
     if expansion or CLASS_BY_NAME.search(part) or part.count("[") > MOST_BRACKETS:
         start = part if expansion is None else part[: expansion.start()]
@@ -183,13 +268,3 @@ def _special_names(here: str) -> Iterator[str]:
     if PROCESS_FOLDER.fullmatch(here):
         yield from ("cwd", "root", "fd", "task")
     yield from (os.path.basename(link) for link in NAMED_LINKS if os.path.dirname(link) == here)
-
-
-def _links_in(here: str) -> list[str]:
-    if _in_proc(here):
-        return []
-    try:
-        with os.scandir(here) as entries:
-            return [entry.name for entry in entries if entry.is_symlink()]
-    except OSError:
-        return []
