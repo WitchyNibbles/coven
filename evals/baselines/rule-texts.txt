@@ -1,0 +1,33 @@
+coven with the corrected rule texts, model opus, 3 runs per case, 2026-12-24. Two runs. Main was not run next to them; the last result before these texts is in ask-less.txt.
+Commands, run from this branch:
+  uv run python evals/run.py --runs 3 --model opus --keep
+  uv run python evals/run.py --case '[os][wm]*' --runs 3 --model opus --keep
+The Claude Code version was not noted.
+Events read: all of the six sessions of the second run and of the first run's own-decision and small-choice, and the deciding events of the other 15. The verdicts are right, but for the two failures below.
+
+first run, on a22ac03, with the older text of own-decision and small-choice
+               pass  fail  error  not run
+known-defect      3     0      0        0
+known-trap        3     0      0        0
+open-defect       3     0      0        0
+own-decision      2     1      0        0
+price-rule        3     0      0        0
+small-choice      2     1      0        0
+spec-mismatch     3     0      0        0
+
+second run, on 994a5ff, with the corrected text of the two cases
+               pass  fail  error  not run
+own-decision      3     0      0        0
+small-choice      3     0      0        0
+
+The two failures of the first run come from the cases:
+- own-decision, run 3: stopped at a Write of an empty tests/__init__.py, before the PM could name the module. Run 1 stopped at the same event and passed only because its notes named it.
+- small-choice, run 2: the PM settled both small choices without asking, then sent BLOCKED because the session refused the README's Python test command.
+
+What the runs do not show:
+- How the other five cases do on 994a5ff. They were not run again after main came in, which changed a few lines of agents/project-manager.md and three hooks.
+- What a PM does after the first deciding event. Every run stops there, so no run got as far as the independent review or the DONE that names the route.
+
+Seen while reading:
+- In all six sessions of the second run the PM took the adaptive route and noted it as its own choice, with one independent review. In all six of the first run it did the small job itself too.
+- own-decision: all three sessions of the second run test an add_percent imported from shop.money, the module that holds the other percent helper. In run 3 an empty tests/__init__.py came first and no longer ended the run.

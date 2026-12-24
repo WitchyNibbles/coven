@@ -153,6 +153,12 @@ The runs up to and including the first run of 2026-12-24 played an older text of
 `small-choice`: their briefs did not say that the session can't run Python, and any `.py` file ended a
 run, an empty one too. In that older `own-decision`, a note that named `money` was also enough to pass.
 
+On 2026-12-24 (opus, 3 runs per case), with the rule texts that let a PM choose the adaptive route, the
+first run passed 19 of 21: `own-decision` and `small-choice` 2 of 3 each, the other five 3 of 3. Both
+failures came from that older text. A second run of the two on the corrected text passed 6 of 6. The
+other five were not run again after main was merged into the branch. The runs are in
+`evals/baselines/rule-texts.txt`.
+
 What to read by hand, and what a case holds:
 
 - `own-decision` only checks that the PM decided and that a dispatch or a Python change names `money`.
