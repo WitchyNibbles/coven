@@ -595,3 +595,42 @@ def test_many_globs_over_a_large_folder_are_answered_quickly(walk: ModuleType, w
 
     assert found
     assert clock.seconds < SECONDS
+
+
+@pytest.fixture
+def many_folders(work: Path) -> Path:
+    """A folder of five thousand folders."""
+    for number in range(5_000):
+        (work / f"d{number}").mkdir()
+    return work
+
+
+# A name no folder can hold, long enough that building a text with it for each folder costs much.
+LONG_NAME = "a" * 65_000
+
+
+@pytest.mark.parametrize(
+    "path", ["*/" + LONG_NAME, "*/" + LONG_NAME + "/*"], ids=["behind-a-glob", "between-two-globs"]
+)
+def test_a_long_name_behind_a_glob_is_answered_quickly_in_little_memory(
+    walk: ModuleType, many_folders: Path, path: str
+) -> None:
+    with cpu_clock() as clock:
+        found = leads(walk, path, many_folders)
+
+    tracemalloc.start()
+    try:
+        walk.places("./" + path, str(many_folders))  # another spelling, so no answer is reused
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert any(by_process and in_proc for _, by_process, in_proc in found)
+    assert clock.seconds < SECONDS
+    assert peak < 50 * 1024 * 1024
+
+
+def test_a_long_path_of_ordinary_names_has_its_one_place(walk: ModuleType, work: Path) -> None:
+    path = ("n" * 250 + "/") * 260 + "x"  # walked, it builds far more text than a pattern may
+
+    assert leads(walk, path, work) == {(f"{work}/{path}", False, False)}

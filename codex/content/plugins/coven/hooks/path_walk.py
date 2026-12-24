@@ -9,6 +9,7 @@ what the walk cannot follow to its end it answers as in doubt.
 import contextlib
 import fnmatch
 import functools
+import math
 import os
 import re
 import sys
@@ -40,10 +41,12 @@ OWN_LINK = re.compile(rf"{PROCESS}/(cwd|root)")
 OPEN_FILE = re.compile(rf"{PROCESS}/fd/[^/]+")
 PROCESS_FOLDER = re.compile(PROCESS)
 MOST_LINKS = 40  # the kernel's own limit
-# What one word may cost: steps along its places, and names listed or matched for its patterns.
-# Past either, the walk stops in doubt.
+# What one word may cost: steps along its places, names listed or matched for its patterns, and,
+# for a word with a pattern, the characters of the texts walked to, summed over the steps. Past any
+# of them, the walk stops in doubt.
 MOST_STEPS = 20_000
 MOST_NAMES = 100_000
+MOST_TEXT = 4 * 1024 * 1024
 LONGEST_WORD = 64 * 1024  # bytes; a longer word is not walked
 LONGEST_OPENED = 4096  # the kernel opens no path this long, so nothing is read at or in one
 
@@ -73,11 +76,13 @@ class _SpentError(Exception):
 
 
 class _Matcher:
-    """What the patterns of one walk stand for. It lists each folder once, matches each pattern
-    against a folder once, and raises _SpentError past MOST_NAMES names."""
+    """What the patterns of one walk stand for. It reads each component once, lists each folder
+    once, matches each pattern against a folder once, and raises _SpentError past MOST_NAMES
+    names."""
 
     def __init__(self) -> None:
         self._looked = 0
+        self._parsed = functools.cache(_parse)
         self._matched = functools.cache(self._match)
         self._listed = functools.cache(self._list)
 
@@ -85,11 +90,10 @@ class _Matcher:
         """The names the component `part` may stand for in the folder `here`: itself; for a
         pattern, `..` when it can climb, and each special name and link that it matches, and each
         folder too when `more` path follows."""
-        pattern = _pattern(part)
-        if not GLOB_CHARS.intersection(pattern):
+        pattern, climbs = self._parsed(part)
+        if pattern is None:
             return [part]
-        # sh, and bash before 5.2, match `..` with a pattern that starts with a dot
-        climbing = [".."] if part.startswith(".") and fnmatch.fnmatchcase("..", pattern) else []
+        climbing = [".."] if climbs else []
         if len(here) >= LONGEST_OPENED:  # nothing there to match, and a long text is not kept
             return [part, *climbing]
         return [part, *climbing, *self._matched(here, pattern, more)]
@@ -131,8 +135,8 @@ def places(path: str, folder: str) -> frozenset[Place]:
 
     Empty for a text that is no path: one that cannot be a file name (a NUL, a lone surrogate), or
     one over LONGEST_WORD bytes with no pattern. In doubt for a `folder` that cannot be a file
-    name, for a longer word with a pattern, and for a walk past MOST_LINKS links, MOST_STEPS steps
-    or MOST_NAMES names."""
+    name, for a longer word with a pattern, and for a walk past MOST_LINKS links, MOST_STEPS steps,
+    MOST_NAMES names or, for a word with a pattern, MOST_TEXT characters of walked text."""
     size = _size(path)
     if size is None:
         return frozenset()
@@ -162,6 +166,8 @@ def _walked(path: str, folder: str) -> frozenset[Place]:
     todo = [step]
     met: set[_Step] = set()
     taken = 0
+    # only a word with a pattern can branch, and so build a long text over and over
+    text_left = MOST_TEXT if PATTERN.search(path) else math.inf
     try:
         while todo:
             step = todo.pop()
@@ -172,7 +178,8 @@ def _walked(path: str, folder: str) -> frozenset[Place]:
             else:
                 for after in _next_steps(step, written, folder, matcher):
                     taken += 1
-                    if taken > MOST_STEPS:
+                    text_left -= len(after.here)
+                    if taken > MOST_STEPS or text_left < 0:
                         raise _SpentError
                     if _may_meet_another(step, after):
                         if after in met:
@@ -243,6 +250,16 @@ def _target(path: str) -> str | None:
         return os.readlink(path)
     except OSError:
         return None
+
+
+def _parse(part: str) -> tuple[str | None, bool]:
+    """A component as a pattern, None when it stands for its own name only; and whether that
+    pattern can match `..`."""
+    pattern = _pattern(part)
+    if not GLOB_CHARS.intersection(pattern):
+        return None, False
+    # sh, and bash before 5.2, match `..` with a pattern that starts with a dot
+    return pattern, part.startswith(".") and fnmatch.fnmatchcase("..", pattern)
 
 
 def _pattern(part: str) -> str:
