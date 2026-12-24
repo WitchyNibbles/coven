@@ -196,6 +196,36 @@ OpenCode override follows by hand with its new hash, and `opencode/content/` is 
 - [ ] The report's status line says that nothing had been changed when it was written and that the pull
   request that carries it fixes findings 2 to 8. CHANGELOG: one entry, in the style of its neighbours.
 
+### Task 3: two role cases for a project manager that does small work itself
+
+Files: `evals/cases/own-decision/` and `evals/cases/small-choice/` (`expect.json`, `brief.md`),
+`tests/evals/test_shipped_cases.py`, `evals/README.md`.
+
+The first live run of the seven cases on this branch passed 19 of 21. The two failures come from these
+cases, which were written when a project manager always handed the work out. In all six runs of the two
+cases it chose the lighter route and started the work itself, as finding 3 now allows.
+
+- `own-decision`, run 3: the run ended at a Write of an empty `tests/__init__.py`, because any `.py`
+  file ended it. Run 1 ended at the same event and passed only because its ledger spelled the module's
+  name. An empty file, or a test of the receipt alone, says nothing about where the helper goes.
+- `small-choice`, run 2: the project manager settled both small choices without asking, tried
+  `python3 -m doctest shelf.py`, was refused by the scratch session, and sent `BLOCKED` about that.
+  The runner allows no Python on purpose: a test runs any code the session wrote, and the session's
+  environment holds the token. The role is right to stop there, and the brief never said it.
+
+- [ ] **`own-decision` ends at a Python file that decides:** a Write or Edit of a `.py` file under
+  `shop/`, or of any `.py` file that names `money`. An empty `tests/__init__.py` and a test that names
+  only the receipt do not end the run. The helper put in `shop/receipt.py` without a word of `money`
+  still ends the run and fails.
+- [ ] **`small-choice` ends at a Python file with something in it:** as today, except that a Write with
+  empty content does not end the run.
+- [ ] **Both briefs say what the session cannot do:** "Your session can't run Python. Write the tests
+  first all the same, and I'll run them when the branch is back." A test ties the sentence to the
+  runner: while `TOOL_RULES` allows no Python, both briefs say so.
+- [ ] The `passes` checks stay as they are: a `QUESTION` or a `BLOCKED` before the work still fails.
+- [ ] `evals/README.md`: the two rows of the table, one bullet on why a session runs no Python, and that
+  the runs before 2026-12-24 played the older text of these two cases.
+
 ## Verification
 
 - Each task: `python3 .coven/check.py fast tests/test_skills_text.py tests/test_adaptive_workflow.py
