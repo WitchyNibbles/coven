@@ -341,6 +341,8 @@ def test_a_turn_starts_the_cli_with_the_planned_flags_and_environment(rig: Rig, 
         "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "0",
         "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "32000",
         "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "4",
+        # `gh` sends usage data through the proxy, which would count as a call out of the box.
+        "GH_TELEMETRY": "false",
     }
 
 

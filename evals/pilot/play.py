@@ -362,6 +362,8 @@ def box_environment(home: Path, extra: Mapping[str, str], token_fd: int) -> dict
         "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(OUTPUT_BOUND),
         "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": str(SUBAGENTS),
         "HTTPS_PROXY": "http://127.0.0.1:{port}",  # the forwarder fills in its port
+        # `gh` sends usage data through that proxy, which would count as a call out of the box.
+        "GH_TELEMETRY": "false",
         **extra,
         DESCRIPTOR_VARIABLE: str(token_fd),
     }
