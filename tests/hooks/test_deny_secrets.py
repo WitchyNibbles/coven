@@ -1652,3 +1652,249 @@ def test_the_reading_of_generated_words_is_what_bash_makes_of_them(tmp_path: Pat
         if deny_secrets.readings(word)[0] != value
     ]
     assert not wrong, "\n".join(wrong[:10])
+
+
+# -- the files that hold a login: Claude Code's `.credentials.json` and Codex's `auth.json` ---------
+
+
+@pytest.fixture(autouse=True)
+def no_codex_home(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The default Codex home, `~/.codex`: a CODEX_HOME of the machine's user is not read."""
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+
+
+@pytest.fixture
+def codex_work(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A Codex home of another name, which CODEX_HOME gives."""
+    folder = home / "codex-work"
+    folder.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(folder))
+    return folder
+
+
+@pytest.fixture
+def made(home: Path, run: Run) -> Run:
+    """`made(tool, cwd="<home>/proj", **tool_input)`: one call made in `cwd`, with `<home>` in a
+    string standing for the scratch home."""
+
+    def call(
+        tool: str, cwd: str = "<home>/proj", **tool_input: str
+    ) -> subprocess.CompletedProcess[str]:
+        here = str(home)
+        filled = {key: value.replace("<home>", here) for key, value in tool_input.items()}
+        return run({"tool_name": tool, "tool_input": filled, "cwd": cwd.replace("<home>", here)})
+
+    return call
+
+
+def assert_login_refused(proc: subprocess.CompletedProcess[str], name: str) -> None:
+    said = f"coven deny-secrets: access to '{name}' is blocked (secrets)"
+    assert (proc.returncode, proc.stderr.strip()) == (2, said)
+
+
+def assert_passes(proc: subprocess.CompletedProcess[str]) -> None:
+    assert (proc.returncode, proc.stderr) == (0, "")
+
+
+@pytest.mark.parametrize(
+    ("tool", "tool_input", "name"),
+    [
+        ("Read", {"file_path": "<home>/.claude/.credentials.json"}, ".credentials.json"),
+        ("Read", {"file_path": "<home>/.codex/auth.json"}, "auth.json"),
+        ("Read", {"file_path": "~/.codex/auth.json"}, "auth.json"),
+        ("Read", {"file_path": "/proj/.codex/auth.json"}, "auth.json"),
+        ("Grep", {"pattern": "token", "path": "<home>/.codex/auth.json"}, "auth.json"),
+        ("Grep", {"pattern": "t", "path": "<home>/.codex", "glob": "auth.json"}, "auth.json"),
+        ("Grep", {"pattern": "t", "path": "~/.codex", "glob": "{auth,x}.json"}, "auth.json"),
+        ("Glob", {"pattern": "auth.json", "path": "~/.codex"}, "auth.json"),
+        ("Glob", {"pattern": "**/auth.json", "path": "~/.codex"}, "auth.json"),
+        ("Glob", {"pattern": "**/.credentials.json"}, ".credentials.json"),
+        ("Read", {"file_path": "auth.json", "cwd": "<home>/.codex"}, "auth.json"),
+        ("Grep", {"pattern": "t", "glob": "auth.json", "cwd": "<home>/.codex"}, "auth.json"),
+    ],
+)
+def test_a_login_file_is_not_read_by_its_path(
+    made: Run, tool: str, tool_input: dict[str, str], name: str
+) -> None:
+    assert_login_refused(made(tool, **tool_input), name)
+
+
+@pytest.mark.parametrize(
+    ("link", "target", "read"),
+    [
+        ("notes.txt", "codex-work/auth.json", "notes.txt"),
+        ("shortcut", "codex-work", "shortcut/auth.json"),
+        ("notes.txt", ".codex/auth.json", "notes.txt"),
+        ("notes.txt", ".claude/.credentials.json", "notes.txt"),
+    ],
+)
+@pytest.mark.usefixtures("codex_work")
+def test_a_link_to_a_login_file_is_not_read(
+    made: Run, home: Path, link: str, target: str, read: str
+) -> None:
+    (home / link).symlink_to(home / target)
+    name = Path(read if link == "shortcut" else target).name
+    assert_login_refused(made("Read", file_path=f"<home>/{read}"), name)
+
+
+@pytest.mark.usefixtures("codex_work")
+def test_a_codex_home_of_another_name_is_guarded_by_path(made: Run) -> None:
+    assert_login_refused(made("Read", file_path="<home>/codex-work/auth.json"), "auth.json")
+    assert_passes(made("Read", file_path="<home>/codex-work/config.toml"))
+
+
+def test_a_codex_home_that_is_a_link_is_guarded_where_it_leads(made: Run, home: Path) -> None:
+    (home / "data").mkdir()
+    (home / ".codex").symlink_to(home / "data")
+    assert_login_refused(made("Read", file_path="<home>/data/auth.json"), "auth.json")
+    assert_login_refused(made("Bash", command="cat <home>/data/auth.json"), "auth.json")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat ~/.codex/auth.json",
+        "cat $HOME/.codex/auth.json",
+        'cat "$CODEX_HOME"/auth.json',
+        "cat ${CODEX_HOME:-~/.codex}/auth.json",
+        "cat ${CODEX_HOME:-/opt/cx}/auth.json",
+        "CODEX_HOME=/opt/cx cat /opt/cx/auth.json",
+        "cd ~/.codex && cat auth.json",
+        "cd ~/.codex && cat {auth,x}.json",
+        "cd ~/.c{o,x}dex && cat auth.json",
+        'cd ~/.co"dex" && cat auth.json',
+        'cat ~/.codex/au"th".json',
+        "cat ~/.codex/${x:-auth.json}",
+        "cp ~/.codex/{auth,config}.json /tmp",
+        "cat .codex/auth.json",
+    ],
+)
+def test_a_command_does_not_read_codexs_login(made: Run, command: str) -> None:
+    assert_login_refused(made("Bash", command=command), "auth.json")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat ~/.claude/.credentials.json",
+        "python3 -c \"open('/x/.claude/.credentials.json')\"",
+        'cat ~/.claude/.cred"ential"s.json',
+        "cp ~/.claude/{.credentials,settings}.json /tmp",
+        "cat .credentials.json",
+    ],
+)
+def test_a_command_does_not_read_claude_codes_login(made: Run, command: str) -> None:
+    assert_login_refused(made("Bash", command=command), ".credentials.json")
+
+
+@pytest.mark.parametrize(
+    ("cwd", "tool_input"),
+    [
+        ("<home>/.codex", {"command": "cat auth.json"}),
+        ("<home>/.codex/sessions", {"command": "cat ../auth.json"}),
+        ("<home>/shortcut", {"command": "cat auth.json"}),
+        ("<home>/proj", {"command": "cat auth.json", "workdir": "<home>/.codex"}),
+    ],
+)
+def test_a_command_run_in_the_codex_home_does_not_read_its_login(
+    made: Run, home: Path, cwd: str, tool_input: dict[str, str]
+) -> None:
+    (home / ".codex").mkdir()
+    (home / "shortcut").symlink_to(home / ".codex")
+    assert_login_refused(made("Bash", cwd=cwd, **tool_input), "auth.json")
+
+
+@pytest.mark.parametrize(
+    ("cwd", "command"),
+    [
+        ("<home>/proj", "cat <home>/codex-work/auth.json"),
+        ("<home>/proj", "cat ~/codex-work/auth.json"),
+        ("<home>/proj", 'cat "$HOME/codex-work/auth.json"'),
+        ("<home>/proj", "cat ${HOME}/codex-work/auth.json"),
+        ("<home>/proj", "cd ~/codex-work && cat auth.json"),
+        ("<home>", "cat codex-work/auth.json"),
+        ("<home>", "cd codex-work && cat auth.json"),
+        ("<home>/proj", "cat ~//codex-work/auth.json"),
+        ("<home>/codex-work", "cat auth.json"),
+        ("<home>/proj", "cat ~/.codex/auth.json"),
+    ],
+)
+@pytest.mark.usefixtures("codex_work")
+def test_a_codex_home_of_another_name_is_guarded_in_a_command(
+    made: Run, cwd: str, command: str
+) -> None:
+    assert_login_refused(made("Bash", cwd=cwd, command=command), "auth.json")
+
+
+def test_a_codex_home_with_a_blank_in_its_path_is_found_in_a_command(
+    made: Run, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(home / "My Codex"))
+    assert_login_refused(made("Bash", command='cat "<home>/My Codex/auth.json"'), "auth.json")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat auth.json",
+        "cat src/auth.json",
+        "cat ~/.local/share/x/auth.json",
+        "cat my.codex/auth.json",
+        "cat ~/.codex-old/auth.json",
+        "cat .codexrc auth.json",
+        "cat ~/.codex/auth.json.md",
+        "cat ~/.codex/oauth.json",
+        "rg -n 'auth.json' docs",
+        "git commit -m 'never read ~/.codex/auth.json'",
+        "cat ~/.codex/config.toml",
+        "ls ~/.codex",
+        "cat my.credentials.json",
+        "cat .credentials.json.md",
+    ],
+)
+def test_a_command_may_name_other_files(made: Run, command: str) -> None:
+    assert_passes(made("Bash", command=command))
+
+
+@pytest.mark.parametrize(
+    ("tool", "tool_input"),
+    [
+        ("Read", {"file_path": "/proj/auth.json"}),
+        ("Read", {"file_path": "/proj/src/auth.json"}),
+        ("Read", {"file_path": "auth.json"}),
+        ("Read", {"file_path": "/proj/my.codex/auth.json"}),
+        ("Read", {"file_path": "<home>/.codex/worktrees/p/auth.json"}),
+        ("Read", {"file_path": "/proj/my.credentials.json"}),
+        ("Grep", {"pattern": "auth.json", "path": "<home>/.codex"}),
+        ("Write", {"file_path": "tests/fixtures/.credentials.json", "content": "{}"}),
+        ("Write", {"file_path": "/proj/auth.json", "content": "{}"}),
+        ("Edit", {"file_path": "<home>/.codex/auth.json", "new_string": "{}"}),
+    ],
+)
+def test_another_auth_json_and_a_write_stay_allowed(
+    made: Run, tool: str, tool_input: dict[str, str]
+) -> None:
+    assert_passes(made(tool, **tool_input))
+
+
+@pytest.mark.parametrize("configured", ["", "loop", "codex-work"])
+def test_an_odd_codex_home_neither_crashes_nor_opens_the_login(
+    made: Run, home: Path, monkeypatch: pytest.MonkeyPatch, configured: str
+) -> None:
+    (home / "loop").symlink_to(home / "loop")
+    monkeypatch.setenv("CODEX_HOME", str(home / configured) if configured else "")
+    assert_passes(made("Bash", command="cat auth.json"))
+    assert_passes(made("Read", file_path="<home>/proj/auth.json"))
+    assert_login_refused(made("Bash", command="cat ~/.codex/auth.json"), "auth.json")
+    assert_login_refused(made("Read", file_path="<home>/.codex/auth.json"), "auth.json")
+
+
+@pytest.mark.parametrize("cwd", [None, 5, "relative", "/nowhere/\0", "/nowhere/gone"])
+def test_an_odd_cwd_neither_crashes_nor_opens_the_login(run: Run, cwd: object) -> None:
+    for tool, tool_input in (
+        ("Bash", {"command": "cat .codex/auth.json"}),
+        ("Read", {"file_path": ".codex/auth.json"}),
+    ):
+        proc = run({"tool_name": tool, "tool_input": tool_input, "cwd": cwd})
+        assert_login_refused(proc, "auth.json")
+    assert_passes(run({"tool_name": "Bash", "tool_input": {"command": "cat a.json"}, "cwd": cwd}))

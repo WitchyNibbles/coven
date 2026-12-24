@@ -103,7 +103,24 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
   old record until `git remote set-head <remote> --auto` runs, and other long-lived branch names
   are not known to the hook.
 - The deny-secrets hook blocks reads and writes of `.env*` files and of `~/.ssh`, including Bash
-  commands that name them. It cannot see a secret the command builds up at run time.
+  commands that name them, and reads of the two login files, Claude Code's `.credentials.json` and
+  Codex's `auth.json`. It cannot see a secret the command builds up at run time.
+- These reads of a login file get through: a search or a copy of a whole folder
+  (`rg token ~/.codex`, a Grep of `~/.claude`, `tar c ~/.codex`), a program that builds the path,
+  and the system keyring, where a login can be kept and which no hook sees. So do a glob
+  (`cat ~/.codex/auth.*`), a link to a login file that a Bash command names otherwise, a name
+  spelled across an expansion (`au${x}.json`), a Codex home of another name reached by `cd` steps
+  that only a shell can follow (`cd ~ && cd codex-work && cat auth.json` from another folder),
+  another case or a DOS short name on a filesystem that takes it (WSL's `/mnt/c`, macOS), a copy of
+  a login file under another name (`auth.json.bak`, `.credentials.json.bak`), and OpenCode's own
+  login file (`~/.local/share/opencode/auth.json`). The write tools, Write and Edit among them,
+  are not checked for the two login files, and neither is a Codex patch. A Bash command that names
+  one of the two is refused, also when it writes to it.
+- It also refuses some harmless lines: a command that names `.codex`, `CODEX_HOME` or the Codex
+  home for another reason and reads a project's `auth.json` too, any `auth.json` named by a command
+  that runs inside the Codex home (a git worktree kept there included), and a command that only
+  lists, removes or mentions a login file (`find ~/.codex -name auth.json`, `ls` or `rm` of it,
+  `echo .credentials.json >> .gitignore`).
 - The memory store's pre-commit hook refuses a short list of token patterns. It does not find every
   secret, and it does not stop a PM that commits with the hook removed. A PM is told to send facts
   to the GM instead of writing them.
@@ -127,7 +144,8 @@ store and the approvals in it.
   - plugins loaded with `--plugin-dir`;
   - `git clean` or `git mv` in `~`, when `~` is a git repo;
   - glob forms such as `.cla*` inside a project;
-  - variables other than HOME, CLAUDE_CONFIG_DIR, CLAUDE_PLUGIN_ROOT and XDG_CONFIG_HOME;
+  - any variable that is not CODEX_HOME or one of
+    HOME, CLAUDE_CONFIG_DIR, CLAUDE_PLUGIN_ROOT and XDG_CONFIG_HOME;
   - what a script in `~/.claude/plugins/` does once a PM runs it: running one is allowed, like
     reading one, and only the command line is read;
   - a list of `~/.claude/plugins/` written to a file (`find ... > /tmp/l`) and acted on later
@@ -157,6 +175,15 @@ store and the approvals in it.
     `READNULLCMD=sh; < /tmp/s`), when an earlier call wrote that file: the same gap as a script
     written in one call and run in a later one; a zle widget (`zle -N x`) runs only in an
     interactive shell;
+  - the same gaps for Codex's settings files (`config.toml`, `hooks.json`) and `/etc/codex`, which
+    a PM may read in Bash: a list written to a file and acted on later
+    (`ls .codex/config.toml > /tmp/l; xargs rm < /tmp/l`), a path built in code
+    (`os.environ['CODEX_HOME'] + '/config.toml'`), and, as under `.claude`, a write that never
+    names the file (`cd .codex && rm *`, `find . -name config.toml | xargs rm`);
+  - `/etc/codex` reached by several `cd`s of which none writes `/etc` from `/`
+    (`cd / && cd etc && cd codex && rm requirements.toml`), through a variable's default
+    (`cd ${X:-/etc} && rm codex/*` or `rm -rf codex`), or by an MCP call that names `/etc` only in
+    a field of its own (`cwd`);
   - a brace expansion with more than 64 words, or a range the guard cannot work out, that makes
     a path of the memory store, coven's config, the settings or plugins: those zones read the word
     as it is written there;
@@ -189,6 +216,17 @@ store and the approvals in it.
   (`ls '.*' $d`, `ls '.*'; git status`), and a `git -C` line in a project's worktree with more than
   2000 pairs of a word that may name `plugins` and a folder it is read from (`MOST_LINK_CHECKS`):
   it is judged as before, so a long run of `git -C <worktree> add plugins/aN` lines is refused.
+  For `/etc/codex`: a copy or an unpacking into `/etc` (`cp hosts /etc/`), a read of it by `less`
+  or under `sudo`, after a `cd` a write of `codex/coven`, `codex/requirements.toml` or
+  `codex/*.toml` in any folder (and any of the three in an MCP text), a write that names `codex`
+  on a line or in an MCP text with both a `..` path and a path below `/etc`
+  (`cp /etc/hosts ../codex/`), and after a `cd` the guard cannot follow a removal of any folder
+  named `etc`. For Codex's settings files:
+  `git add */*.toml` or `**/*.toml`, an MCP search pattern `**/*.toml`,
+  `git add .codex hooks/hooks.json` or `.codex/rules hooks/hooks.json`, and a read through
+  `${CODEX_HOME:-...}` (`cat "${CODEX_HOME:-$HOME/.codex}/config.toml"`, also `ls` and `grep`), as
+  through `${CLAUDE_CONFIG_DIR:-...}`; so is a write of any other file there
+  (`${CODEX_HOME:-$HOME/.codex}/notes.md`).
 - More false positives for the user folder, kept on purpose since they fail closed:
   - an MCP tool's repo-relative path that names `.claude` (github's `path=".claude/CLAUDE.md"`,
     serena's `relative_path=".claude/agents"`): the guard cannot tell the server's root, which
@@ -623,8 +661,9 @@ With it doctor says `best effort`, because this stays open:
   `/etc`.
 - coven's config and the memory store with its `guard.json` and approvals. They are your files, and a
   session outside the sandbox can write them.
-- A Codex started with another `HOME`, as in `HOME=/tmp/x codex exec hi`, also from a session with a
-  role. Its hook reads coven's config from that folder, so the guard can be off in it.
+- A Codex started with another `HOME`, as in `HOME=/tmp/x codex exec hi`. Its hook reads coven's
+  config from that folder, so the guard can be off in it. A session with a role is refused `codex`,
+  but not a program that starts Codex under another name.
 - The checkout that prints the install command. The command holds the hashes of that checkout's
   files, so it proves that nothing changed after doctor read them, not that they were good. Run
   doctor from a coven you trust.
@@ -655,11 +694,14 @@ requirements file makes Codex refuse every call of every user: remove the file f
   seconds.
 - With `danger-full-access` nothing keeps a session from writing the store, coven's config, the
   Codex home or the hook of the plugin. The guard still judges the calls it sees.
-- A session started with `COVEN_SESSION_ROLE=pm` may still run these, and a later release closes them:
-  `codex exec --disable hooks`, `codex features disable hooks`, `codex plugin remove`,
-  `codex plugin marketplace remove`, `codex mcp add`, `codex queue`, and a write to a project's
-  `.codex/config.toml` or to `/etc/codex`. In any session, a read of `$CODEX_HOME/auth.json` is let
-  through too.
+- The guard refuses a session with a role `codex` by that name, and the npm package `@openai/codex`.
+  A program that starts Codex under another name gets through: a copy of the binary or a link to it,
+  or an IDE that holds its own. So do the forms that get through for `claude`: a package runner's
+  own command (`pnpm exec codex`, `npm exec codex`, `pnpm dlx codex`), a name set earlier in the
+  line (`c=codex; $c exec hi`, an alias) and `find -exec`.
+- The other way round, it refuses a session with a role some lines that only name the folder or
+  coven's subcommand, as it does for `claude`: `python3 -m pytest tests/codex` or
+  `sh -c 'coven codex doctor'`. `uv run pytest tests/codex` and `coven codex doctor` pass.
 - A session with a role that is resumed or forked without `COVEN_SESSION_ROLE` is a plain one: the
   role is in the environment only.
 - The guard runs the first `git` of its `PATH` to read `guard.json` and the approvals: in Claude Code
@@ -717,8 +759,11 @@ requirements file makes Codex refuse every call of every user: remove the file f
 
 - `coven codex setup --undo` leaves the rules file, the managed copy, and Codex's trust entries in
   `config.toml`. It prints how to remove the first two.
-- The production guard in Claude Code does not protect the Codex home (`CODEX_HOME`, by default
-  `~/.codex`). It refuses `coven codex setup` to a project manager, not other writes there.
+- In Claude Code the production guard keeps a project manager from `coven codex setup` and from
+  writes of `config.toml` and `hooks.json`, in the Codex home (`CODEX_HOME`, by default `~/.codex`)
+  and in any `.codex` folder. It does not protect the rest of that home, such as the plugin cache
+  and the rules files. It does not protect a project's `.codex/rules` either, on Claude Code or on
+  Codex.
 - Role files inherit the parent's sandbox and approval settings. The explorer and the reviewer are
   told not to edit; nothing enforces it.
 - While any other marketplace in the Codex configuration is broken, `codex plugin marketplace list`

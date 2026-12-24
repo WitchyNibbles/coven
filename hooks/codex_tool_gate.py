@@ -274,7 +274,7 @@ def _restricted_refusal(payload: Mapping[str, object]) -> str | None:
     if prod_guard.off_reason(config) is not None:
         return None
     with _own_state(payload, ()):
-        codex_home = os.path.abspath(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"))
+        codex_home = os.path.abspath(prod_guard.codex_home())
         os.environ[CLAUDE_HOME] = codex_home
         now = datetime.now(UTC)
         for call in _for_codex_home(payload, codex_home):

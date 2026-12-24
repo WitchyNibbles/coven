@@ -39,8 +39,9 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   words at a fixed place. The user folder has no token (a `.claude` token would refuse writes in a
   repo's own `.claude/worktrees/`, where Claude Code keeps its worktrees); it is found by path,
   glob, a `cd` into it or a holder write (`rm -rf ~`), and it is checked last, so a settings or
-  plugins refusal names its own zone. In Bash the `plugins/` folder and the user folder may be read
-  and their scripts run (READ_COMMANDS, `find` without actions, a printing `sed` and its operands by
+  plugins refusal names its own zone. In Bash the `plugins/` folder, the user folder and the two
+  Codex places below may be read and their scripts run (READ_COMMANDS, `find` without actions, a
+  printing `sed` and its operands by
   a folder variable bound at the start of the line, `bash` or python with a script, a program by its
   path, `~/...` included, a lone `S=<dir>` used only there, a pipe into PIPE_FILTERS or a sed that
   only prints, and a read at the end of a pipeline whatever feeds it); any other use of it counts
@@ -82,6 +83,13 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   folder beside the payload's transcript, but not that one's `subagents/`, nor the folders
   themselves, nor a copy or unpacking into the session folder itself. Read, Grep and Glob stay
   allowed;
+- write Codex's settings (`config.toml` and `hooks.json` in CODEX_HOME or `~/.codex`, and in any
+  folder's `.codex/`) or anything under `/etc/codex`, the managed hook's folder: the first can switch
+  hooks off in the next session. The same tools and Bash texts count as above, but Bash may read
+  both (`cat`, `ls`, `grep`): Codex has no Read tool. Any other program that names one is refused,
+  also when it only reads. A plain name after a `cd` is read as the second when a word written
+  from `/` names `/etc` (`cd /etc`, `env -C /etc`), or a path below it beside a `..` one
+  (`cd /etc/ssl && rm ../codex/x`), so `codex/etc` in a project is not;
 - change COVEN_SESSION_ROLE: set, unset, export or declare it, or read into it. Reading it is
   allowed, but only a read that expands to the value, never to the name: a `printenv` word,
   `$NAME`, `${NAME}`, `${#NAME}`, `${NAME:-x}` and the other defaults, trims, replacements, case
@@ -97,14 +105,16 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   refused (`_name_patterns`). The rule catches a direct or
   accidental change of the role, not a change through a name built at run time
   (`X=COVEN_SESSION; unset ${X}_ROLE`);
-- start `claude` (`claude --version`, `claude -v` alone and a plugin check excepted: `claude
-  plugin validate|test` with literal words and no option but `--strict`, which needs no session,
-  where nothing else on the line could redefine `claude` or take its output; `_plugin_check_spans`.
-  Every other `claude plugin` command stays refused) or run its package. A local file named like
-  the package (`claude-code.d.ts`, `claude-code-guard.js`) is only text in a word of a command
-  that prints (`_printing_commands`) on a line with no `$`, backtick, `<` or unquoted
+- start `claude` or `codex` (`claude --version`, `claude -v`, `codex --version` alone excepted,
+  and for `claude` alone a plugin check: `claude plugin validate|test` with literal words and no
+  option but `--strict`, which needs no session, where nothing else on the line could redefine
+  `claude` or take its output; `_plugin_check_spans`. Every other `claude plugin` command stays
+  refused) or run their packages, `claude-code` and `@openai/codex`. A local file named like
+  claude's package (`claude-code.d.ts`, `claude-code-guard.js`) is only text in a word of a
+  command that prints (`_printing_commands`) on a line with no `$`, backtick, `<` or unquoted
   parenthesis (`_file_name_words`); written to a file, piped to a shell, `xargs` or a writer, or
-  captured, it may become a command, so it stays refused;
+  captured, it may become a command, so it stays refused. Codex's package is matched by its
+  scoped name, since `codex` alone is a common word, and no local file is excepted for it;
 - run `coven approve`, `coven setup`, `coven codex setup`, `coven memory adopt|init|save|sync`,
   or `coven` with a subcommand the guard cannot tell;
 - run a remote CLI (ssh, scp, rsync, psql, curl and the like) whose host is not written out in the
@@ -138,14 +148,14 @@ too (MEMORY_SEARCH), for every session: the searches worth making name a live sy
 plainly, with words the shell does not expand, no pipe, redirection or assignment, on a line that
 writes no file and where every other command is inert; any other search is read whole. The checks
 that read the command as written still see its words: `coven memory search claude-code` is refused
-(`_claude_code_rule`).
+(`_package_rule`).
 
 A write into a folder that holds a zone (`rm -rf ~/.claude`, `rsync -a x/ ~/`, `tar -C ~ -xf`,
 `cp -r x/coven ~/.config/`, `cd ~ && cp -r x/.claude .`) is refused as a write to the zone: it can
 replace the hooks as well as an edit can. A zone named only as the source of a copy, or listed, is
 a read and stays allowed. The zone variables (`$HOME`, `$CLAUDE_CONFIG_DIR`, `$XDG_CONFIG_HOME`,
-`$CLAUDE_PLUGIN_ROOT`, plain, quoted or braced) are read with the hook's value and with their
-default, since the command may run under others.
+`$CLAUDE_PLUGIN_ROOT`, `$CODEX_HOME`, plain, quoted or braced) are read with the hook's value and
+with their default, since the command may run under others.
 
 Known limits of the restricted rules: a path built in code (`python3 -c "...'~/cov'+'en-memory'"`)
 is not read; in the user folder's zone a written `${...}`, `$X` or `$(...)` that may lead there
@@ -183,7 +193,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
-from typing import Literal, NamedTuple, NoReturn, Protocol, TextIO, TypedDict, TypeGuard
+from typing import Final, Literal, NamedTuple, NoReturn, Protocol, TextIO, TypedDict, TypeGuard
 
 # `-I` leaves this folder off sys.path, so put it there for the modules found so.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -456,8 +466,11 @@ ENV, SPLIT_LETTER, SPLIT_STRING = "env", "S", "split-string"  # `env -S 'cmd arg
 # parallel's argument separators: the words after one are its inputs, and maybe its commands.
 INPUT_SOURCES: frozenset[str] = _WRAPPER_COMMANDS.INPUT_SOURCES
 PLACEHOLDER, PLACEHOLDER_WORD = "{}", "_"
-# claude as a whole word: not `.claude`, `claude-code-guide` or `claude_x`.
-CLAUDE_WORD = re.compile(r"(?<![\w.-])claude(?![\w.-])")
+# The programs that start a session, which a restricted session may not start: a new session would
+# leave the one the guard judges.
+STARTED_PROGRAMS: Final = ("claude", "codex")
+# Each as a whole word: not `.claude`, `claude-code-guide` or `codex_x`.
+PROGRAM_WORDS = {name: re.compile(rf"(?<![\w.-]){name}(?![\w.-])") for name in STARTED_PROGRAMS}
 # `npx @anthropic-ai/claude-code`. Searched in the command without its data parts (a commit message,
 # a PR body, a search pattern), so that `--body "... https://claude.com/claude-code"` passes.
 CLAUDE_PACKAGE = "claude-code"
@@ -480,8 +493,11 @@ WORD_FEEDERS = frozenset("$`<")
 # What may stand beside a search for a file name: a child process, `cd`, `pwd`, and `test` or `[`,
 # which only test the file (`_only_child_processes`).
 FILE_SEARCH_BUILTINS = INERT_BUILTINS | {"test", "["}
-# The plain version queries start no session: the start-claude rule skips them, and only them.
-CLAUDE_VERSION_QUERIES = (("claude", "--version"), ("claude", "-v"))
+# Codex's package, by its scoped name: `codex` alone is a common word. No local file is set aside
+# for it, as CLAUDE_CODE_FILE does for claude's.
+CODEX_PACKAGE = "@openai/codex"
+# The plain version queries start no session: the start rule skips them, and only them.
+VERSION_QUERIES = (("claude", "--version"), ("claude", "-v"), ("codex", "--version"))
 # `claude plugin validate|test PATH...` reads a plugin's folder and starts no session (the docs: it
 # needs no session, sign-in or network). Only `--strict` is let through as an option: `validate`
 # also has `--json`, which stays refused too. Any other `claude plugin` command (`install`,
@@ -637,6 +653,12 @@ CLAUDE_FOLDER = ".claude"
 SETTINGS_FILES = ("settings.json", "settings.local.json")
 PLUGINS_FOLDER = "plugins"
 PLUGIN_ENTRIES = ("cache", "marketplaces", "data", "installed_plugins.json")
+# Codex's home, the settings files it reads there and in every project, and the machine folder
+# that holds coven's managed hook, with what coven puts at its top.
+CODEX_FOLDER = ".codex"
+CODEX_SETTINGS_FILES = ("config.toml", "hooks.json")
+CODEX_MANAGED = Path("/etc/codex")
+CODEX_MANAGED_ENTRIES = ("requirements.toml", "coven")
 # Claude Code's user folder as a whole, and its state file in the home folder: what sits at the top
 # of the folder, for a bare `*` before one after a cd.
 CLAUDE_JSON = ".claude.json"
@@ -827,7 +849,10 @@ LOOP_SETTERS = NAME_SETTERS | {
 }
 # Variables that can name a zone, and what a session may have set them to instead of the hook's
 # own value: the default of each (the plugin root is a folder under the plugins folder).
-ZONE_VARIABLES = ("HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT", "XDG_CONFIG_HOME")
+ZONE_VARIABLES = (
+    *("HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT", "XDG_CONFIG_HOME"),
+    "CODEX_HOME",
+)
 # Expansions in a written word whose value is a folder the guard cannot pin: the current folder
 # where it does not know it, the last one, the directory stack (`~-`, `~1`), and a zone variable
 # or CLAUDE_JOB_DIR read with an operator (`${HOME%/}`, `${CLAUDE_JOB_DIR:-x}`). A plain zone
@@ -1446,11 +1471,11 @@ def _split_env_strings(words: Sequence[str]) -> list[str]:
     return split
 
 
-def _runs_claude(segment: str) -> bool:
-    """Whether one simple command runs claude, maybe through wrappers such as `sudo -u me`.
+def _runs_command(segment: str, program: str) -> bool:
+    """Whether one simple command runs `program`, maybe through wrappers such as `sudo -u me`.
     Quotes and backslashes are dropped as the shell drops them."""
     words = _split_env_strings(_unquoted(segment).split())
-    return any(_basename(words[index]) == "claude" for index in _command_candidates(words))
+    return any(_basename(words[index]) == program for index in _command_candidates(words))
 
 
 def _backtick_segment(before: str, fed: bool, run: str, inside: bool) -> tuple[str, bool]:
@@ -1652,30 +1677,33 @@ def _head_runs_stdin(words: Sequence[str], fed: bool) -> bool:
     return _runs_its_input(names, head)
 
 
-def _names_claude(text: str) -> bool:
-    """Whether claude is a whole word in `text`, quotes dropped or not."""
-    return bool(CLAUDE_WORD.search(text) or CLAUDE_WORD.search(_unquoted(text)))
+def _names_program(text: str, program: str) -> bool:
+    """Whether `program` is a whole word in `text`, quotes dropped or not."""
+    word = PROGRAM_WORDS[program]
+    return bool(word.search(text) or word.search(_unquoted(text)))
 
 
-def _looks_up_claude(segment: str) -> bool:
-    """Whether one simple command looks claude up (`which claude`, `command -v claude`)."""
+def _looks_up(segment: str, program: str) -> bool:
+    """Whether one simple command looks `program` up (`which claude`, `command -v codex`)."""
     names = [_basename(word) for word in _unquoted(segment).split()]
     lookup = next((index for index, name in enumerate(names) if name in LOOKUPS), None)
-    return lookup is not None and "claude" in names[lookup + 1 :]
+    return lookup is not None and program in names[lookup + 1 :]
 
 
-def _view_starts_claude(text: str) -> bool:
-    """Whether a simple command in `text` runs claude; or a lookup of claude sits next to a
+def _view_starts(text: str, program: str) -> bool:
+    """Whether a simple command in `text` runs `program`; or a lookup of it sits next to a
     substitution, which can put its path in command position (`$(which claude) -p`, or through a
-    variable), while a bare lookup passes; or claude is a word in a text where a shell runs what
-    stdin holds (`echo 'claude -p' | sh`)."""
+    variable), while a bare lookup passes; or `program` is a word in a text where a shell runs what
+    stdin holds (`echo 'codex exec hi' | sh`)."""
     segments = COMMAND_SPLIT.split(text)
-    if any(_runs_claude(segment) for segment in segments):
+    if any(_runs_command(segment, program) for segment in segments):
         return True
     substitutes = any(opener in text for opener in SUBSTITUTIONS)
-    if substitutes and any(_looks_up_claude(segment) for segment in segments):
+    if substitutes and any(_looks_up(segment, program) for segment in segments):
         return True
-    return _names_claude(text) and any(_runs_stdin(seg, fed) for seg, fed in _fed_segments(text))
+    return _names_program(text, program) and any(
+        _runs_stdin(segment, fed) for segment, fed in _fed_segments(text)
+    )
 
 
 def _redirects_apart(text: str) -> str:
@@ -1696,14 +1724,14 @@ def _command_views(command: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys((*views, *map(_redirects_apart, (*views, *plain)))))
 
 
-def _starts_claude(command: str) -> bool:
-    """Whether `command` starts claude in any of its views (`_command_views`)."""
-    return any(_view_starts_claude(view) for view in _command_views(command))
+def _starts(command: str, program: str) -> bool:
+    """Whether `command` starts `program` in any of its views (`_command_views`)."""
+    return any(_view_starts(view, program) for view in _command_views(command))
 
 
 def programs(command: str) -> Iterator[tuple[str, ...]]:
     """The words of a Bash command that it may run as a program, each with the word after it, read
-    as `_starts_claude` reads them, with the redirects and without. Every word counts where a
+    as `_starts` reads them, with the redirects and without. Every word counts where a
     shell runs what stdin holds. For codex_tool_gate.py."""
     for view in _command_views(_bash_text(command).code):
         for segment in COMMAND_SPLIT.split(view):
@@ -1716,10 +1744,10 @@ def programs(command: str) -> Iterator[tuple[str, ...]]:
 
 
 def _is_version_query(command: str) -> bool:
-    """Whether the whole command is `claude --version` or `claude -v`, on one line."""
+    """Whether the whole command is one of VERSION_QUERIES, on one line."""
     words = tuple(command.split())
     one_line = tuple(LINE_BLANKS.split(command.strip(" \t\n")))
-    return words in CLAUDE_VERSION_QUERIES and one_line == words
+    return words in VERSION_QUERIES and one_line == words
 
 
 class _Written(Protocol):
@@ -2723,6 +2751,45 @@ def _settings_zone() -> _Zone:
     )
 
 
+def codex_home() -> Path:
+    """Codex's home folder: CODEX_HOME, or `~/.codex`."""
+    configured = os.environ.get("CODEX_HOME")
+    return Path(os.path.abspath(configured)) if configured else Path.home() / CODEX_FOLDER
+
+
+def _codex_settings_zone() -> _Zone:
+    """Codex's settings files, the user's and any project's: they can switch its hooks off. Codex
+    has no Read tool, so Bash may read them (`cat`); any other program that names one is
+    refused."""
+    folders = tuple(dict.fromkeys((codex_home(), Path.home() / CODEX_FOLDER)))
+    return _Zone(
+        tuple(folder / name for folder in folders for name in CODEX_SETTINGS_FILES),
+        "Codex's settings files",
+        "codex-settings",
+        frozenset(f"{CODEX_FOLDER}/{name}" for name in CODEX_SETTINGS_FILES),
+        frozenset(CODEX_SETTINGS_FILES),
+        (),
+        (CODEX_FOLDER, *(folder.name for folder in folders)),
+        tuple((CODEX_FOLDER, name) for name in CODEX_SETTINGS_FILES),
+        writes_only=True,
+    )
+
+
+def _codex_managed_zone() -> _Zone:
+    """The folder of the managed hook, which belongs to root and runs in every Codex session. Bash
+    may read it: doctor tells a person to look there."""
+    return _Zone(
+        (CODEX_MANAGED,),
+        f"Codex's managed hooks ({CODEX_MANAGED})",
+        "codex-managed",
+        frozenset({str(CODEX_MANAGED)}),
+        frozenset({CODEX_MANAGED.name}),
+        CODEX_MANAGED_ENTRIES,
+        (str(CODEX_MANAGED.parent),),
+        writes_only=True,
+    )
+
+
 def _plugins_zone() -> _Zone:
     """Claude Code's plugins folder: it holds the installed hooks themselves, and the skills'
     own scripts, which a session runs by path. Bash may read and run what it holds."""
@@ -3005,6 +3072,8 @@ def _zones(store: Path) -> tuple[_Zone, ...]:
         _store_zone(store),
         _config_zone(),
         _settings_zone(),
+        _codex_settings_zone(),
+        _codex_managed_zone(),
         _plugins_zone(),
         _claude_folder_zone(),
     )
@@ -3045,39 +3114,90 @@ def _part_names_zone(
     (`*/.git/HEAD`, `*/systems/...`), not for `rm -rf *`, `*/node_modules` or `*/*.py`. In a
     heredoc body a component with no literal character (`[a-z]*`, `?*`) is as loose as a bare `*`
     and is read the same way. A zone named by a common word (`coven`) counts a component that can
-    be its name only when the text also names the folder that holds it, or an entry follows."""
+    be its name only when the text also names the folder that holds it, or an entry follows
+    (a bare `*` as that entry: `_rooted_folder_may_hold`)."""
+
+    def bare(component: str) -> bool:
+        return _has_no_literal(component) if in_body else set(component) == {"*"}
+
     part = parts[index]
-    wildcard = _has_no_literal(part) if in_body else set(part) == {"*"}
-    entry_next = any(_matches_any(zone.entries, after) for after in parts[index + 1 : index + 2])
-    if wildcard:
+    entry_next = any(
+        _matches_any(zone.entries, after)
+        and (not bare(after) or parent_named or _rooted_folder_may_hold(parts[:index], zone))
+        for after in parts[index + 1 : index + 2]
+    )
+    if bare(part):
         return entry_next
     return _matches_any(zone.globs, part) and (parent_named or entry_next)
 
 
-def _names_parent(words: Iterable[str], zone: _Zone) -> bool:
-    """Whether some word of the text can name a folder that holds the zone (`~/.config`)."""
-    return any(
-        fnmatch.fnmatchcase(parent, part)
-        for word in words
-        for part in word.split("/")
-        if part
-        for parent in zone.parents
+def _rooted_folder_may_hold(before: Sequence[str], zone: _Zone) -> bool:
+    """Whether the components before the zone's name allow a bare `*` after it to be one of its
+    entries, when nothing names the holding folder. A folder written from `/` (`/etc`) has to be
+    the component right before (`etc/codex/*`, `*/codex/*`): `codex/*` is a project's own folder.
+    A zone held by a plain name has no such condition."""
+    rooted = [os.path.basename(parent) for parent in zone.parents if os.path.isabs(parent)]
+    return not rooted or any(
+        fnmatch.fnmatchcase(name, component) for name in rooted for component in before[-1:]
     )
+
+
+def _names_parent(words: Iterable[str], zone: _Zone) -> bool:
+    """Whether some word of the text can name a folder that holds the zone (`~/.config`), or the
+    words can climb to one written from `/` (`_climbs_to`)."""
+    words = tuple(words)
+    return any(_may_name_folder(word, parent) for word in words for parent in zone.parents) or any(
+        _climbs_to(words, parent) for parent in zone.parents if os.path.isabs(parent)
+    )
+
+
+def _climbs_to(words: Sequence[str], folder: str) -> bool:
+    """Whether a relative word goes up with `..` while the text names a path below the folder,
+    where it can go up from (`cd /etc/ssl && rm ../codex/*`, `env -C /etc/ssl ...`). Only the
+    start of such a path that has as many parts as the folder is compared with it: every folder
+    above a deep path, spelled out, costs time with the square of its depth."""
+    paths = [path for word in words for path in _word_paths(word)]
+    goes_up = any(".." in path.split("/") for path in paths if not path.startswith(("/", "~", "$")))
+    if not goes_up:
+        return False
+    depth = len(Path(folder).parts)
+    named = (Path(os.path.normpath(path)).parts for path in paths if os.path.isabs(path))
+    return any(
+        len(parts) > depth and fnmatch.fnmatchcase(folder, str(Path(*parts[:depth])))
+        for parts in named
+    )
+
+
+def _may_name_folder(word: str, folder: str) -> bool:
+    """Whether a word can name a holding folder: a name by any component of the word, a folder
+    written from `/` (`/etc`) only by that path (`cd /etc`, `--chdir=/etc`, not `codex/etc`)."""
+    if os.path.isabs(folder):
+        return any(
+            os.path.isabs(path) and fnmatch.fnmatchcase(folder, os.path.normpath(path))
+            for path in _word_paths(word)
+        )
+    return any(fnmatch.fnmatchcase(folder, part) for part in word.split("/") if part)
 
 
 def _relative_glob_names_zone(words: Sequence[str], zone: _Zone, *, in_body: bool = False) -> bool:
     """A relative glob, or for a zone with a holding folder a plain name, with a component that
     can be the zone's own folder: after a `cd` (or `env -C`, `git -C`, `find`) the session cwd no
-    longer tells where a relative path points."""
+    longer tells where a relative path points. For a holding folder written from `/`, a word is
+    also read as where it ends up (`etc/ssl/../codex` is `etc/codex`)."""
     parent_named = not zone.parents or _names_parent(words, zone)
+    rooted = any(os.path.isabs(parent) for parent in zone.parents)
     for word in words:
         if word.startswith(("/", "~", "$")):
             continue
         if not zone.parents and not GLOB_CHARS.intersection(word):
             continue
-        parts = [part for part in word.split("/") if part not in ("", ".", "..")]
+        spellings = (word, os.path.normpath(word)) if rooted else (word,)
         if any(
             _part_names_zone(parts, index, zone, in_body=in_body, parent_named=parent_named)
+            for parts in (
+                [part for part in spelling.split("/") if part not in ("", ".", "..")]
+                for spelling in spellings
+            )
             for index in range(len(parts))
         ):
             return True
@@ -3497,6 +3617,7 @@ def _default_value(name: str) -> str:
         "CLAUDE_CONFIG_DIR": str(home / CLAUDE_FOLDER),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "CLAUDE_PLUGIN_ROOT": str(claude_dir().joinpath(PLUGINS_FOLDER, *PLUGIN_ROOT_DEFAULT)),
+        "CODEX_HOME": str(home / CODEX_FOLDER),
     }[name]
 
 
@@ -4115,7 +4236,7 @@ class _Where(NamedTuple):
 
 def _text_reaches(text: str, where: _Where, zone: _Zone, *, glob_text: str | None = None) -> bool:
     """Whether a command-like text reaches the zone as written or with its variables expanded
-    each way (`${CLAUDE_CONFIG_DIR}`, `$XDG_CONFIG_HOME`, `$HOME`, `$CLAUDE_PLUGIN_ROOT`).
+    each way (ZONE_VARIABLES: `${CLAUDE_CONFIG_DIR}`, `$HOME`, `$CODEX_HOME`...).
     `glob_text` is the same text as its glob checks read it (`_globbing_code`); by default the
     text itself."""
     return any(
@@ -6464,7 +6585,7 @@ def _file_name_words(command: str) -> list[tuple[int, int]]:
     ]
 
 
-def _joins_the_package(command: str, code: str) -> bool:
+def _joins_the_package(command: str, code: str, package: str) -> bool:
     """Whether a word the shell gives to a command holds the package's name once its quotes and
     backslashes are dropped (`npx @anthropic-ai/claude"-code"`): the shell joins the pieces. Each
     word is read in `code` (the same text with its data and file names blanked), so a message or a
@@ -6472,24 +6593,28 @@ def _joins_the_package(command: str, code: str) -> bool:
     that way."""
     commands = _scanned_commands(command)
     if commands is None:
-        return CLAUDE_PACKAGE in _unquoted(code)
+        return package in _unquoted(code)
     return any(
-        CLAUDE_PACKAGE in _unquoted(code[word.start : word.end])
+        package in _unquoted(code[word.start : word.end])
         for each in commands
         for word in each.words
     )
 
 
-def _claude_code_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
-    """The package's name in the code text, as written or joined by the shell from quotes and
-    backslashes (`_joins_the_package`); a file name set aside (`_file_name_words`) must not hide a
-    package written that way beside it."""
+def _package_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
+    """The name of claude's or codex's package in the code text, as written or joined by the shell
+    from quotes and backslashes (`_joins_the_package`). For claude's, a file name set aside
+    (`_file_name_words`) must not hide a package written that way beside it."""
     command = _bash(call).command
-    code = _blank(_without_data(command), _file_name_words(command))
-    if CLAUDE_PACKAGE in code or _joins_the_package(command, code):
-        return Refused(
-            f"{PREFIX} a '{role}' session cannot run {CLAUDE_PACKAGE}; ask the GM", "installer"
-        )
+    code = _without_data(command)
+    for package, read in (
+        (CLAUDE_PACKAGE, _blank(code, _file_name_words(command))),
+        (CODEX_PACKAGE, code),
+    ):
+        if package in read or _joins_the_package(command, read, package):
+            return Refused(
+                f"{PREFIX} a '{role}' session cannot run {package}; ask the GM", "installer"
+            )
     return None
 
 
@@ -6563,18 +6688,24 @@ def _without_plugin_checks(command: str, code: str) -> str:
     return _blank(code, _plugin_check_spans(command))
 
 
-def _start_claude_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
-    """A claude start in the code text: data on an inert line (a note's heredoc, a commit
-    message) starts nothing, and neither does the plain version query or a plugin check
-    (`claude plugin validate|test`, blanked before the text is read)."""
+def _start_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
+    """A start of one of STARTED_PROGRAMS in the code text: data on an inert line (a note's
+    heredoc, a commit message) starts nothing, and neither does a plain version query or, for
+    claude alone, a plugin check (`claude plugin validate|test`, blanked before the text is
+    read)."""
     bash = _bash(call)
     if _is_version_query(bash.command):
         return None
-    if _starts_claude(_without_plugin_checks(bash.command, bash.code)):
-        return Refused(
-            f"{PREFIX} a '{role}' session cannot start claude sessions; ask the GM to start one",
-            "claude-start",
-        )
+    for program in STARTED_PROGRAMS:
+        code = bash.code
+        if program == "claude":
+            code = _without_plugin_checks(bash.command, code)
+        if _starts(code, program):
+            return Refused(
+                f"{PREFIX} a '{role}' session cannot start {program} sessions;"
+                " ask the GM to start one",
+                f"{program}-start",
+            )
     return None
 
 
@@ -6788,12 +6919,14 @@ def _zone_rule(call: Call, store: Path, role: str, _now: datetime) -> Refused | 
 
 
 # A restricted session's Bash checks, in order: the first refusal wins. New checks are new rules.
+# The coven writer rule stands before the start rule, which reads the `codex` of `coven codex setup`
+# as a start in several forms (`env -i coven codex setup`): the writer rule says what it does.
 BASH_RULES: tuple[Rule, ...] = (
     _role_variable_rule,
-    _claude_code_rule,
-    _start_claude_rule,
-    _remote_host_rule,
+    _package_rule,
     _coven_writer_rule,
+    _start_rule,
+    _remote_host_rule,
     _zone_rule,
 )
 
