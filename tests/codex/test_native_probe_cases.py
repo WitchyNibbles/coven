@@ -4,6 +4,7 @@ Each passes when the stand-in does what Codex did, and fails when the stand-in b
 case is there to show.
 """
 
+import os
 import pwd
 import shlex
 import sys
@@ -13,7 +14,9 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from support import REPO, load_module
+from support import REPO, load_module, neutral_hook
+
+from coven.proc import run_reaped
 
 STAND_IN = REPO / "tests/codex/fake_codex.py"
 BUBBLEWRAP = REPO / "tests/codex/fake_bwrap.py"
@@ -46,6 +49,16 @@ def run_probe(
     # The stand-ins come first and nothing of the caller's PATH stays: no real codex is found.
     monkeypatch.setenv("PATH", f"{programs}:/usr/bin:/bin")
     monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    scratch_store = probe._scratch_store
+
+    def store_that_sees_no_ancestors(session: object) -> tuple[Path, Path]:
+        # The store's hook looks for a role in every process above it, this pytest included, which
+        # no environment built for a case hides. It still refuses a role in its own environment.
+        store, remote = scratch_store(session)
+        neutral_hook(store)
+        return store, remote
+
+    monkeypatch.setattr(probe, "_scratch_store", store_that_sees_no_ancestors)
     cases = probe.CASES
 
     def run(fault: str, names: Sequence[str]) -> tuple[int, list[str]]:
@@ -350,6 +363,17 @@ def test_the_probe_does_not_start_where_a_managed_file_would_decide_the_cases(
     assert code == 1
     (line,) = lines
     assert line.startswith(f"FAIL setup: {file} is there")
+
+
+def test_the_cases_run_under_a_parent_with_a_role() -> None:
+    """A test run from a session with a role has the variable in a process above every case."""
+    case = "test_a_case_fails_when_codex_does_not_behave[guard-pm-store:patch-unwritten]"
+    argv = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"{__file__}::{case}"]
+
+    env = {**os.environ, "COVEN_SESSION_ROLE": "pm"}
+    done = run_reaped(argv, timeout=120, cwd=REPO, env=env)
+
+    assert done.returncode == 0, done.stdout
 
 
 def test_every_case_has_a_way_to_fail(probe: ModuleType) -> None:
