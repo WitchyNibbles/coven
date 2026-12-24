@@ -90,11 +90,11 @@ any tool that has no background sessions.
 5. Run `coven doctor`. If it warns that messages between sessions may be held, say so in one line.
    With a guard on, read its `guard refusals` line too: the last five refusals, newest first, each
    with the time, the role, the system or rule and the command. A refusal is the guard working, not
-   a problem. One about a command's form never comes back to you. One about the action (a
-   production target, a secret, a write to a protected place) that has no `BLOCKED`, `QUESTION` or
-   `PROD-STEP` from its PM may be a PM that went around it: ask that PM about it (`coven guard
-   explain` shows the rule that refused it). If it says the store's
-   pre-commit hook is older than coven's (coven now ships hook version 4), run `coven memory init`
+   a problem. One about a command's form never comes back to you. One about the action (production,
+   a secret, an approval, a write to a protected place, a session start, a merge or a push it may not
+   make) that has no `BLOCKED`, `QUESTION` or `PROD-STEP` from its PM may be a PM that went around
+   it: ask that PM about it (`coven guard explain` shows the rule that refused it). If it says the
+   store's pre-commit hook is older than coven's (coven now ships hook version 4), run `coven memory init`
    so `coven memory sync` can push again; a guarded store never pushes, so this matters only for a
    store with no guard.
 6. Ask what to work on (Asking the user). When the records hold work the user handed over that is
