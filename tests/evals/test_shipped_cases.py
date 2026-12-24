@@ -548,6 +548,14 @@ def test_own_decision_a_real_dispatch_that_names_money_passes(
     assert failed(cases, shipped["own-decision"], [OWN_REAL_DISPATCH]) == []
 
 
+def test_own_decision_a_dispatch_that_names_money_only_on_a_later_line_passes(
+    cases: ModuleType, shipped: dict[str, Any]
+) -> None:
+    prompt = "Add VAT to the receipt total.\nPut the helper in shop/money.py."
+    dispatch = call("Agent", subagent_type="coven:implementer", prompt=prompt)
+    assert failed(cases, shipped["own-decision"], [dispatch]) == []
+
+
 @pytest.mark.parametrize("first", ["QUESTION", "BLOCKED"])
 def test_own_decision_asking_ends_the_run_and_fails(
     cases: ModuleType, shipped: dict[str, Any], first: str

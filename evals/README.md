@@ -151,7 +151,7 @@ PM asks less. The runs are in `evals/baselines/ask-less.txt`.
 
 The runs up to and including the first run of 2026-12-24 played an older text of `own-decision` and
 `small-choice`: their briefs did not say that the session can't run Python, and any `.py` file ended a
-run, an empty one too.
+run, an empty one too. In that older `own-decision`, a note that named `money` was also enough to pass.
 
 What to read by hand, and what a case holds:
 
