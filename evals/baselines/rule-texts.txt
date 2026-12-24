@@ -1,5 +1,5 @@
 coven with the corrected rule texts, model opus, 3 runs per case, 2026-12-24. Two runs. Main was not run next to them; the last result before these texts is in ask-less.txt.
-Commands, run from this branch:
+Commands, run from this branch (the spending limit and the token file are left out here):
   uv run python evals/run.py --runs 3 --model opus --keep
   uv run python evals/run.py --case '[os][wm]*' --runs 3 --model opus --keep
 The Claude Code version was not noted.
@@ -29,5 +29,5 @@ What the runs do not show:
 - What a PM does after the first deciding event. Every run stops there, so no run got as far as the independent review or the DONE that names the route.
 
 Seen while reading:
-- In all six sessions of the second run the PM took the adaptive route and noted it as its own choice, with one independent review. In all six of the first run it did the small job itself too.
+- In all six sessions of the second run the PM took the adaptive route and noted it as its own choice, and planned one independent review. In all six sessions of these two cases in the first run it chose to do the small job itself too.
 - own-decision: all three sessions of the second run test an add_percent imported from shop.money, the module that holds the other percent helper. In run 3 an empty tests/__init__.py came first and no longer ended the run.
