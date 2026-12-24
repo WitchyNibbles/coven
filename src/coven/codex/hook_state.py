@@ -37,14 +37,15 @@ class HookState:
     variables: Mapping[Path, tuple[str, ...]]  # names Codex sets for commands, never their values
 
 
-def expected_keys(package: Path) -> tuple[str, ...]:
-    """The key Codex gives each hook of the packaged plugin."""
+def expected_keys(package: Path, script: str = "") -> tuple[str, ...]:
+    """The key Codex gives each hook of the packaged plugin, or each whose command names `script`."""
     events = json.loads((package / HOOKS).read_text(encoding="utf-8"))["hooks"]
     return tuple(
         f"{PLUGIN}:{HOOKS.as_posix()}:{_snake(event)}:{group_number}:{handler_number}"
         for event, groups in events.items()
         for group_number, group in enumerate(groups)
-        for handler_number in range(len(group["hooks"]))
+        for handler_number, handler in enumerate(group["hooks"])
+        if not script or script in handler["command"]
     )
 
 

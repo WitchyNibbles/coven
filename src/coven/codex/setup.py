@@ -39,6 +39,7 @@ MINIMUM: Final = (0, 179, 0)
 UNDO: Final = "coven codex setup --undo --yes"
 NO_RECORD: Final = "No Coven native Codex ownership record; nothing to undo"
 GUARD_EVENT: Final = ":pre_tool_use:"  # in the key of the hook that judges a call
+ROLE_HOOK: Final = "codex_session.py"  # the start hook that writes down the role of a session
 UNGUARDED: Final = "Guarded production: unsupported"
 BEST_EFFORT: Final = "Guarded production: best effort, see docs/known-gaps.md"
 GUARD_SKIPPED_BY: Final = (
@@ -753,27 +754,31 @@ class _Hooks:
     """Why sessions would not get what each hook of the plugin gives, one line per reason."""
 
     memory: list[str]
+    roles: list[str]
     guard: list[str]
     state: HookState | None  # None when Codex did not say
 
 
 def _plugin_hooks(home: Path, package: Path) -> _Hooks:
-    memory, guard = [], []
+    memory, roles, guard = [], [], []
     if python := store_rules.python_problem():  # the hooks start with the pinned PATH
         until = f"until the first one there is {store_rules.PYTHON_NEEDED}"
         memory.append(f"{python}; the hook skips the memory block {until}")
+        roles.append(f"{python}; no role is recorded {until}")
         guard.append(f"{python}; the guard hook refuses every call {until}")
     try:
         expected = hook_state.expected_keys(package)
+        recorders = hook_state.expected_keys(package, ROLE_HOOK)
         state = hook_state.load(home, (home, Path.cwd()))
     except CovenError as error:
         silent = f"Codex did not say which hooks it runs: {error}"
-        return _Hooks([*memory, silent], [*guard, silent], None)
+        return _Hooks([*memory, silent], [*roles, silent], [*guard, silent], None)
     guards = [key for key in expected if GUARD_EVENT in key]
-    others = [key for key in expected if GUARD_EVENT not in key]
+    others = [key for key in expected if key not in guards and key not in recorders]
     memory += hook_state.problems(state, others)
+    roles += hook_state.problems(state, recorders)
     guard += hook_state.problems(state, guards)
-    return _Hooks(memory, guard, state)
+    return _Hooks(memory, roles, guard, state)
 
 
 def _guard_report(hooks: _Hooks, package: Path, *, shell_is_safe: bool) -> tuple[list[str], bool]:
@@ -959,10 +964,14 @@ def doctor() -> int:
                 f"no git in {store_rules.SEARCHED}, so the memory block names the project by its "
                 "folder"
             )
+        if hooks.roles:
+            print("\n".join(["Session roles: not recorded", *hooks.roles]))
+        else:
+            print("Session roles: recorded in sessions started from now on")
         sandbox = _sandbox_report(home)
         guard_lines, unguarded = _guard_report(hooks, package, shell_is_safe=sandbox.shell_is_safe)
         print("\n".join([*sandbox.lines, *guard_lines]))
     except (OSError, UnicodeDecodeError) as error:
         raise CovenError(f"native Codex doctor failed: {error}") from error
     print("Persistent GM/PM: unsupported")
-    return 1 if hooks.memory or sandbox.failed or unguarded else 0
+    return 1 if hooks.memory or hooks.roles or sandbox.failed or unguarded else 0

@@ -171,6 +171,10 @@ resumed or forked without the variable, and so do its subagents. `/clear` and `/
 start another, empty session, which has the limits only when `codex` was started with
 the variable.
 
+`coven codex doctor` prints `Session roles: recorded in sessions started from now
+on` when Codex will run that hook. Otherwise it prints `Session roles: not
+recorded` with the reasons, and exits 1.
+
 A plain session that you resume with the variable gets the limits, and keeps them
 once the role is in its file. The hook writes it there when the session goes on. If
 that did not happen, the guard writes it at the first call. When coven cannot write

@@ -46,7 +46,7 @@ class FakeCodex:
         self.malformed: list[str] | None = None
         self.cli_version = "codex-cli 0.179.0"
         self.trust = "trusted"
-        self.trusts: dict[str, str] = {}  # of one event, in place of `trust`
+        self.trusts: dict[str, str] = {}  # of one event or one handler, in place of `trust`
         self.other_hooks: list[dict[str, object]] = []
         self.requirements: dict[str, object] | None = None
         self.variables: dict[str, dict[str, str]] = {}  # per folder
@@ -167,7 +167,10 @@ class FakeCodex:
         self.hook_folders.append(folders)
         hooks = [
             {"key": f"{PLUGIN}:hooks/hooks.json:{event}:0:{n}", "enabled": True, "eventName": name}
-            | {"trustStatus": self.trusts.get(event, self.trust), "command": "python3 x"}
+            | {
+                "trustStatus": self.trusts.get(f"{event}:0:{n}", self.trusts.get(event, self.trust)),
+                "command": "python3 x",
+            }
             for event, name, handlers in (
                 ("session_start", "sessionStart", 2),
                 ("pre_tool_use", "preToolUse", 1),
@@ -1378,6 +1381,8 @@ def test_undo_dry_run_without_a_record_says_there_is_nothing_to_undo(
 
 ACTIVE = "Shared memory: active in sessions started from now on"
 INACTIVE = "Shared memory: not active"
+ROLES_RECORDED = "Session roles: recorded in sessions started from now on"
+ROLES_UNRECORDED = "Session roles: not recorded"
 UNSUPPORTED = "Persistent GM/PM: unsupported"
 GUARD_INACTIVE = "Guard hook: not active"
 GUARD_ACTIVE = "Guard hook: active in sessions started from now on, but it can be skipped"
@@ -1409,6 +1414,46 @@ def test_doctor_reports_active_shared_memory(
     assert native.hook_folders == [[str(native.home.resolve()), str(Path.cwd())]]
 
 
+def test_doctor_reports_that_session_roles_are_recorded(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert ROLES_RECORDED in lines
+    assert ROLES_UNRECORDED not in lines
+
+
+def test_doctor_reports_a_problem_of_the_role_hook_apart_from_the_memory(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.trusts = {"session_start:0:0": "untrusted"}  # the role hook is the first of the two
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert lines[lines.index(ROLES_UNRECORDED) + 1].startswith("session_start: not reviewed")
+    assert ROLES_RECORDED not in lines
+    assert ACTIVE in lines
+    assert INACTIVE not in lines
+
+
+def test_a_problem_of_the_memory_hook_leaves_the_roles_recorded(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.trusts = {"session_start:0:1": "untrusted"}
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert lines[lines.index(INACTIVE) + 1].startswith("session_start: not reviewed")
+    assert ROLES_RECORDED in lines
+
+
 def test_doctor_fails_until_the_hooks_are_reviewed(
     native: FakeCodex, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1437,7 +1482,9 @@ def test_doctor_fails_when_codex_does_not_answer(
 
     assert code == 1
     assert INACTIVE in lines
-    assert f"Codex did not say which hooks it runs: {native.no_app_server}" in lines
+    silent = f"Codex did not say which hooks it runs: {native.no_app_server}"
+    assert lines[lines.index(ROLES_UNRECORDED) + 1] == silent
+    assert silent in lines
     assert lines[-1] == UNSUPPORTED
 
 
@@ -1461,6 +1508,7 @@ def test_doctor_fails_without_a_new_enough_python3_in_the_pinned_folders(
         f"the first python3 in {store_rules.SEARCHED} is not 3.12 or later, or there is none; the "
         "hook skips the memory block until the first one there is 3.12 or later"
     ) in lines
+    assert "no role is recorded" in lines[lines.index(ROLES_UNRECORDED) + 1]
 
 
 @pytest.mark.parametrize("there", [True, False], ids=["git", "no git"])
