@@ -168,7 +168,9 @@ class FakeCodex:
         hooks = [
             {"key": f"{PLUGIN}:hooks/hooks.json:{event}:0:{n}", "enabled": True, "eventName": name}
             | {
-                "trustStatus": self.trusts.get(f"{event}:0:{n}", self.trusts.get(event, self.trust)),
+                "trustStatus": self.trusts.get(
+                    f"{event}:0:{n}", self.trusts.get(event, self.trust)
+                ),
                 "command": "python3 x",
             }
             for event, name, handlers in (
