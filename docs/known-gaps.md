@@ -672,6 +672,10 @@ With it doctor says `best effort`, because this stays open:
   `staff` on Debian), a member can add code that runs in the hook.
 - The shell that starts the hook: see "What runs outside the sandbox" below.
 
+The copy also writes a small file per session in the home of every user of the machine. A person who
+never installed coven gets a project manager's limits when they resume a session that is older than
+the copy; a new session does not have them.
+
 An older copy keeps its older rules, so doctor reports `Guarded production: unsupported` and fails
 until the copy has the files of the coven that runs. Without the folder `/etc/codex/coven`, the
 requirements file makes Codex refuse every call of every user: remove the file first.
@@ -716,6 +720,8 @@ requirements file makes Codex refuse every call of every user: remove the file f
   with `danger-full-access` nothing does.
 - coven never deletes a role on record. A session without one, such as any from before coven kept
   them, gets a project manager's limits when you resume it, though you never gave it a role.
+- In a home on a filesystem without hard links coven cannot record a plain session, so each session
+  there warns at the start and has a project manager's limits.
 - The guard runs the first `git` of its `PATH` to read `guard.json` and the approvals: in Claude Code
   that is the session's `PATH`, on Codex the fixed one of both hooks (`/opt/homebrew/bin`,
   `/usr/local/bin`, `/usr/bin`, `/bin`). Nobody checks who owns that `git` or its folder, and a

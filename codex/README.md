@@ -108,7 +108,10 @@ The hook comes in two forms:
   a terminal.
 - The managed copy in `/etc/codex`, which belongs to root and needs no review. It
   runs for every user of the machine, whatever the flags and configs say, and
-  switches terminals off.
+  switches terminals off. It also writes a small file per session in the home of
+  every one of them. A person who never installed coven gets a project manager's
+  limits when they resume a session that is older than the copy; a new session does
+  not have them.
 
 coven never runs `sudo`. `coven codex doctor` prints the command that installs the
 managed copy, with the hashes of the files in it. Read it and run it yourself. It
