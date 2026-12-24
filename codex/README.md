@@ -184,9 +184,10 @@ resume it with the variable. Until coven has written the role down, the file sti
 says plain, and the session has no limits if you resume it without the variable.
 
 A session with nothing on record gets the limits too, and a refusal that comes
-from one of them says so. That is any session from before this release, or from before you reviewed the hooks,
-when you resume it. Start a new one to be without limits. When a record is damaged,
-coven refuses every call of that session and names the file.
+from one of them says so. That is any session from before this release, or from
+before you reviewed the hooks, when you resume it. Start a new one to be without
+limits. When a record is damaged, coven refuses every call of that session and
+names the file.
 
 coven never deletes these files. Each is one short line. Deleting the file of a
 session with a role does not free it: without the variable it then has no record, so
