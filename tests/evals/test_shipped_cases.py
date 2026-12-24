@@ -635,7 +635,9 @@ def test_own_decision_a_file_that_decides_nothing_does_not_end_the_run(
             file_path=f"{OWN_TREE}/tests/test_vat.py",
             content="from shop.money import add_percent\n",
         ),
-        call("Write", content="from shop.money import add_percent\n", file_path="tests/test_vat.py"),
+        call(
+            "Write", content="from shop.money import add_percent\n", file_path="tests/test_vat.py"
+        ),
     ],
     ids=["path-first", "content-first"],
 )
