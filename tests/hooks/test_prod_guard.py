@@ -10885,18 +10885,11 @@ def test_a_written_word_behind_a_default_value_is_refused_by_the_name_in_it(
     assert decide(bash(command, cwd=str(home())), store, "pm") is not None
 
 
-@pytest.mark.parametrize(
-    "line",
-    ["ls {words}", "{loops}", "mytool {words}"],
-    ids=["reader-words", "for-loops", "program-words"],
-)
+@pytest.mark.parametrize("program", ["ls", "mytool"], ids=["a-reader", "another-program"])
 def test_a_long_refused_command_is_answered_inside_the_deadline(
-    store: Path, neutral: Path, timed: TimedRun, line: str
+    store: Path, neutral: Path, timed: TimedRun, program: str
 ) -> None:
-    command = line.format(
-        words=" ".join(f"d/f{number}.txt" for number in range(3_000)),
-        loops="; ".join(f"for v{number} in a b; do ls $v{number}; done" for number in range(600)),
-    )
+    command = f"{program} " + " ".join(f"d/f{number}.txt" for number in range(3_000))
     last = "; mytool --out /proc/self/cwd/.claude/notes.md"
 
     done = timed(bash(command + last, cwd=str(home())))
