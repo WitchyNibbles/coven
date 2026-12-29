@@ -79,8 +79,24 @@ TABLE: Final = [
     *SKILL_NAMES,
     *(_entry(rf"\b([Tt]he) {name} tool\b", rf"\1 `{tool}` tool") for name, tool in TOOLS.items()),
     _entry(r"\bTask(?:Create|Update)\b", "todowrite"),
-    # The model comes from the profile config, not from a role's default.
-    _entry(r"\bthe role's default \(Sonnet\)", "the agent's configured model"),
+    # The `subagent` tool has no effort: the model comes from the profile config, and a dispatch
+    # may name another one.
+    _entry(r"^( *)effort: \[EFFORT\b", r"\1model: [MODEL"),
+    _entry(r"`\[EFFORT\]`", "`[MODEL]`"),
+    _entry(
+        r"\blow, medium or high, per\b",
+        "leave out for the agent's configured model, or name one per",
+    ),
+    _entry(r"\bat a higher effort\b", "with a more capable model"),
+    _entry(
+        r"\bSet the Agent tool's `effort`: `low` for a routine review, `medium` for a risky",
+        "Leave `model` out for a routine review; name a more capable one for a risky",
+    ),
+    _entry(
+        r"\bwithout an `effort` parameter the role's default\b",
+        "with no `model` named the agent's configured model",
+    ),
+    _entry(r"\bno model and no effort\b", "no model"),
     _entry(r"\brole's default\b", "agent's configured model"),
 ]
 
@@ -98,6 +114,7 @@ FORBIDDEN: Final = [
         r"subagent_type",
         r"ToolSearch",
         r"TaskList",
+        r"`effort`|\beffort (?:`|(?:low|medium|high)\b)",
         r"\b(?:coven|superpowers):[a-z][\w-]*",
     )
 ]

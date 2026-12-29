@@ -35,11 +35,11 @@ PRE_TOOL_USE_TOOLS = "Read|Grep|Glob|Bash|Write|Edit|NotebookEdit|MultiEdit"
 SESSION_START_MATCHER = "startup|resume|clear|compact|fork"
 ROOT = "${CLAUDE_PLUGIN_ROOT}"
 
-# name -> (model, effort, disallowedTools), the spec's "Agents" table.
+# name -> (model, effort, disallowedTools). The dispatcher raises the effort for a harder task.
 AGENT_TABLE = {
     "explorer": ("haiku", "medium", "Write, Edit, NotebookEdit"),
-    "implementer": ("sonnet", "high", "Agent"),
-    "reviewer": ("sonnet", "high", "Write, Edit, NotebookEdit"),
+    "implementer": ("opus", "low", "Agent"),
+    "reviewer": ("opus", "low", "Write, Edit, NotebookEdit"),
     "final-reviewer": ("opus", "high", "Write, Edit, NotebookEdit"),
     "project-manager": ("opus", "high", "AskUserQuestion"),
 }
@@ -295,6 +295,31 @@ def test_agent_frontmatter_models(name: str) -> None:
     assert fields["disallowedTools"] == disallowed
     assert set(fields) <= SUPPORTED_AGENT_KEYS
     assert body.strip()
+
+
+# The folders whose text tells an agent which model to use, the rendered copies included.
+AGENT_TEXTS = (
+    "agents",
+    "hooks",
+    "skills",
+    "instructions",
+    "opencode/overrides",
+    "opencode/content",
+    "codex/overrides",
+    "codex/content",
+)
+
+
+@pytest.mark.parametrize("folder", AGENT_TEXTS)
+def test_no_agent_text_names_sonnet(folder: str) -> None:
+    files = [path for path in (REPO / folder).rglob("*") if path.is_file()]
+    assert files
+    named = [
+        str(path.relative_to(REPO))
+        for path in files
+        if "sonnet" in path.read_text(encoding="utf-8", errors="replace").lower()
+    ]
+    assert named == []
 
 
 TASK_TOOLS = ("TaskCreate", "TaskUpdate", "TaskList")

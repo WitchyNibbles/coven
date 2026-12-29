@@ -3,7 +3,7 @@ name: coven-requesting-code-review
 description: Use when completing tasks, implementing major features, or before merging to verify work meets requirements
 ---
 
-<!-- Adapted from obra/superpowers @ bb92a77 (MIT), see LICENSE and the repo's NOTICE. coven changes: reviews use the plugin agents `reviewer` and `final-reviewer`; reviewers re-run targeted checks and verify `.coven/check.py` receipts; routine reviews leave the model out (the reviewer's default), final whole-branch reviews name no model. -->
+<!-- Adapted from obra/superpowers @ bb92a77 (MIT), see LICENSE and the repo's NOTICE. coven changes: reviews use the plugin agents `reviewer` and `final-reviewer`; reviewers re-run targeted checks and verify `.coven/check.py` receipts; final whole-branch reviews name no model. -->
 
 # Requesting Code Review
 
@@ -34,7 +34,7 @@ HEAD_SHA=$(git rev-parse HEAD)
 
 **2. Dispatch code reviewer subagent:**
 
-Dispatch a `reviewer` subagent (`agent: "reviewer"`), never `general-purpose`, filling the template at [code-reviewer.md](code-reviewer.md). A routine review runs on the reviewer's default model. A final whole-branch review dispatches the `final-reviewer` role (`agent: "final-reviewer"`) and names no model: the role carries the most capable model at effort high.
+Dispatch a `reviewer` subagent (`agent: "reviewer"`), never `general-purpose`, filling the template at [code-reviewer.md](code-reviewer.md). Leave `model` out for a routine review; name a more capable one for a risky or subtle diff; with no `model` named the agent's configured model applies. A final whole-branch review dispatches the `final-reviewer` role (`agent: "final-reviewer"`) and names no model: the agent's configured model applies.
 
 **Placeholders:**
 - `{DESCRIPTION}` - Brief summary of what you built

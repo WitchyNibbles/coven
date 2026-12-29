@@ -3,7 +3,7 @@ name: subagent-driven-development
 description: Use when executing implementation plans with independent tasks in the current session
 ---
 
-<!-- Adapted from obra/superpowers @ bb92a77 (MIT), see LICENSE and the repo's NOTICE. coven changes: roles are the plugin agents `coven:implementer`, `coven:reviewer` and `coven:final-reviewer`; reviewers re-run targeted checks and verify `.coven/check.py` receipts; routine reviews leave the model out (the reviewer's default), final whole-branch reviews use `coven:final-reviewer` and name no model. -->
+<!-- Adapted from obra/superpowers @ bb92a77 (MIT), see LICENSE and the repo's NOTICE. coven changes: roles are the plugin agents `coven:implementer`, `coven:reviewer` and `coven:final-reviewer`; reviewers re-run targeted checks and verify `.coven/check.py` receipts; the dispatcher sets the effort per task and leaves the model out, final whole-branch reviews use `coven:final-reviewer` and name neither. -->
 
 # Subagent-Driven Development
 
@@ -78,7 +78,7 @@ digraph process {
         "Spec ✅ and quality approved?" [shape=diamond];
         "Finding conflicts with plan text?" [shape=diamond];
         "Rule on the conflict, ledger the ruling" [shape=box];
-        "Fix round R of 5: R≤3 resume implementer; R≥4 fresh implementer, more capable model" [shape=box];
+        "Fix round R of 5: R≤3 resume implementer; R≥4 fresh implementer, effort high" [shape=box];
         "Dispatch scoped re-review (./re-review-prompt.md)" [shape=box];
         "All findings addressed?" [shape=diamond];
         "R = 5?" [shape=diamond];
@@ -106,13 +106,13 @@ digraph process {
     "Spec ✅ and quality approved?" -> "Append completion to ledger, mark todo complete" [label="yes"];
     "Spec ✅ and quality approved?" -> "Finding conflicts with plan text?" [label="no"];
     "Finding conflicts with plan text?" -> "Rule on the conflict, ledger the ruling" [label="yes"];
-    "Rule on the conflict, ledger the ruling" -> "Fix round R of 5: R≤3 resume implementer; R≥4 fresh implementer, more capable model";
-    "Finding conflicts with plan text?" -> "Fix round R of 5: R≤3 resume implementer; R≥4 fresh implementer, more capable model" [label="no"];
-    "Fix round R of 5: R≤3 resume implementer; R≥4 fresh implementer, more capable model" -> "Dispatch scoped re-review (./re-review-prompt.md)";
+    "Rule on the conflict, ledger the ruling" -> "Fix round R of 5: R≤3 resume implementer; R≥4 fresh implementer, effort high";
+    "Finding conflicts with plan text?" -> "Fix round R of 5: R≤3 resume implementer; R≥4 fresh implementer, effort high" [label="no"];
+    "Fix round R of 5: R≤3 resume implementer; R≥4 fresh implementer, effort high" -> "Dispatch scoped re-review (./re-review-prompt.md)";
     "Dispatch scoped re-review (./re-review-prompt.md)" -> "All findings addressed?";
     "All findings addressed?" -> "Append completion to ledger, mark todo complete" [label="yes"];
     "All findings addressed?" -> "R = 5?" [label="no"];
-    "R = 5?" -> "Fix round R of 5: R≤3 resume implementer; R≥4 fresh implementer, more capable model" [label="no - next round"];
+    "R = 5?" -> "Fix round R of 5: R≤3 resume implementer; R≥4 fresh implementer, effort high" [label="no - next round"];
     "R = 5?" -> "Adjudicate each open finding" [label="yes - breaker trips"];
     "Adjudicate each open finding" -> "Any load-bearing finding?";
     "Any load-bearing finding?" -> "Rule and continue; stop only if every path forward is a guess" [label="yes"];
@@ -190,45 +190,29 @@ implementation.
 
 ## Model Selection
 
-Use the least powerful model that can handle each role to conserve cost and increase speed.
+The implementer and both reviewer roles run on Opus. What changes with the task is the effort.
 
-**Mechanical implementation tasks** (isolated functions, clear specs, 1-2 files): use a fast, cheap model. Most implementation tasks are mechanical when the plan is well-specified.
+**Set the Agent tool's `effort` on every `coven:implementer` and `coven:reviewer` dispatch, and
+leave `model` out.** The tool takes an effort only when the user or a skill asks for it by name.
+This skill asks for it, for each task:
 
-**Integration and judgment tasks** (multi-file coordination, pattern matching, debugging): use a standard model.
+- `low`: a routine task, a transcription task (the plan holds the complete code), a routine task
+  review or re-review.
+- `medium`: a task with design judgment, integration across many files, or a review of a risky or
+  subtle diff, such as a concurrency change.
+- `high`: from fix round 4 on, the fresh implementer that takes over from one that got stuck.
 
-**Architecture and design tasks**: use the most capable available model.
-The final whole-branch review is one of these — it dispatches the `final-reviewer` role
-(`subagent_type: "coven:final-reviewer"`) and names no model. The role carries the most capable
-model at effort high; the `coven:reviewer` role defaults to a lower tier, so a final review sent
-to it would not get one.
+If the Agent tool of your version has no `effort`, the role's own default applies.
 
-**Review tasks**: choose the model with the same judgment, scaled to the
-diff's size, complexity, and risk. A routine task review leaves the model out
-and runs on the reviewer role's own default; a subtle concurrency change
-names a more capable model. Scoped re-reviews of small fix diffs take a
-cheap-to-mid tier.
+The final whole-branch review dispatches the `final-reviewer` role
+(`subagent_type: "coven:final-reviewer"`) and names neither model nor effort: the role carries
+effort `high`, and `coven:reviewer` defaults to `low`. The explorer names neither too.
 
-**Fix-loop escalation (rounds 4-5)**: use a model at least one tier above
-the implementer that got stuck.
+Never dispatch an implementer as `general-purpose`: it would inherit your session's model and
+lose the role's rules.
 
-**Dispatch with `subagent_type: "coven:implementer"` and pass `model` only to depart from its
-default** (Sonnet): up for rounds 4-5 and design tasks, down for transcription work. A review
-(`coven:reviewer` or `coven:final-reviewer`) leaves the model out too: the role's own default
-applies. Never dispatch an implementer as `general-purpose` with no model: it would inherit your
-session's model — often the most capable and most expensive — which silently defeats this section.
-
-**Turn count beats token price.** Wall-clock and context cost scale with how
-many turns a subagent takes, and the cheapest models routinely take 2-3× the
-turns on multi-step work — costing more overall. Use a mid-tier model as the
-floor for reviewers and for implementers working from prose descriptions.
-When the task's plan text contains the complete code to write, the
-implementation is transcription plus testing: use the cheapest tier for
-that implementer. Single-file mechanical fixes also take the cheapest tier.
-
-**Task complexity signals (implementation tasks):**
-- Touches 1-2 files with a complete spec → cheap model
-- Touches multiple files with integration concerns → standard model
-- Requires design judgment or broad codebase understanding → most capable model
+**Turn count matters.** Wall-clock and context cost grow with the turns a subagent takes. An
+effort too low for the task comes back as extra turns and fix rounds.
 
 ## The Task Loop
 
@@ -324,12 +308,12 @@ Implementer subagents report one of four statuses. Handle each appropriately:
 **NEEDS_CONTEXT:** The implementer needs information that wasn't provided. Provide the missing context and re-dispatch.
 
 **BLOCKED:** The implementer cannot complete the task. Assess the blocker:
-1. If it's a context problem, provide more context and re-dispatch with the same model
-2. If the task requires more reasoning, re-dispatch with a more capable model
+1. If it's a context problem, provide more context and re-dispatch at the same effort
+2. If the task requires more reasoning, re-dispatch at a higher effort
 3. If the task is too large, break it into smaller pieces
 4. If the plan itself is wrong, rule on the correction, ledger it, and re-dispatch with the ruling carried in the dispatch
 
-**Never** ignore an escalation or force the same model to retry without changes. If the implementer said it's stuck, something needs to change.
+**Never** ignore an escalation or force a retry without changes. If the implementer said it's stuck, something needs to change.
 
 ### 3. Review the task
 
@@ -420,12 +404,12 @@ choices. If your harness cannot send another message to a live subagent,
 dispatch a fresh implementer carrying the brief path, the report-file path,
 and the findings — the report file is the persistent memory either way.
 
-**Rounds 4-5 — dispatch a fresh implementer on a more capable model** (per
+**Rounds 4-5 — dispatch a fresh implementer at effort `high`** (per
 Model Selection), with the brief path, the report-file path, the open
 findings, the `## Known traps` lines, and this framing: "A prior implementer attempted this task
 [N] times; you own it now. Read the report file for what was tried." A loop
 that survives three resumes usually means the implementer cannot see its
-own problem — fresh eyes and a capability bump in one move.
+own problem — fresh eyes and more effort in one move.
 
 **Every round, either way:** the implementer fixes, commits, re-runs the
 check on the tests covering the amended code, appends its fix report to the same report file,
@@ -491,7 +475,7 @@ The final whole-branch review gets a package too: run
 branch started from, e.g. `git merge-base main HEAD`) and include the
 printed path in the final review dispatch, so the final reviewer reads
 one file instead of re-deriving the branch diff with git commands. Dispatch
-the `coven:final-reviewer` role (`subagent_type: "coven:final-reviewer"`) and name no model, as
+the `coven:final-reviewer` role (`subagent_type: "coven:final-reviewer"`) and name neither model nor effort, as
 Model Selection says, using the template of `coven:requesting-code-review`,
 [code-reviewer.md](../requesting-code-review/code-reviewer.md), which
 requires the full-mode check receipt for the branch HEAD. Point it at
@@ -607,7 +591,7 @@ Re-reviewer: Missing progress reporting — ADDRESSED (src/recovery.js:41).
 ...
 
 [After all tasks]
-[Run review-package PLAN_FILE MERGE_BASE HEAD; dispatch the final code review on the `coven:final-reviewer` role, no model named]
+[Run review-package PLAN_FILE MERGE_BASE HEAD; dispatch the final code review on the `coven:final-reviewer` role, no model or effort named]
 Final reviewer: All requirements met. Deferred minors triaged: none block merge.
 
 [Delete this plan's workspace — the record now lives in git]

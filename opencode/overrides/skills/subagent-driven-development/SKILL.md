@@ -1,4 +1,4 @@
-<!-- opencode override of skills/subagent-driven-development/SKILL.md sha256:40338f7321d559c14db75552509e8a3d0b02742d03c08351dea0d8c4c4b88e22 -->
+<!-- opencode override of skills/subagent-driven-development/SKILL.md sha256:15a14cbb9dfb89bb4cb486178059bfc403dd470972b33c9b14b8dd8d2e59aa50 -->
 ---
 name: subagent-driven-development
 description: Use when executing implementation plans with independent tasks in the current session
@@ -192,46 +192,23 @@ implementation.
 
 ## Model Selection
 
-Use the least powerful model that can handle each role to conserve cost and increase speed.
+Each agent runs on its configured model (`agents.<agent id>.model` in the profile config). The
+`subagent` tool has no effort setting, so the one thing you can change for a task is `model`:
 
-**Mechanical implementation tasks** (isolated functions, clear specs, 1-2 files): use a fast, cheap model. Most implementation tasks are mechanical when the plan is well-specified.
+- Leave `model` out for a routine task, a transcription task (the plan holds the complete code), a
+  routine task review or re-review.
+- Name a more capable model for a task with design judgment, integration across many files, a
+  review of a risky or subtle diff, such as a concurrency change, and the fresh implementer from
+  fix round 4 on. If the profile has no more capable model, leave `model` out.
 
-**Integration and judgment tasks** (multi-file coordination, pattern matching, debugging): use a standard model.
+The final whole-branch review dispatches the `final-reviewer` agent (`agent: "final-reviewer"`)
+and names no model: that agent's configured model applies. The explorer names none either.
 
-**Architecture and design tasks**: use the most capable available model.
-The final whole-branch review is one of these — it dispatches the `final-reviewer` agent
-(`agent: "final-reviewer"`) and names no model. That agent's configured model is the most capable
-one in the profile; the `reviewer` agent's configured model is a lower tier, so a final review sent
-to it would not get one.
+Never dispatch an implementer under any other agent id: it would run on that agent's own model or
+your session's, and lose the agent's rules.
 
-**Review tasks**: choose the model with the same judgment, scaled to the
-diff's size, complexity, and risk. A routine task review leaves the model out
-and runs on the `reviewer` agent's configured model; a subtle concurrency change
-names a more capable model. Scoped re-reviews of small fix diffs take a
-cheap-to-mid tier.
-
-**Fix-loop escalation (rounds 4-5)**: use a model at least one tier above
-the implementer that got stuck.
-
-**Dispatch with `agent: "implementer"` and pass `model` only to depart from the agent's
-configured model** (`agents.implementer.model` in the profile config): up for rounds 4-5 and design
-tasks, down for transcription work. A review (`agent: "reviewer"` or `agent: "final-reviewer"`)
-leaves the model out too: the agent's configured model applies. Never dispatch an implementer
-under any other agent id: it would run on that agent's own model or your session's — often the
-most capable and most expensive — which silently defeats this section.
-
-**Turn count beats token price.** Wall-clock and context cost scale with how
-many turns a subagent takes, and the cheapest models routinely take 2-3× the
-turns on multi-step work — costing more overall. Use a mid-tier model as the
-floor for reviewers and for implementers working from prose descriptions.
-When the task's plan text contains the complete code to write, the
-implementation is transcription plus testing: use the cheapest tier for
-that implementer. Single-file mechanical fixes also take the cheapest tier.
-
-**Task complexity signals (implementation tasks):**
-- Touches 1-2 files with a complete spec → cheap model
-- Touches multiple files with integration concerns → standard model
-- Requires design judgment or broad codebase understanding → most capable model
+**Turn count matters.** Wall-clock and context cost grow with the turns a subagent takes. A model
+too weak for the task comes back as extra turns and fix rounds.
 
 ## The Task Loop
 

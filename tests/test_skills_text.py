@@ -339,6 +339,17 @@ def test_sdd_scripts_are_run_through_the_skill_directory_variable() -> None:
         assert "the path the controller gives you" in (SDD / name).read_text(encoding="utf-8")
 
 
+def test_the_dispatcher_sets_the_effort_and_not_the_model() -> None:
+    section = body("subagent-driven-development").split("## Model Selection\n")[1].split("\n## ")[0]
+    assert "Set the Agent tool's `effort`" in section
+    for level in ("low", "medium", "high"):
+        assert f"- `{level}`:" in section
+    for name in ("implementer-prompt.md", "task-reviewer-prompt.md", "re-review-prompt.md"):
+        template = (SDD / name).read_text(encoding="utf-8")
+        assert re.search(r"^  effort: \[EFFORT ", template, re.MULTILINE), name
+        assert not re.search(r"^  model:", template, re.MULTILINE), name
+
+
 def test_manager_keeps_the_no_guard_flow_and_asks_the_user_every_time() -> None:
     lowered = body("manager").lower()
     assert "only on a yes" in lowered

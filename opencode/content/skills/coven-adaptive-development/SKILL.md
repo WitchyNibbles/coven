@@ -56,7 +56,7 @@ of the combined result.
 
 Use `explorer` for bounded investigation, `implementer` for delegated implementation,
 `reviewer` for independent task review and `final-reviewer` for final branch review,
-with the existing role and model choices. Delegate only work with a concrete expected result.
+with the existing role and dispatch choices. Delegate only work with a concrete expected result.
 
 ## Complete the work
 

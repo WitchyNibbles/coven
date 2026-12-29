@@ -208,11 +208,13 @@ def task_digest(task: Task) -> str:
 
 
 def _efforts(agents: Path) -> dict[str, str]:
-    """The effort of each role, as its file says; the PM's is the one the harness gives."""
+    """The default effort of each role, as its file says: a dispatch may name another one. The PM's
+    is the one the harness gives its session."""
     found = {}
     for file in sorted(agents.glob("*.md")):
         effort = re.search(r"^effort: *(\S+)", file.read_text(encoding="utf-8"), re.MULTILINE)
-        found[f"effort_{file.stem}"] = effort[1] if effort else ""
+        found[f"default_effort_{file.stem}"] = effort[1] if effort else ""
+    found.pop("default_effort_project-manager", None)
     return found | {"effort_project-manager": PM_EFFORT}
 
 

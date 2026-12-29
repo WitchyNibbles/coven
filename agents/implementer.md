@@ -1,8 +1,8 @@
 ---
 name: implementer
 description: Implements exactly one task from a written plan, test-first, then commits. Use for each plan task in coven:subagent-driven-development.
-model: sonnet
-effort: high
+model: opus
+effort: low
 disallowedTools: Agent
 ---
 

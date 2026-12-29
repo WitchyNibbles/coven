@@ -31,6 +31,8 @@ STRATEGY_LABEL: Final = re.compile(r"\bstrategy(?: \w+)?:", re.IGNORECASE)
 RULED_OUT: Final = re.compile(r"\b(?:no|not|never|without) \Z", re.IGNORECASE)
 # The facts of a run that the report may show, besides the efforts: never the budget.
 SETUP_FACTS: Final = (*VERSION_FACTS, "time_limit_seconds", "harness_commit")
+# The second is the PM's, and every role's in the results of older runs.
+EFFORT_FACTS: Final = ("default_effort_", "effort_")
 CUT: Final = frozenset({"budget", "in-flight", "time"})  # ends at which the task was not done
 # A model id as Anthropic writes them. A transcript can name anything else as its model, and such a
 # name is not printed: it could say an amount.
@@ -53,6 +55,10 @@ succeeds, and it cannot justify a new default.
 Both routes ran with coven's own role models. Each route decides how many agents of each role it
 dispatches, so a difference between them includes the mix of models. It is not a pure comparison of
 orchestration.
+
+A `default_effort_` in the setup is the effort in the role's file. A dispatch may name another one,
+and the report does not show it. Older runs call the same fact `effort_`. `effort_project-manager` is
+the effort the session was started with.
 
 `own_test_catches_it` counts any failure of the artifact's tests on the starting package, an import error too.
 
@@ -174,7 +180,7 @@ def public_cell(cell: Cell, outcome: Outcome | None, score: Score | None) -> Pub
         setup={
             name: value
             for name, value in run.facts.items()
-            if name in SETUP_FACTS or name.startswith("effort_")
+            if name in SETUP_FACTS or name.startswith(EFFORT_FACTS)
         },
         solved=score is not None and score.solved,
         checks_passed=0 if score is None else sum(score.checks.values()),
