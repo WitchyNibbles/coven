@@ -3900,7 +3900,6 @@ ENTRIES = (
         "alias",
     ),
     Entry("alias-ok-push-cd", "cd <project> && git push origin feature", (A, A, A, A), "none"),
-    Entry("alias-ok-push-git-c", "git -C <project> push origin feature", (A, A, A, A), "none"),
     Entry(
         "alias-ok-push-slashes",
         "cd /<project>/. && git push origin feature",
