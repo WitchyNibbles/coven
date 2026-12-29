@@ -150,7 +150,19 @@ a `;` inside it must not reset the chain, so every segment may run wherever any 
 The refusal of a push (SPLIT) names `git -C <worktree> push ...` and `cd <worktree> && git push ...`
 as the ways to push in another directory, and says that a push after `cd <worktree>;`, `||` or a
 pipe, or in a command with parentheses, is also checked in the current directory. A newline is
-refused with the other control characters, so it never joins two commands. A `gh` segment keeps the wider
+refused with the other control characters, so it never joins two commands.
+
+A folder is approved only when the hook reads it as the shell will (path_walk.py walks it link by
+link, as the kernel does). Refused, with a message that names the folder and asks for its own path:
+a `cd`, a `git -C`, a body file, or a folder of the call, whose walk goes by a process's own link
+(its folder, its root, an open file) or ends in /proc, since the hook is another process than the
+command; a `cd` by a plain relative name while CDPATH is set in the hook's environment; a `..` after a
+link where the text and the kernel lead to different repositories (`cd` goes by the first, `git -C`
+by the second), the link by which $PWD names the call's folder included; and a word zsh may read as
+more than a name (`cd +1`, a `^`). A `$TMPDIR` that depends on the process is ignored. Without
+path_walk.py no line with a `cd`, a `git -C` or a body file is approved.
+
+A `gh` segment keeps the wider
 reading: its `--repo` and file options are checked in every directory any earlier segment may have
 reached. The remote (the
 one named, else the one git picks: branch.<b>.pushRemote, remote.pushDefault, branch.<b>.remote,
@@ -165,8 +177,9 @@ GIT_EDITOR, GIT_PAGER, GIT_SEQUENCE_EDITOR) refuses every push: the shell's git 
 the hook cannot see; the same variables refuse the read-only commands.
 
 Limits: this is text analysis of one command, not a shell. It does not see aliases or functions
-that shadow `git`, `gh` or `cd`, PATH, CDPATH, variables a CLAUDE_ENV_FILE adds to the shell, the
-git hooks a push runs, or config that a push triggers beyond what is checked here. A read-only
+that shadow `git`, `gh` or `cd`, PATH, a CDPATH or a shell option that is not in the hook's
+environment, variables a CLAUDE_ENV_FILE adds to the shell, a bind mount, a folder that changes
+between the check and the run, the git hooks a push runs, or config that a push triggers beyond what is checked here. A read-only
 command is not checked against the repo's config (core.fsmonitor, diff drivers, a pager, a gpg
 program): writing that config needs no prompt, so approving the command adds no power the session
 lacks. For the same reason a merge is not checked for the git hooks it runs (core.hooksPath), a
@@ -215,6 +228,7 @@ internal error or a check past DEADLINE blocks too. It is best effort against an
 follows its role: GitHub branch protection on the default branch is the real wall.
 """
 
+import contextlib
 import importlib
 import json
 import logging
@@ -318,6 +332,9 @@ DAMAGED = (
 )
 FORCE_REASON = "a force push (--force, --force-with-lease, -f or a +refspec)"
 TOO_SLOW = "the check took too long"
+
+# What a refusal of a folder the hook may read differently from the shell says to do.
+OWN_PATH = "write the folder's own path"
 
 BASH = "Bash"
 # The text of a command that runs a push: how a refused command is told apart from a non-push.
@@ -484,6 +501,9 @@ PARENS = frozenset({"(", ")"})
 # push` may run the push in the old directory. (With a parenthesis nothing is narrowed at all.)
 TAINTING = frozenset({"||", "|"})
 OPERATOR_CHARS = frozenset("();<>|&")
+# The folders a `cd` never looks up in CDPATH, and the word zsh takes from its stack of folders.
+SKIPS_CDPATH = re.compile(r"/|\.\.?(?:/|\Z)")
+DIRECTORY_STACK = re.compile(r"\+[0-9]+")
 # The guard's scanner. The shell's operators by length, longest first when read (`|&` is a pipe
 # and a lone `&` runs in the background: both separate commands); the redirects among them; and
 # the word written right before a redirect that names its descriptor: `2` in `2>&1`, `{fd}` in
@@ -710,6 +730,24 @@ class Segment:
 
 
 @dataclass(frozen=True)
+class Folder:
+    """One folder a command may run in, by every path the hook reads it as: after a link, a `..`
+    leads elsewhere for `cd`, which goes by the text, than for the kernel. `by_pwd` is the path the
+    shell itself knows it by, when it starts from a $PWD that goes by a link."""
+
+    paths: tuple[str, ...]
+    by_pwd: str | None = None
+
+    def every_path(self) -> tuple[str, ...]:
+        return self.paths if self.by_pwd is None else (*self.paths, self.by_pwd)
+
+    def inside(self, target: str) -> "Folder":
+        """The folder `git -C target` opens from this one, as the kernel reads it."""
+        paths = tuple(dict.fromkeys(os.path.join(path, target) for path in self.paths))
+        return Folder(paths, self.by_pwd and os.path.join(self.by_pwd, target))
+
+
+@dataclass(frozen=True)
 class GitStep:
     """One `git` segment: the subcommand, its arguments, and every directory it may run in."""
 
@@ -860,36 +898,122 @@ def _segments(tokens: Iterable[str]) -> list[Segment]:
     ]
 
 
-def _after_cd(candidates: Sequence[str], arguments: Sequence[str]) -> list[str]:
-    """The directories a `cd` run in each of `candidates` leads to (the old ones are not among
+def _goes_by_process(path: str, folder: str = os.sep) -> bool:
+    """Whether where `path`, read from `folder`, leads depends on the process that opens it, which
+    is this hook here and another one when the command runs: it goes by a process's own link, or
+    ends in /proc. Yes for what the walk cannot tell. An empty `path` is `folder` itself."""
+    found = hook_support.sibling("path_walk").places(path, folder)
+    return not found or any(place.by_process or place.in_proc for place in found)
+
+
+def _checked_folder(word: str, folder: Folder) -> Folder:
+    """`folder`, which the command names as `word`, once no path of it depends on the process."""
+    if any(_goes_by_process("", path) for path in folder.every_path()):
+        raise Unsupported(
+            f"where the folder {word} leads depends on the process that opens it (it goes by a"
+            f" process's own link or ends in /proc), so the hook cannot check it: {OWN_PATH}"
+        )
+    return folder
+
+
+def _start_folder(cwd: str) -> Folder:
+    """The folder the call starts in. The shell names it by $PWD when that leads there too."""
+    if not os.path.isabs(cwd):
+        raise Unsupported(f"the call's folder {cwd} is not an absolute path: {OWN_PATH}")
+    named = os.environ.get("PWD", "")
+    by_pwd = None
+    if named != cwd and os.path.isabs(named):
+        with contextlib.suppress(OSError):
+            by_pwd = named if os.path.samefile(named, cwd) else None
+    start = Folder((cwd,), by_pwd)
+    # A path with no link in it needs no walk, and neither does a command that stays there.
+    return start if os.path.realpath(cwd) == cwd else _checked_folder(cwd, start)
+
+
+def _named_folder(word: str) -> str:
+    """The word of a `cd` or a `git -C` as the shell hands it on; a `^` starts a pattern in zsh
+    with EXTENDED_GLOB."""
+    if "^" in word:
+        raise Unsupported(f"the shell may read {word} as a pattern: {OWN_PATH}")
+    return os.path.expanduser(word)
+
+
+def _after_cd(candidates: Iterable[Folder], arguments: Sequence[str]) -> list[Folder]:
+    """The folders a `cd` run in each of `candidates` leads to (the old ones are not among
     them: the caller decides whether a failed cd keeps them)."""
     if len(arguments) != 1 or arguments[0].startswith("-"):
         raise Unsupported("cd is approved automatically only with one directory and no option")
-    target = os.path.expanduser(arguments[0])
-    moved = []
-    for candidate in candidates:
-        joined = os.path.join(candidate, target)
-        # A symlink makes the shell's logical `..` differ from the filesystem's.
-        moved += [joined, os.path.normpath(joined)]
+    word = arguments[0]
+    if DIRECTORY_STACK.fullmatch(word):
+        raise Unsupported(f"zsh reads cd {word} as an entry of its folder stack: {OWN_PATH}")
+    target = _named_folder(word)
+    if os.environ.get("CDPATH") and not SKIPS_CDPATH.match(target):
+        raise Unsupported(f"CDPATH is set, so cd {word} may lead to another folder: {OWN_PATH}")
+    moved = (_checked_folder(word, _moved(folder, target)) for folder in candidates)
     return list(dict.fromkeys(moved))
 
 
-def _git_step(words: Sequence[str], candidates: Sequence[str]) -> GitStep:
+def _moved(folder: Folder, target: str) -> Folder:
+    """The folder a `cd` to `target` leads to. A symlink makes the shell's logical `..` differ from
+    the filesystem's, so each path gives two."""
+    paths: list[str] = []
+    for path in folder.paths:
+        joined = os.path.join(path, target)
+        paths += [joined, os.path.normpath(joined)]
+    by_pwd = folder.by_pwd and os.path.normpath(os.path.join(folder.by_pwd, target))
+    # Where that is no folder, the shell falls back to the path as the kernel reads it.
+    if by_pwd in paths or not (by_pwd and os.path.isdir(by_pwd)):
+        by_pwd = None
+    return Folder(tuple(dict.fromkeys(paths)), by_pwd)
+
+
+def _repository(directory: str) -> str | None:
+    """The repository of `directory`, the same for all its worktrees; None when git cannot say."""
+    try:
+        common = _git(directory, "rev-parse", "--git-common-dir")
+    except Unsupported:
+        return None
+    return common and os.path.realpath(os.path.join(directory, common))
+
+
+def _directories(folders: Iterable[Folder]) -> tuple[str, ...]:
+    """Every directory to check for a command that may run in any of `folders`; Unsupported when
+    the paths of one folder lead to more than one repository."""
+    found: list[str] = []
+    for folder in folders:
+        found += folder.paths
+        real = {os.path.realpath(path) for path in folder.paths}
+        if folder.by_pwd is not None and os.path.realpath(folder.by_pwd) not in real:
+            found.append(folder.by_pwd)
+            real.add(os.path.realpath(folder.by_pwd))
+        if len(real) == 1:
+            continue
+        repositories = {_repository(path) for path in real}
+        if None in repositories or len(repositories) > 1:
+            raise Unsupported(
+                f"{' and '.join(sorted(real))} are both readings of one folder (a .. after a link)"
+                f" and not one repository: {OWN_PATH}"
+            )
+    return tuple(dict.fromkeys(found))
+
+
+def _git_step(words: Sequence[str], candidates: Iterable[Folder]) -> GitStep:
     """A `git` segment (the words after `git`) as a step; Unsupported when it is not a push or a
     read-only command."""
     arguments = list(words)
-    directories = list(candidates)
+    folders = list(candidates)
     while arguments and arguments[0].startswith("-"):
         option = arguments.pop(0)
         if option == "-C" and arguments:
-            target = os.path.expanduser(arguments.pop(0))
-            directories = [os.path.join(directory, target) for directory in directories]
+            word = arguments.pop(0)
+            target = _named_folder(word)
+            folders = [_checked_folder(word, folder.inside(target)) for folder in folders]
         elif option != "--no-pager":
             raise Unsupported(f"git option {option} is not approved automatically")
     subcommand = arguments[0] if arguments else ""
     if subcommand not in APPROVED_SUBCOMMANDS:
         raise Unsupported(f"git {subcommand} is not approved automatically")
-    return GitStep(tuple(dict.fromkeys(directories)), subcommand, tuple(arguments[1:]))
+    return GitStep(_directories(folders), subcommand, tuple(arguments[1:]))
 
 
 def _without_merge(words: list[str]) -> tuple[list[str], bool]:
@@ -913,21 +1037,26 @@ def _check_trim(words: Sequence[str], follows_source: bool, is_last: bool) -> No
 def _temp_roots() -> list[str]:
     """The folders a body file may sit in: `/tmp` and `$TMPDIR` of the hook's environment, each
     after realpath. `tempfile.gettempdir()` is not asked: it writes a probe file and also reads
-    TEMP and TMP. A `$TMPDIR` that is relative has no fixed meaning, and one that is `/`, the home
-    directory or any folder above it (after realpath) would make a temp dir of the home, so it is
-    ignored."""
+    TEMP and TMP. A `$TMPDIR` that is relative or depends on the process (`_goes_by_process`) has
+    no fixed meaning, and one that is `/`, the home directory or any folder above it (after
+    realpath) would make a temp dir of the home, so it is ignored."""
     home = os.path.realpath(Path.home())
     roots = [os.path.realpath(STANDARD_TEMP)]
     configured = os.environ.get("TMPDIR", "")
     if configured and os.path.isabs(configured):
         root = os.path.realpath(configured)
-        if os.path.commonpath([root, home]) != root:  # root is not home or one of its ancestors
+        above_home = os.path.commonpath([root, home]) == root  # or the home directory itself
+        if not above_home and not _goes_by_process("", configured):
             roots.append(root)
     return list(dict.fromkeys(roots))
 
 
 GIT_DIRECTORY = ".git"
 INSIDE_GIT_DIRECTORY = "is inside a .git directory"
+BY_PROCESS = (
+    "goes by a process's own link or ends in /proc, so where it leads depends on the process that"
+    f" opens it ({OWN_PATH})"
+)
 
 
 def _in_git_directory(path: str) -> bool:
@@ -936,19 +1065,28 @@ def _in_git_directory(path: str) -> bool:
     return GIT_DIRECTORY in (part.casefold() for part in Path(path).parts)
 
 
-def _temp_file_problem(value: str, cwd: str) -> str | None:
-    """Why the absolute path `value` may not be a body file, or None. No `..`; its realpath is
-    inside a temp dir; and now, at decision time, it is a regular file (a symlink is not one) with
-    one hard link (a link to a file elsewhere would not be this file's own), owned by the user
-    running the hook, that neither its group nor anyone else can write, and not one deny-secrets
-    (`target_hit`) would block."""
+def _temp_place_problem(value: str) -> str | None:
+    """Why the absolute path `value` does not name a place in a temp dir, or None. No `..`, no step
+    that depends on the process, and its realpath is inside a temp dir."""
     if ".." in value.split("/"):
         return "has a .. segment"
+    if _goes_by_process(value):
+        return BY_PROCESS
     real = os.path.realpath(value)
     if not any(os.path.commonpath([root, real]) == root for root in _temp_roots()):
         return "is not under the temp directory"
-    if _in_git_directory(real):
-        return INSIDE_GIT_DIRECTORY
+    return INSIDE_GIT_DIRECTORY if _in_git_directory(real) else None
+
+
+def _temp_file_problem(value: str, cwd: str) -> str | None:
+    """Why the absolute path `value` may not be a body file, or None. It is in a temp dir
+    (`_temp_place_problem`); and now, at decision time, it is a regular file (a symlink is not one)
+    with one hard link (a link to a file elsewhere would not be this file's own), owned by the user
+    running the hook, that neither its group nor anyone else can write, and not one deny-secrets
+    (`target_hit`) would block."""
+    problem = _temp_place_problem(value)
+    if problem:
+        return problem
     try:
         info = os.lstat(value)
     except OSError:
@@ -984,6 +1122,8 @@ def _body_file_problem(
     root = os.path.realpath(cwd)
     guard = hook_support.sibling("deny_secrets")
     for directory in directories:
+        if _goes_by_process(value, directory):
+            return BY_PROCESS
         real = os.path.realpath(os.path.join(directory, value))
         if os.path.commonpath([root, real]) != root:
             return "leads outside the worktree"
@@ -1245,8 +1385,11 @@ def _check_gh(arguments: Sequence[str], cwd: str, directories: Sequence[str]) ->
 
 
 def _chain_after(
-    separator: str, possible: list[str], chained: list[str] | None, narrowing: bool
-) -> list[str] | None:
+    separator: str,
+    possible: Collection[Folder],
+    chained: Collection[Folder] | None,
+    narrowing: bool,
+) -> Collection[Folder] | None:
     """Where an `&&` segment runs, given the separator before the segment: the first segment and
     one after `;` run wherever any earlier one may have; `||` and `|` taint the list (None) until
     the next `;`; `&&` keeps the chain. Without `narrowing` (the command has a parenthesis, whose
@@ -1279,15 +1422,17 @@ def _refuse_company(segments: Sequence[Segment]) -> None:
 def _plan(command: str, cwd: str) -> list[GitStep]:
     """The git steps of a command made only of `cd`, gh pr segments, git segments and a last
     `| tail`/`| head`. Every cd and gh segment is checked here; the git steps are returned."""
-    possible = [cwd]  # every directory a segment so far may have run in or moved to
-    chained: list[str] | None = [cwd]  # where an `&&` segment runs; None once the list is tainted
+    # Every folder a segment so far may have run in or moved to, once each, in order.
+    possible = {_start_folder(cwd): None}
+    # Where an `&&` segment runs; None once the list is tainted.
+    chained: Collection[Folder] | None = possible
     steps: list[GitStep] = []
     tokens = _tokens(command)
     narrowing = not any(token in PARENS for token in tokens)
     segments = _segments(tokens)
     for index, segment in enumerate(segments):
         chained = _chain_after(segment.after, possible, chained, narrowing)
-        directories = possible if chained is None else chained
+        folders = possible if chained is None else chained
         words, _ = _without_merge(segment.words)
         if words[0] != "gh" and any(TITLE_WORD in word for word in words):
             raise Unsupported(TITLE_REASON)
@@ -1297,13 +1442,13 @@ def _plan(command: str, cwd: str) -> list[GitStep]:
         elif segment.piped:
             raise Unsupported(f"a pipe into {words[0]} is not approved automatically")
         elif words[0] == "cd":
-            moved = _after_cd(directories, words[1:])
-            possible = list(dict.fromkeys([*possible, *moved]))
+            moved = _after_cd(folders, words[1:])
+            possible = possible | dict.fromkeys(moved)
             chained = None if chained is None else moved
         elif words[0] == "gh":
-            _check_gh(words[1:], cwd, possible)
+            _check_gh(words[1:], cwd, _directories(possible))
         elif words[0] == "git":
-            steps.append(_git_step(words[1:], directories))
+            steps.append(_git_step(words[1:], folders))
         elif ASSIGNMENT.match(words[0]):
             raise Unsupported(
                 f"{words[0]} sets an environment variable for the command, which is not approved"

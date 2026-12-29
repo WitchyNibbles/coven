@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from isolation import require_scratch_home
+from path_spellings import CURRENT_FOLDER, links
 from support import cpu_clock, load_module
 
 SCRIPT = Path(__file__).resolve().parents[2] / "hooks" / "pm_permissions.py"
@@ -6331,3 +6333,491 @@ def test_a_mixed_line_limits_the_command_names(repo):
 )
 def test_a_guarded_or_uncertain_line_keeps_the_whole_line_refusal(repo, line):
     assert denied(line, repo).startswith(f"{PREFIX} {DENIED}")
+
+
+# --- a folder the hook may read as another one than the shell --------------------------------------
+
+OWN_PATH = "write the folder's own path"
+SHIPPED_DEADLINE = pm.DEADLINE  # read before `patient_hook` raises it
+
+
+def checkout(path, branch="feature"):
+    """A repository with no commit, on `branch`, with an origin the hook accepts: all that the check
+    of a bare `git push` or `git fetch` reads."""
+    subprocess.run(["git", "init", "-q", "-b", branch, str(path)], check=True, env=clean_env())
+    git(path, "remote", "add", "origin", ORIGIN_URL)
+    return path
+
+
+@pytest.fixture
+def two_starts(tmp_path, monkeypatch):
+    """The folder of the call and the hook's own, both on a feature branch. Each holds a second
+    repository `nested`: on main in the call's folder, on a feature branch in the hook's."""
+    start = checkout(tmp_path / "shell" / "start")
+    checkout(start / "nested", "main")
+    own = checkout(tmp_path / "hook" / "start")
+    checkout(own / "nested")
+    monkeypatch.chdir(own)
+    return start
+
+
+def current_folder_names(tmp_path):
+    """Every spelling and link that names the current folder of whoever opens it."""
+    base = tmp_path / "links"
+    base.mkdir()
+    named = {name: text.replace("<pid>", str(os.getpid())) for name, text in CURRENT_FOLDER.items()}
+    return {**named, **links(base)}
+
+
+# {w} is a folder on main that the hook, which looks from its own folder, finds on a feature branch.
+FOLLOWED_BY_PROCESS = [
+    "cd {w} && git push",
+    "cd {w}/ && git push -u origin HEAD 2>&1 | tail -n 2",
+    "cd {w} && cd . && git push",
+    "cd {w} && git -C . push",
+    "(cd {w} && git push)",
+    "cd {w}; git push",
+    "git status || cd {w} && git push",
+    "git -C {w} push",
+    "git -C / -C {w} push",
+    "git -C {w} -C . push",
+    "git --no-pager -C {w} push",
+    "(git -C {w} push)",
+    "cd {w} && git fetch",
+    "git -C {w} fetch origin",
+    "cd {w} && git log",
+    "git -C {w} log --oneline",
+    "git -C {w} status",
+    "cd {w} && gh pr create --fill",
+    "cd {w} && gh pr view 12",
+    "cd {w} && gh run list",
+    "cd {w}; gh pr create --fill",
+]
+
+
+@pytest.mark.parametrize("command", FOLLOWED_BY_PROCESS)
+def test_a_folder_that_depends_on_the_process_is_not_approved(two_starts, tmp_path, command):
+    approved = []
+    for name, folder in current_folder_names(tmp_path).items():
+        word = f"{folder}/nested"
+        decision = verdict(command.replace("{w}", word), two_starts)
+        if decision["behavior"] == "allow":
+            approved.append(name)
+            continue
+        assert word in decision["message"], name
+        assert OWN_PATH in decision["message"], name
+    assert approved == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cd {w} && git push", "git -C {w} push", "cd {w} && git -C {w} push", "cd {w} && git log"],
+)
+def test_the_current_folder_itself_by_a_process_link_is_not_approved(
+    two_starts, tmp_path, monkeypatch, command
+):
+    monkeypatch.chdir(tmp_path / "hook" / "start" / "nested")
+    approved = [
+        name
+        for name, folder in current_folder_names(tmp_path).items()
+        if verdict(command.replace("{w}", folder), two_starts / "nested")["behavior"] == "allow"
+    ]
+    assert approved == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd /proc/self/root{repo} && git push",
+        "git -C /proc/self/root{repo} push",
+        "git -C /dev/fd/7 push",
+        "cd /proc/self && git log",
+        "git -C /proc log",
+        "cd /proc/self/cwd && cd {repo} && git push",
+        "git -C /proc/self/cwd -C {repo} push",
+        "cd up/../proc/self/cwd && git log",
+    ],
+)
+def test_a_root_an_open_folder_and_a_folder_of_proc_are_not_approved(repo, monkeypatch, command):
+    monkeypatch.chdir(repo)
+    # `cd` reads the last command's `..` by the text: up/../proc is then the one in this folder's
+    # parent, a link to /proc, and the kernel's is a plain folder that has no link in it.
+    (repo.parent / "far" / "deep").mkdir(parents=True)
+    (repo / "up").symlink_to(repo.parent / "far" / "deep")
+    (repo / "proc").symlink_to("/proc")
+    assert OWN_PATH in denied(fill(command, repo), repo)
+
+
+def test_a_call_whose_own_folder_depends_on_the_process_is_not_approved(two_starts):
+    for cwd in ("/proc/self/cwd", "/proc/self/cwd/nested", "//proc/self/cwd", ".", "nested"):
+        for command in ("git push", "git log", "cd . && git push"):
+            assert OWN_PATH in denied(command, cwd), (cwd, command)
+
+
+BODY_COMMANDS = [
+    "gh pr create --fill --body-file {file}",
+    "gh pr create --fill --body-file={file}",
+    "gh pr create --fill -F {file}",
+    "gh pr create --fill -F{file}",
+    f"{API_BASE} -F body=@{{file}}",
+]
+
+
+@pytest.mark.parametrize("command", BODY_COMMANDS)
+def test_an_absolute_body_file_through_a_process_link_is_not_approved(
+    github_repo, temp_dir, tmp_path, monkeypatch, command
+):
+    # The hook's own folder is in the temp dir, so what it finds there would pass.
+    monkeypatch.chdir(temp_dir)
+    body_file(temp_dir)
+    approved = []
+    for name, folder in current_folder_names(tmp_path).items():
+        file = f"{folder}/body.md"
+        decision = verdict(command.replace("{file}", file), github_repo)
+        if decision["behavior"] == "allow":
+            approved.append(name)
+            continue
+        assert file in decision["message"], name
+    assert approved == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        *BODY_COMMANDS,
+        "gh pr create --fill --template {file}",
+        "gh pr create --fill -T {file}",
+        "gh pr create --recover {file}",
+    ],
+)
+def test_a_relative_body_file_through_a_process_link_is_not_approved(
+    github_repo, tmp_path, monkeypatch, command
+):
+    monkeypatch.chdir(github_repo)
+    current_folder_names(tmp_path)  # makes the links
+    (github_repo / "notes").symlink_to(tmp_path / "links" / "to-cwd")
+    (github_repo / "body.md").write_text("body\n")
+    (github_repo / "last.md").symlink_to("/proc/self/cwd/body.md")
+    for file in ("notes/body.md", "./notes/body.md", "last.md"):
+        message = denied(command.replace("{file}", file), github_repo)
+        assert file in message
+        assert "own path" in message
+
+
+def test_a_tmpdir_that_depends_on_the_process_is_ignored(repo, temp_dir, tmp_path, monkeypatch):
+    body = outside_file(tmp_path)
+    monkeypatch.chdir(body.parent)
+    monkeypatch.setenv("TMPDIR", "/proc/self/cwd")
+    assert_refused(f"gh pr create --fill --body-file {body}", repo)
+
+
+# CDPATH: `cd sub` may lead to another folder of that name.
+
+
+@pytest.fixture
+def cdpath(repo, tmp_path, monkeypatch):
+    checkout(repo / "sub")
+    checkout(repo / ".hidden")
+    checkout(tmp_path / "other" / "sub", "main")
+    monkeypatch.setenv("CDPATH", str(tmp_path / "other"))
+    return repo
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd sub && git push",
+        "cd sub/ && git push",
+        "cd sub/.. && git push",
+        "cd .hidden && git push",
+        "cd . && cd sub && git push",
+        "cd {repo} && cd sub && git push",
+        "(cd sub && git push)",
+        "cd sub && git log",
+        "cd sub && gh pr create --fill",
+    ],
+)
+def test_a_cd_that_cdpath_may_send_elsewhere_is_not_approved(cdpath, command):
+    message = denied(fill(command, cdpath), cdpath)
+    assert "CDPATH" in message
+    assert OWN_PATH in message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd ./sub && git push",
+        "cd ./.hidden && git push",
+        "cd {repo}/sub && git push",
+        "cd . && git push",
+        "cd ./ && git push",
+        "cd ./sub && cd .. && git push",
+        "cd ../work/sub && git push",
+        "git -C sub push",
+        "git push",
+    ],
+)
+def test_cdpath_changes_nothing_for_the_folders_the_shell_does_not_look_up(cdpath, command):
+    # Pins.
+    assert_allowed(command, cdpath)
+
+
+def test_an_empty_cdpath_changes_nothing(cdpath, monkeypatch):
+    monkeypatch.setenv("CDPATH", "")
+    assert_allowed("cd sub && git push", cdpath)
+
+
+@pytest.mark.parametrize("folder", ["+1", "+0", "wt^1"])
+def test_a_cd_word_that_zsh_reads_as_more_than_a_name_is_not_approved(repo, folder):
+    # zsh takes `+1` from its stack of folders, and with EXTENDED_GLOB `^` starts a pattern.
+    checkout(repo / folder)
+    assert OWN_PATH in denied(f"cd {folder} && git push", repo)
+
+
+def test_a_git_folder_with_a_caret_is_not_approved(repo):
+    checkout(repo / "wt^1")
+    assert OWN_PATH in denied("git -C wt^1 push", repo)
+
+
+def test_a_plus_that_is_only_part_of_a_name_is_as_before(repo):
+    # A pin.
+    for folder in ("+more", "c++", "2024+1"):
+        checkout(repo / folder)
+        assert_allowed(f"cd {folder} && git push", repo)
+    assert_allowed("git -C +more push", repo)
+
+
+# `cd` reads `link/..` by the text of the path and `git -C` by where the link leads.
+
+
+@pytest.fixture
+def linked(tmp_path):
+    """A repository on a feature branch, with a link to a folder of a second one, also on a feature
+    branch: `{repo}/link/..` is the first one by its text and the second by the kernel."""
+    first = checkout(tmp_path / "first")
+    second = checkout(tmp_path / "second")
+    for base in (first, second):
+        (base / "sub").mkdir()
+        checkout(base / "inner")
+    (first / "link").symlink_to(second / "sub")
+    return first
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd link/.. && git push",
+        "cd {repo}/link/.. && git push",
+        "cd link && cd .. && git push",
+        "cd link/.. && cd inner && git push",
+        "cd link/.. && git -C inner push",
+        "(cd link/.. && git push)",
+        "cd link/..; git push",
+        "cd link/.. && git fetch",
+        "cd link/.. && git log",
+        "cd link/.. && gh pr create --fill",
+    ],
+)
+def test_a_folder_that_is_two_repositories_by_its_two_readings_is_not_approved(linked, command):
+    message = denied(fill(command, linked), linked)
+    assert OWN_PATH in message
+    assert str(linked) in message
+
+
+def test_a_folder_with_a_reading_outside_any_repository_is_not_approved(linked, tmp_path):
+    (tmp_path / "plain" / "deep").mkdir(parents=True)
+    (linked / "out").symlink_to(tmp_path / "plain" / "deep")
+    assert OWN_PATH in denied("cd out/.. && git log", linked)
+
+
+def test_two_readings_in_one_repository_are_as_before(linked):
+    # A pin: the docs of a repository may link to each other.
+    (linked / "a" / "b").mkdir(parents=True)
+    (linked / "short").symlink_to("a/b")
+    for command in ("cd short/.. && git push", "cd short/.. && git log", "cd short && git push"):
+        assert_allowed(command, linked)
+
+
+def test_git_dash_c_through_a_link_has_one_reading(linked, tmp_path):
+    # A pin: git opens the path as the kernel does, so the branch of the second repository counts.
+    assert_allowed("git -C link/.. push", linked)
+    git(tmp_path / "second", "symbolic-ref", "HEAD", "refs/heads/main")
+    assert "pushing to main" in denied("git -C link/.. push", linked)
+    denied("cd link/.. && git push", linked)
+
+
+@pytest.fixture
+def started_by_a_link(tmp_path, monkeypatch):
+    """A session started in a folder by a link to it: its shell keeps the link's path as $PWD, and
+    reads `..` from there. `real/peer` and `links/peer` are two repositories."""
+    real = checkout(tmp_path / "real" / "app")
+    checkout(tmp_path / "real" / "peer")
+    checkout(tmp_path / "real" / "alone")
+    checkout(tmp_path / "links" / "peer", "main")
+    (tmp_path / "links" / "app").symlink_to(real)
+    monkeypatch.setenv("PWD", str(tmp_path / "links" / "app"))
+    return real
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd ../peer && git push",
+        "cd .. && cd peer && git push",
+        "cd .. && git -C peer push",
+        "cd . && cd ../peer && git log",
+        "(cd ../peer && git push)",
+        "cd ../peer && gh pr create --fill",
+    ],
+)
+def test_a_cd_up_from_a_folder_the_shell_knows_by_a_link_is_not_approved(
+    started_by_a_link, command
+):
+    assert OWN_PATH in denied(command, started_by_a_link)
+
+
+def test_what_does_not_go_up_from_the_shells_own_path_is_as_before(started_by_a_link):
+    # Pins. `alone` is not beside the link: the shell then falls back to the folder the kernel finds.
+    for command in (
+        "git push",
+        "cd . && git push",
+        "cd ../alone && git push",
+        "git -C ../peer push",
+        f"cd {started_by_a_link.parent}/peer && git push",
+        f"cd {started_by_a_link} && cd ../peer && git push",
+    ):
+        assert_allowed(command, started_by_a_link)
+
+
+def test_a_pwd_of_another_folder_says_nothing(started_by_a_link, monkeypatch):
+    # A pin: a shell started in another folder than $PWD names drops it.
+    for stale in ("/", "links/app", "/nowhere", ""):
+        monkeypatch.setenv("PWD", stale)
+        assert_allowed("cd ../peer && git push", started_by_a_link)
+
+
+# Pins: what these lines answered before, for a second repository on main.
+
+
+@pytest.fixture
+def beside_main(tmp_path):
+    """A repository on a feature branch, beside a second one on main, and a link to that one."""
+    feature = checkout(tmp_path / "feature-app")
+    other = checkout(tmp_path / "main-app", "main")
+    (feature / "link").symlink_to(other)
+    return feature
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd ../main-app && git push",
+        "cd link && git push",
+        "git -C link push",
+        "git -C ../main-app push",
+        "cd - && git push",
+        "cd $OLDPWD && git push",
+        "cd ~- && git push",
+        "git -C ~- push",
+        "GIT_DIR=../main-app/.git git push",
+        "GIT_WORK_TREE=../main-app git push",
+        "export GIT_DIR=../main-app/.git && git push",
+        "git --git-dir=../main-app/.git push",
+        "git --git-dir ../main-app/.git push",
+        "git --work-tree=../main-app push",
+        "git -c remote.origin.pushurl=https://example.test/x/y.git push",
+        "git -c push.default=matching push",
+        "git -c core.worktree=../main-app push",
+        "git --config-env=core.worktree=HOME push",
+        "CDPATH=.. cd main-app && git push",
+        "export CDPATH=.. && cd main-app && git push",
+        "env -C ../main-app git push",
+        "pushd ../main-app && git push",
+        "cd feature main && git push",
+        "cd -P link && git push",
+        "cd -L link && git push",
+        "cd -- link && git push",
+        "cd && git push",
+        "cd ../main-app\ngit push",
+        "git push ../main-app HEAD",
+        "git push /proc/self/cwd HEAD",
+    ],
+)
+def test_other_ways_to_another_repository_stay_refused(beside_main, command):
+    denied(command, beside_main)
+
+
+@pytest.mark.parametrize("separator", [" && ", "; ", "\n"])
+def test_a_push_from_a_feature_worktree_keeps_its_answers(on_main, worktree, separator):
+    # Pins. The harness strips a leading `cd <session folder> && ` before the hook sees the line.
+    allowed = separator == " && "
+    for prefix in ("", f"cd {on_main} && "):
+        for push in ("git push", "git push -u origin wt-feature"):
+            line = f"{prefix}cd {worktree}{separator}{push}"
+            # After `;` the push may run in the start folder, on main: only a bare one is refused.
+            expected = allowed or (separator == "; " and push != "git push")
+            assert (verdict(line, on_main)["behavior"] == "allow") is expected, line
+    for prefix in ("", f"cd {worktree} && ", f"cd {worktree}; "):
+        assert_allowed(f"{prefix}git push", worktree)
+
+
+def test_a_worktree_by_an_ordinary_link_keeps_its_approval(on_main, worktree, tmp_path):
+    # Pins. The `.git` of a worktree is a file.
+    assert (worktree / ".git").is_file()
+    link = tmp_path / "elsewhere" / "wt"
+    link.parent.mkdir()
+    link.symlink_to(worktree)
+    to_link = tmp_path / "again"
+    to_link.symlink_to("elsewhere/wt")
+    for folder in (worktree, link, to_link, f"//{str(link)[1:]}"):
+        assert_allowed(f"cd {folder} && git push", on_main)
+        assert_allowed(f"git -C {folder} push", on_main)
+        assert_allowed(f"cd {folder} && git push", link)
+        assert_allowed("git push", folder)
+
+
+def test_a_folder_with_glob_characters_is_a_name(tmp_path):
+    # A pin: only the call's own folder can hold them, and a page of a web app often does.
+    app = checkout(tmp_path / "[id]" / "app")
+    (app / "sub").mkdir()
+    (tmp_path / "i").symlink_to("/proc/self/cwd")
+    assert_allowed("cd sub && git push", app)
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("cd {repo} && git push", "deny"),
+        ("git -C {repo} push", "deny"),
+        ("gh pr create --fill --body-file body.md", "deny"),
+        ("git push", "allow"),
+        ("git log", "allow"),
+    ],
+)
+def test_without_the_path_walk_no_line_with_a_folder_is_approved(
+    repo, run_hook, tmp_path, command, expected
+):
+    lone = tmp_path / "lone"
+    shutil.copytree(SCRIPT.parent, lone, ignore=shutil.ignore_patterns("__pycache__"))
+    (lone / "path_walk.py").unlink()
+    done = run_hook(lone / SCRIPT.name, request(fill(command, repo), repo), {ROLE: "pm"}, cwd=repo)
+    assert done.returncode == 0
+    decision = json.loads(done.stdout)["hookSpecificOutput"]["decision"]
+    assert decision["behavior"] == expected
+    if expected == "deny":
+        assert "could not check this request" in decision["message"]
+
+
+def test_the_guard_blocks_a_push_from_a_folder_that_depends_on_the_process(two_starts):
+    code, out, err = guard(request("cd /proc/self/cwd/nested && git push", two_starts))
+    assert (code, out) == (2, "")
+    assert OWN_PATH in err
+
+
+@pytest.mark.parametrize("separator", [" && ", "; "])
+def test_a_line_of_many_folders_is_answered_well_inside_the_deadline(linked, separator):
+    # 0.2 s at most when it was written; each `cd` adds a path to walk to the folder of the next.
+    line = f"cd sub/..{separator}" * 60 + "git log"
+    with cpu_clock() as clock:
+        assert_allowed(line, linked)
+    assert clock.seconds < SHIPPED_DEADLINE / 2
