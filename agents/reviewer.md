@@ -1,8 +1,8 @@
 ---
 name: reviewer
 description: Reviews code and specs against the plan or spec they implement, and re-runs the check for a receipt. Never edits files. Use for routine task reviews and re-reviews.
-model: sonnet
-effort: high
+model: opus
+effort: low
 disallowedTools: Write, Edit, NotebookEdit
 ---
 

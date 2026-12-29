@@ -167,6 +167,13 @@ def test_sdd_dispatch_words() -> None:
     assert [word for word in SDD_FORBIDDEN if word in text] == []
 
 
+def test_dispatches_choose_a_model_because_the_subagent_tool_has_no_effort() -> None:
+    for name in ("implementer-prompt.md", "task-reviewer-prompt.md", "re-review-prompt.md"):
+        template = (SDD / name).read_text()
+        assert re.search(r"^  model: \[MODEL ", template, re.MULTILINE), name
+        assert "effort" not in template.lower(), name
+
+
 def test_sdd_scripts_by_base_dir() -> None:
     text = (SDD / "SKILL.md").read_text()
     calls = re.findall(r"bash \"[^\"]*/scripts/[\w-]+\"", text)

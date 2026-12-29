@@ -180,6 +180,13 @@
   far too low and no run starts after it, as after a run with no figure; lines that cannot be read
   only bring a warning. A total of zero beside messages that used tokens is no longer taken as a
   free run.
+- coven's implementers and reviewers now run on Opus, never on Sonnet, and what changes with the task
+  is the effort. Both roles default to `low`. `coven:subagent-driven-development` sets the Agent
+  tool's `effort` for each task: `low` for routine work, `medium` for design judgment, wide
+  integration or a risky diff, `high` from fix round 4 on. The final reviewer and the project manager
+  stay on Opus at `high`, the explorer on Haiku. On OpenCode each agent still runs on its configured
+  model, and on Codex the roles still leave model and effort to Codex. The effect on cost is not
+  measured yet.
 
 ## 0.4.0 (2026-12-18)
 
