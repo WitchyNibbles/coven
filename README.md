@@ -209,8 +209,8 @@ nothing itself:
   dependencies. Every other task runs as usual.
 
 🕯️ **Cost.** Each PM is a separate background session on the opus model, and its implementers
-and reviewers use opus too. The more PMs run at once, the faster you spend. The cap is a setting, `pm_cap`, with default 2;
-setup asks for it and the manager skill reads it. The hierarchy was designed for at most 4. coven
+and reviewers use opus too. The more PMs run at once, the faster you spend. The cap is a setting,
+`pm_cap`, with default 2; setup asks for it and the manager skill reads it. The hierarchy was designed for at most 4. coven
 does not show what a PM has cost yet.
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/section-dark.svg"><source media="(prefers-color-scheme: light)" srcset="docs/assets/section-light.svg"><img src="docs/assets/section-light.svg" alt="" width="120"></picture></p>
