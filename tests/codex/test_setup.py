@@ -2161,6 +2161,66 @@ def test_a_managed_copy_with_problems_is_not_said_to_record_the_roles(
     assert ROLES_BY_MANAGED not in lines
 
 
+@pytest.mark.parametrize("managed_copy", [False, True], ids=["plugin", "managed copy"])
+def test_no_role_is_said_to_be_recorded_when_a_session_can_choose_the_shell(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    managed_copy: bool,
+) -> None:
+    """The planted `bash` answers for the role hook too, whoever installed it."""
+    assert _setup() == 0
+    if managed_copy:
+        _manage(native)
+    _let_a_session_choose_bash(tmp_path, monkeypatch)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert lines[lines.index(ROLES_UNRECORDED) + 1] == setup.OPEN_SHELL
+    assert not {ROLES_RECORDED, ROLES_BY_MANAGED} & set(lines)
+    # The reason points at the lines above it.
+    assert any(line.startswith(CHOSEN_BASH) for line in lines[: lines.index(ROLES_UNRECORDED)])
+
+
+@pytest.mark.parametrize("managed_copy", [False, True], ids=["plugin", "managed copy"])
+def test_no_role_is_said_to_be_recorded_when_its_folder_cannot_be_written(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], managed_copy: bool
+) -> None:
+    assert _setup() == 0
+    if managed_copy:
+        _manage(native)
+    records = Path.home() / ".config/coven/codex-threads"
+    records.parent.mkdir(parents=True, exist_ok=True)
+    records.write_text("a file in the place of the folder")
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert lines[lines.index(ROLES_UNRECORDED) + 1] == (
+        f"coven cannot write in {records} (Not a directory), where the hook records the roles"
+    )
+    assert not {ROLES_RECORDED, ROLES_BY_MANAGED} & set(lines)
+
+
+@pytest.mark.parametrize("there", [False, True], ids=["no folder yet", "folder"])
+def test_doctor_leaves_nothing_where_the_roles_are_recorded(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], there: bool
+) -> None:
+    assert _setup() == 0
+    records = Path.home() / ".config/coven/codex-threads"
+    if there:
+        records.mkdir(parents=True)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert ROLES_RECORDED in lines
+    assert records.exists() == there
+    assert not there or not list(records.iterdir())
+
+
 GUARD_OFF = "Production guard: off ("
 
 

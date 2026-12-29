@@ -40,6 +40,7 @@ UNDO: Final = "coven codex setup --undo --yes"
 NO_RECORD: Final = "No Coven native Codex ownership record; nothing to undo"
 GUARD_EVENT: Final = ":pre_tool_use:"  # in the key of the hook that judges a call
 ROLE_HOOK: Final = "codex_session.py"  # the start hook that writes down the role of a session
+ROLE_RECORDS: Final = "codex-threads"  # in coven's config folder, as in hooks/codex_thread.py
 UNGUARDED: Final = "Guarded production: unsupported"
 ROLES_BY_MANAGED: Final = (
     "Session roles: recorded by the managed copy in sessions started from now on, not by the "
@@ -785,13 +786,36 @@ def _plugin_hooks(home: Path, package: Path) -> _Hooks:
     return _Hooks(memory, roles, guard, state)
 
 
-def _roles_report(hooks: _Hooks, *, managed_is_right: bool) -> list[str]:
-    """Which hook records the role of a session; the managed copy does it too."""
-    if not hooks.roles:
-        return ["Session roles: recorded in sessions started from now on"]
-    if managed_is_right:
-        return [ROLES_BY_MANAGED, *hooks.roles]
-    return ["Session roles: not recorded", *hooks.roles]
+def _records_problem() -> str | None:
+    """Why no hook could write the role of a session down; None when one could. The hook makes the
+    folder when it needs it, so without one the nearest folder above it counts."""
+    folder = paths.config_dir() / ROLE_RECORDS
+    nearest = next(place for place in (folder, *folder.parents) if os.path.lexists(place))
+    try:
+        with tempfile.TemporaryFile(dir=nearest):  # leaves nothing behind
+            return None
+    except OSError as error:
+        return (
+            f"coven cannot write in {nearest} ({error.strerror}), where the hook records the roles"
+        )
+
+
+@dataclass(frozen=True)
+class _Roles:
+    """Whether the role of a session is written down, and whether doctor fails for it."""
+
+    lines: list[str]
+    failed: bool
+
+
+def _roles_report(hooks: _Hooks, *, shell_is_safe: bool, managed_is_right: bool) -> _Roles:
+    # What stops the managed copy as it stops the hook of the plugin.
+    shared = [*([] if shell_is_safe else [OPEN_SHELL]), *filter(None, [_records_problem()])]
+    if not (problems := [*hooks.roles, *shared]):
+        return _Roles(["Session roles: recorded in sessions started from now on"], failed=False)
+    by_managed = managed_is_right and not shared
+    title = ROLES_BY_MANAGED if by_managed else "Session roles: not recorded"
+    return _Roles([title, *problems], failed=True)
 
 
 @dataclass(frozen=True)
@@ -988,9 +1012,14 @@ def doctor() -> int:
             )
         sandbox = _sandbox_report(home)
         guarded = _guard_report(hooks, package, shell_is_safe=sandbox.shell_is_safe)
-        roles = _roles_report(hooks, managed_is_right=guarded.managed_is_right)
-        print("\n".join([*roles, *sandbox.lines, *guarded.lines]))
+        roles = _roles_report(
+            hooks,
+            shell_is_safe=sandbox.shell_is_safe,
+            managed_is_right=guarded.managed_is_right,
+        )
+        # The reasons of the roles and of the guard point at the lines of the sandbox above them.
+        print("\n".join([*sandbox.lines, *roles.lines, *guarded.lines]))
     except (OSError, UnicodeDecodeError) as error:
         raise CovenError(f"native Codex doctor failed: {error}") from error
     print("Persistent GM/PM: unsupported")
-    return 1 if hooks.memory or hooks.roles or sandbox.failed or guarded.failed else 0
+    return 1 if hooks.memory or roles.failed or sandbox.failed or guarded.failed else 0

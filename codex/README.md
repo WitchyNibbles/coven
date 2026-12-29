@@ -172,10 +172,12 @@ start another, empty session, which has the limits only when `codex` was started
 the variable.
 
 `coven codex doctor` prints `Session roles: recorded in sessions started from now
-on` when Codex will run the plugin's hook. Otherwise it gives the reasons and exits
-1. The first line then says `Session roles: not recorded`, or, when the managed copy
-is active and so records them, `Session roles: recorded by the managed copy in
-sessions started from now on, not by the plugin's hook`.
+on` when Codex will run the plugin's hook, no session can choose the shell that
+starts it, and the folder of the files can be written. Otherwise it gives the
+reasons and exits 1. The first line then says `Session roles: not recorded`, or, when
+only the plugin's hook has a problem and the managed copy is active, `Session roles:
+recorded by the managed copy in sessions started from now on, not by the plugin's
+hook`.
 
 A plain session that you resume with the variable gets the limits, and keeps them
 once the role is in its file. The hook writes it there when the session goes on. If
