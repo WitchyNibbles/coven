@@ -46,7 +46,7 @@ the answer. Defaults are "no" except where noted.
   `!coven ...` inside Claude Code.
 - **Project manager cap** (`--pm-cap N`): how many background project managers may run at once
   (default 2). Say the cost plainly: each project manager is a separate background session on the
-  most capable model, and its final reviews use that model too, so cost grows with the cap. The
+  opus model, and its implementers and reviewers use opus too, so cost grows with the cap. The
   hierarchy was designed for at most 4. The manager skill reads this number as `pm_cap` from
   `~/.config/coven/config.json`.
 - **Memory store** (`--memory-path PATH`, default `~/coven-memory`): a git repo of short notes

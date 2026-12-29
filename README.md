@@ -208,8 +208,8 @@ nothing itself:
   PM may choose it for a small, low-risk task. There the PM picks how to run it by risk and
   dependencies. Every other task runs as usual.
 
-🕯️ **Cost.** Each PM is a separate background session on the opus model, and its final reviews use opus
-too. The more PMs run at once, the faster you spend. The cap is a setting, `pm_cap`, with default 2;
+🕯️ **Cost.** Each PM is a separate background session on the opus model, and its implementers
+and reviewers use opus too. The more PMs run at once, the faster you spend. The cap is a setting, `pm_cap`, with default 2;
 setup asks for it and the manager skill reads it. The hierarchy was designed for at most 4. coven
 does not show what a PM has cost yet.
 
