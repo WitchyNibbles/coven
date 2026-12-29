@@ -3923,7 +3923,7 @@ ENTRIES = (
         " cd <home>/projects/app/.claude/worktrees/path-fix;"
         " git add hooks/main_guard.py pack/content/plugins/app/hooks/main_guard.py"
         " tests/hooks/test_main_guard.py && git commit"
-        " -qm \"fix(guard): let a reader name a process's folder, and nothing else\""
+        ' -qm "fix(guard): let a reader name a process\'s folder, and nothing else"'
         " -m \"Readers' operands are exempt by place, not by spelling, and not when the shell or"
         " another command may take them. A cd to a process's folder with a variable is followed."
         ' A set in a regular expression names no protected place." ;'
