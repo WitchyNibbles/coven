@@ -45,7 +45,8 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
      a short name, a `$(...)` that closes at its real `)`, a default in deny-secrets, and an
      unknown ANSI-C escape)
   alias  a path judged where the kernel opens it (a name of the current folder, a process's link,
-     a glob or a set that leads to a protected place): a task per guard moves that guard's slot
+     a glob or a set that leads to a protected place): a task per guard moves that guard's slot.
+     The `written-` rows are its task about what a program writes behind a wrapper (prod's slot)
   none  no task may move it; the `gap-` entries pin holes the slices leave open (each was allowed
      at c202ca4 and is now): a later slice that closes one moves its entry toward refuse
 Slice 1's tag (h) and phase 1's (3, 4 and 5) are gone: every entry they named is at its end state.
@@ -3930,6 +3931,25 @@ ENTRIES = (
     Entry("alias-ok-set", "rm -f ./[[:digit:]]*.log", (A, N, A, A), "none"),
     Entry("alias-ok-negated-set", "rm -rf <project>/out/[^x]*", (A, N, A, A), "none"),
     Entry("alias-ok-cd-reads", "cd /proc/123 && cat status > <project>/x", (A, N, A, A), "none"),
+    # a file a program writes, behind a wrapper, named by the program's path or glued to an option;
+    # the `written-ok-` rows are the harmless twins
+    Entry("written-wrapper", "echo x | timeout 5 tee <home>/.claude/a", (A, N, R, A), "alias"),
+    Entry("written-two", "echo x | nice env -i tee -a ~/.claude/a", (A, N, R, A), "alias"),
+    Entry("written-by-path", "echo x | /usr/bin/tee ~/.claude/a", (A, N, R, A), "alias"),
+    Entry("written-opener", "if true; then tee ~/.claude/a; fi", (A, N, R, A), "alias"),
+    Entry(
+        "written-then-run",
+        "timeout 5 tee /tmp/s < ~/.claude/a.txt; sh /tmp/s",
+        (A, N, R, A),
+        "alias",
+    ),
+    Entry("written-glued", "sort -o/etc/codex/requirements.toml a.txt", (A, N, R, A), "alias"),
+    Entry("written-glued-cd", "cd ~/.config && mytool -ocoven/config.json", (A, N, R, A), "alias"),
+    Entry("written-ok-pipe", "cat ~/.claude/a.txt | timeout 5 tee /tmp/x", (A, N, A, A), "none"),
+    Entry("written-ok-path", "cat ~/.claude/a.txt | /usr/bin/tee /tmp/x", (A, N, A, A), "none"),
+    Entry("written-ok-two", "ls ~/.claude | nice timeout 5 tee /tmp/x", (A, N, A, A), "none"),
+    Entry("written-ok-glued", "cut -d/ -f2 a.txt | sort -o/tmp/x", (A, N, A, A), "none"),
+    Entry("written-ok-folder", "gcc -I. -I/usr/include a.c", (A, N, A, A), "none"),
     # two harmless commands of a working day that prod refuses, as it did before the `alias` task:
     # one compares a rendered copy and runs its tests (opencode refuses its loop too), one compares
     # answers and commits

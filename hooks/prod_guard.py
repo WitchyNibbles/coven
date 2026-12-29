@@ -3440,9 +3440,11 @@ def _rooted_folder_may_hold(before: Sequence[str], zone: _Zone) -> bool:
 
 
 def _names_parent(words: Iterable[str], zone: _Zone) -> bool:
-    """Whether some word of the text can name a folder that holds the zone (`~/.config`), or the
-    words can climb to one written from `/` (`_climbs_to`)."""
+    """Whether some word of the text, or a value glued to a short option (`_glued_names`), can name
+    a folder that holds the zone (`~/.config`), or the words can climb to one written from `/`
+    (`_climbs_to`)."""
     words = tuple(words)
+    words = (*words, *_glued_names(words))
     return any(_may_name_folder(word, parent) for word in words for parent in zone.parents) or any(
         _climbs_to(words, parent) for parent in zone.parents if os.path.isabs(parent)
     )
@@ -3479,10 +3481,11 @@ def _relative_glob_names_zone(words: Sequence[str], zone: _Zone, *, in_body: boo
     """A relative glob, or for a zone with a holding folder a plain name, with a component that
     can be the zone's own folder: after a `cd` (or `env -C`, `git -C`, `find`) the session cwd no
     longer tells where a relative path points. For a holding folder written from `/`, a word is
-    also read as where it ends up (`etc/ssl/../codex` is `etc/codex`)."""
+    also read as where it ends up (`etc/ssl/../codex` is `etc/codex`). A value glued to a short
+    option is a word too (`_glued_names`)."""
     parent_named = not zone.parents or _names_parent(words, zone)
     rooted = any(os.path.isabs(parent) for parent in zone.parents)
-    for word in words:
+    for word in (*words, *_glued_names(words)):
         if word.startswith(("/", "~", "$")):
             continue
         if not zone.parents and not GLOB_CHARS.intersection(word):
@@ -4546,10 +4549,20 @@ def _creates_climbing(step: _Step, current: str, zone: _Zone) -> bool:
 def _word_paths(word: str) -> list[str]:
     """The paths a word may name: itself, what follows its `=` (`of=x`, `--output=x`) and what
     follows a short option's letter (`-ox`); never an option."""
-    found = [word, word.partition("=")[2]]
-    if word.startswith("-") and not word.startswith("--"):
-        found.append(word[2:])
+    found = [word, word.partition("=")[2], _glued_value(word)]
     return [path for path in found if path and not path.startswith("-")]
+
+
+def _glued_value(word: str) -> str:
+    """What follows a short option's letter (`x` of `-ox`); empty for any other word."""
+    return word[2:] if word.startswith("-") and not word.startswith("--") else ""
+
+
+def _glued_names(words: Iterable[str]) -> list[str]:
+    """The values glued to the short options among the words, but those with a glob: the shell
+    reads a glob in `-o*.x` as one of the whole word, never of the value alone."""
+    values = dict.fromkeys(map(_glued_value, words))
+    return [value for value in values if value and not GLOB_CHARS.intersection(value)]
 
 
 def _counts_links(zone: _Zone) -> bool:
@@ -4562,7 +4575,7 @@ def _walks_in(word: str, current: str | None, zone: _Zone) -> bool:
     the word (`_word_paths`) goes by a process's own link, where that counts (`_counts_links`); for
     any zone, that a walked place of a path with no glob is in it. A relative path after a `cd` that
     cannot be followed is not walked."""
-    for path in _word_paths(word) if zone.writes_inside else [word]:
+    for path in _word_paths(word):
         if current is None and not path.startswith(("/", "~", "$")):
             continue
         places = _walked_places(path, current or os.sep, zone)
@@ -4726,6 +4739,11 @@ def _expanded_text_reaches(text: str, where: _Where, zone: _Zone, *, glob_text: 
     if any(GLOB_CHARS.intersection(word) and _glob_hits(word, cwd, zone, roots) for word in globs):
         return True
     if any(_in_zone(_resolve(word, cwd), zone) or _walks_in(word, cwd, zone) for word in words):
+        return True
+    glued = _glued_names(words)
+    if any(
+        _names_token(name, zone.tokens) or _in_zone(_resolve(name, cwd), zone) for name in glued
+    ):
         return True
     if _counts_links(zone) and _joined_by_process(text, cwd, zone):
         return True
@@ -5759,16 +5777,18 @@ def _program_only_reads(
     (`_reader_acts`), a `find` without actions, a printing `sed` (`_sed_reads`: a `-i` is no
     print), a `read` of plain names, a `tee` or a `cp` to a place outside the zone, or for a zone
     with `shell_reads` an `xargs` that only prints (`_xargs_prints_only`). No command writes a file
-    by an argument (`sort -o`) but `tee`."""
+    by an argument (`sort -o`) but `tee`: the files are the ones that program names, whatever is in
+    front of it (`_files_by_argument`)."""
     name = _program_name(words[0], zone)
     if BINDING.match(words[0].raw) or name is None or "/" in name:
         return False
     args = words[1:]
+    files = _files_by_argument(each, words)
     if name == "tee":
-        return all(_outside_zone(file, zone, cwd) for file in each.argument_writes) and all(
+        return all(_outside_zone(file, zone, cwd) for file in files) and all(
             word.value in ("-a", None) or not word.value.startswith("-") for word in args
         )
-    if each.argument_writes:
+    if files:
         return False
     if name == "read":
         return all(
@@ -5781,6 +5801,17 @@ def _program_only_reads(
     if name in SHELL_STRING_RUNNERS:
         return _shell_string_reads(args, zone, cwd)
     return _acting_reader_reads(name, args, zone)
+
+
+def _files_by_argument(each: _SimpleCommand, words: Sequence[_ShellWord]) -> list[str | None]:
+    """The files a simple command's arguments name for it to write (None: one that may expand):
+    the ones the scanner finds under its first word, and the ones of `words`, the command after
+    what the guard reads past (`_proper_words`, `_unwrap`), by its program's own name without its
+    folder."""
+    if not words or words[0].value is None:
+        return list(each.argument_writes)
+    name = _basename(words[0].value)
+    return [*each.argument_writes, *_shell_words().written_by_argument(name, words[1:])]
 
 
 def _acting_reader_reads(name: str, args: Sequence[_ShellWord], zone: _Zone) -> bool:
@@ -6103,17 +6134,19 @@ def _runs_code_from_file(each: _SimpleCommand, zone: _Zone) -> bool:
 def _writes_text(each: _SimpleCommand, zone: _Zone) -> bool:
     """Whether a simple command writes a file (not /dev/null) with text it was given or read: any
     writer but code that runs (`_runs_code_from_file`: its output is its own), and a copy of
-    what the text feeds it (`_copies_input`)."""
-    if _copies_input(each):
+    what the text feeds it (`_copies_input`). The writer is the program after its wrappers
+    (`_unwrap`, `_files_by_argument`)."""
+    words = _unwrap(_proper_words(each.words), zone)
+    if _copies_input(each, words):
         return True
-    return each.writes and (_writes_for_many(each) or not _runs_code_from_file(each, zone))
+    writes = each.writes or any(file != NULL_DEVICE for file in _files_by_argument(each, words))
+    return writes and (_writes_for_many(each) or not _runs_code_from_file(each, zone))
 
 
-def _copies_input(each: _SimpleCommand) -> bool:
-    """Whether a copy (CHANGES_DESTINATION: `cp`, `install`, `rsync`) may write what the text
-    gives it: it is fed a heredoc, a here-string, a file or a pipe, or copies standard input
-    (STANDARD_INPUT: `/dev/stdin`, `/proc/self/fd/0`, `-`)."""
-    words = _proper_words(each.words)
+def _copies_input(each: _SimpleCommand, words: Sequence[_ShellWord]) -> bool:
+    """Whether a copy (CHANGES_DESTINATION: `cp`, `install`, `rsync`), its `words` read past its
+    wrappers, may write what the text gives it: it is fed a heredoc, a here-string, a file or a
+    pipe, or copies standard input (STANDARD_INPUT: `/dev/stdin`, `/proc/self/fd/0`, `-`)."""
     if not words or _basename(words[0].value or "") not in CHANGES_DESTINATION:
         return False
     fed = (

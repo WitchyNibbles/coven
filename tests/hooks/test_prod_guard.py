@@ -11293,3 +11293,222 @@ def test_a_set_that_can_climb_is_read_without_the_walk(
 
     assert "cannot write to" in refusal
     assert WALKED_HINT not in refusal
+
+
+# --- the files a program writes, behind a wrapper or named by its path ---
+
+# What the guard reads past to the program (`_unwrap`, `_proper_words`), `{}` being the command.
+READ_PAST: dict[str, str] = {
+    "none": "{}",
+    "assignment": "X=1 {}",
+    "assignment-of-a-read": "LC_ALL=C {}",
+    "env": "env X=1 {}",
+    "env-of-a-read": "env LC_ALL=C {}",
+    "env-i": "env -i {}",
+    "env-u": "env -u X {}",
+    "command": "command {}",
+    "nice": "nice {}",
+    "nice-n": "nice -n 5 {}",
+    "nice-number": "nice -5 {}",
+    "timeout": "timeout 5 {}",
+    "timeout-k": "timeout -k 1 5 {}",
+    "timeout-s": "timeout -s KILL 5 {}",
+}
+OTHER_WRAPPERS: dict[str, str] = {
+    "time": "time {}",
+    "time-p": "time -p {}",
+    "not": "! {}",
+    "then": "if true; then {}; fi",
+    "do": "for i in 1; do {}; done",
+    "group": "{ {}; }",
+    "subshell": "({})",
+    "nohup": "nohup {}",
+    "exec": "exec {}",
+    "builtin": "builtin {}",
+    "xargs": "xargs {}",
+    "sudo": "sudo {}",
+    "doas": "doas {}",
+    "setsid": "setsid {}",
+    "stdbuf": "stdbuf -oL {}",
+    "ionice": "ionice -c 3 {}",
+    "chrt": "chrt 1 {}",
+    "taskset": "taskset 1 {}",
+    "flock": "flock /tmp/l {}",
+    "unbuffer": "unbuffer {}",
+    "busybox": "busybox {}",
+    "systemd-run": "systemd-run {}",
+    "strace": "strace {}",
+    "env-by-path": "/usr/bin/env X=1 {}",
+    "timeout-by-path": "/usr/bin/timeout 5 {}",
+}
+WRAPPER_PAIRS: dict[str, str] = {
+    f"{outer}+{inner}": first.replace("{}", second)
+    for outer, first in READ_PAST.items()
+    for inner, second in READ_PAST.items()
+    if "none" not in (outer, inner)
+}
+WRAPPED: dict[str, str] = READ_PAST | OTHER_WRAPPERS | WRAPPER_PAIRS
+
+WRITING_PROGRAMS: dict[str, str] = {
+    "tee": "tee {F}",
+    "tee-append": "tee -a {F}",
+    "tee-by-path": "/usr/bin/tee {F}",
+    "tee-in-bin": "/bin/tee {F}",
+    "tee-elsewhere": "/usr/local/bin/tee {F}",
+    "tee-second-file": "tee /tmp/a {F}",
+    "tee-after-dashes": "tee -- {F}",
+    "cp": "cp /tmp/a {F}",
+    "mv": "mv /tmp/a {F}",
+    "install": "install /tmp/a {F}",
+    "ln": "ln -s /tmp/a {F}",
+    "rm": "rm {F}",
+    "touch": "touch {F}",
+    "mkdir": "mkdir {F}",
+    "truncate": "truncate -s 0 {F}",
+    "dd": "dd if=/tmp/a of={F}",
+    "sed": "sed -i s/a/b/ {F}",
+    "sort": "sort -o {F} /tmp/a",
+    "sort-glued": "sort -o{F} /tmp/a",
+    "sort-long": "sort --output={F} /tmp/a",
+    "sort-by-path": "/usr/bin/sort -o {F} /tmp/a",
+    "uniq": "uniq /tmp/a {F}",
+    "uniq-by-path": "/usr/bin/uniq /tmp/a {F}",
+    "rsync": "rsync /tmp/a {F}",
+    "git-log": "git log --output={F}",
+    "git-log-word": "git log --output {F}",
+    "git-by-path": "/usr/bin/git log --output={F}",
+    "git-diff-in-a-folder": "git -C /tmp diff --out={F}",
+    "tar": "tar -cf {F} /tmp/a",
+    "find": "find /tmp -fprint {F}",
+}
+
+
+def allowed_commands(store: Path, commands: list[str], cwd: str = "/tmp") -> list[str]:
+    """The commands of a list that a PM session may run, judged in this process."""
+    return [command for command in commands if decide(bash(command, cwd), store, "pm") is None]
+
+
+@pytest.mark.parametrize("name", WRITING_PROGRAMS)
+def test_a_program_that_writes_the_user_folder_is_refused_behind_every_wrapper(
+    store: Path, name: str
+) -> None:
+    program = WRITING_PROGRAMS[name].replace("{F}", "~/.claude/notes.md")
+    commands = [wrapper.replace("{}", program) for wrapper in WRAPPED.values()]
+    assert allowed_commands(store, commands) == []
+
+
+# Behind these the guard does not follow what a read of the user folder feeds: refused as ever.
+UNREAD_WRAPPERS = {
+    *("assignment", "env", "time-p", "nohup", "exec", "builtin", "xargs", "sudo", "doas"),
+    *("setsid", "stdbuf", "ionice", "chrt", "taskset", "flock", "unbuffer", "busybox"),
+    *("systemd-run", "strace", "env-by-path", "timeout-by-path", "group"),
+}
+
+
+@pytest.mark.parametrize("program", ["tee /tmp/x", "tee -a /tmp/x", "/usr/bin/tee /tmp/x"])
+def test_a_read_of_the_user_folder_piped_to_a_far_file_keeps_its_answer_behind_wrappers(
+    store: Path, program: str
+) -> None:
+    piped = {
+        name: f"cat ~/.claude/a.txt | {wrapper.replace('{}', program)}"
+        for name, wrapper in WRAPPED.items()
+    }
+    read = [
+        text for name, text in piped.items() if not UNREAD_WRAPPERS.intersection(name.split("+"))
+    ]
+    assert allowed_commands(store, list(piped.values())) == read
+
+
+@pytest.mark.parametrize(
+    "wrapper", ["none", "assignment-of-a-read", "timeout", "then", "nice+env-i"]
+)
+@pytest.mark.parametrize(
+    "write",
+    [
+        "tee /tmp/s <<'E'\nrm -rf ~/.claude/skills\nE",
+        "/usr/bin/tee /tmp/s <<'E'\nrm -rf ~/.claude/skills\nE",
+        "tee /tmp/s < ~/.claude/a.txt",
+        "cp /dev/stdin /tmp/s <<'E'\nrm -rf ~/.claude/skills\nE",
+        "cp /dev/stdin /tmp/s < ~/.claude/a.txt",
+    ],
+    ids=["tee-heredoc", "tee-by-path", "tee-file", "cp-heredoc", "cp-file"],
+)
+def test_a_file_written_behind_a_wrapper_and_run_by_the_same_text_is_refused(
+    store: Path, write: str, wrapper: str
+) -> None:
+    line, newline, body = write.partition("\n")
+    prefix, _, closing = WRAPPED[wrapper].partition("{}")
+    commands = [f"{prefix}{line}{newline}{body}\n{closing.lstrip('; ')}\nsh /tmp/s"]
+    assert allowed_commands(store, commands) == []
+
+
+# --- the value glued to a short option is a word for every protected place ---
+
+GLUED_OPTIONS: dict[str, str] = {
+    "sort": "sort -o{F} /tmp/a",
+    "curl": "curl -o{F} https://example.com/x",
+    "unknown-tool": "mytool -o{F}",
+}
+# Each protected place: a path of it and the folder the session runs in.
+GLUED_PLACES: dict[str, tuple[str, str]] = {
+    "user-folder": ("{C}/notes.md", "/tmp"),
+    "user-folder-link": ("/proc/self/root{C}/notes.md", "/tmp"),
+    "plugins": ("{C}/plugins/x", "/tmp"),
+    "settings": ("{C}/./settings.json", "/tmp"),
+    "store": ("{H}/coven-memory/x", "/tmp"),
+    "store-relative": ("coven-memory/x", "{H}"),
+    "config": ("{H}/.config/./coven/config.json", "/tmp"),
+    "codex-settings": ("{H}/.codex/./hooks.json", "/tmp"),
+    "codex-managed": ("/etc/codex/requirements.toml", "/tmp"),
+    "codex-managed-link": ("/proc/self/root/etc/codex/hooks/x", "/tmp"),
+}
+
+
+@pytest.mark.parametrize("option", GLUED_OPTIONS)
+@pytest.mark.parametrize("name", GLUED_PLACES)
+def test_a_protected_path_glued_to_a_short_option_is_refused(
+    store: Path, name: str, option: str
+) -> None:
+    path, cwd = (pinned(text) for text in GLUED_PLACES[name])
+    program = GLUED_OPTIONS[option].replace("{F}", path)
+    commands = [wrapper.replace("{}", program) for wrapper in (READ_PAST | OTHER_WRAPPERS).values()]
+    assert allowed_commands(store, commands, cwd) == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd ~ && mytool -ocoven-memory/x",
+        "cd ~/.config && mytool -ocoven/config.json",
+        "make -C.config -f coven/config.json",
+        "cd ~/.codex && mytool -ohooks.json",
+        "cd ~/.claude && mytool -osettings.json",
+        "cd /etc && mytool -ocodex/requirements.toml",
+    ],
+    ids=["store", "config", "config-holder", "codex-settings", "settings", "codex-managed"],
+)
+def test_a_protected_name_glued_to_a_short_option_after_a_cd_is_refused(
+    store: Path, command: str
+) -> None:
+    assert allowed_commands(store, [command]) == []
+
+
+@pytest.mark.parametrize("cwd", ["/tmp", "{H}", "{H}/proj"])
+def test_a_harmless_value_glued_to_a_short_option_runs(store: Path, cwd: str) -> None:
+    commands = [
+        "cut -d/ -f2 a.txt",
+        "cut -d. -f1 a.txt",
+        "sed -e s/a/b/ a.txt",
+        "sed -es/a/b/ a.txt",
+        "gcc -I/usr/include a.c",
+        "gcc -I. -I.. a.c",
+        "tar -C/srv -xf a.tar",  # not /tmp: it holds the test's home
+        "mysql -p",
+        "awk -F: '{print $1}' a.txt",
+        "ls -l* -d*/",
+        "grep -e'a.*b' a.txt",
+        "mytool -o*",
+        "cd ~/proj && cut -d. -f1 a.txt",
+        "cd .. && gcc -I. -I.. a.c",
+    ]
+    assert allowed_commands(store, commands, pinned(cwd)) == commands

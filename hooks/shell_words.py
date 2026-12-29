@@ -883,7 +883,8 @@ def _commands(tokens: Sequence[_Token], *, exports: bool = False) -> tuple[list[
     cwd_moved = False
     for command in commands:
         _check_first_word(command.words, exports=exports)
-        command.argument_writes = _written_by_argument(command.words)
+        name = command.words[0].value if command.words else None
+        command.argument_writes = written_by_argument(name, command.words[1:])
         for target in [*command.redirect_targets, *command.argument_writes]:
             command.add_write(target, cwd_moved=cwd_moved)
         cwd_moved = cwd_moved or _changes_dir(command.words)
@@ -951,16 +952,17 @@ def _git_outputs(args: Sequence[Word]) -> list[str | None]:
     return files
 
 
-def _written_by_argument(words: Sequence[Word]) -> list[str | None]:
-    """The files a command's arguments name for it to write; None for one that may expand."""
-    name = words[0].value if words else None
+def written_by_argument(name: str | None, args: Sequence[Word]) -> list[str | None]:
+    """The files the arguments of the program `name` name for it to write; None for one that may
+    expand. The name is the program's own: a caller that reads past a wrapper or a folder in front
+    of it gives the name and the arguments it found there."""
     if name == "tee":
-        return _tee_files(words[1:])
+        return _tee_files(args)
     if name == "sort":
-        return _sort_outputs(words[1:])
+        return _sort_outputs(args)
     if name == "git":
-        subcommand = _git_subcommand(words) or 0  # `-C <dir>` before it names no output
-        return _git_outputs(words[subcommand + 1 :])
+        subcommand = _git_folders(args)  # `-C <dir>` before it names no output
+        return _git_outputs(args[subcommand + 1 :] if subcommand < len(args) else args)
     return []
 
 
@@ -1229,10 +1231,16 @@ def _git_subcommand(words: Sequence[Word]) -> int | None:
     """The index of the subcommand in `git [-C <dir>]... <subcommand>`; None for other commands."""
     if words[0].value != "git":
         return None
-    index = 1
-    while index + 1 < len(words) and words[index].value == "-C":
-        index += 2
+    index = 1 + _git_folders(words[1:])
     return index if index < len(words) else None
+
+
+def _git_folders(args: Sequence[Word]) -> int:
+    """How many of git's arguments are the `-C <dir>` options before the subcommand."""
+    count = 0
+    while count + 1 < len(args) and args[count].value == "-C":
+        count += 2
+    return count
 
 
 def _is_gh_action(words: Sequence[Word], actions: frozenset[str]) -> bool:
