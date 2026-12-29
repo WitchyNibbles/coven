@@ -6440,8 +6440,8 @@ def test_the_current_folder_itself_by_a_process_link_is_not_approved(
 )
 def test_a_root_an_open_folder_and_a_folder_of_proc_are_not_approved(repo, monkeypatch, command):
     monkeypatch.chdir(repo)
-    # `cd` reads the last command's `..` by the text: up/../proc is then the one in this folder's
-    # parent, a link to /proc, and the kernel's is a plain folder that has no link in it.
+    # `cd` reads up/../proc by its text, as the link `proc` in this folder. For the kernel it is
+    # beside `far/deep`, where there is none: only a walk of both readings finds the link.
     (repo.parent / "far" / "deep").mkdir(parents=True)
     (repo / "up").symlink_to(repo.parent / "far" / "deep")
     (repo / "proc").symlink_to("/proc")
