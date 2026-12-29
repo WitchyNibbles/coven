@@ -1,6 +1,6 @@
 ---
 name: final-reviewer
-description: Whole-branch review at the end of a plan, before the PR. Same job and body as the reviewer, on a stronger model. Never edits files.
+description: Whole-branch review at the end of a plan, before the PR. Same job and body as the reviewer. Never edits files.
 model: opus
 effort: high
 disallowedTools: Write, Edit, NotebookEdit

@@ -108,18 +108,29 @@ def test_rename_skills_touches_skill_names_only() -> None:
     ("source", "expected"),
     [
         (
-            "model: [MODEL — leave out for the role's default (Sonnet); name one per",
-            "model: [MODEL — leave out for the agent's configured model; name one per",
+            "  effort: [EFFORT — low, medium or high, per SKILL.md Model Selection]",
+            "  model: [MODEL — leave out for the agent's configured model, or name one per "
+            "SKILL.md Model Selection]",
         ),
         (
-            "routine task review (the reviewer role's default",
-            "routine task review (the reviewer agent's configured model",
+            "- `[EFFORT]` — low, medium or high, per SKILL.md Model Selection",
+            "- `[MODEL]` — leave out for the agent's configured model, or name one per "
+            "SKILL.md Model Selection",
         ),
+        ("re-dispatch at a higher effort,", "re-dispatch with a more capable model,"),
         (
-            "  reviewer role's default applies); name one",
-            "  reviewer agent's configured model applies); name one",
+            "Set the Agent tool's `effort`: `low` for a routine review, `medium` for a risky or "
+            "subtle diff.",
+            "Leave `model` out for a routine review; name a more capable one for a risky or "
+            "subtle diff.",
         ),
     ],
 )
 def test_the_model_comes_from_the_profile_config(source: str, expected: str) -> None:
     assert rewrite_text(source, "x.md") == expected
+
+
+@pytest.mark.parametrize("line", ["Pass `effort` too.", "It runs at effort `high`."])
+def test_an_effort_the_table_does_not_map_is_an_error(line: str) -> None:
+    with pytest.raises(RewriteError, match="effort"):
+        rewrite_text(line, "x.md")

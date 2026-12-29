@@ -5,8 +5,7 @@ Use this template when dispatching an implementer subagent.
 ```
 Subagent (coven:implementer):
   description: "Implement Task N: [task name]"
-  model: [MODEL — leave out for the role's default (Sonnet); name one per
-         SKILL.md Model Selection to go up (fix rounds 4-5, design work) or down]
+  effort: [EFFORT — low, medium or high, per SKILL.md Model Selection]
   prompt: |
     You are implementing Task N: [task name]
 
@@ -43,7 +42,7 @@ Subagent (coven:implementer):
 
     **How to escalate:** Report back with status BLOCKED or NEEDS_CONTEXT. Describe
     specifically what you're stuck on, what you've tried, and what kind of help you need.
-    The controller can provide more context, re-dispatch with a more capable model,
+    The controller can provide more context, re-dispatch at a higher effort,
     or break the task into smaller pieces.
 
     ## Your Job

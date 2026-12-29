@@ -10,8 +10,7 @@ more, nothing less) and is well-built (clean, tested, maintainable)
 ```
 Subagent (coven:reviewer):
   description: "Review Task N (spec + quality)"
-  model: [MODEL — leave out for a routine task review: the reviewer role's
-         default applies; name one per SKILL.md Model Selection for a risky diff]
+  effort: [EFFORT — low, medium or high, per SKILL.md Model Selection]
   prompt: |
     You are reviewing one task's implementation: first whether it matches its
     requirements, then whether it is well-built. This is a task-scoped gate,
@@ -209,10 +208,9 @@ Subagent (coven:reviewer):
 ```
 
 **Placeholders:**
-- `[MODEL]` — leave out for a routine task review (the reviewer role's default
-  applies); name one per SKILL.md Model Selection for a risky diff. A final
-  whole-branch review is not dispatched from this template: it uses the
-  `coven:final-reviewer` role and names no model
+- `[EFFORT]` — low, medium or high, per SKILL.md Model Selection.
+  A final whole-branch review is not dispatched from this template: it uses the
+  `coven:final-reviewer` role
 - `[BRIEF_FILE]` — REQUIRED: the task brief file (the path the controller gives you; same
   file the implementer worked from); one path per task when several tasks are reviewed as one
   package

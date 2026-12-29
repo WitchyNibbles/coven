@@ -10,8 +10,7 @@ that the fix itself broke nothing.
 ```
 subagent (agent: reviewer):
   description: "Re-review Task N fix round R"
-  model: [MODEL — leave out for a routine re-review: the reviewer role's
-         default applies; name one per SKILL.md Model Selection if the fix is risky]
+  model: [MODEL — leave out for the agent's configured model, or name one per SKILL.md Model Selection]
   prompt: |
     You are re-reviewing one task's fix round. A previous review produced
     findings; an implementer has attempted to fix them. Your job is to
@@ -116,8 +115,7 @@ subagent (agent: reviewer):
 ```
 
 **Placeholders:**
-- `[MODEL]` — leave out for a scoped re-review of a small fix diff (the
-  reviewer agent's configured model applies); name one per SKILL.md Model Selection if the fix is risky
+- `[MODEL]` — leave out for the agent's configured model, or name one per SKILL.md Model Selection
 - `[BRIEF_FILE]` — the task brief file (same file the implementer worked from)
 - `[FINDINGS]` — the Critical/Important findings and spec gaps from the
   previous review, copied verbatim, one per bullet

@@ -1361,9 +1361,9 @@ def test_the_facts_say_what_the_run_was_made_of(rig: Rig, root: Path) -> None:
     assert facts == {
         "effort_explorer": "medium",
         "effort_final-reviewer": "high",
-        "effort_implementer": "high",
+        "effort_implementer": "low",
         "effort_project-manager": "xhigh",
-        "effort_reviewer": "high",
+        "effort_reviewer": "low",
         "claude_version": "2.0.0",
         "coven_commit": "c0ffee",
         "budget": "1.0",
