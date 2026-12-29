@@ -10658,6 +10658,10 @@ PROCESS_CDS = {
     "proc-self-cwd": ("cd /proc/self/cwd", ".claude/notes.md"),
     "dev-fd": ("cd /dev/fd", "../cwd/.claude/notes.md"),
     "dev": ("cd /dev", "fd/../cwd/.claude/notes.md"),
+    "shell-s-own-number": ("cd /proc/$$", "cwd/.claude/notes.md"),
+    "variable": ("cd /proc/$p", "cwd/.claude/notes.md"),
+    "variable-in-two-steps": ("cd /proc && cd $p/task && cd ..", "cwd/.claude/notes.md"),
+    "glob": ("cd /proc/12?", "cwd/.claude/notes.md"),
 }
 
 
@@ -10690,8 +10694,23 @@ def test_a_word_is_judged_from_the_folder_the_walk_of_a_cd_leads_to(
 
 @pytest.mark.parametrize(
     "command",
-    ["cd /proc/{pid}/cwd && echo x > notes.md", "cd /proc/$p/cwd && rm -rf build"],
-    ids=["a-number", "a-variable"],
+    [
+        "cd /proc/{pid}/cwd && echo x > notes.md",
+        "cd /proc/$p/cwd && rm -rf build",
+        "cd /proc/$$ && rm -rf cwd/build",
+        "cd /proc/$p && mytool --out=cwd/x",
+        "cd /proc/12? && mytool --out=cwd/x",
+        "cd /proc/$p && mytool -ocwd/x",
+        "ls cwd/x; cd /proc/$p && mytool cwd/x",
+        "cd /proc/`pgrep -n x` && mytool --out=cwd/x",
+        'cd "/proc/`pgrep -n x`" && mytool --out=cwd/x',
+        "cd /proc/$(pgrep -n x) && mytool --out=cwd/x",
+    ],
+    ids=[
+        *("a-number", "a-variable", "below-the-shell-s-own", "below-a-variable", "below-a-glob"),
+        *("glued-to-an-option", "read-elsewhere"),
+        *("below-backticks", "below-quoted-backticks", "below-a-substitution"),
+    ],
 )
 def test_a_write_in_a_folder_reached_by_a_processs_link_is_refused(
     store: Path, neutral: Path, command: str
@@ -10713,6 +10732,44 @@ READ_THEN_TAKEN = {
     "after-a-test": "[[ -n $x ]] && mytool /proc/self/cwd/.claude/x",
     "in-a-default": "ls /proc/self/cwd; echo ${x:-$(mytool /proc/self/cwd)}",
     "process-substitution": "diff <(mytool /proc/self/cwd/.claude/x) <(ls .)",
+    # the path is spelled another way for the second command
+    "glued-option": "ls /proc/123/cwd/x; mytool -o/proc/123/cwd/x",
+    "literal-loop": "ls /proc/123/cwd/x; for n in 123; do mytool /proc/$n/cwd/x; done",
+    "braces": "ls /proc/123/cwd/x /proc/4/cwd/x; mytool /proc/{123,4}/cwd/x",
+    "braced-variable": "ls /proc/${p}/cwd/x; mytool -o/proc/${p}/cwd/x",
+    # the shell hands the reader's word on
+    "last-word": "ls /proc/123/cwd; mytool $_/x",
+    "last-word-of-readlink": "readlink /proc/123/cwd; mytool $_/x",
+    "assigned-default": ": ${x:=/proc/123/cwd}; mytool --out $x/f",
+    "assigned-when-unset": "ls ${x=/proc/123/cwd}; mytool --out $x/f",
+    "assigned-to-an-element": "ls ${x[1]:=/proc/123/cwd}; mytool --out ${x[1]}/f",
+    "assigned-to-a-nested-element": "ls ${x[a[1]]:=/proc/123/cwd}; mytool ${x[a[1]]}/f",
+    "assigned-by-name": "x=y; ls ${!x:=/proc/123/cwd}; mytool --out $y/f",
+    "last-word-in-an-option": "ls /proc/123/cwd; mytool -o$_/x",
+    # the reader prints its operand, and another command takes it from there
+    "listed-to-xargs": "ls -d /proc/123/cwd | xargs mytool",
+    "found-to-xargs": "find /proc/123/cwd -maxdepth 0 | xargs mytool",
+    "found-to-xargs-by-nul": "find /proc/123/cwd -maxdepth 0 -print0 | xargs -0 mytool",
+    "listed-to-parallel": "ls -d /proc/123/cwd | parallel mytool",
+    "loop-to-xargs": 'for p in /proc/123/cwd; do ls -d "$p"; done | xargs mytool',
+    "listed-to-read": "ls -d /proc/123/cwd | while read -r d; do mytool $d/x; done",
+    "listed-to-an-array": "mapfile -t d < <(ls -d /proc/123/cwd); mytool ${d[0]}/x",
+    "listed-to-a-variable": "d=$(ls -d /proc/123/cwd); mytool $d/x",
+    "listed-to-an-operand": "mytool $(ls -d /proc/123/cwd)/x",
+    "listed-to-a-shell": "ls -d /proc/123/cwd/x | sh",
+    "listed-to-a-shell-by-path": "ls -d /proc/123/cwd/x | /bin/bash -s",
+    "listed-to-a-wrapped-shell": "ls -d /proc/123/cwd/x | sudo -n sh",
+    "listed-to-a-sourced-text": "ls -d /proc/123/cwd/x | source /dev/stdin",
+    "listed-to-a-dotted-text": "ls -d /proc/123/cwd/x | . /dev/stdin",
+    "listed-to-the-user-s-shell": "ls -d /proc/123/cwd/x | $SHELL",
+    "listed-to-a-shell-in-a-box": "ls -d /proc/123/cwd/x | busybox sh",
+    "listed-to-a-shell-in-a-group": "ls -d /proc/123/cwd/x | { sh; }",
+    "printed-to-a-variable": 'printf -v d %s "$(ls -d /proc/123/cwd)"; mytool $d/x',
+    "listed-to-a-loop": "for d in $(ls -d /proc/123/cwd); do mytool $d/x; done",
+    "path-changed": "PATH=/tmp/x:$PATH; ls /proc/123/cwd/x",
+    # the reader's name means another command
+    "alias": "alias ls=mytool; ls /proc/123/cwd/x",
+    "function": "function ls { mytool $1; }; ls /proc/123/cwd/x",
 }
 
 
@@ -10720,6 +10777,60 @@ READ_THEN_TAKEN = {
 def test_a_readers_word_that_another_command_takes_too_is_judged(
     store: Path, neutral: Path, command: str
 ) -> None:
+    assert decide(bash(command, cwd=str(home())), store, "pm") is not None
+
+
+# Commands beside a `readlink` that write by a process's folder, or where `readlink` is no command.
+READLINK_AND_MORE = {
+    "an-operand": "cp a readlink /proc/self/cwd/.claude/x",
+    "taken-twice": "readlink /proc/self/cwd/.claude/x; mytool /proc/self/cwd/.claude/x",
+    "redirected-to": "readlink /proc/self/cwd/x > /proc/self/cwd/.claude/x",
+    "redirected-to-first": "readlink > /proc/123/cwd/x /proc/123/cwd",
+    "shell-text": "bash -c 'readlink /proc/$p/cwd; echo x > /proc/$p/cwd/notes.md'",
+    "function": "f() { readlink /proc/$p/cwd; echo x > /proc/$p/cwd/notes.md; }; f",
+    "taken-in-a-shell-text": "bash -c 'readlink /proc/$p/cwd; mytool /proc/$p/cwd/x'",
+    "redefined": 'readlink() { mytool "$@"; }; readlink /proc/123/cwd/x',
+    "redefined-by-keyword": 'function readlink { mytool "$@"; }; readlink /proc/123/cwd/x',
+    "aliased": "alias readlink=mytool\nreadlink /proc/123/cwd/x",
+    "hashed": "hash -p /tmp/mytool readlink; readlink /proc/123/cwd/x",
+    # `readlink` after what only looks like the start of a command
+    "continued-line": "cp a \\\nreadlink /proc/123/cwd/x",
+    "escaped-separator": "mytool a \\; readlink /proc/123/cwd/x",
+    "after-a-quote": 'cp "a"readlink /proc/123/cwd/x',
+    "after-a-quoted-option": 'cp "x -c "readlink /proc/123/cwd/x',
+    "after-backticks": "cp `ls a` readlink /proc/123/cwd/x",
+    "after-a-keyword-operand": "cp a do readlink /proc/123/cwd/x",
+    "after-a-brace-operand": "cp a { readlink /proc/123/cwd/x",
+    "after-a-redirect": "cp a >& readlink /proc/123/cwd/x",
+    "after-a-forced-redirect": "cp a >| readlink /proc/123/cwd/x",
+    "in-an-array": 'a=(readlink /proc/123/cwd/x); mytool "${a[1]}"',
+    "in-an-array-on-lines": 'a=(\nreadlink /proc/123/cwd/x\n); mytool "${a[1]}"',
+    "printed-text": "echo 'a; readlink /proc/123/cwd/x' | xargs mytool",
+    "printed-lines": "xargs mytool <<EOF\nreadlink /proc/123/cwd/x\nEOF",
+    "after-a-quote-in-a-shell-text": "bash -c 'cp \"a\"readlink /proc/123/cwd/x'",
+    "printed-backticks": "echo '`readlink /proc/123/cwd/x `' | xargs mytool",
+    "quoted-text-ends": "cp 'a; readlink '\\''/a' /proc/123/cwd/x",
+    # `readlink` in a text that is printed, not run
+    "quoted-in-a-shell-text": "bash -c 'echo \"a; readlink /proc/123/cwd/x\" | xargs mytool'",
+    "text-of-no-shell": "echo -c 'a; readlink /proc/123/cwd/x' | xargs mytool",
+    "shell-name-as-an-operand": "echo bash -c 'a; readlink /proc/123/cwd/x' | xargs mytool",
+    "operand-of-a-shell-script": "bash x.sh -c 'a; readlink /proc/123/cwd/x'",
+    "shell-redefined": """bash() { xargs mytool <<<"$2"; }; bash -c 'a; readlink /proc/123/cwd/x'""",
+    "quoted-in-a-substitution": 'out="$(echo "a; readlink /proc/123/cwd/x" | xargs mytool)"',
+    "quoted-in-backticks": "out=`echo 'a; readlink /proc/123/cwd/x' | xargs mytool`",
+    "literal-heredoc": "xargs mytool <<'EOF'\n$(readlink /proc/123/cwd/x )\nEOF",
+    "escaped-heredoc": "xargs mytool <<\\EOF\n$(readlink /proc/123/cwd/x )\nEOF",
+    "escaped-in-a-heredoc": "xargs mytool <<EOF\n\\$(readlink /proc/123/cwd/x )\nEOF",
+    "after-a-quoted-backtick": "echo '`'; mytool `ls a` readlink /proc/123/cwd/x",
+    "after-an-escaped-backtick": "echo \\`; mytool `ls a` readlink /proc/123/cwd/x",
+    "after-a-process-substitution": "cp <(ls a) readlink /proc/123/cwd/x",
+    "after-a-quote-an-expansion-may-open": """bash -c "$a; readlink /proc/123/cwd/x\"""",
+    "in-a-comment-s-quote": "echo a # it's\ncp 'a; readlink /proc/123/cwd/x'",
+}
+
+
+@pytest.mark.parametrize("command", READLINK_AND_MORE.values(), ids=list(READLINK_AND_MORE))
+def test_a_readlink_exempts_its_own_operands_only(store: Path, neutral: Path, command: str) -> None:
     assert decide(bash(command, cwd=str(home())), store, "pm") is not None
 
 
@@ -10757,6 +10868,58 @@ def test_a_set_for_a_letter_of_a_protected_name_is_read(
     assert allowed(calls, store) == []
 
 
+# Regular expressions with a set, in a quoted text or a heredoc: no component of them has a letter
+# of a protected name.
+REGULAR_EXPRESSIONS = {
+    "sed": r"sed -i -E '\@^[^#[:space:]]+[[:space:]]+/srv/(one|two)[[:space:]]@"
+    r"s/([[:space:],])rw([,[:space:]])/\1ro\2/' fstab",
+    "python": "python3 - <<'EOF'\nnew = re.sub("
+    r"r'<<< HEAD\n.*?===\n(.*?)>>> [^\n]*\n', keep, s)" + "\nEOF",
+    "python-code": """python3 -c "re.sub(r'x [^\\n]*\\n', '', s)" > /tmp/x""",
+}
+
+
+@pytest.mark.parametrize("folder", ["elsewhere", "home"])
+@pytest.mark.parametrize("command", REGULAR_EXPRESSIONS.values(), ids=list(REGULAR_EXPRESSIONS))
+def test_a_set_in_a_regular_expression_names_no_protected_place(
+    store: Path, neutral: Path, command: str, folder: str
+) -> None:
+    cwd = neutral if folder == "elsewhere" else home()
+
+    assert decide(bash(command, cwd=str(cwd)), store, "pm") is None
+
+
+def test_a_set_in_an_mcp_string_counts_with_a_letter_of_a_protected_name(
+    store: Path, neutral: Path
+) -> None:
+    calls = {
+        "pattern": tool_at("mcp__files__search", home(), pattern="[^x]*"),
+        "classes": tool_at("mcp__files__search", home(), pattern="^[[:space:]]+[^/]*$"),
+        "path": tool_at("mcp__files__write", neutral, path=f"{home()}/.claud[^q]/x"),
+        "command": tool_at("mcp__shell__run", neutral, command="rm -rf ~/.claud[[:alpha:]]"),
+    }
+
+    assert allowed(calls, store) == ["pattern", "classes"]
+
+
+SETS_THE_SHELL_EXPANDS = {
+    "in-a-shell-text": "sh -c 'rm -rf ~/.claud[[:alpha:]]'",
+    "in-a-heredoc": "sh <<'EOF'\nrm -rf ~/.claud[^q]\nEOF",
+    "with-no-letter": "rm -rf ~/[^q]*",
+    "class-with-no-letter": "rm -rf ~/[[:punct:]]*",
+    "beside-a-quoted-part": "rm -rf ~/''[^q]*",
+}
+
+
+@pytest.mark.parametrize(
+    "command", SETS_THE_SHELL_EXPANDS.values(), ids=list(SETS_THE_SHELL_EXPANDS)
+)
+def test_a_set_that_may_name_a_protected_place_still_counts(
+    store: Path, neutral: Path, command: str
+) -> None:
+    assert decide(bash(command, cwd=str(neutral)), store, "pm") is not None
+
+
 # A process's folder as the operand of a command that reads, as sessions write it.
 PROCESS_READS = [
     "for p in $(pgrep -f pytest); do readlink /proc/$p/cwd; done",
@@ -10781,6 +10944,45 @@ PROCESS_READS = [
     "diff <(ls /proc/self/cwd) <(ls .)",
     "echo $((1 + 1)); readlink /proc/$p/cwd",
 ]
+# `readlink` of a process's folder in texts the reader scan does not follow. (From home a `*app*` of a
+# `case` is refused as a glob that names the user folder.)
+READLINK_IN_TEXTS = [
+    'busy() { for p in $(pgrep -f pytest); do case "$(readlink /proc/$p/cwd 2>/dev/null)" in'
+    " /work/app-*) return 0;; esac; done; return 1; }",
+    "timeout 590 bash -c 'while :; do busy=; for p in $(pgrep -f pytest); do case"
+    ' "$(readlink /proc/$p/cwd)" in *app*) busy=1;; esac; done; [ -z "$busy" ] && break; sleep 5;'
+    " done' || exit 3; cd /work/app && make",
+    "while for p in $(pgrep -f pytest); do readlink /proc/$p/cwd; done | grep -q app; do sleep 10;"
+    " done",
+    "timeout 590 sh -c 'while :; do busy=0; for p in $(pgrep -f pytest); do"
+    ' d=$(readlink /proc/$p/cwd 2>/dev/null); case "$d" in *app*) busy=1;; esac; done;'
+    ' [ $busy = 0 ] && break; sleep 5; done\' </dev/null; echo "exit=$?"',
+    'for p in `pgrep -f pytest`; do c=`readlink /proc/"$p"/cwd`; case "$c" in */app-*)'
+    ' echo "$p $c";; esac; done',
+    'while :; do p=$(for x in $(pgrep -f pytest); do [ "$(readlink /proc/$x/cwd)" = /work/app ]'
+    ' && echo $x; done | head -1); [ -z "$p" ] && break; tail --pid=$p -f /dev/null; done',
+    "for p in $(pgrep -f pytest); do c=$(readlink /proc/$p/cwd 2>/dev/null);"
+    " a=$(cat /proc/$p/cmdline 2>/dev/null | tr '\\0' ' '); case \"$c $a\" in *app*)"
+    ' echo "$p $c";; esac; done',
+    'for p in $(pgrep -f pytest); do echo "$p $(readlink /proc/$p/cwd)'
+    " $(tr '\\0' ' ' < /proc/$p/cmdline | cut -c1-160)\"; done; cat >> $W/progress.md <<EOF\n"
+    "$(date +%H:%M) checked\nEOF",
+    "cat >> notes.md <<EOF\nruns in $(readlink /proc/$p/cwd)\nEOF",
+    "readlink -f 2>/dev/null '/proc/123/cwd' \"/proc/$p/cwd\" | xargs -r basename",
+    "bash -c 'readlink /proc/$p/cwd | xargs -r basename'",
+    'bash -c "readlink /proc/$p/cwd"',
+    # what only looks like a command or an expansion that hands words on
+    "for p in $(pgrep -f pytest); do readlink /proc/$p/cwd; done; pgrep -fc pytest",
+    "(readlink /proc/123/cwd); echo $((1 + 2)) ${x:-a} # it's done\nreadlink /proc/4/cwd",
+    'c="$(case $p in (1) echo a;; *) readlink /proc/$p/cwd;; esac)"',
+    "A=1 nice -n 5 /bin/bash -o pipefail -ec 'x=\"$(readlink /proc/123/cwd)\"; echo $x'",
+    'ss -tnp | while read x; do pid=${x#pid=}; echo "$pid $(readlink /proc/$pid/cwd)"; done',
+]
+
+
+@pytest.mark.parametrize("command", READLINK_IN_TEXTS)
+def test_a_readlink_in_any_text_keeps_its_answer(store: Path, neutral: Path, command: str) -> None:
+    assert decide(bash(command, cwd=str(neutral)), store, "pm") is None
 
 
 @pytest.mark.parametrize("folder", ["elsewhere", "home"])
@@ -10791,6 +10993,17 @@ def test_a_command_that_writes_nothing_protected_keeps_its_answer(
     cwd = neutral if folder == "elsewhere" else home()
 
     assert decide(bash(command, cwd=str(cwd)), store, "pm") is None
+
+
+@pytest.mark.parametrize("back", ["cd ~", "cd $HOME", "cd ${HOME}", "cd"])
+def test_a_write_from_home_after_a_folder_below_proc_reaches_the_user_folder(
+    store: Path, neutral: Path, back: str
+) -> None:
+    (home() / ".claude").mkdir()
+    (home() / "shortcut").symlink_to(".claude")
+    command = f"cd /proc/123 && cat status; {back} && mytool --out shortcut/notes.md"
+
+    assert decide(bash(command, cwd=str(neutral)), store, "pm") is not None
 
 
 # Writes a project makes in its own folder, with its own links, sets and variables.
@@ -10807,6 +11020,16 @@ PROJECT_WRITES = [
     "rm -rf /tmp/out/[^x]*",
     "cd /tmp && rm -f [[:digit:]]*.log",
     "rm -f ./[[:digit:]]*.log",
+    # after a `cd` to a plain folder with a variable in it
+    "cd /srv/app-$N && make",
+    # home after a folder below /proc
+    "cd /proc/123 && cat status; cd ~/projects/app && echo x > notes.md",
+    "cd /proc/123 && cat status; cd $HOME/projects/app && echo x > notes.md",
+    "cd /proc/123 && cat status; cd; cd projects/app && echo x > notes.md",
+    "cd ~/projects/$X && make test && rm -rf build",
+    "cd /proc/$p && cat status > /tmp/x",
+    "cd /proc/$p && readlink cwd",
+    "cd /proc/12? && readlink cwd",
 ]
 
 
@@ -10818,8 +11041,16 @@ def test_a_project_s_own_write_keeps_its_answer(store: Path, neutral: Path, comm
     assert decide(bash(command, cwd=str(neutral)), store, "pm") is None
 
 
-@pytest.mark.parametrize("command", ["rm -rf /tmp/[^x]*", "rm -f ./[[:digit:]]*.log"])
-def test_a_set_keeps_its_answer_where_home_is_not_in_the_folder(
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf /tmp/[^x]*",
+        "rm -f ./[[:digit:]]*.log",
+        "cd /tmp/$X && echo x > notes.md",
+        "cd /tmp/$X/$Y && rm -rf build",
+    ],
+)
+def test_a_glob_or_a_cd_keeps_its_answer_where_home_is_not_in_the_folder(
     monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
     """The fixtures' store and home are under /tmp, which these globs reach: the zone rule is
@@ -10852,6 +11083,7 @@ def test_a_refusal_only_the_walk_causes_says_how_to_write_the_path(
     plain = decide(bash("mytool --out ~/.claude/notes.md", cwd=str(home())), store, "pm")
 
     assert WALKED_HINT in (shell or "")
+    assert "a glob over very many folders has to name its folder" in (shell or "")
     assert WALKED_HINT in (written or "")
     assert plain is not None
     assert WALKED_HINT not in plain
@@ -10885,11 +11117,22 @@ def test_a_written_word_behind_a_default_value_is_refused_by_the_name_in_it(
     assert decide(bash(command, cwd=str(home())), store, "pm") is not None
 
 
-@pytest.mark.parametrize("program", ["ls", "mytool"], ids=["a-reader", "another-program"])
+LONG_WORDS = " ".join(f"d/f{number}.txt" for number in range(3_000))
+LONG_COMMANDS = {
+    "a-reader": f"ls {LONG_WORDS}",
+    "another-program": f"mytool {LONG_WORDS}",
+    "brackets": "readlink /proc/123/cwd; echo [^" + "[" * 30_000,
+    "lines": "readlink /proc/123/cwd" + "\n" * 30_000 + "pwd",
+    "for-loops": "; ".join(
+        f"for v{at} in a b; do ls d/some-longer-name/$v{at}; done" for at in range(400)
+    ),
+}
+
+
+@pytest.mark.parametrize("command", LONG_COMMANDS.values(), ids=list(LONG_COMMANDS))
 def test_a_long_refused_command_is_answered_inside_the_deadline(
-    store: Path, neutral: Path, timed: TimedRun, program: str
+    store: Path, neutral: Path, timed: TimedRun, command: str
 ) -> None:
-    command = f"{program} " + " ".join(f"d/f{number}.txt" for number in range(3_000))
     last = "; mytool --out /proc/self/cwd/.claude/notes.md"
 
     done = timed(bash(command + last, cwd=str(home())))
