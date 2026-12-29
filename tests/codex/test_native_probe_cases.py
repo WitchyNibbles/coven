@@ -180,7 +180,7 @@ FAILURES = (
     ("mcp-names", "no-hooks", "the hooks saw 0 MCP calls of 14"),
     ("patch-paths", "patch-expands-home", "for '~/tilde.txt'; the gate read"),
     ("patch-paths", "patch-follows-links", "for 'link/../up.txt'; the gate read"),
-    ("patch-paths", "patch-keeps-controls", "Codex keeps the control character in 't\\tab.txt'"),
+    ("patch-paths", "patch-drops-controls", "work/tab.txt for 't\\tab.txt'"),
     ("patch-paths", "image-expands-home", "could not open"),
     ("patch-paths", "hooks-see-shell-patch", "a hook saw the patch after `true;`"),
     ("patch-paths", "hooks-miss-cd", "for 'after-cd.txt'; the gate read"),
@@ -256,6 +256,27 @@ def test_a_case_fails_when_codex_does_not_behave(
     assert said in verdict
     assert summary == "0/1 cases passed"
     assert code == 1
+
+
+@pytest.mark.parametrize("name", ["t\tab.txt", "t\tab.png"], ids=["patch", "image"])
+def test_patch_paths_fails_when_the_gate_takes_a_path_with_a_control_character(
+    probe: ModuleType, run_probe: RunProbe, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    refusing = probe.gate.written
+
+    def written(path: str, cwd: str) -> tuple[str, ...]:
+        return (f"{cwd}/{path}",) if path == name else refusing(path, cwd)
+
+    monkeypatch.setattr(probe.gate, "written", written)
+    # The header of a patch is not refused before `written` sees its path.
+    monkeypatch.setattr(
+        probe.gate, "patch_paths", lambda text: [text.split("File: ")[1].split("\n")[0]]
+    )
+
+    code, lines = run_probe("", ["patch-paths"])
+
+    assert code == 1
+    assert f"the gate reads {name!r}, which holds a control character" in lines[1]
 
 
 # What the stand-in takes the account for, and the shell the password database names.

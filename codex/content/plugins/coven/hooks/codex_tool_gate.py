@@ -6,10 +6,11 @@ Exit 2 with the reason on stderr refuses the call; whatever goes wrong here refu
 is ever printed on stdout, where one stray line in front of a JSON answer lets the call run.
 
 What Codex means by a path or a name differs from what the engines read (seen with Codex CLI
-0.179.0; `codex/probes/native_runtime.py` checks it, cases `mcp-names` and `patch-paths`):
+0.180.0; `codex/probes/native_runtime.py` checks it, cases `mcp-names` and `patch-paths`):
 
 - In the path of `apply_patch` and `view_image`, `~` and `$VAR` are plain names and `..` goes as
-  text, before links are followed. Tabs and line ends anywhere in it are dropped.
+  text, before links are followed. Tabs and line ends inside it are part of the name; 0.179.0
+  dropped them. Codex versions differ, so the gate refuses a path with a control character.
 - An MCP tool's name has `_` for all but ASCII letters, digits and `_`, may hold a hash and may be
   cut.
 

@@ -77,7 +77,9 @@ the memory. It needs Python 3.12 or later as `python3` in that `PATH`.
 
 `mcp-names` calls tools of scratch MCP servers whose names Codex changes, and
 compares the name a hook is told with the one the gate expects. `patch-paths` does
-the same for the files that patches write and images open.
+the same for the files that patches write and images open. It expects what Codex CLI
+0.180.0 does with a tab or a line end inside a path, which is to keep it; 0.179.0
+dropped it, and fails the case. The gate must refuse such a path with either.
 
 The `guard-*` cases install coven's own package, trust its hooks and give the
 scratch store a target. `guard-target` runs a command and an MCP tool on the target,

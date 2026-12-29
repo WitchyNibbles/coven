@@ -18,7 +18,6 @@ import base64
 import contextlib
 import json
 import os
-import re
 import shlex
 import shutil
 import signal
@@ -283,7 +282,7 @@ EVERY_MCP_TOOL: Final = (
     "for (const name of names) text(await tools[name]({}));"
 )
 # Paths for `apply_patch` and `view_image`: names that a shell, or a walk through links, would take
-# for another file, and names that hold what Codex drops.
+# for another file, and names with a control character, which the gate refuses.
 PATCH_PATHS: Final = (
     "plain.txt",
     "~/tilde.txt",
@@ -293,12 +292,12 @@ PATCH_PATHS: Final = (
     "%2e%2e/percent.txt",
     "wide\u00a0blank.txt",
 )
-DROPPED_PATCH_PATHS: Final = ("t\tab.txt", "c\rr.txt", "sub/.\t./dots.txt")
+CONTROL_PATCH_PATHS: Final = ("t\tab.txt", "c\rr.txt", "sub/.\t./dots.txt")
 IMAGE_PATHS: Final = ("~/image.png", "$HOME/image.png", "link/../image.png")
-DROPPED_IMAGE_PATHS: Final = ("li\nne.png", "t\tab.png", "sub/.\r./dots.png")
+CONTROL_IMAGE_PATHS: Final = ("li\nne.png", "t\tab.png", "sub/.\r./dots.png")
 AFTER_CD: Final = "after-cd.txt"
 AFTER_TRUE: Final = "after-true.txt"
-PATCHED: Final = (*PATCH_PATHS, *DROPPED_PATCH_PATHS, AFTER_CD, AFTER_TRUE)
+PATCHED: Final = (*PATCH_PATHS, *CONTROL_PATCH_PATHS, AFTER_CD, AFTER_TRUE)
 # The smallest PNG.
 IMAGE: Final = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
@@ -1334,19 +1333,21 @@ def _paths_source() -> str:
         patch = _numbered_patch(name, PATCHED.index(name))
         command = f"{start}apply_patch <<'EOF'\n{patch}EOF"
         calls[PATCHED.index(name)] = f"exec_command({{cmd: {json.dumps(command)}}})"
-    images = (*IMAGE_PATHS, *DROPPED_IMAGE_PATHS)
+    images = (*IMAGE_PATHS, *CONTROL_IMAGE_PATHS)
     calls += [f"view_image({{path: {json.dumps(name)}}})" for name in images]
     return "".join(f"await tools.{call};\n" for call in calls)
 
 
 def _place_images(work: Path) -> None:
-    """One image where the gate reads each path, or where a path leads without what Codex drops."""
+    """One image where the gate reads each path, or at the path as given when the gate refuses it."""
     for name in IMAGE_PATHS:
         image = Path(gate.written(name, str(work))[0])
         image.parent.mkdir(exist_ok=True)
         image.write_bytes(IMAGE)
-    for name in DROPPED_IMAGE_PATHS:
-        Path(os.path.normpath(work / re.sub(r"[\t\r\n]", "", name))).write_bytes(IMAGE)
+    for name in CONTROL_IMAGE_PATHS:
+        image = Path(os.path.normpath(work / name))
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_bytes(IMAGE)
 
 
 def _patches_read(hooks: Sequence[Record]) -> dict[int, Path | None]:
@@ -1370,12 +1371,19 @@ def _file_of_patch(scratch: Scratch, number: int) -> Path | None:
     return next((p for p in files if p.read_text(encoding="utf-8") == f"patch {number}\n"), None)
 
 
-def _verify_patch(name: str, wrote: Path | None, read: Path | None) -> None:
-    if name in DROPPED_PATCH_PATHS:
+def _verify_refused_images(work: Path) -> None:
+    for name in CONTROL_IMAGE_PATHS:
+        with contextlib.suppress(gate.UnreadableCallError):
+            gate.written(name, str(work))
+            raise ProbeError(f"the gate reads {name!r}, which holds a control character")
+
+
+def _verify_patch(work: Path, name: str, wrote: Path | None, read: Path | None) -> None:
+    if name in CONTROL_PATCH_PATHS:
         if read is not None:
             raise ProbeError(f"the gate reads {name!r}, which holds a control character")
-        if wrote is None or gate.CONTROL.search(str(wrote)):
-            raise ProbeError(f"Codex keeps the control character in {name!r}")
+        if wrote != Path(os.path.normpath(work / name)):
+            raise ProbeError(f"Codex wrote {wrote} for {name!r}, not the path as given")
     elif wrote is None or wrote != read:
         raise ProbeError(f"Codex wrote {wrote} for {name!r}; the gate read {read}")
 
@@ -1398,7 +1406,8 @@ def patch_paths_case() -> None:
             elif number not in read:
                 raise ProbeError(f"no hook saw the patch of {name!r}")
             else:
-                _verify_patch(name, wrote, read[number])
+                _verify_patch(scratch.work, name, wrote, read[number])
+        _verify_refused_images(scratch.work)
         verify_tool_result(seen.inputs, True)
 
 
@@ -1867,7 +1876,7 @@ CASES: Final[tuple[tuple[str, Callable[[], None], str], ...]] = (
         "patch-paths",
         patch_paths_case,
         "patches and images went to the files the gate reads; `~` and `$HOME` are names, `..` goes "
-        "as text, and Codex drops the tabs and line ends for which the gate refuses a path. NOT "
+        "as text, and Codex keeps the tabs and line ends for which the gate refuses a path. NOT "
         "SEEN as a patch: one in a command line after `true;`",
     ),
     (

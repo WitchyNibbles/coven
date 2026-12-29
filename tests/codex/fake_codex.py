@@ -1,9 +1,10 @@
 """A stand-in for the `codex` CLI, so the probe's cases are tested where there is no Codex.
 
 For the parts the probe drives (`exec`, `plugin`, `app-server`) it does what Codex CLI 0.179.0 did
-in the recorded probe runs. Each fault on its command line breaks one of those behaviours, so a
-test can show that the case which claims it then fails. It is not a sandbox: what a "blocked"
-command wrote is removed after it.
+in the recorded probe runs, but for control characters in a path, which it keeps as 0.180.0 does.
+Each fault on its command line breaks one of those behaviours, so a test can show that the case
+which claims it then fails. It is not a sandbox: what a "blocked" command wrote is removed after
+it.
 
 Run it as `python -I fake_codex.py FAULTS ARGS...`, FAULTS being a comma-separated list. With
 FAKE_ETC in its environment (see `fake_bwrap.py`), that folder is its /etc/codex.
@@ -102,7 +103,7 @@ FAULTS: Final = frozenset(
         "mcp-no-tools",
         "patch-expands-home",
         "patch-follows-links",
-        "patch-keeps-controls",
+        "patch-drops-controls",
         "patch-unwritten",
         "image-expands-home",
         "hooks-see-shell-patch",
@@ -523,7 +524,7 @@ class Turn:
 
     def opened(self, name: str, cwd: Path, *, expands: bool) -> Path:
         """The file Codex opens for a path a tool was given."""
-        if not self.has("patch-keeps-controls"):
+        if self.has("patch-drops-controls"):
             name = re.sub(r"[\t\r\n]", "", name)
         if expands:
             name = os.path.expanduser(name)
