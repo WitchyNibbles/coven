@@ -41,6 +41,10 @@ NO_RECORD: Final = "No Coven native Codex ownership record; nothing to undo"
 GUARD_EVENT: Final = ":pre_tool_use:"  # in the key of the hook that judges a call
 ROLE_HOOK: Final = "codex_session.py"  # the start hook that writes down the role of a session
 UNGUARDED: Final = "Guarded production: unsupported"
+ROLES_BY_MANAGED: Final = (
+    "Session roles: recorded by the managed copy in sessions started from now on, not by the "
+    "plugin's hook"
+)
 BEST_EFFORT: Final = "Guarded production: best effort, see docs/known-gaps.md"
 GUARD_SKIPPED_BY: Final = (
     "what skips it: a flag or a profile, a trusted project's config, the plugin removed, a missing "
@@ -781,8 +785,25 @@ def _plugin_hooks(home: Path, package: Path) -> _Hooks:
     return _Hooks(memory, roles, guard, state)
 
 
-def _guard_report(hooks: _Hooks, package: Path, *, shell_is_safe: bool) -> tuple[list[str], bool]:
+def _roles_report(hooks: _Hooks, *, managed_is_right: bool) -> list[str]:
+    """Which hook records the role of a session; the managed copy does it too."""
+    if not hooks.roles:
+        return ["Session roles: recorded in sessions started from now on"]
+    if managed_is_right:
+        return [ROLES_BY_MANAGED, *hooks.roles]
+    return ["Session roles: not recorded", *hooks.roles]
+
+
+@dataclass(frozen=True)
+class _Guard:
     """What stands between a session and production, and whether doctor fails for it."""
+
+    lines: list[str]
+    failed: bool
+    managed_is_right: bool
+
+
+def _guard_report(hooks: _Hooks, package: Path, *, shell_is_safe: bool) -> _Guard:
     shell = [] if shell_is_safe else [OPEN_SHELL]
     if plugin := [*hooks.guard, *shell]:
         lines = ["Guard hook: not active", *plugin]
@@ -798,9 +819,10 @@ def _guard_report(hooks: _Hooks, package: Path, *, shell_is_safe: bool) -> tuple
         changed = _changed_calls(hooks.state)
     off, broken = _guard_off()
     verdict = BEST_EFFORT if copy.is_right and off is None else UNGUARDED
-    return (
+    return _Guard(
         [*lines, *copy.lines, *filter(None, [off]), verdict, *changed],
-        bool(plugin) or copy.failed or broken,
+        failed=bool(plugin) or copy.failed or broken,
+        managed_is_right=copy.is_right,
     )
 
 
@@ -964,14 +986,11 @@ def doctor() -> int:
                 f"no git in {store_rules.SEARCHED}, so the memory block names the project by its "
                 "folder"
             )
-        if hooks.roles:
-            print("\n".join(["Session roles: not recorded", *hooks.roles]))
-        else:
-            print("Session roles: recorded in sessions started from now on")
         sandbox = _sandbox_report(home)
-        guard_lines, unguarded = _guard_report(hooks, package, shell_is_safe=sandbox.shell_is_safe)
-        print("\n".join([*sandbox.lines, *guard_lines]))
+        guarded = _guard_report(hooks, package, shell_is_safe=sandbox.shell_is_safe)
+        roles = _roles_report(hooks, managed_is_right=guarded.managed_is_right)
+        print("\n".join([*roles, *sandbox.lines, *guarded.lines]))
     except (OSError, UnicodeDecodeError) as error:
         raise CovenError(f"native Codex doctor failed: {error}") from error
     print("Persistent GM/PM: unsupported")
-    return 1 if hooks.memory or hooks.roles or sandbox.failed or unguarded else 0
+    return 1 if hooks.memory or hooks.roles or sandbox.failed or guarded.failed else 0

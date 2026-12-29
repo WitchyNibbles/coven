@@ -1385,6 +1385,10 @@ ACTIVE = "Shared memory: active in sessions started from now on"
 INACTIVE = "Shared memory: not active"
 ROLES_RECORDED = "Session roles: recorded in sessions started from now on"
 ROLES_UNRECORDED = "Session roles: not recorded"
+ROLES_BY_MANAGED = (
+    "Session roles: recorded by the managed copy in sessions started from now on, not by the "
+    "plugin's hook"
+)
 UNSUPPORTED = "Persistent GM/PM: unsupported"
 GUARD_INACTIVE = "Guard hook: not active"
 GUARD_ACTIVE = "Guard hook: active in sessions started from now on, but it can be skipped"
@@ -2106,6 +2110,55 @@ def test_doctor_says_best_effort_for_a_right_managed_copy(
     assert UNGUARDED not in lines
     assert not any("sudo" in line for line in lines)
     assert lines[-1] == UNSUPPORTED
+
+
+def _role_hook_not_reviewed(fake: FakeCodex) -> None:
+    fake.trusts = {"session_start:0:0": "untrusted"}
+
+
+def _no_python_for_the_plugin(_fake: FakeCodex) -> None:
+    (Path(store_rules.SEARCHED) / "python3").unlink()
+
+
+@pytest.mark.parametrize(
+    ("stop", "said"),
+    [
+        (_role_hook_not_reviewed, "session_start: not reviewed"),
+        (_no_python_for_the_plugin, "the first python3 in "),
+    ],
+)
+def test_a_right_managed_copy_records_the_roles_that_the_plugin_does_not(
+    native: FakeCodex,
+    capsys: pytest.CaptureFixture[str],
+    stop: Callable[[FakeCodex], None],
+    said: str,
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    stop(native)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert MANAGED_ACTIVE in lines
+    assert lines[lines.index(ROLES_BY_MANAGED) + 1].startswith(said)
+    assert ROLES_UNRECORDED not in lines
+    assert ROLES_RECORDED not in lines
+
+
+def test_a_managed_copy_with_problems_is_not_said_to_record_the_roles(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    (_manage(native) / "codex_session.py").write_text("# an older release\n")
+    _role_hook_not_reviewed(native)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert MANAGED_PROBLEMS in lines
+    assert lines[lines.index(ROLES_UNRECORDED) + 1].startswith("session_start: not reviewed")
+    assert ROLES_BY_MANAGED not in lines
 
 
 GUARD_OFF = "Production guard: off ("
