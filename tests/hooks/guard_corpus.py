@@ -3899,5 +3899,37 @@ ENTRIES = (
     Entry("alias-ok-set", "rm -f ./[[:digit:]]*.log", (A, N, A, A), "none"),
     Entry("alias-ok-negated-set", "rm -rf <project>/out/[^x]*", (A, N, A, A), "none"),
     Entry("alias-ok-cd-reads", "cd /proc/123 && cat status > <project>/x", (A, N, A, A), "none"),
+    # two harmless commands of a working day that prod refuses, as it did before the `alias` task:
+    # one compares a rendered copy and runs its tests (opencode refuses its loop too), one compares
+    # answers and commits
+    Entry(
+        "false-refusal-render",
+        "cd <home>/projects/app/.claude/worktrees/path-fix;"
+        " uv run --offline python -m app.pack.content </dev/null;"
+        " for f in main_guard.py path_steps.py; do"
+        " cmp hooks/$f pack/content/plugins/app/hooks/$f && echo same $f; done; git status --short;"
+        " awk 'length>110{print FNR\": \"length}' hooks/main_guard.py tests/hooks/test_main_guard.py;"
+        " timeout 590 uv run --offline pytest tests/hooks/test_rows.py tests/hooks/test_path_steps.py"
+        " tests/pack/test_content.py -q -n 6 -p no:cacheprovider </dev/null 2>&1 | tail -4",
+        (A, N, R, R),
+        "none",
+    ),
+    Entry(
+        "false-refusal-commit",
+        "cd <home>/.cache/app-check/work;"
+        " python3 compare_answers.py real-main.pkl real-fix.pkl > compare-fix.txt;"
+        " head -1 compare-fix.txt; python3 why.py real-main.pkl real-fix.pkl > why-fix.txt;"
+        ' grep -c "TIMEOUT" compare-fix.txt; python3 /tmp/app-fix/new_ones.py | head -20;'
+        " cd <home>/projects/app/.claude/worktrees/path-fix;"
+        " git add hooks/main_guard.py pack/content/plugins/app/hooks/main_guard.py"
+        " tests/hooks/test_main_guard.py && git commit"
+        " -qm \"fix(guard): let a reader name a process's folder, and nothing else\""
+        " -m \"Readers' operands are exempt by place, not by spelling, and not when the shell or"
+        " another command may take them. A cd to a process's folder with a variable is followed."
+        ' A set in a regular expression names no protected place." ;'
+        " git log --oneline -2; git status --short",
+        (A, N, R, A),
+        "none",
+    ),
     *chain_entries(),
 )
