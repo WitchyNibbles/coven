@@ -50,9 +50,8 @@
   reviewed**: open Codex,
   run `/hooks` and review coven's hooks, after the first install and after each release that adds a
   hook. With or without a guard set up, the hook also refuses reads and copies of `.env` files, of
-  the login files of Claude Code and Codex and of the key folders (`~/.ssh` and the like); the
-  managed copy below does so for every user of the machine, those who never installed coven
-  included.
+  the login files of Claude Code and Codex and of `.ssh` folders; the managed copy below does so for
+  every user of the machine, those who never installed coven included.
 - A Codex session started with a role keeps that role's limits when it is resumed or forked without
   `COVEN_SESSION_ROLE`. A new hook writes the role down when the session starts, and Codex then shows
   `coven: restricted session (role 'pm')` under your first message. Take a session without that
