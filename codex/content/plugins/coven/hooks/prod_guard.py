@@ -542,7 +542,7 @@ UNKNOWN_PART = "$__coven_unknown"
 # What the scanner does not follow, for the reader scan alone (`_scannable`): a braced variable,
 # arithmetic, a process substitution and `[[ ]]`, and what each of the last two is scanned as.
 UNSCANNED = re.compile(
-    r"\$\{[^{}]*\}|\$\(\([^()]*\)\)|<\(|(?<![^\s;&|(])\[\[(?=\s)|(?<=\s)\]\](?![^\s;&|)])"
+    rf"{BRACED_EXPANSION.pattern}|\$\(\([^()]*\)\)|<\(|(?<![^\s;&|(])\[\[(?=\s)|(?<=\s)\]\](?![^\s;&|)])"
 )
 SCANNED_FORMS = {"<(": "$(", "[[": "[ ", "]]": "] "}
 # Remote CLIs whose host a restricted session must write out in the command, and their
