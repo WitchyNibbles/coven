@@ -300,6 +300,7 @@ def test_agent_frontmatter_models(name: str) -> None:
 # The folders whose text tells an agent which model to use, the rendered copies included.
 AGENT_TEXTS = (
     "agents",
+    "hooks",
     "skills",
     "instructions",
     "opencode/overrides",

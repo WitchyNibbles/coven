@@ -92,6 +92,11 @@ TABLE: Final = [
         r"\bSet the Agent tool's `effort`: `low` for a routine review, `medium` for a risky",
         "Leave `model` out for a routine review; name a more capable one for a risky",
     ),
+    _entry(
+        r"\bwithout an `effort` parameter the role's default\b",
+        "with no `model` named the agent's configured model",
+    ),
+    _entry(r"\bno model and no effort\b", "no model"),
     _entry(r"\brole's default\b", "agent's configured model"),
 ]
 
@@ -109,7 +114,7 @@ FORBIDDEN: Final = [
         r"subagent_type",
         r"ToolSearch",
         r"TaskList",
-        r"`effort`|\beffort `",
+        r"`effort`|\beffort (?:`|(?:low|medium|high)\b)",
         r"\b(?:coven|superpowers):[a-z][\w-]*",
     )
 ]

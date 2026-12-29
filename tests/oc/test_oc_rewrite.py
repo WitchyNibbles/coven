@@ -120,17 +120,21 @@ def test_rename_skills_touches_skill_names_only() -> None:
         ("re-dispatch at a higher effort,", "re-dispatch with a more capable model,"),
         (
             "Set the Agent tool's `effort`: `low` for a routine review, `medium` for a risky or "
-            "subtle diff.",
+            "subtle diff; without an `effort` parameter the role's default applies.",
             "Leave `model` out for a routine review; name a more capable one for a risky or "
-            "subtle diff.",
+            "subtle diff; with no `model` named the agent's configured model applies.",
         ),
+        ("and names no model and no effort: x", "and names no model: x"),
     ],
 )
 def test_the_model_comes_from_the_profile_config(source: str, expected: str) -> None:
     assert rewrite_text(source, "x.md") == expected
 
 
-@pytest.mark.parametrize("line", ["Pass `effort` too.", "It runs at effort `high`."])
+@pytest.mark.parametrize(
+    "line",
+    ["Pass `effort` too.", "It runs at effort `high`.", "Use effort high.", "At effort medium."],
+)
 def test_an_effort_the_table_does_not_map_is_an_error(line: str) -> None:
     with pytest.raises(RewriteError, match="effort"):
         rewrite_text(line, "x.md")

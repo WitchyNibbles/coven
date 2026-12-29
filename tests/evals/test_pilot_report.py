@@ -23,9 +23,14 @@ succeeds, and it cannot justify a new default.
 Both routes ran with coven's own role models. Each route decides how many agents of each role it
 dispatches, so a difference between them includes the mix of models. It is not a pure comparison of
 orchestration.
+
+A `default_effort_` in the setup is the effort in the role's file. A dispatch may name another one,
+and the report does not show it. Older runs call the same fact `effort_`. `effort_project-manager` is
+the effort the session was started with.
 """
 FACTS = {
-    "effort_implementer": "high",
+    "default_effort_implementer": "low",
+    "effort_reviewer": "high",  # the name in the results of older runs
     "effort_project-manager": "xhigh",
     "claude_version": "2.0.0",
     "coven_version": "0.3.0",

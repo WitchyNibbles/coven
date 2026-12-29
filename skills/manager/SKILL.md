@@ -69,9 +69,9 @@ any tool that has no background sessions.
   has no name, ask the user to type `/rename gm`. Every PM brief carries your name.
 - **The PM cap.** `pm_cap` in `~/.config/coven/config.json` (default 2 when the file or the key is
   missing). At most that many PMs run at once, idle ones included. Each PM is a separate session
-  on the most capable model, so every slot costs real money; the user changes the cap with
-  `coven setup --pm-cap N` (and `--yes`). `coven pm status` shows the count, and
-  `coven pm health` warns when more run than the cap allows.
+  on the opus model at high effort, and its implementers and reviewers use opus too, so every slot
+  costs real money; the user changes the cap with `coven setup --pm-cap N` (and `--yes`).
+  `coven pm status` shows the count, and `coven pm health` warns when more run than the cap allows.
 
 ## Session start
 

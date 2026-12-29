@@ -63,10 +63,10 @@ work: `coven:explorer` reads and traces, `coven:implementer` writes code test-fi
 each implementer to find every outside service the code under test reaches (brokers, databases, HTTP
 services, including a hardcoded fallback URL) and to mock or fake it before its first test run.
 Name no model; set the Agent tool's `effort` for each implementer and reviewer: `low` for routine
-work, `medium` for design judgment, wide integration or a risky diff, `high` from fix round 4 on.
-The final reviewer and the explorer keep their own effort. Start independent tasks in parallel, each
-implementer with its own files or its own worktree; a quick answer never waits behind a task blocked
-on a question or a production step. What a task ends in:
+work, `medium` for design judgment, wide integration or a risky diff, `high` for the fresh
+implementer from fix round 4 on. The final reviewer and the explorer keep their own effort. Start
+independent tasks in parallel, each implementer with its own files or its own worktree; a quick
+answer never waits behind a task blocked on a question or a production step. What a task ends in:
 - an incident: diagnosis, fix, and the production steps it needs (asked first, see Production);
 - a question (what a column means): an answer traced to where the value comes from, by source;
 - a feature or fix: a pushed branch and a PR.

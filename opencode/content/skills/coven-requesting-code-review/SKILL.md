@@ -34,7 +34,7 @@ HEAD_SHA=$(git rev-parse HEAD)
 
 **2. Dispatch code reviewer subagent:**
 
-Dispatch a `reviewer` subagent (`agent: "reviewer"`), never `general-purpose`, filling the template at [code-reviewer.md](code-reviewer.md). Leave `model` out for a routine review; name a more capable one for a risky or subtle diff. A final whole-branch review dispatches the `final-reviewer` role (`agent: "final-reviewer"`) and names neither: the agent's configured model applies.
+Dispatch a `reviewer` subagent (`agent: "reviewer"`), never `general-purpose`, filling the template at [code-reviewer.md](code-reviewer.md). Leave `model` out for a routine review; name a more capable one for a risky or subtle diff; with no `model` named the agent's configured model applies. A final whole-branch review dispatches the `final-reviewer` role (`agent: "final-reviewer"`) and names no model: the agent's configured model applies.
 
 **Placeholders:**
 - `{DESCRIPTION}` - Brief summary of what you built

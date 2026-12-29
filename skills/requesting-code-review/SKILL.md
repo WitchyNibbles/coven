@@ -34,7 +34,7 @@ HEAD_SHA=$(git rev-parse HEAD)
 
 **2. Dispatch code reviewer subagent:**
 
-Dispatch a `coven:reviewer` subagent (`subagent_type: "coven:reviewer"`), never `general-purpose`, filling the template at [code-reviewer.md](code-reviewer.md). Set the Agent tool's `effort`: `low` for a routine review, `medium` for a risky or subtle diff. A final whole-branch review dispatches the `coven:final-reviewer` role (`subagent_type: "coven:final-reviewer"`) and names neither: the role's default applies.
+Dispatch a `coven:reviewer` subagent (`subagent_type: "coven:reviewer"`), never `general-purpose`, filling the template at [code-reviewer.md](code-reviewer.md). Set the Agent tool's `effort`: `low` for a routine review, `medium` for a risky or subtle diff; without an `effort` parameter the role's default applies. A final whole-branch review dispatches the `coven:final-reviewer` role (`subagent_type: "coven:final-reviewer"`) and names no model and no effort: the role's default applies.
 
 **Placeholders:**
 - `{DESCRIPTION}` - Brief summary of what you built

@@ -1359,11 +1359,11 @@ def test_the_facts_say_what_the_run_was_made_of(rig: Rig, root: Path) -> None:
     facts = dict(outcome.facts)
     assert re.fullmatch(r"[0-9a-f]{64}", facts.pop("task_sha256"))
     assert facts == {
-        "effort_explorer": "medium",
-        "effort_final-reviewer": "high",
-        "effort_implementer": "low",
+        "default_effort_explorer": "medium",
+        "default_effort_final-reviewer": "high",
+        "default_effort_implementer": "low",
         "effort_project-manager": "xhigh",
-        "effort_reviewer": "low",
+        "default_effort_reviewer": "low",
         "claude_version": "2.0.0",
         "coven_commit": "c0ffee",
         "budget": "1.0",
