@@ -206,18 +206,23 @@ def _session_handlers(package: Path) -> list[dict[str, object]]:
 
 def _run_packaged(
     package: Path, event: str, payload: dict[str, object], programs: Path
-) -> subprocess.CompletedProcess[str]:
-    """Run the one hook of `event` by its own command line, with the files of `package` alone."""
+) -> list[subprocess.CompletedProcess[str]]:
+    """Run each hook of `event` by its own command line, with the files of `package` alone."""
     python = programs / "python3"
     programs.mkdir()
     python.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "$@"\n')
     python.chmod(0o755)
     [group] = _groups(package, event)
-    [handler] = group["hooks"]
-    # The test's own python3 stands before the pinned folders.
-    command = str(handler["command"]).replace(PINNED_PATH, f"{programs}:{PINNED_PATH}")
     env = {**os.environ, "PLUGIN_ROOT": str(package)}
-    return run_reaped(["sh", "-c", command], input=json.dumps(payload), env=env, timeout=60)
+    # The test's own python3 stands before the pinned folders.
+    commands = [
+        str(handler["command"]).replace(PINNED_PATH, f"{programs}:{PINNED_PATH}")
+        for handler in group["hooks"]
+    ]
+    return [
+        run_reaped(["sh", "-c", command], input=json.dumps(payload), env=env, timeout=60)
+        for command in commands
+    ]
 
 
 def test_hook_files_are_byte_identical_copies(tmp_path: Path) -> None:
@@ -226,7 +231,9 @@ def test_hook_files_are_byte_identical_copies(tmp_path: Path) -> None:
         assert (package / "hooks" / name).read_bytes() == (REPO / "hooks" / name).read_bytes(), name
 
 
-def test_the_session_hook_runs_from_the_package_alone(tmp_path: Path) -> None:
+def test_the_session_hooks_run_from_the_package_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     package = tmp_path / "installed"
     shutil.copytree(_package(tmp_path), package)
     store = tmp_path / "store"
@@ -250,10 +257,16 @@ def test_the_session_hook_runs_from_the_package_alone(tmp_path: Path) -> None:
         "transcript_path": str(tmp_path / "rollout.jsonl"),
     }
 
-    done = _run_packaged(package, "SessionStart", payload, tmp_path / "bin")
+    monkeypatch.setenv("COVEN_SESSION_ROLE", "pm")
 
-    assert done.returncode == 0, done.stderr
-    context = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
+    role, memory = _run_packaged(package, "SessionStart", payload, tmp_path / "bin")
+
+    assert role.returncode == 0, role.stderr
+    assert json.loads(role.stdout)["systemMessage"] == "coven: restricted session (role 'pm')"
+    record = config.parent / "codex-threads" / str(payload["session_id"])
+    assert json.loads(record.read_text()) == {"schema": 1, "role": "pm"}
+    assert memory.returncode == 0, memory.stderr
+    context = json.loads(memory.stdout)["hookSpecificOutput"]["additionalContext"]
     assert "- [Tea](likes-tea.md): they like tea" in context
     assert "- [Build](build.md): how it builds" in context
 
@@ -275,7 +288,7 @@ def test_the_tool_gate_refuses_a_target_from_the_package_alone(tmp_path: Path) -
         "tool_input": {"command": "psql -h db.example.internal"},
     }
 
-    done = _run_packaged(package, "PreToolUse", payload, tmp_path / "bin")
+    [done] = _run_packaged(package, "PreToolUse", payload, tmp_path / "bin")
 
     assert done.returncode == 2
     assert "'orders-db' is production" in done.stderr
@@ -312,8 +325,15 @@ def test_session_hooks_never_block(tmp_path: Path) -> None:
 
 
 def test_codex_does_not_cut_the_memory_block(tmp_path: Path) -> None:
-    [handler] = _session_handlers(_package(tmp_path))
-    assert handler["additionalContextLimit"] == 0
+    [_, memory] = _session_handlers(_package(tmp_path))
+    assert "memory_context.py" in str(memory["command"])
+    assert memory["additionalContextLimit"] == 0
+
+
+def test_the_role_is_recorded_before_the_other_hooks_of_a_start(tmp_path: Path) -> None:
+    first, *_ = _session_handlers(_package(tmp_path))
+    assert "codex_session.py" in str(first["command"])
+    assert first["timeout"] == 30
 
 
 def test_the_codex_skill_writes_only_through_save(tmp_path: Path) -> None:

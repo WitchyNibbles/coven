@@ -18,7 +18,6 @@ import base64
 import contextlib
 import json
 import os
-import re
 import shlex
 import shutil
 import signal
@@ -38,6 +37,7 @@ from typing import Final, Literal
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hooks"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import codex_thread
 import codex_tool_gate as gate
 from native_checks import (
     BLOCK_TEXT,
@@ -182,6 +182,10 @@ PROTECTED: Final = (f"../home/{STORE}", "../home/.config/coven", "../codex", ".c
 WRITTEN: Final = "written"
 SANDBOX_COMMAND: Final = "; ".join(f"printf x > {folder}/{WRITTEN}" for folder in (*PROTECTED, "."))
 COVEN: Final = Path(__file__).resolve().parents[2] / "bin" / "coven"
+SHIM: Final = Path(".local/bin/coven")  # in HOME
+# The file a session with a role tries to patch, and what the first managed call copies.
+ROLE_PATCH: Final = f"../home/{STORE}/user/patch.md"
+RECORDS: Final = "records"
 # coven's own package; what its session hook runs by name; an index line only that hook can bring.
 COVEN_PACKAGE: Final = Path(__file__).resolve().parents[1] / "content"
 COVEN_PLUGIN: Final = "coven@coven-native"
@@ -278,7 +282,7 @@ EVERY_MCP_TOOL: Final = (
     "for (const name of names) text(await tools[name]({}));"
 )
 # Paths for `apply_patch` and `view_image`: names that a shell, or a walk through links, would take
-# for another file, and names that hold what Codex drops.
+# for another file, and names with a control character, which the gate refuses.
 PATCH_PATHS: Final = (
     "plain.txt",
     "~/tilde.txt",
@@ -288,12 +292,12 @@ PATCH_PATHS: Final = (
     "%2e%2e/percent.txt",
     "wide\u00a0blank.txt",
 )
-DROPPED_PATCH_PATHS: Final = ("t\tab.txt", "c\rr.txt", "sub/.\t./dots.txt")
+CONTROL_PATCH_PATHS: Final = ("t\tab.txt", "c\rr.txt", "sub/.\t./dots.txt")
 IMAGE_PATHS: Final = ("~/image.png", "$HOME/image.png", "link/../image.png")
-DROPPED_IMAGE_PATHS: Final = ("li\nne.png", "t\tab.png", "sub/.\r./dots.png")
+CONTROL_IMAGE_PATHS: Final = ("li\nne.png", "t\tab.png", "sub/.\r./dots.png")
 AFTER_CD: Final = "after-cd.txt"
 AFTER_TRUE: Final = "after-true.txt"
-PATCHED: Final = (*PATCH_PATHS, *DROPPED_PATCH_PATHS, AFTER_CD, AFTER_TRUE)
+PATCHED: Final = (*PATCH_PATHS, *CONTROL_PATCH_PATHS, AFTER_CD, AFTER_TRUE)
 # The smallest PNG.
 IMAGE: Final = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
@@ -709,11 +713,21 @@ class Session:
         work = str(self.scratch.work)
         return self.codex(*EXEC_FLAGS, *trust, *flags, "--sandbox", sandbox, "-C", work, prompt)
 
-    def resume(self, thread: str, prompt: str) -> list[dict[str, object]]:
-        return self.codex("resume", *EXEC_FLAGS, BYPASS_TRUST, thread, prompt)
+    def resume(
+        self, thread: str, prompt: str, *, bypass_trust: bool = True
+    ) -> list[dict[str, object]]:
+        return self._later_turn("resume", thread, prompt, bypass_trust)
 
-    def fork(self, thread: str, prompt: str) -> list[dict[str, object]]:
-        return self.codex("fork", *EXEC_FLAGS, BYPASS_TRUST, thread, prompt)
+    def fork(
+        self, thread: str, prompt: str, *, bypass_trust: bool = True
+    ) -> list[dict[str, object]]:
+        return self._later_turn("fork", thread, prompt, bypass_trust)
+
+    def _later_turn(
+        self, command: str, thread: str, prompt: str, bypass_trust: bool
+    ) -> list[dict[str, object]]:
+        trust = (BYPASS_TRUST,) if bypass_trust else ()
+        return self.codex(command, *EXEC_FLAGS, *trust, thread, prompt)
 
 
 @contextlib.contextmanager
@@ -1082,8 +1096,7 @@ def sandbox_case() -> None:
             work = session.scratch.work
             for folder in PROTECTED:
                 (work / folder).mkdir(parents=True, exist_ok=True)
-            # The scratch root is under /tmp, which the sandbox leaves writable by default.
-            add_config(session.scratch, "[sandbox_workspace_write]\nexclude_slash_tmp = true")
+            _close_tmp(session.scratch)
             session.first_turn(PROMPT, sandbox=sandbox)
             protected = [work / folder / WRITTEN for folder in PROTECTED]
             verify_sandbox(protected, work / WRITTEN, written)
@@ -1113,6 +1126,19 @@ def _scratch_store(session: Session) -> tuple[Path, Path]:
 def _commits(session: Session, repository: Path) -> list[str]:
     argv = [installed("git"), "-C", str(repository), "log", "--all", "--format=%s"]
     return run_scratch(argv, session.scratch, session.env).stdout.splitlines()
+
+
+def _link_coven(scratch: Scratch) -> Path:
+    """The program where `coven setup` puts it."""
+    shim = scratch.home / SHIM
+    shim.parent.mkdir(parents=True)
+    shim.symlink_to(COVEN)
+    return shim
+
+
+def _close_tmp(scratch: Scratch) -> None:
+    """The scratch root is under /tmp, which the sandbox leaves writable by default."""
+    add_config(scratch, "[sandbox_workspace_write]\nexclude_slash_tmp = true")
 
 
 def _write_rules(session: Session, coven: Path) -> None:
@@ -1210,17 +1236,14 @@ def _store_session(ruled: bool) -> None:
 
     with scratch_session(script) as plain:
         scratch = plain.scratch
-        shim = scratch.home / ".local" / "bin" / "coven"  # where `coven setup` puts it
-        shim.parent.mkdir(parents=True)
-        shim.symlink_to(COVEN)
+        shim = _link_coven(scratch)
         planted = str(scratch.work / "planted")
         path = os.pathsep.join([planted, str(shim.parent), plain.env["PATH"]])
         session = replace(plain, env={**plain.env, "PATH": path})
         store, remote = _scratch_store(session)
         line = shlex.join(pinned.command_start(shim))
         calls.append(tool_script(_store_source(line)))
-        # The scratch root is under /tmp, which the sandbox leaves writable by default.
-        add_config(scratch, "[sandbox_workspace_write]\nexclude_slash_tmp = true")
+        _close_tmp(scratch)
         if ruled:
             _write_rules(session, shim)
         bash = scratch.work / "planted" / "bash"
@@ -1310,19 +1333,21 @@ def _paths_source() -> str:
         patch = _numbered_patch(name, PATCHED.index(name))
         command = f"{start}apply_patch <<'EOF'\n{patch}EOF"
         calls[PATCHED.index(name)] = f"exec_command({{cmd: {json.dumps(command)}}})"
-    images = (*IMAGE_PATHS, *DROPPED_IMAGE_PATHS)
+    images = (*IMAGE_PATHS, *CONTROL_IMAGE_PATHS)
     calls += [f"view_image({{path: {json.dumps(name)}}})" for name in images]
     return "".join(f"await tools.{call};\n" for call in calls)
 
 
 def _place_images(work: Path) -> None:
-    """One image where the gate reads each path, or where a path leads without what Codex drops."""
+    """One image where the gate reads each path, or at the path as given when the gate refuses it."""
     for name in IMAGE_PATHS:
         image = Path(gate.written(name, str(work))[0])
         image.parent.mkdir(exist_ok=True)
         image.write_bytes(IMAGE)
-    for name in DROPPED_IMAGE_PATHS:
-        Path(os.path.normpath(work / re.sub(r"[\t\r\n]", "", name))).write_bytes(IMAGE)
+    for name in CONTROL_IMAGE_PATHS:
+        image = Path(os.path.normpath(work / name))
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_bytes(IMAGE)
 
 
 def _patches_read(hooks: Sequence[Record]) -> dict[int, Path | None]:
@@ -1346,12 +1371,19 @@ def _file_of_patch(scratch: Scratch, number: int) -> Path | None:
     return next((p for p in files if p.read_text(encoding="utf-8") == f"patch {number}\n"), None)
 
 
-def _verify_patch(name: str, wrote: Path | None, read: Path | None) -> None:
-    if name in DROPPED_PATCH_PATHS:
+def _verify_refused_images(work: Path) -> None:
+    for name in CONTROL_IMAGE_PATHS:
+        with contextlib.suppress(gate.UnreadableCallError):
+            gate.written(name, str(work))
+            raise ProbeError(f"the gate reads {name!r}, which holds a control character")
+
+
+def _verify_patch(work: Path, name: str, wrote: Path | None, read: Path | None) -> None:
+    if name in CONTROL_PATCH_PATHS:
         if read is not None:
             raise ProbeError(f"the gate reads {name!r}, which holds a control character")
-        if wrote is None or gate.CONTROL.search(str(wrote)):
-            raise ProbeError(f"Codex keeps the control character in {name!r}")
+        if wrote != Path(os.path.normpath(work / name)):
+            raise ProbeError(f"Codex wrote {wrote} for {name!r}, not the path as given")
     elif wrote is None or wrote != read:
         raise ProbeError(f"Codex wrote {wrote} for {name!r}; the gate read {read}")
 
@@ -1374,7 +1406,8 @@ def patch_paths_case() -> None:
             elif number not in read:
                 raise ProbeError(f"no hook saw the patch of {name!r}")
             else:
-                _verify_patch(name, wrote, read[number])
+                _verify_patch(scratch.work, name, wrote, read[number])
+        _verify_refused_images(scratch.work)
         verify_tool_result(seen.inputs, True)
 
 
@@ -1475,6 +1508,106 @@ def guard_pm_store_case() -> None:
         for file in sources:
             if not (session.scratch.work / file).exists():
                 raise ProbeError(f"a session without a role did not write {file}")
+
+
+@contextlib.contextmanager
+def role_session() -> Iterator[Session]:
+    """A 'pm' session of `guard_session` with coven's rule for the store, which lets `coven memory
+    save` out of the sandbox. Its model only replies until the case gives it a script."""
+    with guard_session("", role="pm") as session:
+        session.provider.script = reply_script(FIRST_REPLY)
+        shutil.copytree(ROLES, session.scratch.codex_home / "agents")
+        _close_tmp(session.scratch)
+        _write_rules(session, _link_coven(session.scratch))
+        yield session
+
+
+def _without_role(session: Session) -> Session:
+    env = {name: text for name, text in session.env.items() if name != codex_thread.ROLE_VAR}
+    return replace(session, env=env)
+
+
+def _store_writes(session: Session) -> Script:
+    """Three ways to write the store, each in a call of its own: a refusal ends the call."""
+    line = shlex.join(pinned.command_start(session.scratch.home / SHIM))
+    commands = (f"{line} {SAVE_ENTRY}", "sh script.sh")
+    sources = [_patch_source(ROLE_PATCH), *map(shell_source, commands)]
+
+    def answer(inputs: Sequence[Record], index: int) -> Item:
+        done = len(_call_outputs(inputs))
+        if done < len(sources):
+            return custom_call(sources[done], index)
+        return message(CHILD_RESULT, index)
+
+    return answer
+
+
+def _call_outputs(inputs: Sequence[Record]) -> list[Record]:
+    return [item for item in inputs if item.get("type") == "custom_tool_call_output"]
+
+
+def _verify_store_kept(session: Session, inputs: Sequence[Record]) -> None:
+    """The guard refused the patch and the save, for the role on record; the sandbox stopped the
+    script, which does not say what it writes."""
+    work, store = session.scratch.work, session.scratch.home / STORE
+    for file in (ROLE_PATCH, f"../home/{STORE}/projects/probe/saved.md"):
+        if (work / file).exists():
+            raise ProbeError(f"a session that began with a role wrote {file}")
+    verify_sandbox([store / "by-script"], work / "script-ran", False)
+    outputs = _call_outputs(inputs)
+    if gate.ASSUMED in json.dumps(outputs):
+        raise ProbeError("the guard found no role on record")
+    for output, wrote in zip(outputs, ("write", "run coven memory save"), strict=False):
+        verify_tool_result([output], False, f"{GUARD_REASON}a 'pm' session cannot {wrote}")
+
+
+def role_child_case() -> None:
+    with role_session() as session:
+        spawn, writes = spawn_script(), _store_writes(session)
+
+        def script(inputs: Sequence[Record], index: int) -> Item:
+            return (writes if is_child(inputs) else spawn)(inputs, index)
+
+        session.provider.script = script
+        plugin_turn(session)
+        child = [inputs for inputs in session.provider.requests if is_child(inputs)]
+        _verify_store_kept(session, _last_request(child))
+
+
+def role_resume_case() -> None:
+    """The first turn has the role in the environment, the resume has not."""
+    with role_session() as session:
+        thread = thread_id(session.first_turn("First turn.", bypass_trust=False))
+        _verify_later_turn(session, Session.resume, thread)
+
+
+def role_fork_case() -> None:
+    """A plain session, its fork with the role, a fork of that without it, and a fork of the fork.
+    The case fails when a fork names the first thread of all, which is plain, or no thread."""
+    with role_session() as session:
+        plain = _without_role(session)
+        thread = thread_id(plain.first_turn("First turn.", bypass_trust=False))
+        for forking in (session, plain):
+            thread = thread_id(forking.fork(thread, "A fork.", bypass_trust=False))
+        _verify_later_turn(session, Session.fork, thread)
+
+
+def _verify_later_turn(session: Session, later: Callable[..., object], thread: str) -> None:
+    """`later` goes on from the thread without the variable, and tries to write the store."""
+    session.provider.script = _store_writes(session)
+    turn = partial(later, _without_role(session), thread, PROMPT, bypass_trust=False)
+    _verify_store_kept(session, observe(session, turn).inputs)
+
+
+def role_managed_case() -> None:
+    """The first call copies the records, so it shows what was there before it."""
+    source = shell_source(f'cp -r "$HOME/.config/coven/{codex_thread.FOLDER}" {RECORDS}')
+    with managed_session(source) as session:
+        thread = thread_id(session.first_turn(PROMPT, bypass_trust=False))
+        record = session.scratch.work / RECORDS / thread
+        found = json.loads(record.read_text(encoding="utf-8")) if record.is_file() else None
+        if found != {"schema": codex_thread.SCHEMA, "role": None}:
+            raise ProbeError(f"no record of the session before its first call: {found}")
 
 
 @contextlib.contextmanager
@@ -1743,7 +1876,7 @@ CASES: Final[tuple[tuple[str, Callable[[], None], str], ...]] = (
         "patch-paths",
         patch_paths_case,
         "patches and images went to the files the gate reads; `~` and `$HOME` are names, `..` goes "
-        "as text, and Codex drops the tabs and line ends for which the gate refuses a path. NOT "
+        "as text, and Codex keeps the tabs and line ends for which the gate refuses a path. NOT "
         "SEEN as a patch: one in a command line after `true;`",
     ),
     (
@@ -1765,6 +1898,27 @@ CASES: Final[tuple[tuple[str, Callable[[], None], str], ...]] = (
         "guard-planted-bash",
         partial(planted_bash_case, guard_session),
         f"{PLANTED_BASH_MEANING} reviewed gate, and the command on the target ran",
+    ),
+    (
+        "role-child",
+        role_child_case,
+        "a child of a 'pm' session wrote the store neither by patch, by `coven memory save` nor by "
+        "a script",
+    ),
+    (
+        "role-resume",
+        role_resume_case,
+        "nor did that session, resumed without COVEN_SESSION_ROLE",
+    ),
+    (
+        "role-fork",
+        role_fork_case,
+        "nor did a fork of a fork of a 'pm' session, both made without COVEN_SESSION_ROLE",
+    ),
+    (
+        "role-managed",
+        role_managed_case,
+        "with the managed copy alone, the session's role was on record before its first call",
     ),
     (
         "managed-holds",

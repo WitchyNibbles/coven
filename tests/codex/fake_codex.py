@@ -1,9 +1,10 @@
 """A stand-in for the `codex` CLI, so the probe's cases are tested where there is no Codex.
 
 For the parts the probe drives (`exec`, `plugin`, `app-server`) it does what Codex CLI 0.179.0 did
-in the recorded probe runs. Each fault on its command line breaks one of those behaviours, so a
-test can show that the case which claims it then fails. It is not a sandbox: what a "blocked"
-command wrote is removed after it.
+in the recorded probe runs, but for control characters in a path, which it keeps as 0.180.0 does.
+Each fault on its command line breaks one of those behaviours, so a test can show that the case
+which claims it then fails. It is not a sandbox: what a "blocked" command wrote is removed after
+it.
 
 Run it as `python -I fake_codex.py FAULTS ARGS...`, FAULTS being a comma-separated list. With
 FAKE_ETC in its environment (see `fake_bwrap.py`), that folder is its /etc/codex.
@@ -61,6 +62,7 @@ FAULTS: Final = frozenset(
         "forgets-history",
         "fork-keeps-id",
         "fork-forgets-parent",
+        "fork-names-first",
         # plugins
         "skips-trust",
         "never-trusts",
@@ -89,6 +91,7 @@ FAULTS: Final = frozenset(
         "line-imports-project",
         "hooks-under-sh",
         "hooks-lose-role",
+        "forgets-session-start",
         # the managed file in /etc/codex
         "requirements-ignored",
         "requirements-unpinned",
@@ -100,7 +103,7 @@ FAULTS: Final = frozenset(
         "mcp-no-tools",
         "patch-expands-home",
         "patch-follows-links",
-        "patch-keeps-controls",
+        "patch-drops-controls",
         "patch-unwritten",
         "image-expands-home",
         "hooks-see-shell-patch",
@@ -428,8 +431,9 @@ class Turn:
             **fields,
         }
         refusal, rewrite = None, None
+        forgotten = name == "SessionStart" and self.has("forgets-session-start")
         # Every hook gets the same input: none sees what another one puts in its place.
-        for hook in list(self.codex.hooks(name, self.cwd)):
+        for hook in [] if forgotten else list(self.codex.hooks(name, self.cwd)):
             match self.codex.review(hook, self.trust, self.bypass):
                 case "run":
                     extra = self.policy() if self.has("policy-reaches-hooks") else {}
@@ -520,7 +524,7 @@ class Turn:
 
     def opened(self, name: str, cwd: Path, *, expands: bool) -> Path:
         """The file Codex opens for a path a tool was given."""
-        if not self.has("patch-keeps-controls"):
+        if self.has("patch-drops-controls"):
             name = re.sub(r"[\t\r\n]", "", name)
         if expands:
             name = os.path.expanduser(name)
@@ -775,10 +779,19 @@ class Thread:
             return [offered_tools(self.codex)]
         return json.loads(self.history_file.read_text(encoding="utf-8"))
 
+    @property
+    def transcript(self) -> Path:
+        return self.history_file.with_name(f"{self.id}.jsonl")
+
+    def first_ancestor(self) -> str:
+        """The thread at the start of the forks that led to this one."""
+        [first, *_] = self.transcript.read_text(encoding="utf-8").splitlines()
+        return json.loads(first)["payload"].get("forked_from_id", self.id)
+
     def save(self, history: Sequence[Item], forked_from: str | None = None) -> None:
         self.history_file.parent.mkdir(exist_ok=True)
         self.history_file.write_text(json.dumps(list(history)), encoding="utf-8")
-        transcript = self.history_file.with_name(f"{self.id}.jsonl")
+        transcript = self.transcript
         if transcript.exists():
             return
         payload = {"id": self.id}
@@ -824,7 +837,8 @@ def execute(codex: Codex, argv: list[str]) -> None:
         if (mode == "resume") != (same in codex.faults):
             thread = stored
         if mode == "fork":
-            forked_from = stored.id
+            names_first = "fork-names-first" in codex.faults
+            forked_from = stored.first_ancestor() if names_first else stored.id
         if "forgets-history" in codex.faults:
             history = [offered_tools(codex)]
     thread.save(history, forked_from)
@@ -872,25 +886,28 @@ class AppServer:
         read = self.codex.requirements()
         if read is None:
             return None
-        groups = [
-            {
-                "matcher": group.get("matcher"),
-                "hooks": [
-                    {
-                        "type": handler["type"],
-                        "command": handler["command"]
-                        .replace(str(self.codex.etc), "/etc/codex")
-                        .replace(sys.executable, "/usr/bin/python3"),
-                        "timeoutSec": handler["timeout"],
-                        "async": "requirements-reported-wrong" in self.codex.faults,
-                        "onFailure": handler.get("onFailure"),
-                    }
-                    for handler in group["hooks"]
-                ],
-            }
-            for group in read["hooks"]["PreToolUse"]
-        ]
-        return {"featureRequirements": read["features"], "hooks": {"PreToolUse": groups}}
+        hooks = {
+            event: [
+                {
+                    "matcher": group.get("matcher"),
+                    "hooks": [
+                        {
+                            "type": handler["type"],
+                            "command": handler["command"]
+                            .replace(str(self.codex.etc), "/etc/codex")
+                            .replace(sys.executable, "/usr/bin/python3"),
+                            "timeoutSec": handler["timeout"],
+                            "async": "requirements-reported-wrong" in self.codex.faults,
+                            "onFailure": handler.get("onFailure"),
+                        }
+                        for handler in group["hooks"]
+                    ],
+                }
+                for group in read["hooks"].get(event, [])
+            ]
+            for event in ("SessionStart", "PreToolUse")
+        }
+        return {"featureRequirements": read["features"], "hooks": hooks}
 
     def listed(self, cwd: Path) -> list[Item]:
         return [

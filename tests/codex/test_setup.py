@@ -46,7 +46,7 @@ class FakeCodex:
         self.malformed: list[str] | None = None
         self.cli_version = "codex-cli 0.179.0"
         self.trust = "trusted"
-        self.trusts: dict[str, str] = {}  # of one event, in place of `trust`
+        self.trusts: dict[str, str] = {}  # of one event or one handler, in place of `trust`
         self.other_hooks: list[dict[str, object]] = []
         self.requirements: dict[str, object] | None = None
         self.variables: dict[str, dict[str, str]] = {}  # per folder
@@ -166,9 +166,18 @@ class FakeCodex:
         assert isinstance(folders, list)
         self.hook_folders.append(folders)
         hooks = [
-            {"key": f"{PLUGIN}:hooks/hooks.json:{event}:0:0", "enabled": True, "eventName": name}
-            | {"trustStatus": self.trusts.get(event, self.trust), "command": "python3 x"}
-            for event, name in (("session_start", "sessionStart"), ("pre_tool_use", "preToolUse"))
+            {"key": f"{PLUGIN}:hooks/hooks.json:{event}:0:{n}", "enabled": True, "eventName": name}
+            | {
+                "trustStatus": self.trusts.get(
+                    f"{event}:0:{n}", self.trusts.get(event, self.trust)
+                ),
+                "command": "python3 x",
+            }
+            for event, name, handlers in (
+                ("session_start", "sessionStart", 2),
+                ("pre_tool_use", "preToolUse", 1),
+            )
+            for n in range(handlers)
         ]
         data = [
             {"cwd": folder, "hooks": hooks + self.other_hooks, "warnings": [], "errors": []}
@@ -1374,6 +1383,12 @@ def test_undo_dry_run_without_a_record_says_there_is_nothing_to_undo(
 
 ACTIVE = "Shared memory: active in sessions started from now on"
 INACTIVE = "Shared memory: not active"
+ROLES_RECORDED = "Session roles: recorded in sessions started from now on"
+ROLES_UNRECORDED = "Session roles: not recorded"
+ROLES_BY_MANAGED = (
+    "Session roles: recorded by the managed copy in sessions started from now on, not by the "
+    "plugin's hook"
+)
 UNSUPPORTED = "Persistent GM/PM: unsupported"
 GUARD_INACTIVE = "Guard hook: not active"
 GUARD_ACTIVE = "Guard hook: active in sessions started from now on, but it can be skipped"
@@ -1405,6 +1420,46 @@ def test_doctor_reports_active_shared_memory(
     assert native.hook_folders == [[str(native.home.resolve()), str(Path.cwd())]]
 
 
+def test_doctor_reports_that_session_roles_are_recorded(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert ROLES_RECORDED in lines
+    assert ROLES_UNRECORDED not in lines
+
+
+def test_doctor_reports_a_problem_of_the_role_hook_apart_from_the_memory(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.trusts = {"session_start:0:0": "untrusted"}  # the role hook is the first of the two
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert lines[lines.index(ROLES_UNRECORDED) + 1].startswith("session_start: not reviewed")
+    assert ROLES_RECORDED not in lines
+    assert ACTIVE in lines
+    assert INACTIVE not in lines
+
+
+def test_a_problem_of_the_memory_hook_leaves_the_roles_recorded(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    native.trusts = {"session_start:0:1": "untrusted"}
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert lines[lines.index(INACTIVE) + 1].startswith("session_start: not reviewed")
+    assert ROLES_RECORDED in lines
+
+
 def test_doctor_fails_until_the_hooks_are_reviewed(
     native: FakeCodex, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1433,7 +1488,9 @@ def test_doctor_fails_when_codex_does_not_answer(
 
     assert code == 1
     assert INACTIVE in lines
-    assert f"Codex did not say which hooks it runs: {native.no_app_server}" in lines
+    silent = f"Codex did not say which hooks it runs: {native.no_app_server}"
+    assert lines[lines.index(ROLES_UNRECORDED) + 1] == silent
+    assert silent in lines
     assert lines[-1] == UNSUPPORTED
 
 
@@ -1457,6 +1514,7 @@ def test_doctor_fails_without_a_new_enough_python3_in_the_pinned_folders(
         f"the first python3 in {store_rules.SEARCHED} is not 3.12 or later, or there is none; the "
         "hook skips the memory block until the first one there is 3.12 or later"
     ) in lines
+    assert "no role is recorded" in lines[lines.index(ROLES_UNRECORDED) + 1]
 
 
 @pytest.mark.parametrize("there", [True, False], ids=["git", "no git"])
@@ -1818,10 +1876,12 @@ def _manage(fake: FakeCodex) -> Path:
         shutil.copyfile(_package(fake) / "hooks" / name, folder / name)
     (managed.ROOT / "coven").symlink_to(folder)
     (managed.ROOT / "requirements.toml").write_text(managed.REQUIREMENTS)
-    handler = dict(managed.HANDLER)
     fake.requirements = {
         "featureRequirements": dict(managed.PINS),
-        "hooks": {"PreToolUse": [{"matcher": None, "hooks": [handler]}]},
+        "hooks": {
+            event: [{"matcher": None, "hooks": [dict(handler)]}]
+            for event, handler in managed.HANDLERS.items()
+        },
     }
     return folder
 
@@ -2050,6 +2110,115 @@ def test_doctor_says_best_effort_for_a_right_managed_copy(
     assert UNGUARDED not in lines
     assert not any("sudo" in line for line in lines)
     assert lines[-1] == UNSUPPORTED
+
+
+def _role_hook_not_reviewed(fake: FakeCodex) -> None:
+    fake.trusts = {"session_start:0:0": "untrusted"}
+
+
+def _no_python_for_the_plugin(_fake: FakeCodex) -> None:
+    (Path(store_rules.SEARCHED) / "python3").unlink()
+
+
+@pytest.mark.parametrize(
+    ("stop", "said"),
+    [
+        (_role_hook_not_reviewed, "session_start: not reviewed"),
+        (_no_python_for_the_plugin, "the first python3 in "),
+    ],
+)
+def test_a_right_managed_copy_records_the_roles_that_the_plugin_does_not(
+    native: FakeCodex,
+    capsys: pytest.CaptureFixture[str],
+    stop: Callable[[FakeCodex], None],
+    said: str,
+) -> None:
+    assert _setup() == 0
+    _manage(native)
+    stop(native)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert MANAGED_ACTIVE in lines
+    assert lines[lines.index(ROLES_BY_MANAGED) + 1].startswith(said)
+    assert ROLES_UNRECORDED not in lines
+    assert ROLES_RECORDED not in lines
+
+
+def test_a_managed_copy_with_problems_is_not_said_to_record_the_roles(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _setup() == 0
+    (_manage(native) / "codex_session.py").write_text("# an older release\n")
+    _role_hook_not_reviewed(native)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert MANAGED_PROBLEMS in lines
+    assert lines[lines.index(ROLES_UNRECORDED) + 1].startswith("session_start: not reviewed")
+    assert ROLES_BY_MANAGED not in lines
+
+
+@pytest.mark.parametrize("managed_copy", [False, True], ids=["plugin", "managed copy"])
+def test_no_role_is_said_to_be_recorded_when_a_session_can_choose_the_shell(
+    native: FakeCodex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    managed_copy: bool,
+) -> None:
+    """The planted `bash` answers for the role hook too, whoever installed it."""
+    assert _setup() == 0
+    if managed_copy:
+        _manage(native)
+    _let_a_session_choose_bash(tmp_path, monkeypatch)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert lines[lines.index(ROLES_UNRECORDED) + 1] == setup.OPEN_SHELL
+    assert not {ROLES_RECORDED, ROLES_BY_MANAGED} & set(lines)
+    # The reason points at the lines above it.
+    assert any(line.startswith(CHOSEN_BASH) for line in lines[: lines.index(ROLES_UNRECORDED)])
+
+
+@pytest.mark.parametrize("managed_copy", [False, True], ids=["plugin", "managed copy"])
+def test_no_role_is_said_to_be_recorded_when_its_folder_cannot_be_written(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], managed_copy: bool
+) -> None:
+    assert _setup() == 0
+    if managed_copy:
+        _manage(native)
+    records = Path.home() / ".config/coven/codex-threads"
+    records.parent.mkdir(parents=True, exist_ok=True)
+    records.write_text("a file in the place of the folder")
+
+    code, lines = _doctor(capsys)
+
+    assert code == 1
+    assert lines[lines.index(ROLES_UNRECORDED) + 1] == (
+        f"coven cannot write in {records} (Not a directory), where the hook records the roles"
+    )
+    assert not {ROLES_RECORDED, ROLES_BY_MANAGED} & set(lines)
+
+
+@pytest.mark.parametrize("there", [False, True], ids=["no folder yet", "folder"])
+def test_doctor_leaves_nothing_where_the_roles_are_recorded(
+    native: FakeCodex, capsys: pytest.CaptureFixture[str], there: bool
+) -> None:
+    assert _setup() == 0
+    records = Path.home() / ".config/coven/codex-threads"
+    if there:
+        records.mkdir(parents=True)
+
+    code, lines = _doctor(capsys)
+
+    assert code == 0
+    assert ROLES_RECORDED in lines
+    assert records.exists() == there
+    assert not there or not list(records.iterdir())
 
 
 GUARD_OFF = "Production guard: off ("

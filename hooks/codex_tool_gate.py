@@ -6,14 +6,19 @@ Exit 2 with the reason on stderr refuses the call; whatever goes wrong here refu
 is ever printed on stdout, where one stray line in front of a JSON answer lets the call run.
 
 What Codex means by a path or a name differs from what the engines read (seen with Codex CLI
-0.179.0; `codex/probes/native_runtime.py` checks it, cases `mcp-names` and `patch-paths`):
+0.180.0; `codex/probes/native_runtime.py` checks it, cases `mcp-names` and `patch-paths`):
 
 - In the path of `apply_patch` and `view_image`, `~` and `$VAR` are plain names and `..` goes as
-  text, before links are followed. Tabs and line ends anywhere in it are dropped.
+  text, before links are followed. Tabs and line ends inside it are part of the name; 0.179.0
+  dropped them. Codex versions differ, so the gate refuses a path with a control character.
 - An MCP tool's name has `_` for all but ASCII letters, digits and `_`, may hold a hash and may be
   cut.
 
 A shell command that runs `apply_patch` passes only when it shows every file it names.
+
+The role of the session comes from its record (codex_thread.py) or from COVEN_SESSION_ROLE, which
+then holds it for the engines. A role that only the variable has goes on record first, and the call
+is refused when it cannot. A session that coven knows nothing of has a project manager's limits.
 
 A session with a role is judged a second time, with the Codex home in the place of Claude Code's
 user folder, so that the rules that close the one close the other. A Bash command is then read a
@@ -39,9 +44,18 @@ from typing import Literal
 # somewhere else while a call is judged.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+HOOK = "codex-tool-gate"
+
 type Engine = Literal["deny_secrets", "pm_permissions", "prod_guard"]
 
 UNCHECKED = "coven: could not check this call ({cause}); blocking"
+# The role of a session without a record, and what a refusal by one of its limits says after its
+# reason.
+ASSUMED_ROLE = "pm"
+ASSUMED = (
+    "(coven has no role on record for this session, so a project manager's limits apply; "
+    "start a new session)"
+)
 # The module that runs each engine, and its arguments, as in Claude Code's hooks.json.
 ENTRIES: Mapping[Engine, tuple[str, tuple[str, ...]]] = {
     "deny_secrets": ("deny_secrets", ()),
@@ -283,20 +297,91 @@ def _restricted_refusal(payload: Mapping[str, object]) -> str | None:
     return None
 
 
+def _take_role(payload: Mapping[str, object]) -> bool:
+    """Put the role that this call is judged with where every engine reads it. Returns whether coven
+    knows the session."""
+    import codex_thread
+
+    try:
+        thread = codex_thread.lookup(payload, os.environ)
+    except codex_thread.ThreadError as error:
+        raise UnreadableCallError(str(error)) from error
+    role = ASSUMED_ROLE if thread is None else thread.role
+    if role is not None:  # a plain session is one without the variable
+        os.environ[codex_thread.ROLE_VAR] = role
+    return thread is not None
+
+
+def _judged(
+    payload: Mapping[str, object],
+) -> tuple[str, Engine | None, Mapping[str, object]] | None:
+    """Why coven refuses the call to a session with the role in the environment, or None: the
+    reason, the engine that gave it (None: the second judgement) and the call that it read."""
+    planned = checks(payload)
+    for engine, call in planned:
+        if reason := _engine_refusal(engine, call):
+            return reason, engine, call
+    for engine, call in planned:
+        if engine == "prod_guard" and (reason := _restricted_refusal(call)):
+            return reason, None, call
+    return None
+
+
+def _guard_refused_the_role(payload: Mapping[str, object], reason: str) -> bool:
+    """Whether the guard, having refused this call, refused it for the role. When it cannot say,
+    the refusal stands as it is."""
+    import guard_config
+    import hook_support
+    import prod_guard
+
+    # A check that did not end in time is not run a second time.
+    if prod_guard.TOO_SLOW in reason:
+        return False
+    role = os.environ[prod_guard.ROLE_VAR]
+    with _own_state(payload, ()):
+        try:
+            try:
+                config = prod_guard.read_config()
+            except guard_config.ConfigError as error:
+                found = prod_guard.explain_without_config(payload, error, role)
+            else:
+                found = prod_guard.explain(payload, config.store, role, datetime.now(UTC))
+        # In here, where the traceback does not reach the real stderr in front of the refusal.
+        except Exception as error:
+            logging.exception("coven %s: could not explain a refusal", HOOK)
+            hook_support.log_failure(HOOK, f"could not explain a refusal ({error!r})")
+            return False
+    return found.restricted is not None
+
+
+def _is_a_limit_of_a_role(
+    engine: Engine | None, payload: Mapping[str, object], reason: str
+) -> bool:
+    """Whether only a session with a role gets this refusal."""
+    match engine:
+        case None | "pm_permissions":
+            return True
+        case "deny_secrets":
+            return False
+        case "prod_guard":
+            return _guard_refused_the_role(payload, reason)
+
+
 def _refusal(text: str) -> str | None:
     import hook_support
 
     payload = hook_support.loads(text)
     if not isinstance(payload, dict):
         raise UnreadableCallError("the payload is not an object")
-    planned = checks(payload)
-    for engine, call in planned:
-        if reason := _engine_refusal(engine, call):
-            return reason
-    for engine, call in planned:
-        if engine == "prod_guard" and (reason := _restricted_refusal(call)):
-            return reason
-    return None
+    is_known = _take_role(payload)
+    found = _judged(payload)
+    if found is None:
+        return None
+    reason, engine, call = found
+    # The advice to start a new session helps only against a limit that a plain session is free of.
+    if is_known or not _is_a_limit_of_a_role(engine, call, reason):
+        return reason
+    return f"{reason} {ASSUMED}"
 
 
 def main() -> int:
@@ -307,8 +392,10 @@ def main() -> int:
             refusal = UNCHECKED.format(cause=error)
         # An engine that exits would otherwise end the gate with its own code, 0 included.
         except (Exception, SystemExit) as error:
-            logging.exception("coven codex-tool-gate: internal error; blocking")
-            refusal = UNCHECKED.format(cause=f"{type(error).__name__}: {error}")
+            cause = f"{type(error).__name__}: {error}"
+            print(UNCHECKED.format(cause=cause), file=sys.stderr)  # before the traceback
+            logging.exception("coven %s: internal error; blocking", HOOK)
+            return 2
     if refusal is None:
         return 0
     print(refusal, file=sys.stderr)

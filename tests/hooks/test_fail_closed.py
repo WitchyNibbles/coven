@@ -712,6 +712,7 @@ def test_the_opencode_server_guard_runs_through_the_wrapper(
 
 
 CODEX_GATE = HOOKS / "codex_tool_gate.py"
+CODEX_SESSION = HOOKS / "codex_session.py"
 
 
 @pytest.mark.parametrize("python", ["old_python", "no_python"])
@@ -728,11 +729,22 @@ def test_old_python_refuses_every_codex_call(
         assert "coven codex-tool-gate: this python3 is too old to check this call" in proc.stderr
 
 
-def test_the_codex_gate_runs_through_the_wrapper(
+def test_old_python_never_ends_a_codex_session(run_hook: Run, old_python: dict[str, str]) -> None:
+    payload = {"session_id": "0199c000-0000-7000-8000-000000000001", "source": "startup"}
+    assert run_hook(WRAPPER, payload, old_python, args=(str(CODEX_SESSION),)).returncode == 0
+
+
+def test_the_codex_hooks_run_through_the_wrapper(
     run_hook: Run, modern_python: dict[str, str]
 ) -> None:
+    thread = {"session_id": "0199c000-0000-7000-8000-000000000001"}
+    start = thread | {"source": "startup"}
+    done = run_hook(WRAPPER, start, modern_python, args=(str(CODEX_SESSION),))
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+
     args = (str(CODEX_GATE),)
-    assert run_hook(WRAPPER, bash_payload(), modern_python, args=args).returncode == 0
-    proc = run_hook(WRAPPER, bash_payload(f"cat {SECRET_FILE}"), modern_python, args=args)
+    assert run_hook(WRAPPER, bash_payload() | thread, modern_python, args=args).returncode == 0
+    refused = bash_payload(f"cat {SECRET_FILE}") | thread
+    proc = run_hook(WRAPPER, refused, modern_python, args=args)
     assert proc.returncode == 2
     assert proc.stderr.startswith("coven deny-secrets: ")

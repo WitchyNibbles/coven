@@ -39,7 +39,13 @@ MINIMUM: Final = (0, 179, 0)
 UNDO: Final = "coven codex setup --undo --yes"
 NO_RECORD: Final = "No Coven native Codex ownership record; nothing to undo"
 GUARD_EVENT: Final = ":pre_tool_use:"  # in the key of the hook that judges a call
+ROLE_HOOK: Final = "codex_session.py"  # the start hook that writes down the role of a session
+ROLE_RECORDS: Final = "codex-threads"  # in coven's config folder, as in hooks/codex_thread.py
 UNGUARDED: Final = "Guarded production: unsupported"
+ROLES_BY_MANAGED: Final = (
+    "Session roles: recorded by the managed copy in sessions started from now on, not by the "
+    "plugin's hook"
+)
 BEST_EFFORT: Final = "Guarded production: best effort, see docs/known-gaps.md"
 GUARD_SKIPPED_BY: Final = (
     "what skips it: a flag or a profile, a trusted project's config, the plugin removed, a missing "
@@ -50,8 +56,9 @@ OPEN_SHELL: Final = (
     "the lines on the sandbox and the store above"
 )
 SECRETS_TOO: Final = (
-    "The managed copy also refuses reads and copies of `.env` files and of the key folders (`~/.ssh` "
-    "and the like), with or without a guard set up, for every user of this machine, those who never "
+    "The managed copy also refuses reads, copies and patches of `.env` files and of `.ssh` folders, "
+    "and reads and copies of the login files of Claude Code (`.credentials.json`) and of Codex "
+    "(`auth.json`), with or without a guard set up, for every user of this machine, those who never "
     "installed coven included."
 )
 
@@ -752,31 +759,75 @@ class _Hooks:
     """Why sessions would not get what each hook of the plugin gives, one line per reason."""
 
     memory: list[str]
+    roles: list[str]
     guard: list[str]
     state: HookState | None  # None when Codex did not say
 
 
 def _plugin_hooks(home: Path, package: Path) -> _Hooks:
-    memory, guard = [], []
+    memory, roles, guard = [], [], []
     if python := store_rules.python_problem():  # the hooks start with the pinned PATH
         until = f"until the first one there is {store_rules.PYTHON_NEEDED}"
         memory.append(f"{python}; the hook skips the memory block {until}")
+        roles.append(f"{python}; no role is recorded {until}")
         guard.append(f"{python}; the guard hook refuses every call {until}")
     try:
         expected = hook_state.expected_keys(package)
+        recorders = hook_state.expected_keys(package, ROLE_HOOK)
         state = hook_state.load(home, (home, Path.cwd()))
     except CovenError as error:
         silent = f"Codex did not say which hooks it runs: {error}"
-        return _Hooks([*memory, silent], [*guard, silent], None)
+        return _Hooks([*memory, silent], [*roles, silent], [*guard, silent], None)
     guards = [key for key in expected if GUARD_EVENT in key]
-    others = [key for key in expected if GUARD_EVENT not in key]
+    others = [key for key in expected if key not in guards and key not in recorders]
     memory += hook_state.problems(state, others)
+    roles += hook_state.problems(state, recorders)
     guard += hook_state.problems(state, guards)
-    return _Hooks(memory, guard, state)
+    return _Hooks(memory, roles, guard, state)
 
 
-def _guard_report(hooks: _Hooks, package: Path, *, shell_is_safe: bool) -> tuple[list[str], bool]:
+def _records_problem() -> str | None:
+    """Why no hook could write the role of a session down; None when one could. The hook makes the
+    folder when it needs it, so without one the nearest folder above it counts."""
+    folder = paths.config_dir() / ROLE_RECORDS
+    nearest = next(place for place in (folder, *folder.parents) if os.path.lexists(place))
+    try:
+        with tempfile.TemporaryFile(dir=nearest):  # leaves nothing behind
+            return None
+    except OSError as error:
+        return (
+            f"coven cannot write in {nearest} ({error.strerror}), where the hook records the roles"
+        )
+
+
+@dataclass(frozen=True)
+class _Roles:
+    """Whether the role of a session is written down, and whether doctor fails for it."""
+
+    lines: list[str]
+    failed: bool
+
+
+def _roles_report(hooks: _Hooks, *, shell_is_safe: bool, managed_is_right: bool) -> _Roles:
+    # What stops the managed copy as it stops the hook of the plugin.
+    shared = [*([] if shell_is_safe else [OPEN_SHELL]), *filter(None, [_records_problem()])]
+    if not (problems := [*hooks.roles, *shared]):
+        return _Roles(["Session roles: recorded in sessions started from now on"], failed=False)
+    by_managed = managed_is_right and not shared
+    title = ROLES_BY_MANAGED if by_managed else "Session roles: not recorded"
+    return _Roles([title, *problems], failed=True)
+
+
+@dataclass(frozen=True)
+class _Guard:
     """What stands between a session and production, and whether doctor fails for it."""
+
+    lines: list[str]
+    failed: bool
+    managed_is_right: bool
+
+
+def _guard_report(hooks: _Hooks, package: Path, *, shell_is_safe: bool) -> _Guard:
     shell = [] if shell_is_safe else [OPEN_SHELL]
     if plugin := [*hooks.guard, *shell]:
         lines = ["Guard hook: not active", *plugin]
@@ -792,9 +843,10 @@ def _guard_report(hooks: _Hooks, package: Path, *, shell_is_safe: bool) -> tuple
         changed = _changed_calls(hooks.state)
     off, broken = _guard_off()
     verdict = BEST_EFFORT if copy.is_right and off is None else UNGUARDED
-    return (
+    return _Guard(
         [*lines, *copy.lines, *filter(None, [off]), verdict, *changed],
-        bool(plugin) or copy.failed or broken,
+        failed=bool(plugin) or copy.failed or broken,
+        managed_is_right=copy.is_right,
     )
 
 
@@ -959,9 +1011,15 @@ def doctor() -> int:
                 "folder"
             )
         sandbox = _sandbox_report(home)
-        guard_lines, unguarded = _guard_report(hooks, package, shell_is_safe=sandbox.shell_is_safe)
-        print("\n".join([*sandbox.lines, *guard_lines]))
+        guarded = _guard_report(hooks, package, shell_is_safe=sandbox.shell_is_safe)
+        roles = _roles_report(
+            hooks,
+            shell_is_safe=sandbox.shell_is_safe,
+            managed_is_right=guarded.managed_is_right,
+        )
+        # The reasons of the roles and of the guard point at the lines of the sandbox above them.
+        print("\n".join([*sandbox.lines, *roles.lines, *guarded.lines]))
     except (OSError, UnicodeDecodeError) as error:
         raise CovenError(f"native Codex doctor failed: {error}") from error
     print("Persistent GM/PM: unsupported")
-    return 1 if hooks.memory or sandbox.failed or unguarded else 0
+    return 1 if hooks.memory or roles.failed or sandbox.failed or guarded.failed else 0

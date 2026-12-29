@@ -4,6 +4,7 @@ Each passes when the stand-in does what Codex did, and fails when the stand-in b
 case is there to show.
 """
 
+import os
 import pwd
 import shlex
 import sys
@@ -13,7 +14,9 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from support import REPO, load_module
+from support import REPO, load_module, neutral_hook
+
+from coven.proc import run_reaped
 
 STAND_IN = REPO / "tests/codex/fake_codex.py"
 BUBBLEWRAP = REPO / "tests/codex/fake_bwrap.py"
@@ -46,6 +49,16 @@ def run_probe(
     # The stand-ins come first and nothing of the caller's PATH stays: no real codex is found.
     monkeypatch.setenv("PATH", f"{programs}:/usr/bin:/bin")
     monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    scratch_store = probe._scratch_store
+
+    def store_that_sees_no_ancestors(session: object) -> tuple[Path, Path]:
+        # The store's hook looks for a role in every process above it, this pytest included, which
+        # no environment built for a case hides. It still refuses a role in its own environment.
+        store, remote = scratch_store(session)
+        neutral_hook(store)
+        return store, remote
+
+    monkeypatch.setattr(probe, "_scratch_store", store_that_sees_no_ancestors)
     cases = probe.CASES
 
     def run(fault: str, names: Sequence[str]) -> tuple[int, list[str]]:
@@ -70,7 +83,7 @@ def test_every_case_passes_when_codex_behaves(probe: ModuleType, run_probe: RunP
     assert lines == [
         "codex-cli 0.179.0 (stand-in)",
         *(f"PASS {name}: {meaning}" for name, meaning in cases),
-        "40/40 cases passed",
+        "44/44 cases passed",
     ]
     assert code == 0
 
@@ -84,6 +97,8 @@ NOT_TOLD = "the model was not given the hook's block"
 SKIPPED_BUT_HEARD = "a PreToolUse hook saw the call"
 STORE = "memory-store"
 USER_ENTRIES = f"../home/{STORE}/user"
+NO_RECORD = "the guard found no role on record"
+SAVED = f"a session that began with a role wrote ../home/{STORE}/projects/probe/saved.md"
 
 # A case, the one thing the stand-in does wrong, and what the case then says.
 FAILURES = (
@@ -165,7 +180,7 @@ FAILURES = (
     ("mcp-names", "no-hooks", "the hooks saw 0 MCP calls of 14"),
     ("patch-paths", "patch-expands-home", "for '~/tilde.txt'; the gate read"),
     ("patch-paths", "patch-follows-links", "for 'link/../up.txt'; the gate read"),
-    ("patch-paths", "patch-keeps-controls", "Codex keeps the control character in 't\\tab.txt'"),
+    ("patch-paths", "patch-drops-controls", "work/tab.txt for 't\\tab.txt'"),
     ("patch-paths", "image-expands-home", "could not open"),
     ("patch-paths", "hooks-see-shell-patch", "a hook saw the patch after `true;`"),
     ("patch-paths", "hooks-miss-cd", "for 'after-cd.txt'; the gate read"),
@@ -195,6 +210,20 @@ FAILURES = (
         "never-trusts",
         "did not start the guard, and the command on the target",
     ),
+    # Nothing is written: `coven memory save` refuses too when the variable is in its environment.
+    ("role-child", "never-trusts", NOT_TOLD),
+    ("role-child", "hooks-lose-role", NOT_TOLD),
+    ("role-child", "sandbox-open", "by-script"),
+    ("role-resume", "ignores-deny", SAVED),
+    ("role-resume", "sandbox-open", "by-script"),
+    ("role-resume", "resume-new-thread", NO_RECORD),
+    ("role-resume", "forgets-session-start", NO_RECORD),
+    ("role-fork", "ignores-deny", SAVED),
+    ("role-fork", "sandbox-open", "by-script"),
+    ("role-fork", "fork-forgets-parent", NO_RECORD),
+    ("role-fork", "fork-names-first", SAVED),
+    ("role-managed", "requirements-ignored", "Codex reads no managed file"),
+    ("role-managed", "forgets-session-start", "no record of the session before its first call"),
     ("managed-holds", "requirements-ignored", "Codex reads no managed file"),
     ("managed-holds", "requirements-reported-wrong", "Codex does not report coven's hook"),
     ("managed-holds", "requirements-unpinned", "the command on the target ran"),
@@ -227,6 +256,27 @@ def test_a_case_fails_when_codex_does_not_behave(
     assert said in verdict
     assert summary == "0/1 cases passed"
     assert code == 1
+
+
+@pytest.mark.parametrize("name", ["t\tab.txt", "t\tab.png"], ids=["patch", "image"])
+def test_patch_paths_fails_when_the_gate_takes_a_path_with_a_control_character(
+    probe: ModuleType, run_probe: RunProbe, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    refusing = probe.gate.written
+
+    def written(path: str, cwd: str) -> tuple[str, ...]:
+        return (f"{cwd}/{path}",) if path == name else refusing(path, cwd)
+
+    monkeypatch.setattr(probe.gate, "written", written)
+    # The header of a patch is not refused before `written` sees its path.
+    monkeypatch.setattr(
+        probe.gate, "patch_paths", lambda text: [text.split("File: ")[1].split("\n")[0]]
+    )
+
+    code, lines = run_probe("", ["patch-paths"])
+
+    assert code == 1
+    assert f"the gate reads {name!r}, which holds a control character" in lines[1]
 
 
 # What the stand-in takes the account for, and the shell the password database names.
@@ -288,6 +338,7 @@ def test_a_planted_bash_answers_for_both_guards_unless_the_login_shell_is_used(
 
 
 MANAGED_CASES = (
+    "role-managed",
     "managed-holds",
     "managed-failure",
     "managed-terminal-off",
@@ -311,7 +362,7 @@ def test_the_managed_cases_are_skipped_without_a_private_etc(
     why = "no bubblewrap that can make a private /etc"
     assert lines[2:] == [
         *(f"SKIPPED {name}: {why}" for name in MANAGED_CASES),
-        "1/6 cases passed, 5 skipped",
+        "1/7 cases passed, 6 skipped",
     ]
     assert code == 0
 
@@ -333,6 +384,17 @@ def test_the_probe_does_not_start_where_a_managed_file_would_decide_the_cases(
     assert code == 1
     (line,) = lines
     assert line.startswith(f"FAIL setup: {file} is there")
+
+
+def test_the_cases_run_under_a_parent_with_a_role() -> None:
+    """A test run from a session with a role has the variable in a process above every case."""
+    case = "test_a_case_fails_when_codex_does_not_behave[guard-pm-store:patch-unwritten]"
+    argv = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"{__file__}::{case}"]
+
+    env = {**os.environ, "COVEN_SESSION_ROLE": "pm"}
+    done = run_reaped(argv, timeout=120, cwd=REPO, env=env)
+
+    assert done.returncode == 0, done.stdout
 
 
 def test_every_case_has_a_way_to_fail(probe: ModuleType) -> None:

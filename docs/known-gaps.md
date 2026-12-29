@@ -623,10 +623,10 @@ spliced names, short names, defaults and Grep and Glob braces). What is still op
 
 ## Codex
 
-`coven codex setup` installs seven skills, four roles and two hooks in a Codex home: one gives a
-session the shared memory, the other is the production guard. A person can also install a copy of the
-guard hook that belongs to root. The steps are in [codex/README.md](../codex/README.md). There are no
-general or project managers on Codex.
+`coven codex setup` installs seven skills, four roles and three hooks in a Codex home: one gives a
+session the shared memory, one writes down its role, and one is the production guard. A person can
+also install a copy of the last two that belongs to root. The steps are in
+[codex/README.md](../codex/README.md). There are no general or project managers on Codex.
 
 ### The guard hook of the plugin
 
@@ -672,6 +672,10 @@ With it doctor says `best effort`, because this stays open:
   `staff` on Debian), a member can add code that runs in the hook.
 - The shell that starts the hook: see "What runs outside the sandbox" below.
 
+The copy also writes a small file per session in the home of every user of the machine. A person who
+never installed coven gets a project manager's limits when they resume a session that is older than
+the copy; a new session does not have them.
+
 An older copy keeps its older rules, so doctor reports `Guarded production: unsupported` and fails
 until the copy has the files of the coven that runs. Without the folder `/etc/codex/coven`, the
 requirements file makes Codex refuse every call of every user: remove the file first.
@@ -694,16 +698,36 @@ requirements file makes Codex refuse every call of every user: remove the file f
   seconds.
 - With `danger-full-access` nothing keeps a session from writing the store, coven's config, the
   Codex home or the hook of the plugin. The guard still judges the calls it sees.
-- The guard refuses a session with a role `codex` by that name, and the npm package `@openai/codex`.
-  A program that starts Codex under another name gets through: a copy of the binary or a link to it,
-  or an IDE that holds its own. So do the forms that get through for `claude`: a package runner's
-  own command (`pnpm exec codex`, `npm exec codex`, `pnpm dlx codex`), a name set earlier in the
-  line (`c=codex; $c exec hi`, an alias) and `find -exec`.
+- In a session with a role, the guard refuses `codex` by that name, and the npm package
+  `@openai/codex`. A program that starts Codex under another name gets through: a copy of the binary
+  or a link to it, or an IDE that holds its own. So do the forms that get through for `claude`: a
+  package runner's own command (`pnpm exec codex`, `npm exec codex`, `pnpm dlx codex`), a name set
+  earlier in the line (`c=codex; $c exec hi`, an alias) and `find -exec`.
 - The other way round, it refuses a session with a role some lines that only name the folder or
   coven's subcommand, as it does for `claude`: `python3 -m pytest tests/codex` or
   `sh -c 'coven codex doctor'`. `uv run pytest tests/codex` and `coven codex doctor` pass.
-- A session with a role that is resumed or forked without `COVEN_SESSION_ROLE` is a plain one: the
-  role is in the environment only.
+- A session with a role keeps it when it is resumed or forked without `COVEN_SESSION_ROLE`. `/clear`
+  and `/new` in that resumed session start another, empty one without a role, as a new `codex` would.
+- A plain session that is resumed with the variable keeps the role once coven has written it down, at
+  the start or else at the first call. It is plain again without the variable when neither happened:
+  no hook of coven ran and no call was judged, or coven could not write the file. In the second case
+  it warned at the start, and refused every call made with the variable.
+- Nothing stops a session that should have a role and has none, such as one that joined a daemon
+  started without the variable. The line `coven: restricted session` after the first message is the
+  only sign, so its absence is yours to notice.
+- The roles on record are files of yours, in `codex-threads` next to coven's config. The guard refuses
+  a session with a role a command that names them. It does not see what a script writes, and the
+  sandbox stops that script only while it runs inside the sandbox and the folder is closed to the
+  session. The folder is open with `danger-full-access`. It is open with `workspace-write` too when
+  the session starts in your home folder, in coven's config folder or a folder inside it, or in
+  another folder that holds it, and when `writable_roots` or `--add-dir` covers it. A command that
+  you approve outside the sandbox, or one that a rule allows, such as an interpreter, runs outside
+  it. In each of these cases a script could turn a restricted record plain, and the session would
+  have no limits once it is resumed without the variable.
+- coven never deletes a role on record. A session without one, such as any from before coven kept
+  them, gets a project manager's limits when you resume it, though you never gave it a role.
+- In a home on a filesystem without hard links coven cannot record a plain session, so each session
+  there warns at the start and has a project manager's limits.
 - The guard runs the first `git` of its `PATH` to read `guard.json` and the approvals: in Claude Code
   that is the session's `PATH`, on Codex the fixed one of both hooks (`/opt/homebrew/bin`,
   `/usr/local/bin`, `/usr/bin`, `/bin`). Nobody checks who owns that `git` or its folder, and a

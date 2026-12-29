@@ -77,7 +77,9 @@ the memory. It needs Python 3.12 or later as `python3` in that `PATH`.
 
 `mcp-names` calls tools of scratch MCP servers whose names Codex changes, and
 compares the name a hook is told with the one the gate expects. `patch-paths` does
-the same for the files that patches write and images open.
+the same for the files that patches write and images open. It expects what Codex CLI
+0.180.0 does with a tab or a line end inside a path, which is to keep it; 0.179.0
+dropped it, and fails the case. The gate must refuse such a path with either.
 
 The `guard-*` cases install coven's own package, trust its hooks and give the
 scratch store a target. `guard-target` runs a command and an MCP tool on the target,
@@ -85,6 +87,15 @@ which the guard must refuse. `guard-allow` runs harmless calls, and the same two
 an approval in the store, which must run. `guard-pm-store` writes the store and the
 Codex home from a session with a role, which must be refused, and from one without.
 They need `git`, and Python 3.12 or later as `python3` in the hook's `PATH`.
+
+`role-child`, `role-resume` and `role-fork` add coven's rule for the store and start a
+session with a role. A child of it, the same session resumed without the variable and
+a fork of its fork, both made without it, each try to write the store with a patch,
+with `coven memory save` and with a script. The guard must refuse the first two for
+the role on record, and the sandbox must stop the script. The session of `role-fork`
+is itself a fork of a plain one, so the case fails when a fork names the first thread
+of all, or no thread. `role-managed` has the managed copy and no plugin: its first
+call must find the session already on record.
 
 The `managed-*` cases install no plugin. They run the command that `coven codex
 doctor` prints, without `sudo`, in the private `/etc`, and check that Codex reports the
