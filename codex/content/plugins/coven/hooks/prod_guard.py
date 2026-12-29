@@ -120,6 +120,16 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
 - run a remote CLI (ssh, scp, rsync, psql, curl and the like) whose host is not written out in the
   command, since a target pattern could not see it.
 
+Where a path leads. For the files and folders above, a path is judged as it is written and also
+where its walk leads (path_walk.places: each link and `..` in turn, a process's own folder or root
+as the call's folder or `/`, a pattern as the links and folders it matches), from the call's folder
+and from the folder each `cd` leads to. The walk only adds refusals, and a refusal only it causes
+says to write the folder's own path. For the user folder, a written word or an edit tool's path
+that goes by a process's own link or ends in /proc is a write to it (`_through_alias`), and so is
+any other word that goes by such a link unless only a reader takes it (`_read_only_words`); a
+`${...}` or `$(...)` in a path does not end its word there (`_joined_texts`). A
+bracket set the shell reads and fnmatch does not (`[^x]`, `[[:alpha:]]`) is read in both ways.
+
 What it reads. Everything comes from the store's git HEAD (`git cat-file`, `git ls-tree`), never
 from its working tree, so an uncommitted edit, deletion or approval has no effect. Every git call
 runs without any GIT_* variable of the caller and with replace refs and grafts ignored, so neither
@@ -212,6 +222,8 @@ UNFOLLOWED_CD_HINT = (
     " given to a program that is not a reader, may match a name in the zone: use"
     " `cd /literal/path` or an absolute glob."
 )
+# Added to a zone refusal that only the walk of a path caused (`_walked_places`).
+WALKED_HINT = "write the folder's own path, not one under /proc or /dev/fd"
 USAGE = "usage: prod_guard.py [--no-approvals] | prod_guard.py --check <guard.json>"
 CHECK_FLAG = "--check"
 NO_APPROVALS_FLAG = "--no-approvals"
@@ -519,6 +531,20 @@ LINE_BLANKS = re.compile(r"[ \t]+")
 GLOB_CHARS = frozenset("*?[")
 # One unit of a glob: a `[...]` class, a backslash escape, or any other character.
 GLOB_UNIT = re.compile(r"\[[!^]?\]?[^\]]*\]|\\.|.", re.DOTALL)
+# A bracket set the shell reads and fnmatch does not: a negated one (`[^`) or one with a class by name.
+SHELL_SET = re.compile(r"\[\^|\[[^\]\[/]*\[[:=.]")
+# The expansions that a split at braces and parentheses cuts out of their word (`_joined_texts`):
+# `${p}`, then `$(...)` and backticks.
+BRACED_EXPANSION = re.compile(r"\$\{[^{}]*\}")
+SUBSTITUTION = re.compile(r"\$\([^()]*\)|`[^`]*`")
+# What stands for one of them in a joined text: a variable no environment sets.
+UNKNOWN_PART = "$__coven_unknown"
+# What the scanner does not follow, for the reader scan alone (`_scannable`): a braced variable,
+# arithmetic, a process substitution and `[[ ]]`, and what each of the last two is scanned as.
+UNSCANNED = re.compile(
+    r"\$\{[^{}]*\}|\$\(\([^()]*\)\)|<\(|(?<![^\s;&|(])\[\[(?=\s)|(?<=\s)\]\](?![^\s;&|)])"
+)
+SCANNED_FORMS = {"<(": "$(", "[[": "[ ", "]]": "] "}
 # Remote CLIs whose host a restricted session must write out in the command, and their
 # names as whole words, for a text a shell reads from stdin.
 REMOTE_CLIS = frozenset(
@@ -712,6 +738,8 @@ CLAUDE_FOLDER_READERS = frozenset(
         *("sort", "uniq", "cut", "tr", "column"),
     }
 )
+# Readers that read no file: what they print is their own words, which another command may take.
+ECHOES = frozenset({"echo", "printf"})
 PROGRAM_READERS = frozenset({"rg"})
 # Readers that read every word as a pattern, a name or text to print, never as a command or a number
 # (not `test`, `printf` or `exit`): a `$(` or a backtick quoted in one of their words runs nothing.
@@ -835,6 +863,8 @@ COMPOUND_CLOSERS = frozenset({"done", "fi", "}", "esac"})
 # where one ends, and the builtins that may set a variable besides `NAME=` (NAME_SETTERS, zsh's own,
 # and those that change how a value expands).
 LOOP_NAME = re.compile(r"[a-z][a-z0-9_]*")
+# A name as a whole word of a text: no name character or `-` before it.
+WHOLE_NAME = re.compile(r"(?<![\w-])\w+")
 SHELL_SET_NAMES = frozenset({"reply", "match", "mbegin", "mend", "status", "pipestatus", "argv"})
 LOOP_VALUE = re.compile(r"[\w./@+:,%=-]+")
 LOOP_OPENERS = frozenset({LOOP, "while", "until", "select"})
@@ -1300,6 +1330,13 @@ def _shell_words() -> ModuleType:
     """The shell_words scanner next to this file, loaded on first use inside the guard's catch-all,
     so a missing or broken module blocks."""
     module: ModuleType = hook_support.sibling("shell_words")
+    return module
+
+
+@functools.cache
+def _path_walk() -> ModuleType:
+    """path_walk, loaded as `_shell_words` loads its sibling, once: it keeps what it has walked."""
+    module: ModuleType = hook_support.sibling("path_walk")
     return module
 
 
@@ -2700,6 +2737,9 @@ class _Zone(NamedTuple):
     siblings: tuple[Path, ...] = ()
     # A project's worktree path in a `cd` or `git -C` only moves there (`_worktree_spans`).
     project_worktrees: bool = False
+    # Whether a path is judged where its walk leads too (`_walked_places`); off, a second look
+    # tells whether only the walk caused a refusal.
+    walks: bool = True
 
 
 def _store_zone(store: Path) -> _Zone:
@@ -2978,6 +3018,109 @@ def _is_own_folder(path: str | None, zone: _Zone) -> bool:
     return any(path == own.folder for own in zone.own)
 
 
+class _Place(Protocol):
+    """A path_walk.Place: somewhere a path may lead."""
+
+    @property
+    def path(self) -> str: ...
+
+    @property
+    def by_process(self) -> bool: ...
+
+    @property
+    def in_proc(self) -> bool: ...
+
+
+class _Real(NamedTuple):
+    """A zone's roots and sibling files as real paths, and the folders of the sibling files."""
+
+    roots: tuple[str, ...]
+    siblings: tuple[str, ...]
+    holders: tuple[tuple[str, ...], ...]
+
+
+def _real(zone: _Zone) -> _Real:
+    return _Real(
+        tuple(os.path.realpath(root) for root in zone.roots),
+        tuple(os.path.realpath(file) for file in zone.siblings),
+        _sibling_folders(zone),
+    )
+
+
+def _sibling_folders(zone: _Zone) -> tuple[tuple[str, ...], ...]:
+    return tuple(Path(os.path.realpath(file.parent)).parts for file in zone.siblings)
+
+
+def _walked_places(word: str, folder: str, zone: _Zone) -> frozenset[_Place]:
+    """Where a word, read from `folder`, may lead (path_walk.places), `~` and variables expanded
+    as `_resolve` expands them. Nothing for a word whose first component still has an expansion,
+    where it starts being unknown, nor for a zone that does not walk."""
+    if not zone.walks or "\0" in word:
+        return frozenset()
+    walk = _path_walk()
+    expanded = os.path.expandvars(os.path.expanduser(word))
+    if walk.EXPANSION.search(expanded.partition("/")[0]):
+        return frozenset()
+    found: frozenset[_Place] = walk.places(expanded, folder)
+    return found
+
+
+def _walks_by_alias(word: str, folder: str, zone: _Zone) -> bool:
+    """Whether the walk of a written word goes by a process's own link or ends in /proc."""
+    return any(place.by_process or place.in_proc for place in _walked_places(word, folder, zone))
+
+
+def _places_hit(places: Iterable[_Place], zone: _Zone, judged: str | None = None) -> bool:
+    """Whether a walked place is in the zone: one that still has a glob is matched as a glob, any
+    other judged as a path (`_in_zone`). `judged` is a path the caller has judged already."""
+    paths = {place.path for place in places} - {judged}
+    if not paths:
+        return False
+    real = _real(zone)
+    roots = [root.parts for root in zone.roots] + [Path(root).parts for root in real.roots]
+    for path in filter(None, paths):
+        if not GLOB_CHARS.intersection(path):
+            if _in_zone(path, zone, real):
+                return True
+            continue
+        parts = Path(path).parts  # a place is normal already
+        reaches = _parts_reach(parts, roots) or _parts_reach_sibling(parts, zone, real.holders)
+        if reaches and not _glob_in_own(path, os.sep, zone):
+            return True
+    return False
+
+
+def _places_hold(places: Iterable[_Place], zone: _Zone, judged: str | None = None) -> bool:
+    """Whether a walked place with no glob, as a changed word, is what `_changes_holder` refuses
+    of a path written plainly: a root of the zone or a folder that holds one, or for a zone with
+    `writes_inside` a path in it."""
+    paths = {place.path for place in places} - {judged}
+    paths = {path for path in paths if path and not GLOB_CHARS.intersection(path)}
+    if not paths:
+        return False
+    real = _real(zone)
+    return any(
+        _is_root_or_parent(path, zone, real) or (zone.writes_inside and _in_zone(path, zone, real))
+        for path in paths
+    )
+
+
+def _readings(part: str) -> tuple[str, ...]:
+    """The ways a glob component is read: as fnmatch reads it, and for one with a set the shell
+    reads differently (SHELL_SET) and no expansion also as the walk reads it."""
+    if not SHELL_SET.search(part):
+        return (part,)
+    walk = _path_walk()
+    if walk.EXPANSION.search(part):
+        return (part,)
+    return (part, walk.fnmatch_pattern(part))
+
+
+def _matches(name: str, part: str) -> bool:
+    """Whether the glob component `part` matches `name` in one of its readings (`_readings`)."""
+    return any(fnmatch.fnmatchcase(name, reading) for reading in _readings(part))
+
+
 def _glob_in_own(word: str, base: str, zone: _Zone) -> bool:
     """Whether a glob, read from `base`, stays in one of the zone's own scratch folders: it has no
     `..`, and the folders before its first glob component are inside one (`_in_own`), or are one
@@ -2996,10 +3139,13 @@ def _glob_in_own(word: str, base: str, zone: _Zone) -> bool:
 
 
 def _glob_hits(word: str, base: str, zone: _Zone, roots: Sequence[tuple[str, ...]]) -> bool:
-    """`_glob_reaches`, or one that can match a sibling of a zone file (`_glob_reaches_sibling`);
-    but not for a glob that stays in an own scratch folder (`_glob_in_own`)."""
+    """`_glob_reaches`, or one that can match a sibling of a zone file (`_glob_reaches_sibling`),
+    but not for a glob that stays in an own scratch folder (`_glob_in_own`); or a place its walk
+    leads to is in the zone (`_places_hit`)."""
     reaches = _glob_reaches(word, base, roots) or _glob_reaches_sibling(word, base, zone)
-    return reaches and not _glob_in_own(word, base, zone)
+    if reaches and not _glob_in_own(word, base, zone):
+        return True
+    return _places_hit(_walked_places(word, base, zone), zone)
 
 
 def _climbed(word: str) -> str:
@@ -3012,7 +3158,7 @@ def _climbed(word: str) -> str:
 
 
 def _climbs(part: str) -> bool:
-    return bool(GLOB_CHARS.intersection(part)) and fnmatch.fnmatchcase("..", part)
+    return bool(GLOB_CHARS.intersection(part)) and _matches("..", part)
 
 
 def _climbing_hits(word: str, base: str, zone: _Zone) -> bool:
@@ -3027,15 +3173,21 @@ def _glob_reaches_sibling(word: str, base: str, zone: _Zone) -> bool:
     """Whether a glob word can match a sibling of a zone file (`~/.claude.json.*`), or a path
     inside one: its folder parts match the file's folder and the next part can start with the
     file's name and a dot (`_can_start_with`)."""
-    pattern = _glob_parts(word, base)
-    for file in zone.siblings:
-        folder = Path(os.path.realpath(file.parent)).parts
+    return _parts_reach_sibling(_glob_parts(word, base), zone, _sibling_folders(zone))
+
+
+def _parts_reach_sibling(
+    pattern: Sequence[str], zone: _Zone, holders: Iterable[tuple[str, ...]]
+) -> bool:
+    """`_glob_reaches_sibling` of a glob's components, given the sibling files' folders."""
+    for file, folder in zip(zone.siblings, holders, strict=True):
         if (
             len(pattern) > len(folder)
-            and all(
-                fnmatch.fnmatchcase(name, part) for name, part in zip(folder, pattern, strict=False)
+            and all(_matches(name, part) for name, part in zip(folder, pattern, strict=False))
+            and any(
+                _can_start_with(reading, f"{file.name}.")
+                for reading in _readings(pattern[len(folder)])
             )
-            and _can_start_with(pattern[len(folder)], f"{file.name}.")
         ):
             return True
     return False
@@ -3088,10 +3240,14 @@ def _glob_parts(word: str, base: str) -> tuple[str, ...]:
 
 def _glob_reaches(word: str, cwd: str, roots: Sequence[tuple[str, ...]]) -> bool:
     """Whether a glob word can match a root, one of its parents, or a path inside it."""
-    pattern = _glob_parts(word, cwd)
+    return _parts_reach(_glob_parts(word, cwd), roots)
+
+
+def _parts_reach(pattern: Sequence[str], roots: Iterable[tuple[str, ...]]) -> bool:
+    """`_glob_reaches` of a glob's components."""
     for root in roots:
         depth = min(len(pattern), len(root))
-        if all(fnmatch.fnmatchcase(root[i], pattern[i]) for i in range(depth)):
+        if all(_matches(root[i], pattern[i]) for i in range(depth)):
             return True
     return False
 
@@ -3103,7 +3259,7 @@ def _has_no_literal(part: str) -> bool:
 
 
 def _matches_any(names: Iterable[str], part: str) -> bool:
-    return any(fnmatch.fnmatchcase(name, part) for name in names)
+    return any(_matches(name, part) for name in names)
 
 
 def _part_names_zone(
@@ -3138,7 +3294,7 @@ def _rooted_folder_may_hold(before: Sequence[str], zone: _Zone) -> bool:
     A zone held by a plain name has no such condition."""
     rooted = [os.path.basename(parent) for parent in zone.parents if os.path.isabs(parent)]
     return not rooted or any(
-        fnmatch.fnmatchcase(name, component) for name in rooted for component in before[-1:]
+        _matches(name, component) for name in rooted for component in before[-1:]
     )
 
 
@@ -3163,8 +3319,7 @@ def _climbs_to(words: Sequence[str], folder: str) -> bool:
     depth = len(Path(folder).parts)
     named = (Path(os.path.normpath(path)).parts for path in paths if os.path.isabs(path))
     return any(
-        len(parts) > depth and fnmatch.fnmatchcase(folder, str(Path(*parts[:depth])))
-        for parts in named
+        len(parts) > depth and _matches(folder, str(Path(*parts[:depth]))) for parts in named
     )
 
 
@@ -3173,10 +3328,10 @@ def _may_name_folder(word: str, folder: str) -> bool:
     written from `/` (`/etc`) only by that path (`cd /etc`, `--chdir=/etc`, not `codex/etc`)."""
     if os.path.isabs(folder):
         return any(
-            os.path.isabs(path) and fnmatch.fnmatchcase(folder, os.path.normpath(path))
+            os.path.isabs(path) and _matches(folder, os.path.normpath(path))
             for path in _word_paths(word)
         )
-    return any(fnmatch.fnmatchcase(folder, part) for part in word.split("/") if part)
+    return any(_matches(folder, part) for part in word.split("/") if part)
 
 
 def _relative_glob_names_zone(words: Sequence[str], zone: _Zone, *, in_body: bool = False) -> bool:
@@ -3814,11 +3969,12 @@ def _write_targets(text: str) -> list[_Step]:
     ]
 
 
-def _is_root_or_parent(path: str, zone: _Zone) -> bool:
+def _is_root_or_parent(path: str, zone: _Zone, real: _Real | None = None) -> bool:
     """Whether a resolved path is a root of the zone or a folder that holds one (`~`, `~/.claude`),
     or a `.claude` folder, which holds the settings files of its project."""
-    for root in zone.roots:
-        for place in {str(root), os.path.realpath(root)}:
+    resolved_roots = map(os.path.realpath, zone.roots) if real is None else real.roots
+    for root, resolved in zip(zone.roots, resolved_roots, strict=True):
+        for place in {str(root), resolved}:
             if path == place or place.startswith(path.rstrip(os.sep) + os.sep):
                 return True
     parts = Path(path).parts
@@ -3857,31 +4013,114 @@ def _names_sibling(part: str, zone: _Zone) -> bool:
     """Whether a relative component that starts with a literal dot, as a sibling's name does,
     can name a sibling of a zone file (`.claude.json.*`, `.claude.json.bak`)."""
     return part.startswith(".") and any(
-        _can_start_with(part, f"{file.name}.") for file in zone.siblings
+        _can_start_with(reading, f"{file.name}.")
+        for file in zone.siblings
+        for reading in _readings(part)
     )
 
 
-def _changes_zone_holder(text: str, cwd: str, zone: _Zone) -> bool:
+def _changes_zone_holder(
+    text: str, cwd: str, zone: _Zone, reads: frozenset[str] = frozenset()
+) -> bool:
     """Whether something in the text changes or replaces a root of the zone or a folder holding
     one, or for a zone with `writes_inside` names a path inside it (`_names_inside`) or writes a
     word the guard cannot pin that may name it (`_writes_unpinned`). The folder a relative word
     is read from follows the `cd`s of the text; after one that cannot be followed (`cd "$X"`,
-    `cd -`), a relative operand counts when it can name a holder."""
+    `cd -`), a relative operand counts when it can name a holder. Where the walk of the `cd`s
+    ends elsewhere (`_walked_cd`), each step is judged from there too, and for a zone with
+    `writes_inside` a relative word written in a folder reached by a process's own link counts.
+    `reads` are the words only a reader takes (`_read_only_words`)."""
     current: str | None = cwd
+    walked = _Walked(cwd)
     for step in _write_targets(text):
-        if any(_changes_holder(target, current, zone) for target in step.targets):
+        if _step_reaches(step, current, zone, reads):
             return True
-        if zone.own and _changes_own(step, current, zone):
+        elsewhere = zone.walks and walked != _Walked(current)
+        if elsewhere and (
+            _step_reaches(walked.step(step), walked.folder, zone, reads)
+            or _reaches_ahead(step, walked, zone)
+        ):
             return True
-        if zone.writes_inside and any(_names_inside(word, current, zone) for word in step.words):
-            return True
-        if zone.writes_inside and current and _creates_climbing(step, current, zone):
-            return True
-        if zone.writes_inside and any(_through_alias(word, current) for word in _step_writes(step)):
+        if zone.writes_inside and walked.by_process and _writes_relative([step]):
             return True
         if step.moves:
             current = (_after_pinned_cd if zone.writes_inside else _after_cd)(current, step.folder)
+            walked = _walked_cd(walked, step.folder, zone)
     return zone.writes_inside and _writes_unpinned(text, cwd, zone)
+
+
+def _step_reaches(step: _Step, current: str | None, zone: _Zone, reads: frozenset[str]) -> bool:
+    """`_changes_zone_holder` of one simple command that runs in the folder `current`."""
+    if any(_changes_holder(target, current, zone) for target in step.targets):
+        return True
+    if zone.own and _changes_own(step, current, zone):
+        return True
+    if not zone.writes_inside:
+        return False
+    if any(_names_inside(word, current, zone, reads) for word in step.words):
+        return True
+    if current and _creates_climbing(step, current, zone):
+        return True
+    return any(_through_alias(word, current, zone) for word in _step_writes(step))
+
+
+class _Walked(NamedTuple):
+    """Where the walk says the session is after the `cd`s of a text: its folder (None: unknown),
+    the glob targets of `cd`s since then, which relative words go through, and whether it got there
+    by a process's own link."""
+
+    folder: str | None
+    ahead: str = ""
+    by_process: bool = False
+
+    def word(self, word: str) -> str:
+        """`word` as named from `folder`."""
+        if not self.ahead or word.startswith(("/", "~", "-", "$")):
+            return word
+        return os.path.join(self.ahead, word)
+
+    def step(self, step: _Step) -> _Step:
+        """`step` with each of its relative words but the program's named from `folder`."""
+        return step._replace(
+            targets=[self.word(word) for word in step.targets],
+            replaced=tuple(map(self.word, step.replaced)),
+            links=tuple(map(self.word, step.links)),
+            words=(*step.words[:1], *map(self.word, step.words[1:])),
+        )
+
+
+def _reaches_ahead(step: _Step, walked: _Walked, zone: _Zone) -> bool:
+    """Whether a word of a step that runs behind a `cd` to a glob leads into the zone: named from
+    the glob, it is judged by each place it may lead to (`_places_hit`)."""
+    folder = walked.folder
+    if folder is None or not walked.ahead:
+        return False
+    return any(
+        _places_hit(_walked_places(walked.word(path), folder, zone), zone)
+        for word in step.words[1:]
+        for path in _word_paths(word)
+    )
+
+
+def _walked_cd(walked: _Walked, target: str | None, zone: _Zone) -> _Walked:
+    """Where the walk says `cd target` leads: a folder when it has one place, a glob target kept
+    for the words after it, else unknown. After an unknown folder, a target from `/` or `~` is
+    followed again."""
+    if target is None or target == "-":
+        return _Walked(None)
+    written = walked.word(_pinned(target, walked.folder))
+    relative = not os.path.expanduser(written).startswith("/")
+    if walked.folder is None and relative:
+        return _Walked(None)
+    folder = walked.folder or os.sep
+    if GLOB_CHARS.intersection(written) and not _path_walk().EXPANSION.search(written):
+        return walked._replace(folder=folder, ahead=written)
+    places = _walked_places(written, folder, zone)
+    by_process = (walked.by_process and relative) or any(place.by_process for place in places)
+    paths = {place.path for place in places}
+    path = paths.pop() if len(paths) == 1 else ""
+    followed = path and not _path_walk().PATTERN.search(path)
+    return _Walked(path if followed else None, by_process=by_process)
 
 
 def _writes_unpinned(text: str, cwd: str, zone: _Zone) -> bool:
@@ -3933,10 +4172,13 @@ def _writes_relative(steps: Sequence[_Step]) -> bool:
     return any(not word.startswith(("/", "~")) for step in steps for word in _step_writes(step))
 
 
-def _through_alias(word: str, current: str | None) -> bool:
-    """Whether a written word, as written or as a real path, is in a folder of ALIAS_FOLDERS but
+def _through_alias(word: str, current: str | None, zone: _Zone) -> bool:
+    """Whether a written word goes, by its walk, by a process's own link or ends in /proc
+    (`_walks_by_alias`), or, as written or as a real path, is in a folder of ALIAS_FOLDERS but
     for a stream or a terminal (DEV_WRITABLE): `/proc/self/cwd/x` is where the shell is."""
     base = current or os.sep
+    if _walks_by_alias(word, base, zone):
+        return True
     path = os.path.normpath(os.path.join(base, os.path.expanduser(word)))
     if path in DEV_WRITABLE:
         return False
@@ -4117,7 +4359,7 @@ def _member_may_name_zone(member: str, current: str | None, zone: _Zone) -> bool
     guard follows it, changes a holder of the zone or a path in it, or may alias a folder."""
     if not _followed(member):
         return _may_name_zone(member, current, zone)
-    return _changes_holder(member, current, zone) or _through_alias(member, current)
+    return _changes_holder(member, current, zone) or _through_alias(member, current, zone)
 
 
 def _part_may_name_zone(
@@ -4129,7 +4371,7 @@ def _part_may_name_zone(
     unknown = unknown or (not before and part.startswith(("$", "`")))  # `$D/x`: D is anywhere
     glob = EXPANSION_TEXT.sub("*", part)
     if not _has_no_literal(glob):
-        if fnmatch.fnmatchcase("..", glob):
+        if _matches("..", glob):
             return True
         named = _matches_any(_holder_names(zone), glob) or _names_sibling(glob, zone)
         if named and (unknown or current is None):
@@ -4163,11 +4405,64 @@ def _word_paths(word: str) -> list[str]:
     return [path for path in found if path and not path.startswith("-")]
 
 
-def _names_inside(word: str, current: str | None, zone: _Zone) -> bool:
+def _walks_in(word: str, current: str | None, zone: _Zone, reads: frozenset[str]) -> bool:
+    """What the walk adds for a word of a command, read from the folder `current`: for a zone with
+    `writes_inside`, that a path of the word (`_word_paths`) goes by a process's own link, unless
+    only a reader takes it (`reads`); for any zone, that a walked place of a path with no glob is
+    in it. A relative path after a `cd` that cannot be followed is not walked."""
+    for path in _word_paths(word) if zone.writes_inside else [word]:
+        if current is None and not path.startswith(("/", "~", "$")):
+            continue
+        places = _walked_places(path, current or os.sep, zone)
+        if not places:
+            continue
+        taken_elsewhere = zone.writes_inside and word not in reads and path not in reads
+        if taken_elsewhere and any(place.by_process for place in places):
+            return True
+        if not GLOB_CHARS.intersection(path):
+            judged = _resolve(path, current or os.sep)
+            if _places_hit(places, zone, judged):
+                return True
+    return False
+
+
+def _joined_texts(text: str) -> list[str]:
+    """`text` with each expansion that a split at braces and parentheses cuts out of its word
+    written as one variable (UNKNOWN_PART), so `/proc/${p}/cwd` is one word: first the braced
+    ones alone, which keeps the words of a `$(...)`, then substitutions too."""
+    braced = BRACED_EXPANSION.sub(UNKNOWN_PART, text)
+    substituted = SUBSTITUTION.sub(UNKNOWN_PART, braced)
+    return [joined for joined in dict.fromkeys((braced, substituted)) if joined != text]
+
+
+def _joined_by_process(text: str, cwd: str, zone: _Zone) -> bool:
+    """Whether a path that holds such an expansion (`_joined_texts`) goes by a process's own
+    link, unless only a reader takes it (`_read_only_words`)."""
+    for joined in _joined_texts(text):
+        linked = [
+            (word, path)
+            for word in _words_of(joined)
+            if UNKNOWN_PART in word
+            for path in _word_paths(word)
+            if any(place.by_process for place in _walked_places(path, cwd, zone))
+        ]
+        if linked:
+            reads = _read_only_words(joined, zone)
+            if any(word not in reads and path not in reads for word, path in linked):
+                return True
+    return False
+
+
+def _names_inside(
+    word: str, current: str | None, zone: _Zone, reads: frozenset[str] = frozenset()
+) -> bool:
     """Whether a word that is no glob names a path in the zone (`_word_paths`, `_in_zone`), read
     from the folder `current`. After a `cd` that cannot be followed (None), a relative path counts
     when a part of it can name the zone or a folder that holds it (`_may_hold_zone`), not a bare
-    `.` or `..`. Globs are the glob checks' to judge."""
+    `.` or `..`. Also true when the walk of the word adds it (`_walks_in`). Globs are the glob
+    checks' to judge."""
+    if _walks_in(word, current, zone, reads):
+        return True
     for path in _word_paths(word):
         if GLOB_CHARS.intersection(path):
             continue
@@ -4216,22 +4511,29 @@ def _changes_holder(target: str, current: str | None, zone: _Zone) -> bool:
     base = current or os.sep
     if GLOB_CHARS.intersection(target):
         roots = [root.parts for root in zone.roots]
-        return _glob_hits(target, base, zone, roots) or _climbing_hits(target, base, zone)
+        return (
+            _glob_hits(target, base, zone, roots)
+            or _climbing_hits(target, base, zone)
+            or _places_hold(_walked_places(target, base, zone), zone)
+        )
     resolved = _resolve(target, base)
-    return resolved is not None and (
-        _is_root_or_parent(resolved, zone) or (zone.writes_inside and _in_zone(resolved, zone))
-    )
+    if resolved is None:
+        return False
+    if _is_root_or_parent(resolved, zone) or (zone.writes_inside and _in_zone(resolved, zone)):
+        return True
+    return _places_hold(_walked_places(target, base, zone), zone, resolved)
 
 
 class _Where(NamedTuple):
     """Where a text runs: its folder, whether that is known (False when it may run elsewhere than
-    `cwd`: an MCP tool's own working directory), and whether every `cd` of the text goes to a
-    folder that cannot lead to the zone (`_cds_clear`), so a relative glob after it does not
-    count."""
+    `cwd`: an MCP tool's own working directory), whether every `cd` of the text goes to a folder
+    that cannot lead to the zone (`_cds_clear`), so a relative glob after it does not count, and
+    the words only a reader takes (`_read_only_words`)."""
 
     cwd: str
     known: bool = True
     cds_clear: bool = False
+    reads: frozenset[str] = frozenset()
 
 
 def _text_reaches(text: str, where: _Where, zone: _Zone, *, glob_text: str | None = None) -> bool:
@@ -4281,20 +4583,27 @@ def _expanded_text_reaches(text: str, where: _Where, zone: _Zone, *, glob_text: 
     globs = _shell_glob_words(glob_text) if cwd_known else words
     if any(GLOB_CHARS.intersection(word) and _glob_hits(word, cwd, zone, roots) for word in globs):
         return True
-    if any(_in_zone(_resolve(word, cwd), zone) for word in words):
+    if any(
+        _in_zone(_resolve(word, cwd), zone) or _walks_in(word, cwd, zone, where.reads)
+        for word in words
+    ):
         return True
-    return _changes_zone_holder(text, cwd, zone)
+    if zone.writes_inside and _joined_by_process(text, cwd, zone):
+        return True
+    return _changes_zone_holder(text, cwd, zone, where.reads)
 
 
-def _in_zone(path: str | None, zone: _Zone) -> bool:
+def _in_zone(path: str | None, zone: _Zone, real: _Real | None = None) -> bool:
     """Whether a resolved path is one of the zone's roots, inside one, a sibling of a zone file
     (`<file>.<anything>`), or ends in its suffixes; not when it is one of the session's own
     scratch folders or inside one (`_in_own`)."""
     if path is None or _in_own(path, zone):
         return False
-    if any(_inside(path, os.path.realpath(root)) for root in zone.roots):
+    roots = map(os.path.realpath, zone.roots) if real is None else real.roots
+    if any(_inside(path, root) for root in roots):
         return True
-    if any(path.startswith(f"{os.path.realpath(file)}.") for file in zone.siblings):
+    siblings = map(os.path.realpath, zone.siblings) if real is None else real.siblings
+    if any(path.startswith(f"{file}.") for file in siblings):
         return True
     parts = Path(path).parts
     return any(parts[-len(suffix) :] == suffix for suffix in zone.suffixes)
@@ -4514,6 +4823,87 @@ def _command_reads(
         return (_sed_reads(args) or []) if zone.shell_reads else _sed_files(args, folders)
     script = _script_word(name, args)
     return [script] if script else []
+
+
+def _reader_operands(words: Sequence[_ShellWord], zone: _Zone) -> Sequence[_ShellWord]:
+    """The operands of a simple command that reads files or names (READ_COMMANDS, `find` with no
+    action, the zone's `readers` but ECHOES when they write and run nothing); none for another."""
+    if not words:
+        return []
+    name = _program_name(words[0], zone)
+    args = words[1:]
+    if name in READ_COMMANDS:
+        return args
+    if name == "find":
+        return _find_reads(args)
+    if name in zone.readers and name not in ECHOES and not _reader_acts(name, args):
+        return args
+    return []
+
+
+def _reader_spans(text: str, zone: _Zone) -> list[tuple[int, int]] | None:
+    """Where in `text` the operands of its readers are (`_reader_operands`), those of the commands
+    in its `$(...)` too; a `$(...)` in an operand is judged by its own commands. None when the
+    scanner cannot follow the text."""
+    commands = _scanned_commands(text)
+    if commands is None:
+        return None
+    spans: list[tuple[int, int]] = []
+    for each in commands:
+        # a set: a command may have thousands of words
+        operands = set(_reader_operands(_unwrap(_proper_words(each.words), zone), zone))
+        for word in each.words:
+            bodies: list[tuple[int, str]] = []
+            end = word.start
+            for body in word.substitutions:
+                at = text.find(body, end, word.end)
+                if at < 0:
+                    break
+                bodies.append((at, body))
+                end = at + len(body)
+            for at, body in bodies:
+                inner = _reader_spans(body, zone) or []
+                spans += [(at + start, at + stop) for start, stop in inner]
+            if word in operands and len(bodies) == len(word.substitutions):
+                starts = [word.start, *(at + len(body) for at, body in bodies)]
+                stops = [*(at for at, _ in bodies), word.end]
+                spans += zip(starts, stops, strict=True)
+    return spans
+
+
+def _scannable(command: str) -> str:
+    """`command` with what the scanner does not follow and need not (UNSCANNED: `${...}`,
+    `$((...))`, `<(...)`, `[[ ]]`) written in a form it does, of the same length, so a place in one
+    is the same place in the other."""
+
+    def plain(found: re.Match[str]) -> str:
+        text = found[0]
+        if text.startswith("$"):
+            return "$" + "_" * (len(text) - 1)
+        return SCANNED_FORMS[text]
+
+    return UNSCANNED.sub(plain, command)
+
+
+def _read_only_words(command: str, zone: _Zone) -> frozenset[str]:
+    """The words of a command that only a reader takes: its operands (`_reader_spans`), and the
+    words of a `for` header whose variable only readers use. None of them when the scanner cannot
+    follow the command (`_scannable`)."""
+    scanned = _scannable(command)
+    spans = _reader_spans(scanned, zone)
+    if spans is None:
+        return frozenset()
+    rest = _blank(command, spans)
+    # how often each name stands in the command and outside its readers' operands, counted once
+    named, outside = (Counter(WHOLE_NAME.findall(text)) for text in (command, rest))
+    headers: list[tuple[int, int]] = []
+    for each in _scanned_commands(scanned) or []:
+        words = _proper_words(each.words)
+        if len(words) > 3 and words[0].value == LOOP and words[2].value == "in":
+            variable = words[1].raw
+            if named[variable] > outside[variable] == 1:
+                headers.append((words[3].start, words[-1].end))
+    return frozenset(_words_of(command)) - frozenset(_words_of(_blank(rest, headers)))
 
 
 def _pipelines(commands: Sequence[_SimpleCommand]) -> Iterator[list[_SimpleCommand]]:
@@ -4812,7 +5202,7 @@ def _written_near_zone(target: str, cwd: str, zone: _Zone) -> bool:
     kept names (`_fills_kept`)."""
     current = os.path.realpath(cwd)
     return (
-        _through_alias(target, current)
+        _through_alias(target, current, zone)
         or _unpinned_word(target, current, zone)
         or _fills_kept(_resolve(target, current), zone)
     )
@@ -6109,7 +6499,10 @@ def _bash_touches(call: Call, zone: _Zone, *, follow_cds: bool = False) -> bool:
     clear = (follow_cds and _clear_folder(cwd, zone)) or (
         zone.shell_reads and _cds_clear(bash.command, call.cwd, zone, _glob_climb(glob_code))
     )
-    where = _Where(call.cwd, cds_clear=clear)
+    reads = (
+        _read_only_words(bash.command, zone) if zone.writes_inside and zone.walks else frozenset()
+    )
+    where = _Where(call.cwd, cds_clear=clear, reads=reads)
     variants = _loop_variants(bash.command, code, glob_code) if zone.writes_inside else []
     return any(
         _text_reaches(text, where, zone, glob_text=globbing)
@@ -6224,8 +6617,11 @@ def _mentions_in_body(command: str, name: str, body: tuple[int, int]) -> bool:
 
 
 def _is_zone_path(text: str, cwd: str, zone: _Zone) -> bool:
-    """Whether `text`, trimmed, is a path in the zone (a path may hold spaces)."""
-    return _in_zone(_resolve(text.strip(), cwd), zone)
+    """Whether `text`, trimmed, is a path in the zone (a path may hold spaces), or a place its walk
+    leads to is (`_places_hit`)."""
+    path = text.strip()
+    resolved = _resolve(path, cwd)
+    return _in_zone(resolved, zone) or _places_hit(_walked_places(path, cwd, zone), zone, resolved)
 
 
 def _string_reaches(text: str, cwd: str, zone: _Zone) -> bool:
@@ -6238,7 +6634,9 @@ def _string_reaches(text: str, cwd: str, zone: _Zone) -> bool:
         text = FILE_URL.sub(lambda url: urllib.parse.unquote(url[1]), text)
         if _relative_names_holder(text.strip(), zone):
             return True
-    return _is_zone_path(text, cwd, zone) or _text_reaches(text, _Where(cwd, known=False), zone)
+    reads = _read_only_words(text, zone) if zone.writes_inside and zone.walks else frozenset()
+    where = _Where(cwd, known=False, reads=reads)
+    return _is_zone_path(text, cwd, zone) or _text_reaches(text, where, zone)
 
 
 def _relative_names_holder(path: str, zone: _Zone) -> bool:
@@ -6251,11 +6649,14 @@ def _relative_names_holder(path: str, zone: _Zone) -> bool:
 
 
 def _tool_writes(call: Call, zone: _Zone) -> bool:
-    """An edit tool's file path in the zone, or any MCP input string that reaches it. An edit
-    tool's `content` is never read: there free text is file content, not a command."""
+    """An edit tool's file path in the zone, or for a zone with `writes_inside` one that goes by
+    a process's own link or ends in /proc (`_walks_by_alias`), or any MCP input string that
+    reaches it. An edit tool's `content` is never read: there free text is file content, not a
+    command."""
     if call.tool in EDIT_TOOLS:
         return any(
             _is_zone_path(v, call.cwd, zone)
+            or (zone.writes_inside and _walks_by_alias(v.strip(), call.cwd, zone))
             for key in PATH_KEYS
             if isinstance(v := call.tool_input.get(key), str)
         )
@@ -6264,8 +6665,11 @@ def _tool_writes(call: Call, zone: _Zone) -> bool:
     return False
 
 
-def _zone_refusal(zone: _Zone, role: str, *, unfollowed_cd: bool = False) -> Refused:
-    """The refusal of a zone, with a hint when only a `cd` the guard cannot follow caused it."""
+def _zone_refusal(
+    zone: _Zone, role: str, *, unfollowed_cd: bool = False, by_walk: bool = False
+) -> Refused:
+    """The refusal of a zone, with a hint when only a `cd` the guard cannot follow caused it, or
+    only the walk of a path."""
     reach = (
         "nor reach it through MCP tools; in Bash it may only read it (cat, ls, grep, find) and run"
         " its scripts"
@@ -6279,6 +6683,8 @@ def _zone_refusal(zone: _Zone, role: str, *, unfollowed_cd: bool = False) -> Ref
     )
     if unfollowed_cd:
         message += ". " + UNFOLLOWED_CD_HINT
+    if by_walk:
+        message += ". " + WALKED_HINT
     return Refused(message, zone.name)
 
 
@@ -6905,17 +7311,34 @@ def _coven_writer_rule(call: Call, _store: Path, role: str, _now: datetime) -> R
     )
 
 
+def _refusing_zone(
+    judged: Iterable[tuple[_Zone, Call]], touches: Callable[[Call, _Zone], bool]
+) -> tuple[_Zone, Call, bool] | None:
+    """The zone that refuses a call, the call as that zone judges it, and whether only the walk of
+    a path made it refuse. A zone that refuses without the walk comes before any that needs it:
+    the walk only adds refusals, and a call refused without it keeps its message."""
+    walked = None
+    for zone, call in judged:
+        if touches(call, zone):
+            if touches(call, zone._replace(walks=False)):
+                return zone, call, False
+            walked = walked or (zone, call, True)
+    return walked
+
+
 def _zone_rule(call: Call, store: Path, role: str, _now: datetime) -> Refused | None:
     """A Bash command that runs in, or whose text reaches, a place a restricted session may not
     write."""
-    for each in _zones(store):
-        zone = _with_own(each, call)
-        written = _job_written_out(call, zone)
-        if _bash_touches(written, zone):
-            # Only a zone with `shell_reads` follows a literal `cd`: for the others one never helps.
-            unfollowed = zone.shell_reads and not _bash_touches(written, zone, follow_cds=True)
-            return _zone_refusal(zone, role, unfollowed_cd=unfollowed)
-    return None
+    zones = (_with_own(each, call) for each in _zones(store))
+    found = _refusing_zone(((zone, _job_written_out(call, zone)) for zone in zones), _bash_touches)
+    if found is None:
+        return None
+    zone, written, by_walk = found
+    # Only a zone with `shell_reads` follows a literal `cd`: for the others one never helps. Asked
+    # with the walk only when it takes the walk to refuse, so another refusal keeps its message.
+    asked = zone._replace(walks=by_walk)
+    unfollowed = zone.shell_reads and not _bash_touches(written, asked, follow_cds=True)
+    return _zone_refusal(zone, role, unfollowed_cd=unfollowed, by_walk=by_walk)
 
 
 # A restricted session's Bash checks, in order: the first refusal wins. New checks are new rules.
@@ -6947,11 +7370,11 @@ def _tool_refusal(call: Call, store: Path, role: str, _now: datetime) -> Refused
     store, coven's config, or Claude Code's settings and plugins."""
     if call.bash is not None:
         return None
-    for each in _zones(store):
-        zone = _with_own(each, call)
-        if _tool_writes(call, zone):
-            return _zone_refusal(zone, role)
-    return None
+    found = _refusing_zone(((_with_own(each, call), call) for each in _zones(store)), _tool_writes)
+    if found is None:
+        return None
+    zone, _, by_walk = found
+    return _zone_refusal(zone, role, by_walk=by_walk)
 
 
 # The rules only a restricted session meets, tried in order before the target rule; each returns

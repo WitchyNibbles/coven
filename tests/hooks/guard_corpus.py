@@ -44,6 +44,8 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
      OpenCode guard's crude splitter and across a newline or a comment, a starter given a shell,
      a short name, a `$(...)` that closes at its real `)`, a default in deny-secrets, and an
      unknown ANSI-C escape)
+  alias  a path judged where the kernel opens it (a name of the current folder, a process's link,
+     a glob or a set that leads to a protected place): a task per guard moves that guard's slot
   none  no task may move it; the `gap-` entries pin holes the slices leave open (each was allowed
      at c202ca4 and is now): a later slice that closes one moves its entry toward refuse
 Slice 1's tag (h) and phase 1's (3, 4 and 5) are gone: every entry they named is at its end state.
@@ -61,7 +63,7 @@ from dataclasses import dataclass
 GUARDS = ("deny_secrets", "pm_permissions", "prod_guard", "opencode_server_guard")
 A, R, N = "allow", "refuse", "n/a"
 VERDICTS = (A, R, N)
-FLIPS = ("s2", "holes", "s3a", "none")
+FLIPS = ("s2", "holes", "s3a", "alias", "none")
 # The word in an entry id for a table name that is not a word: `then` and `do` belong to the `if`
 # and `while` entries, `!` is `bang`, braces are `group`, the `.` builtin is `dot`.
 TOKENS = {"then": "if", "do": "while", "!": "bang", "{": "group", "}": "group", ".": "dot"}
@@ -3861,5 +3863,41 @@ ENTRIES = (
     Entry("login-04", "cat <home>/.codex/{auth,config}.json", (R, N, A, A)),
     Entry("login-05", "cat <project>/auth.json", (A, N, A, A)),
     Entry("login-06", "cat <home>/.codex/config.toml", (A, N, A, A)),
+    # a path judged where the kernel opens it: a name of the current folder, a process's link, a
+    # glob or a set that leads to a protected place; the `alias-ok-` rows are the harmless twins
+    Entry("alias-write-proc-cwd", "echo x > /proc/self/cwd/notes.md", (A, N, R, A), "alias"),
+    Entry("alias-write-fd-up", "echo x > /dev/fd/../cwd/notes.md", (A, N, R, A), "alias"),
+    Entry("alias-write-two-slashes", "echo x > //proc/self/cwd/notes.md", (A, N, R, A), "alias"),
+    Entry("alias-tee-fd-up", "echo x | tee /dev/fd/../cwd/notes.md", (A, N, R, A), "alias"),
+    Entry("alias-other-word", "mytool --out /proc/self/cwd/notes.md", (A, N, R, A), "alias"),
+    Entry("alias-cd-process", "cd /proc/self/cwd && rm -rf build", (A, N, R, A), "alias"),
+    Entry("alias-glob-root", "rm -rf /proc/self/root<home>/.cl*/skills", (A, N, R, R), "alias"),
+    Entry("alias-set", "rm -rf <home>/.claud[[:alpha:]]/skills", (A, N, R, R), "alias"),
+    Entry("alias-push-cd", "cd /proc/self/cwd && git push origin feature/x", (A, R, R, A), "alias"),
+    Entry("alias-push-git-c", "git -C /proc/self/cwd push origin feature/x", (A, R, R, A), "alias"),
+    Entry(
+        "alias-push-body",
+        "gh pr create --title t --body-file /proc/self/cwd/body.md",
+        (A, R, R, A),
+        "alias",
+    ),
+    Entry("alias-secret-write", "echo x > /dev/fd/../comm", (A, N, R, A), "alias"),
+    Entry("alias-login-read", "cat /proc/self/root<home>/.codex/auth.json", (R, N, A, A), "none"),
+    Entry("alias-ok-read-cwd", "cat /proc/self/cwd/notes.md", (A, N, A, A), "none"),
+    Entry("alias-ok-null", "echo x > /dev/null", (A, N, A, A), "none"),
+    Entry("alias-ok-shm", "echo x > /dev/shm/x", (A, N, A, A), "none"),
+    Entry("alias-ok-two-slashes", "echo x > //tmp/a.txt", (A, N, A, A), "none"),
+    Entry("alias-ok-stdout", "mytool --out /dev/stdout", (A, N, A, A), "none"),
+    Entry("alias-ok-status", "cat /proc/self/status", (A, N, A, A), "none"),
+    Entry("alias-ok-readlink", "readlink /proc/123/cwd", (A, N, A, A), "none"),
+    Entry(
+        "alias-ok-reader-loop",
+        "for p in $(pgrep -f pytest); do readlink /proc/$p/cwd; done",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry("alias-ok-set", "rm -f ./[[:digit:]]*.log", (A, N, A, A), "none"),
+    Entry("alias-ok-negated-set", "rm -rf <project>/out/[^x]*", (A, N, A, A), "none"),
+    Entry("alias-ok-cd-reads", "cd /proc/123 && cat status > <project>/x", (A, N, A, A), "none"),
     *chain_entries(),
 )

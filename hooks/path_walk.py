@@ -20,6 +20,9 @@ GLOB_CHARS = frozenset("*?[")
 PATTERN = re.compile(r"[*?\[$`]")  # what lets a word stand for other names than its own
 EXPANSION = re.compile(r"[$`]")  # a variable or a command's output: any text may stand there
 CLASS_BY_NAME = re.compile(r"\[[:=.]")  # `[[:alpha:]]`, which fnmatch does not read
+# A bracket set that holds a class by name, with no expansion in it: `[[:digit:]]`, `[^[:space:]x]`.
+_NAMED = r"\[(?::[a-z]+:|=[^\]$`]+=|\.[^\]$`]+\.)\]"
+SET_WITH_A_CLASS = re.compile(rf"\[[!^]?\]?[^\[\]$`]*(?:{_NAMED}[^\[\]$`]*)+\]")
 MOST_BRACKETS = 100  # fnmatch reads a run of `[` in the square of its length
 LONGEST_PATTERN = 1024  # a name has 255 bytes at most, and compiling a huge pattern is slow
 # Links whose target every process sees under its own /proc/self, by name: the answer is the same on
@@ -255,20 +258,21 @@ def _target(path: str) -> str | None:
 def _parse(part: str) -> tuple[str | None, bool]:
     """A component as a pattern, None when it stands for its own name only; and whether that
     pattern can match `..`."""
-    pattern = _pattern(part)
+    pattern = fnmatch_pattern(part)
     if not GLOB_CHARS.intersection(pattern):
         return None, False
     # sh, and bash before 5.2, match `..` with a pattern that starts with a dot
     return pattern, part.startswith(".") and fnmatch.fnmatchcase("..", pattern)
 
 
-def _pattern(part: str) -> str:
-    """`part` as fnmatch is to read it. A pattern over LONGEST_PATTERN reads as anything. When
-    fnmatch cannot read it all (an expansion, a class by name, very many brackets), its literal
-    start and then anything; the start ends before a `[`, whose set may hold what cannot be
-    read."""
+def fnmatch_pattern(part: str) -> str:
+    """The component `part` as fnmatch is to read it. A pattern over LONGEST_PATTERN reads as
+    anything. A set that holds a class by name stands for any one character. When fnmatch cannot
+    read it all (an expansion, a class left after that, very many brackets), its literal start and
+    then anything; the start ends before a `[`, whose set may hold what cannot be read."""
     if len(part) > LONGEST_PATTERN and PATTERN.search(part):
         return "*"
+    part = SET_WITH_A_CLASS.sub("?", part)
     expansion = EXPANSION.search(part)
     if expansion or CLASS_BY_NAME.search(part) or part.count("[") > MOST_BRACKETS:
         start = part if expansion is None else part[: expansion.start()]

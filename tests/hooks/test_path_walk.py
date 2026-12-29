@@ -232,7 +232,38 @@ def test_a_pattern_counts_as_a_link_it_can_match_and_stays_as_written(
 
 
 @pytest.mark.parametrize(
-    "pattern", ["other*", "[^s]hortcut", "[!s]hortcut", "other$X", "short?"], ids=str
+    ("part", "read"),
+    [
+        ("[^x]hortcut", "[!x]hortcut"),
+        ("[[:digit:]]*.log", "?*.log"),
+        ("[^[:space:]x]y", "?y"),
+        ("a[[=s=]][[.t.]]b", "a??b"),
+        ("x[][:alpha:]]y", "x?y"),
+        ("[[:digit:]]$X", "?*"),
+        ("ab[$X[:alpha:]]y", "ab*"),
+        ("app[...slug]", "app*"),
+        ("name", "name"),
+    ],
+    ids=[
+        "a-negated-set",
+        "a-class-by-name",
+        "a-class-in-a-negated-set",
+        "other-named-elements",
+        "after-a-closing-bracket",
+        "beside-an-expansion",
+        "with-an-expansion-inside",
+        "no-set-holds-the-class",
+        "no-pattern",
+    ],
+)
+def test_a_component_is_read_as_fnmatch_reads_it(walk: ModuleType, part: str, read: str) -> None:
+    assert walk.fnmatch_pattern(part) == read
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["other*", "[^s]hortcut", "[!s]hortcut", "other$X", "short?", "[[:alpha:]]xortcut"],
+    ids=str,
 )
 def test_a_pattern_leaves_a_link_it_cannot_match(
     walk: ModuleType, work: Path, tmp_path: Path, pattern: str
