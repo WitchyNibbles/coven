@@ -43,6 +43,8 @@ from typing import Literal
 # somewhere else while a call is judged.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+HOOK = "codex-tool-gate"
+
 type Engine = Literal["deny_secrets", "pm_permissions", "prod_guard"]
 
 UNCHECKED = "coven: could not check this call ({cause}); blocking"
@@ -328,23 +330,26 @@ def _guard_refused_the_role(payload: Mapping[str, object], reason: str) -> bool:
     """Whether the guard, having refused this call, refused it for the role. When it cannot say,
     the refusal stands as it is."""
     import guard_config
+    import hook_support
     import prod_guard
 
     # A check that did not end in time is not run a second time.
     if prod_guard.TOO_SLOW in reason:
         return False
     role = os.environ[prod_guard.ROLE_VAR]
-    try:
-        with _own_state(payload, ()):
+    with _own_state(payload, ()):
+        try:
             try:
                 config = prod_guard.read_config()
             except guard_config.ConfigError as error:
                 found = prod_guard.explain_without_config(payload, error, role)
             else:
                 found = prod_guard.explain(payload, config.store, role, datetime.now(UTC))
-    except Exception:
-        logging.exception("coven codex-tool-gate: could not explain a refusal")
-        return False
+        # In here, where the traceback does not reach the real stderr in front of the refusal.
+        except Exception as error:
+            logging.exception("coven %s: could not explain a refusal", HOOK)
+            hook_support.log_failure(HOOK, f"could not explain a refusal ({error!r})")
+            return False
     return found.restricted is not None
 
 
@@ -386,8 +391,10 @@ def main() -> int:
             refusal = UNCHECKED.format(cause=error)
         # An engine that exits would otherwise end the gate with its own code, 0 included.
         except (Exception, SystemExit) as error:
-            logging.exception("coven codex-tool-gate: internal error; blocking")
-            refusal = UNCHECKED.format(cause=f"{type(error).__name__}: {error}")
+            cause = f"{type(error).__name__}: {error}"
+            print(UNCHECKED.format(cause=cause), file=sys.stderr)  # before the traceback
+            logging.exception("coven %s: internal error; blocking", HOOK)
+            return 2
     if refusal is None:
         return 0
     print(refusal, file=sys.stderr)

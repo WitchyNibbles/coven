@@ -134,7 +134,7 @@ def judge(run_hook: Run, work: Path) -> Run:
 
     def judge(
         tool: str,
-        tool_input: Record,
+        tool_input: Record | str,
         thread: str = THREAD,
         role: str | None = None,
         script: Path = GATE,
@@ -738,12 +738,32 @@ def with_explain(tmp_path: Path, body: str) -> Path:
 
 
 @pytest.mark.usefixtures("store")
-def test_a_refusal_that_cannot_be_explained_keeps_its_reason(judge: Run, tmp_path: Path) -> None:
+def test_a_refusal_that_cannot_be_explained_keeps_its_reason(judge: Run, home: Path) -> None:
+    done = judge("mcp__x__y", "text")
+    assert_refused(done, "")
+    assert done.stderr.startswith("coven prod-guard: could not parse hook input (")
+    assert "Traceback" not in done.stderr
+    assert UNKNOWN not in done.stderr
+    (line,) = (home / ".cache/coven/logs/codex-tool-gate.jsonl").read_text().splitlines()
+    assert "could not explain a refusal" in json.loads(line)["error"]
+
+
+@pytest.mark.usefixtures("store")
+def test_a_guard_that_fails_twice_still_gives_its_reason_first(judge: Run, tmp_path: Path) -> None:
     gate = with_explain(tmp_path, "raise RuntimeError('boom')")
     done = judge(*shell("echo fine"), script=gate)
-    assert_refused(done, "coven prod-guard: internal error (RuntimeError('boom'))")
+    assert_refused(done, "")
+    assert done.stderr.startswith("coven prod-guard: internal error (RuntimeError('boom'))")
     assert UNCHECKED not in done.stderr
     assert UNKNOWN not in done.stderr
+
+
+def test_an_error_of_the_gate_itself_comes_after_the_refusal(judge: Run, tmp_path: Path) -> None:
+    package = Path(shutil.copytree(HOOKS, tmp_path / "hooks"))
+    (package / "codex_thread.py").write_text("raise RuntimeError('boom')\n")
+    done = judge(*shell("echo fine"), script=package / GATE.name)
+    assert_refused(done, "Traceback")
+    assert done.stderr.startswith(f"{UNCHECKED}RuntimeError: boom); blocking\n")
 
 
 @pytest.mark.usefixtures("store")
