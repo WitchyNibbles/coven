@@ -161,11 +161,18 @@ daemon that was started without the role, and opens a plain session.
 Keep the `workspace-write` sandbox, and start the session in the folder of a project.
 The guard judges the text of a command, so it does not see what a script writes. The
 sandbox stops a script that writes coven's config folder, where the roles are on
-record, except in these cases: with `danger-full-access`, in a session started in your
-home folder or in another folder that holds coven's config folder, and when
-`writable_roots` or `--add-dir` covers it. There a script could turn a restricted
-record plain, and the session would have no limits once you resume it without the
-variable.
+record, unless something opens that folder to the session or runs the script outside
+the sandbox. The cases we know:
+
+- `danger-full-access`
+- a session started in your home folder, in coven's config folder or a folder inside
+  it, or in any other folder that holds it
+- `writable_roots` or `--add-dir` that covers it
+- a command that you approve outside the sandbox, or a rule that allows an interpreter
+  (`python3`, `bash`, `sh`, `node`)
+
+There a script could turn a restricted record plain, and the session would have no
+limits once you resume it without the variable.
 
 The guard also refuses such a session `codex` itself (`codex --version`
 excepted), and writes of `config.toml` and `hooks.json` in any `.codex` folder
