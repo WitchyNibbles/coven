@@ -716,8 +716,12 @@ requirements file makes Codex refuse every call of every user: remove the file f
   started without the variable. The line `coven: restricted session` after the first message is the
   only sign, so its absence is yours to notice.
 - The roles on record are files of yours, in `codex-threads` next to coven's config. The guard refuses
-  a session with a role a command that names them. The sandbox refuses a script that writes them;
-  with `danger-full-access` nothing does.
+  a session with a role a command that names them. It does not see what a script writes, and the
+  sandbox stops that script only while the folder is closed to the session. It is open with
+  `danger-full-access`. It is open with `workspace-write` too when the session starts in your home
+  folder, or in another folder that holds coven's config folder, and when `writable_roots` or
+  `--add-dir` covers it. A script could then turn a restricted record plain, and the session would
+  have no limits once it is resumed without the variable.
 - coven never deletes a role on record. A session without one, such as any from before coven kept
   them, gets a project manager's limits when you resume it, though you never gave it a role.
 - In a home on a filesystem without hard links coven cannot record a plain session, so each session
