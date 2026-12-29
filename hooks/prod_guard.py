@@ -387,7 +387,7 @@ MOST_LINK_CHECKS = 2000
 SCRIPT_PATH = re.compile(r'(?P<q>"?)(?:~|\$[A-Za-z_]\w*)(?:/[\w./@+:,%=-]*)?(?P=q)')
 # Ways the shell hands a command's words to a later one: the last argument, a trap's command.
 WORDS_HANDED_ON = re.compile(
-    r"\$\{?_(?!\w)|\b(?:BASH_COMMAND|BASH_ARGV|ZSH_EXECUTION_STRING|trap|fc|history)\b"
+    r"\$\{?_(?!\w)|\b(?:BASH_COMMAND|BASH_ARGV|(?:BASH|ZSH)_EXECUTION_STRING|trap|fc|history)\b"
 )
 # So does a default that is also assigned: `${x:=word}`, `${x=word}`, zsh's `${x::=word}`.
 ASSIGNING_DEFAULT = re.compile(
@@ -397,15 +397,23 @@ ASSIGNING_DEFAULT = re.compile(
 RENAMES = re.compile(r"(?<![\w$])PATH=|(?<![\w-])(?:alias|hash|enable)\s|\b(?:aliases|functions)\[")
 # An array's words, which only look like commands.
 ARRAY = re.compile(r"=\(")
-HIDES_READERS = (WORDS_HANDED_ON, ASSIGNING_DEFAULT, RENAMES, ARRAY)
+# Commands that take their words from what they are fed, so any text may become their operands.
+WORDS_FROM_INPUT = re.compile(r"(?<![\w.-])(?:xargs|parallel)(?![\w-])")
+# The shell's own number before a parenthesis, which opens no command there.
+NUMBER_BEFORE_TEXT = re.compile(r"\$\$\(")
+HIDES_READERS = (
+    *(WORDS_HANDED_ON, ASSIGNING_DEFAULT, RENAMES, ARRAY),
+    *(WORDS_FROM_INPUT, NUMBER_BEFORE_TEXT),
+)
 OPTION_NAME = re.compile(r"(?<!\S)-[\w-]+")  # `pgrep -fc` runs no `fc`
 DEFINED_FUNCTION = re.compile(r"([\w.-]+)[ \t]*\([ \t]*\)|\bfunction[ \t]+([\w.-]+)")
 # Commands that take as words, or run, what another one prints.
 TAKES_OUTPUT = re.compile(
-    r"(?<![\w.-])(?:xargs|parallel|read|mapfile|readarray)(?![\w-])"
+    r"(?<![\w.-])(?:read|mapfile|readarray)(?![\w-])"
     r"|(?<!\|)\|(?!\|)&?[\s({]*(?:\$"
-    r"|(?:(?:sudo|doas|env|command|exec|nice|nohup|setsid|timeout|busybox|toybox)\s[^|;&\n]*?)?"
-    r"(?:(?<![\w.-])(?:/\S*/)?(?:ba|da|z|k)?sh(?![\w.-])|(?<!\S)(?:source|\.)\s|\$\{?SHELL\b))"
+    r"|(?:(?:sudo|doas|env|command|exec|nice|nohup|setsid|stdbuf|time|timeout|busybox|toybox)\s"
+    r"[^|;&\n]*?)?(?:(?<![\w.-])(?:/\S*/)?(?:ba|da|z|k)?sh(?![\w.-])"
+    r"|(?<![^\s|&({])(?:source|\.)\s|\$\{?SHELL\b))"
 )
 # What may stand before the program of a command, and `readlink` there with its operands. An operand
 # has no blank and no expansion but of a variable; `2>/dev/null` may stand among them.
@@ -423,8 +431,7 @@ FUNCTION_BODY = re.compile(r"\s*\{")
 CASE_WORD = re.compile(r"(case|esac)(?![^\s;&|)])")
 SHELL_TEXT_OPTION = re.compile(
     BEFORE_PROGRAM + r"""(?:\w+=[^\s'"$`\\]*[ \t]+)*"""
-    r"(?:(?:timeout|nice|nohup|setsid|env|exec|command|time|stdbuf|sudo)"
-    r"(?:[ \t]+(?:-[\w=.-]+|\d[\w.]*|\w+=[\w./-]*))*[ \t]+)*"
+    r"(?:(?:timeout|nice)(?:[ \t]+(?:-[\w=.-]+|\d[\w.]*))*[ \t]+)*"
     r"(?:/(?:usr/)?bin/)?(?:ba|da|z|k)?sh(?:[ \t]+(?:-o[ \t]+\w+|--?[\w-]+))*[ \t]+-\w*c[ \t]+"
 )
 CODE_RUN = re.compile(r"[^\\'\"$`#<>();&|\n]+")
@@ -433,9 +440,9 @@ PLAIN_EXPANSION = re.compile(
     r"""\$\(\([^()'"`\\]*\)\)|\$\{(?:[^{}"'`\\]|\$\{[^{}"'`\\]*\})*\}|\$(?![({'"])"""
 )
 IN_BACKTICKS = re.compile(r"(?:[^\\`]|\\.)*", re.DOTALL)
-ANSI_QUOTE = re.compile(r"\$'(?:[^'\\]|\\.)*'", re.DOTALL)
 HEREDOC_START = re.compile(
-    r"<<(?P<tabs>-?)[ \t]*(?P<quote>['\"\\]?)(?P<end>[\w.-]+)(?P<close>['\"]?)"
+    r"<<(?P<tabs>-?)[ \t]*(?P<quote>(?P<pair>['\"])|\\)?(?P<end>[\w.-]+)(?(pair)(?P=pair))"
+    r"(?=[ \t\n;&|<>()]|\Z)"
 )
 GROUP_CLOSERS = frozenset({"}", "done", "fi", "esac"})  # a compound command's last word
 # Commands a read may pipe into: they only print what they read, so no path is acted on.
@@ -604,7 +611,7 @@ HEREDOC_BODY = re.compile(
 # `${p}`, then `$(...)` and backticks.
 BRACED_EXPANSION = re.compile(r"\$\{[^{}]*\}")
 SUBSTITUTION = re.compile(r"\$\([^()]*\)|`[^`]*`")
-BACKTICKS_IN_A_PATH = re.compile(r"(?<=/)`([^`]*)`")
+BACKTICKS_IN_A_PATH = re.compile(r"(/[^\s`;&|/]*)`([^`]*)`")
 # What stands for one of them in a joined text: a variable no environment sets.
 UNKNOWN_PART = "$__coven_unknown"
 # What the scanner does not follow, for the reader scan alone (`_scannable`): a braced variable,
@@ -4725,7 +4732,7 @@ def _expanded_text_reaches(text: str, where: _Where, zone: _Zone, *, glob_text: 
     if _changes_zone_holder(text, cwd, zone):
         return True
     # a path that a backtick cuts, read as its `$(...)` twin is
-    dollars = BACKTICKS_IN_A_PATH.sub(r"$(\1)", text) if zone.walks else text
+    dollars = BACKTICKS_IN_A_PATH.sub(r"\1$(\2)", text) if zone.walks else text
     return dollars != text and _changes_zone_holder(dollars, cwd, zone)
 
 
@@ -5032,9 +5039,10 @@ def _read_only_spans(command: str, zone: _Zone) -> list[tuple[int, int]]:
     """Where in a command the words are that only a reader takes: the operands of `readlink` at the
     start of a command (`_readlink_spans`), those the scanner finds (`_reader_spans`), and the words
     of a `for` header whose variable only readers use. None of them when the shell hands a command's
-    words on, a name may mean another command or a word may be an array's (HIDES_READERS); only
-    `readlink`'s when the text takes what a command prints as words (TAKES_OUTPUT), since
-    the other readers print the names they are given."""
+    words on, a name may mean another command, a word may be an array's, a command takes its words
+    from its input or a `$$(` stands in it (HIDES_READERS); only `readlink`'s when the text takes
+    what a command prints as words (TAKES_OUTPUT), since the other readers print the names they are
+    given."""
     plain = _unquoted(command)
     named = OPTION_NAME.sub("-", plain)
     if any(rule.search(named) for rule in HIDES_READERS):
@@ -5043,7 +5051,7 @@ def _read_only_spans(command: str, zone: _Zone) -> list[tuple[int, int]]:
         name for found in DEFINED_FUNCTION.finditer(plain) for name in found.groups() if name
     }
     readers = {READLINK} if TAKES_OUTPUT.search(plain) else READ_COMMANDS | zone.readers | {"find"}
-    if SHELLS & defined:
+    if defined & (SHELLS | WRAPPERS):
         return []
     names = frozenset(readers) - defined
     spans = _readlink_spans(command) if READLINK in names else []
@@ -5133,7 +5141,7 @@ class _LiveCode:
             elif char in "<>":
                 at = self._redirect(at, end, level)
             elif char == "#":
-                at = self._comment(at, end, level)
+                at = self._comment(at, end)
             else:
                 at = self._word_part(at, end, level)
         open_yet = level.heredocs or level.groups or level.cases
@@ -5197,28 +5205,21 @@ class _LiveCode:
         heredoc = HEREDOC_START.match(self._text, at, end)
         if heredoc is None:
             raise _UnreadError
-        level.heredocs.append(self._known(heredoc))
+        level.heredocs.append(heredoc)
         return heredoc.end()
 
-    def _comment(self, at: int, end: int, level: _Level) -> int:
-        """Read past a `#`, and to the end of its line when it starts a comment."""
-        if at != level.starts[-1] and self._text[at - 1] not in " \t;&|(\n":
-            return at + 1
+    def _comment(self, at: int, end: int) -> int:
+        """Read past a comment. A `#` anywhere but after a plain blank or separator, or after a
+        line that is continued, is not followed."""
+        before = self._text[max(at - 2, 0) : at]
+        if before and (before[-1] not in " \t;&|\n" or before[:-1] == "\\"):
+            raise _UnreadError
         line_end = self._text.find("\n", at, end)
         return end if line_end < 0 else line_end
 
-    def _known(self, heredoc: re.Match[str]) -> re.Match[str]:
-        """A heredoc's operator, when its delimiter is a plain word."""
-        quote, close = heredoc["quote"], heredoc["close"]
-        after = self._text[heredoc.end() : heredoc.end() + 1]
-        if close != (quote if quote in ("'", '"') else "") or (
-            after and after not in " \t\n;&|<>()"
-        ):
-            raise _UnreadError
-        return heredoc
-
     def _bodies(self, at: int, end: int, heredocs: Sequence[re.Match[str]]) -> int:
-        """Read past the bodies of `heredocs`, which start at `at`: an unquoted one is expanded."""
+        """Read past the bodies of `heredocs`, which start at `at`: an unquoted one is expanded,
+        and one with a line that is continued is not followed."""
         stop = at
         for heredoc in heredocs:
             start = at
@@ -5228,7 +5229,7 @@ class _LiveCode:
                 line = self._text[at:stop]
                 if (line.lstrip("\t") if heredoc["tabs"] else line) == heredoc["end"]:
                     break
-                if line_end < 0:
+                if line_end < 0 or (not heredoc["quote"] and line.endswith("\\")):
                     raise _UnreadError
                 at = line_end + 1
             if not heredoc["quote"]:
@@ -5242,10 +5243,11 @@ class _LiveCode:
         text = self._text
         char = text[at]
         if char == "\\":
+            if text[at + 1 : at + 2] == "\n" and text[at - 1] not in " \t":
+                raise _UnreadError  # two lines joined inside a word
             return at + 2
-        for whole in (ANSI_QUOTE, PLAIN_EXPANSION):
-            if found := whole.match(text, at, end):
-                return found.end()
+        if found := PLAIN_EXPANSION.match(text, at, end):
+            return found.end()
         if char == "`":
             return self._backticks(at, end)
         if text.startswith("$(", at):
