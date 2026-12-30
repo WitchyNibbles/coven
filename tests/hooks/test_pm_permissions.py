@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from isolation import require_scratch_home
-from path_spellings import CURRENT_FOLDER, links
+from path_spellings import spellings
 from support import cpu_clock, load_module
 
 SCRIPT = Path(__file__).resolve().parents[2] / "hooks" / "pm_permissions.py"
@@ -6365,8 +6365,7 @@ def current_folder_names(tmp_path):
     """Every spelling and link that names the current folder of whoever opens it."""
     base = tmp_path / "links"
     base.mkdir()
-    named = {name: text.replace("<pid>", str(os.getpid())) for name, text in CURRENT_FOLDER.items()}
-    return {**named, **links(base)}
+    return spellings(base)
 
 
 # {w} is a folder on main that the hook, which looks from its own folder, finds on a feature branch.
@@ -6668,6 +6667,7 @@ def started_by_a_link(tmp_path, monkeypatch):
         "cd . && cd ../peer && git log",
         "(cd ../peer && git push)",
         "cd ../peer && gh pr create --fill",
+        "cd .. && cd app && gh pr create --fill",
     ],
 )
 def test_a_cd_up_from_a_folder_the_shell_knows_by_a_link_is_not_approved(

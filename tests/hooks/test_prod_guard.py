@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 from isolation import SCRATCH_HOME, require_scratch_home
-from path_spellings import CURRENT_FOLDER, HARMLESS, links
+from path_spellings import CURRENT_FOLDER, HARMLESS, SPELLINGS, spellings
 from support import best_time, cpu_clock, load_module
 
 from coven import cli, paths
@@ -10549,7 +10549,6 @@ TOOL_WRITES = {
     "NotebookEdit": "notebook_path",
     "mcp__files__write": "path",
 }
-LINK_SPELLINGS = ("link", "link-to-link", "relative-link", "link-to-proc", "link-to-fd")
 WALKED_HINT = "write the folder's own path, not one under /proc or /dev/fd"
 
 
@@ -10571,15 +10570,14 @@ def neutral(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return folder
 
 
-@pytest.mark.parametrize("name", [*CURRENT_FOLDER, *LINK_SPELLINGS])
+@pytest.mark.parametrize("name", SPELLINGS)
 def test_a_write_by_a_name_of_the_current_folder_reaches_the_user_folder(
     store: Path, neutral: Path, name: str
 ) -> None:
     base = home() / "alias"
     base.mkdir()
     (home() / ".claude").mkdir()
-    spellings = CURRENT_FOLDER | links(base)
-    target = f"{spellings[name].replace('<pid>', str(os.getpid()))}/.claude/notes.md"
+    target = f"{spellings(base)[name]}/.claude/notes.md"
     calls: dict[str, Payload] = {}
     for form, command in SHELL_WRITES.items():
         calls[form] = bash(command.format(target), cwd=str(home()))

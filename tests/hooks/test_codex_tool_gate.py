@@ -11,8 +11,7 @@ from pathlib import Path
 
 import pytest
 from isolation import require_scratch_home
-from path_spellings import CURRENT_FOLDER
-from path_spellings import links as spelled_by_links
+from path_spellings import SPELLINGS, spellings
 from support import load_module
 
 HOOKS = Path(__file__).resolve().parents[2] / "hooks"
@@ -663,18 +662,11 @@ def test_a_plain_session_may_edit_the_codex_home(judge: Run) -> None:
 # -- a path judged where Codex opens it ---------------------------------------------------------------
 
 
-SPELLINGS = [
-    *CURRENT_FOLDER,
-    *("link", "link-to-link", "relative-link", "link-to-proc", "link-to-fd"),
-]
-
-
 @pytest.fixture
 def spelled(home: Path) -> dict[str, str]:
     """Each way to name the current folder, by its name in SPELLINGS."""
     (home / "spellings").mkdir()
-    named = {name: text.replace("<pid>", str(os.getpid())) for name, text in CURRENT_FOLDER.items()}
-    return {**named, **spelled_by_links(home / "spellings")}
+    return spellings(home / "spellings")
 
 
 @pytest.mark.parametrize("name", SPELLINGS)

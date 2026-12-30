@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 import reaping
-from path_spellings import CURRENT_FOLDER, links
+from path_spellings import SPELLINGS, spellings
 from support import best_time, cpu_clock, load_module
 
 HOOKS = Path(__file__).resolve().parents[2] / "hooks"
@@ -1903,18 +1903,12 @@ def test_an_odd_cwd_neither_crashes_nor_opens_the_login(run: Run, cwd: object) -
 
 # -- a path judged where the kernel opens it ----------------------------------------------------------
 
-SPELLINGS = [
-    *CURRENT_FOLDER,
-    *("link", "link-to-link", "relative-link", "link-to-proc", "link-to-fd"),
-]
-
 
 @pytest.fixture
 def spelled(home: Path) -> dict[str, str]:
     """Each way to name the current folder, by its name in SPELLINGS."""
     (home / "spellings").mkdir()
-    named = {name: text.replace("<pid>", str(os.getpid())) for name, text in CURRENT_FOLDER.items()}
-    return {**named, **links(home / "spellings")}
+    return spellings(home / "spellings")
 
 
 @pytest.mark.parametrize("tool", ["Write", "Edit", "NotebookEdit"])
@@ -2184,6 +2178,13 @@ def test_a_secret_is_not_read_through_a_link(made: Run, path: str, name: str) ->
         made("Glob", pattern=path),
     ):
         assert_login_refused(proc, name)
+
+
+@pytest.mark.usefixtures("linked_secrets")
+def test_a_secret_is_not_read_beside_a_folder_or_from_a_linked_one(made: Run) -> None:
+    # Pins: a path that is walked is matched in any case, and the call's own folder is walked too.
+    assert_login_refused(made("Read", file_path="src/../.ENV"), ".ENV")
+    assert_login_refused(made("Read", "<home>/proj/keys", file_path="id_rsa"), ".ssh")
 
 
 @pytest.mark.usefixtures("linked_secrets")

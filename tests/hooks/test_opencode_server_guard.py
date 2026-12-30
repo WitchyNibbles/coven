@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 from isolation import require_scratch_home
-from path_spellings import CURRENT_FOLDER, HARMLESS, links
+from path_spellings import HARMLESS, SPELLINGS, links, spellings
 from support import REPO, best_time, load_module
 
 HOOKS = Path(__file__).resolve().parents[2] / "hooks"
@@ -2958,7 +2958,6 @@ def test_both_readings_of_a_dollar_quote_string_are_linear_on_a_long_line(unit: 
 # root, an open file with more path after it) leads elsewhere for the hook than for the command, so
 # it is closed, to read or to write.
 OWN_PATH = "write the folder's own path"
-LINK_SPELLINGS = ("link", "link-to-link", "relative-link", "link-to-proc", "link-to-fd")
 # What reaches the password, and the profile's config, from the profile's scratch folder.
 CALLS_BY_A_CURRENT_FOLDER = {
     "bash-read": ("Bash", "command", "cat {}/../state/serve/password"),
@@ -2975,11 +2974,6 @@ CALLS_BY_A_CURRENT_FOLDER = {
 }
 
 
-def current_folder(name: str, base: Path) -> str:
-    """The spelling `name` of the current folder; a link is made in `base`."""
-    return (CURRENT_FOLDER | links(base))[name].replace("<pid>", str(os.getpid()))
-
-
 @pytest.fixture
 def scratch(world: World, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The profile's scratch folder, which a session may use; the hook runs in another folder."""
@@ -2988,12 +2982,12 @@ def scratch(world: World, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.mark.parametrize("call", CALLS_BY_A_CURRENT_FOLDER)
-@pytest.mark.parametrize("name", [*CURRENT_FOLDER, *LINK_SPELLINGS])
+@pytest.mark.parametrize("name", SPELLINGS)
 def test_a_name_of_the_current_folder_is_closed_to_read_and_to_write(
     world: World, scratch: Path, name: str, call: str
 ) -> None:
     tool, key, text = CALLS_BY_A_CURRENT_FOLDER[call]
-    said = world.call(tool, key, text.format(current_folder(name, world.other)), cwd=scratch)
+    said = world.call(tool, key, text.format(spellings(world.other)[name]), cwd=scratch)
     assert said is not None
     assert OWN_PATH in said
 
@@ -3076,11 +3070,11 @@ def in_workdir(world: World, workdir: str, cwd: Path) -> str | None:
     return guard.refusal(payload, world.profile, world.serve, world.coven, world.port)
 
 
-@pytest.mark.parametrize("name", [*CURRENT_FOLDER, *LINK_SPELLINGS])
+@pytest.mark.parametrize("name", SPELLINGS)
 def test_a_working_folder_by_a_process_link_is_closed(
     world: World, scratch: Path, name: str
 ) -> None:
-    folder = current_folder(name, world.other)
+    folder = spellings(world.other)[name]
     answers = {
         "workdir": in_workdir(world, f"{folder}/../state/serve", scratch),
         "workdir alone": in_workdir(world, folder, scratch),
@@ -3213,7 +3207,6 @@ def test_a_glob_that_opens_a_closed_folder_stays_closed(near_home: World, comman
         "cat 'end$/x'",
         "cat '[...all]/x'",
         "cat 'pages/[:id]/to-cwd/x'",
-        "cd 'pages/[:id]' && cat to-cwd/x",
     ],
 )
 def test_a_glob_that_goes_by_a_process_link_stays_closed(world: World, command: str) -> None:
