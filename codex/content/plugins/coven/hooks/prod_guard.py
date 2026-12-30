@@ -4665,6 +4665,7 @@ def _glued_text_spans(text: str) -> list[tuple[int, int]]:
         words = _unwrapped(_proper_words(each.words))
         # the shell leaves the `{}` of `xargs -I{}` as it is
         values = [word.value or (word.raw if word.raw in ("{}", "-I{}") else "") for word in words]
+        # `words` is always the tail of the list, so the difference in length is where it starts
         while (start := _program_after(values, len(values) - len(words))) is not None:
             words = _unwrapped(words[start - len(values) :])
         option = _glued_text_option(words)

@@ -54,7 +54,8 @@ def test_a_link_to_the_current_folder_leads_there_by_a_process_link(
 def test_a_named_place_reads_no_pattern_in_the_path(
     walk: ModuleType, tmp_path: Path, work: Path, name: str
 ) -> None:
-    """`t` and `to-cwd` go by a process: a pattern would lead by them, a name does not match them."""
+    """`t` goes by a process and `to-cwd` is a plain link: a pattern would lead by them, a name does
+    not match them."""
     (work / "t").symlink_to("/proc/self/cwd")
     (work / "to-cwd").symlink_to(tmp_path)
     where = tmp_path / "[id]" if name == "to-cwd/[id]" else work / name
