@@ -53,8 +53,9 @@ CODEX_HOME when it is set and not empty.
   told (a file some process holds open, a walk with no end) is refused.
 - A Bash command is refused when it has `auth.json` as a word and it names `.codex` (a word, as
   `.ssh`), `CODEX_HOME` or a Codex home's own path, runs in one (its `cwd` or `workdir`), or has a
-  word that leads into one from there, by its text or where the kernel opens it. This is judged over the whole command, so a project's
-  `auth.json` beside another word for the Codex home is refused too (`ls .codex; cat auth.json`).
+  word that leads into one from there, by its text or where the kernel opens it. This is judged
+  over the whole command, so a project's `auth.json` beside another word for the Codex home is
+  refused too (`ls .codex; cat auth.json`).
 
 Both names are read through quotes and braces as above, but not spelled across an expansion. The
 write tools (Edit, Write, NotebookEdit, MultiEdit, so a Codex patch too) are not checked for them;
@@ -378,6 +379,7 @@ def _normal(path: str) -> str:
     return "/" + normal.lstrip("/") if normal.startswith("//") else normal
 
 
+@functools.cache  # the process lives for one call, and changes neither a link nor its own folder
 def _resolved(path: str) -> str | None:
     try:
         return os.path.realpath(path)
@@ -412,8 +414,8 @@ def _places(path: str, folder: str) -> frozenset[_Place]:
     """Where the kernel may open `path`, read from `folder`, when its text may not say: a tool takes
     each component as a name, so none is read as a pattern. Empty for a path with no link and no
     `..`, whose `_forms` say it all. A path the walk cannot tell gives a place in doubt."""
-    joined = os.path.join(folder, path)
-    if joined == _resolved(joined) and not joined.startswith(PROC + "/"):
+    whole = os.path.join(folder, path)
+    if whole == _resolved(whole) and not whole.startswith(PROC + "/"):
         return frozenset()
     walk = _path_walk()
     start = folder or _resolved("") or os.sep
@@ -421,7 +423,7 @@ def _places(path: str, folder: str) -> frozenset[_Place]:
     # path is then in doubt.
     named = ("", os.path.join(start, path)) if walk.PATTERN.search(path) else (path, start)
     found: frozenset[_Place] = walk.places(*named)
-    return found or frozenset({walk.Place(joined, by_process=True, in_proc=True)})
+    return found or frozenset({walk.Place(whole, by_process=True, in_proc=True)})
 
 
 def _in_doubt(place: _Place) -> bool:

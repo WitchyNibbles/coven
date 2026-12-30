@@ -179,7 +179,8 @@ the hook cannot see; the same variables refuse the read-only commands.
 Limits: this is text analysis of one command, not a shell. It does not see aliases or functions
 that shadow `git`, `gh` or `cd`, PATH, a CDPATH or a shell option that is not in the hook's
 environment, variables a CLAUDE_ENV_FILE adds to the shell, a bind mount, a folder that changes
-between the check and the run, the git hooks a push runs, or config that a push triggers beyond what is checked here. A read-only
+between the check and the run, the git hooks a push runs, or config that a push triggers beyond what
+is checked here. A read-only
 command is not checked against the repo's config (core.fsmonitor, diff drivers, a pager, a gpg
 program): writing that config needs no prompt, so approving the command adds no power the session
 lacks. For the same reason a merge is not checked for the git hooks it runs (core.hooksPath), a
