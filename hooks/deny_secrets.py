@@ -98,11 +98,10 @@ an env file by the rules above, in any case, with its links resolved or where th
 DOS short name met only there does not count. The refusal gives the name it leads to. A link to a
 template, or to a folder such as `.envrc.d/`, passes.
 
-A DOS short name of `.env…` or `.ssh` is also
-refused, in any case, as a component of a Read, Grep or Glob path and as a component of a word of
-a Bash command (its data parts blanked, as for `.env`; words split at blanks, quotes, `;`, `&`,
-`|`, parentheses, `<`, `>`, `=`, `:`, `,`, braces and backslashes): `cat /mnt/c/p/ENV~1` and
-`ls SSH~1` are refused, `git log HEAD~1` passes.
+A DOS short name of `.env…` or `.ssh` is also refused, in any case, as a component of a Read, Grep
+or Glob path and as a component of a word of a Bash command (its data parts blanked, as for `.env`;
+words split at blanks, quotes, `;`, `&`, `|`, parentheses, `<`, `>`, `=`, `:`, `,`, braces and
+backslashes): `cat /mnt/c/p/ENV~1` and `ls SSH~1` are refused, `git log HEAD~1` passes.
 
 A template may be read too: a Read path, or a Grep or Glob path argument (`path`, a Glob pattern,
 a Grep `glob`), whose basename is an env template by the rule above passes the `.env…` word rule
@@ -428,11 +427,7 @@ def _places(path: str, folder: str) -> frozenset[_Place]:
     if whole == _resolved(whole) and not whole.startswith(PROC + "/"):
         return frozenset()
     walk = _path_walk()
-    start = folder or _resolved("") or os.sep
-    # The walk reads patterns in its path and none in its folder. A process's own folder in such a
-    # path is then in doubt.
-    named = ("", os.path.join(start, path)) if walk.PATTERN.search(path) else (path, start)
-    found: frozenset[_Place] = walk.places(*named)
+    found: frozenset[_Place] = walk.named_places(path, folder or _resolved("") or os.sep)
     return found or frozenset({walk.Place(whole, by_process=True, in_proc=True)})
 
 

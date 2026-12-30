@@ -3132,16 +3132,13 @@ class _Real(NamedTuple):
     holders: tuple[tuple[str, ...], ...]
 
 
+@functools.cache  # for one call: `explain` clears it, since a link may change before the next
 def _real(zone: _Zone) -> _Real:
     return _Real(
         tuple(os.path.realpath(root) for root in zone.roots),
         tuple(os.path.realpath(file) for file in zone.siblings),
-        _sibling_folders(zone),
+        tuple(Path(os.path.realpath(file.parent)).parts for file in zone.siblings),
     )
-
-
-def _sibling_folders(zone: _Zone) -> tuple[tuple[str, ...], ...]:
-    return tuple(Path(os.path.realpath(file.parent)).parts for file in zone.siblings)
 
 
 def _walked_places(word: str, folder: str, zone: _Zone) -> frozenset[_Place]:
@@ -3169,15 +3166,14 @@ def _places_hit(places: Iterable[_Place], zone: _Zone, judged: str | None = None
     paths = {place.path for place in places} - {judged}
     if not paths:
         return False
-    real = _real(zone)
-    roots = [root.parts for root in zone.roots] + [Path(root).parts for root in real.roots]
+    roots = [root.parts for root in zone.roots] + [Path(root).parts for root in _real(zone).roots]
     for path in filter(None, paths):
         if not GLOB_CHARS.intersection(path):
-            if _in_zone(path, zone, real):
+            if _in_zone(path, zone):
                 return True
             continue
         parts = Path(path).parts  # a place is normal already
-        reaches = _parts_reach(parts, roots) or _parts_reach_sibling(parts, zone, real.holders)
+        reaches = _parts_reach(parts, roots) or _parts_reach_sibling(parts, zone)
         if reaches and not _glob_in_own(path, os.sep, zone):
             return True
     return False
@@ -3188,13 +3184,10 @@ def _places_hold(places: Iterable[_Place], zone: _Zone, judged: str | None = Non
     of a path written plainly: a root of the zone or a folder that holds one, or for a zone with
     `writes_inside` a path in it."""
     paths = {place.path for place in places} - {judged}
-    paths = {path for path in paths if path and not GLOB_CHARS.intersection(path)}
-    if not paths:
-        return False
-    real = _real(zone)
     return any(
-        _is_root_or_parent(path, zone, real) or (zone.writes_inside and _in_zone(path, zone, real))
+        _is_root_or_parent(path, zone) or (zone.writes_inside and _in_zone(path, zone))
         for path in paths
+        if path and not GLOB_CHARS.intersection(path)
     )
 
 
@@ -3327,14 +3320,12 @@ def _glob_reaches_sibling(word: str, base: str, zone: _Zone) -> bool:
     """Whether a glob word can match a sibling of a zone file (`~/.claude.json.*`), or a path
     inside one: its folder parts match the file's folder and the next part can start with the
     file's name and a dot (`_can_start_with`)."""
-    return _parts_reach_sibling(_glob_parts(word, base), zone, _sibling_folders(zone))
+    return _parts_reach_sibling(_glob_parts(word, base), zone)
 
 
-def _parts_reach_sibling(
-    pattern: Sequence[str], zone: _Zone, holders: Iterable[tuple[str, ...]]
-) -> bool:
-    """`_glob_reaches_sibling` of a glob's components, given the sibling files' folders."""
-    for file, folder in zip(zone.siblings, holders, strict=True):
+def _parts_reach_sibling(pattern: Sequence[str], zone: _Zone) -> bool:
+    """`_glob_reaches_sibling` of a glob's components."""
+    for file, folder in zip(zone.siblings, _real(zone).holders, strict=True):
         if (
             len(pattern) > len(folder)
             and all(_matches(name, part) for name, part in zip(folder, pattern, strict=False))
@@ -4126,11 +4117,10 @@ def _write_targets(text: str) -> list[_Step]:
     ]
 
 
-def _is_root_or_parent(path: str, zone: _Zone, real: _Real | None = None) -> bool:
+def _is_root_or_parent(path: str, zone: _Zone) -> bool:
     """Whether a resolved path is a root of the zone or a folder that holds one (`~`, `~/.claude`),
     or a `.claude` folder, which holds the settings files of its project."""
-    resolved_roots = map(os.path.realpath, zone.roots) if real is None else real.roots
-    for root, resolved in zip(zone.roots, resolved_roots, strict=True):
+    for root, resolved in zip(zone.roots, _real(zone).roots, strict=True):
         for place in {str(root), resolved}:
             if path == place or place.startswith(path.rstrip(os.sep) + os.sep):
                 return True
@@ -4599,12 +4589,7 @@ def _glued_names_zone(
 ) -> bool:
     """Whether one of the values names the zone, resolves or walks into it, or does so after a
     `cd` or from a holding folder that the text or a value names (`make -C.config`)."""
-    if any(
-        _names_token(name, zone.tokens)
-        or _in_zone(_resolve(name, cwd), zone)
-        or _walks_in(name, cwd, zone)
-        for name in glued
-    ):
+    if any(_names_token(name, zone.tokens) or _leads_in(name, cwd, zone) for name in glued):
         return True
     if not glued or not zone.parents or not (moved or _names_parent(glued, zone)):
         return False
@@ -4619,7 +4604,7 @@ def _glued_names_zone(
 def _clustered_names(words: Iterable[str], zone: _Zone) -> list[str]:
     """The relative values glued behind several option letters that start with a name on the way to
     the zone (`coven/x` of `-sSLocoven/x`): the letters before one do not tell where it starts."""
-    places = {place for root in zone.roots for place in (str(root), os.path.realpath(root))}
+    places = {*map(str, zone.roots), *_real(zone).roots}
     names = {part for place in places for part in Path(place).parts}
     found: dict[str, None] = {}
     for word in words:
@@ -4648,10 +4633,7 @@ def _clusters_reach(text: str, glob_text: str, cwd: str, zone: _Zone, *, known: 
                 if folder is None:
                     if _glued_names_zone(names, glob_text, cwd, zone, moved=True):
                         return True
-                elif any(
-                    _in_zone(_resolve(name, folder), zone) or _walks_in(name, folder, zone)
-                    for name in names
-                ):
+                elif any(_leads_in(name, folder, zone) for name in names):
                     return True
         if step.moves:
             moved = _after_pinned_cd(folders[-1], step.folder)
@@ -4744,6 +4726,11 @@ def _walks_in(word: str, current: str | None, zone: _Zone) -> bool:
             if _places_hit(places, zone, judged):
                 return True
     return False
+
+
+def _leads_in(word: str, folder: str, zone: _Zone) -> bool:
+    """Whether a word, read from `folder`, is in the zone by its text or by its walk."""
+    return _in_zone(_resolve(word, folder), zone) or _walks_in(word, folder, zone)
 
 
 def _joined_texts(text: str) -> list[str]:
@@ -4877,8 +4864,7 @@ def _expanded_text_reaches(text: str, where: _Where, zone: _Zone, *, glob_text: 
     cwd, cwd_known = where.cwd, where.known
     if _names_token(text, zone.tokens) or _names_token(_unquoted(text), zone.tokens):
         return True
-    reals = [os.path.realpath(root) for root in zone.roots]
-    roots = (*(root.parts for root in zone.roots), *(Path(real).parts for real in reals))
+    roots = [root.parts for root in zone.roots] + [Path(root).parts for root in _real(zone).roots]
     words = _words_of(text)
     cwd_moves = (
         not cwd_known
@@ -4894,7 +4880,7 @@ def _expanded_text_reaches(text: str, where: _Where, zone: _Zone, *, glob_text: 
     globs = _shell_glob_words(glob_text) if cwd_known else words
     if any(GLOB_CHARS.intersection(word) and _glob_hits(word, cwd, zone, roots) for word in globs):
         return True
-    if any(_in_zone(_resolve(word, cwd), zone) or _walks_in(word, cwd, zone) for word in words):
+    if any(_leads_in(word, cwd, zone) for word in words):
         return True
     if _glued_reaches(text, glob_text, cwd, zone, moved=cwd_moves):
         return True
@@ -4911,17 +4897,16 @@ def _expanded_text_reaches(text: str, where: _Where, zone: _Zone, *, glob_text: 
     return dollars != text and _changes_zone_holder(dollars, cwd, zone)
 
 
-def _in_zone(path: str | None, zone: _Zone, real: _Real | None = None) -> bool:
+def _in_zone(path: str | None, zone: _Zone) -> bool:
     """Whether a resolved path is one of the zone's roots, inside one, a sibling of a zone file
     (`<file>.<anything>`), or ends in its suffixes; not when it is one of the session's own
     scratch folders or inside one (`_in_own`)."""
     if path is None or _in_own(path, zone):
         return False
-    roots = map(os.path.realpath, zone.roots) if real is None else real.roots
-    if any(_inside(path, root) for root in roots):
+    real = _real(zone)
+    if any(_inside(path, root) for root in real.roots):
         return True
-    siblings = map(os.path.realpath, zone.siblings) if real is None else real.siblings
-    if any(path.startswith(f"{file}.") for file in siblings):
+    if any(path.startswith(f"{file}.") for file in real.siblings):
         return True
     parts = Path(path).parts
     return any(parts[-len(suffix) :] == suffix for suffix in zone.suffixes)
@@ -5150,16 +5135,7 @@ def _reader_operands(
     with no action, the zone's `readers` but ECHOES when they write and run nothing); none for
     another."""
     name = _program_name(words[0], zone) if words else None
-    if name not in names:
-        return []
-    args = words[1:]
-    if name in READ_COMMANDS:
-        return args
-    if name == "find":
-        return _find_reads(args)
-    if name in zone.readers and name not in ECHOES and not _reader_acts(name, args):
-        return args
-    return []
+    return _command_reads(words, zone) if name in names - ECHOES else []
 
 
 def _reader_spans(
@@ -8176,6 +8152,7 @@ def explain(
     `role` is COVEN_SESSION_ROLE: None (unset) is an unrestricted session; any value, empty or
     unknown included, restricts it. `restricted` is the refusal a restricted session meets even
     when `role` is None, and `message` is the refusal this session meets."""
+    _real.cache_clear()
     call = _call(payload)
     reading = _read_store(call, store, now, use_approvals=use_approvals)
     rule = _restricted_refusal(call, store, ASSUMED_ROLE if role is None else role, now)

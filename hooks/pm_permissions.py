@@ -162,19 +162,19 @@ by the second), the link by which $PWD names the call's folder included; and a w
 more than a name (`cd +1`, a `^`). A `$TMPDIR` that depends on the process is ignored. Without
 path_walk.py no line with a `cd`, a `git -C` or a body file is approved.
 
-A `gh` segment keeps the wider
-reading: its `--repo` and file options are checked in every directory any earlier segment may have
-reached. The remote (the
-one named, else the one git picks: branch.<b>.pushRemote, remote.pushDefault, branch.<b>.remote,
-origin) must be a configured name; no configured push refspec, mirror,
-receivepack, pushurl, vcs, URL rewrite (insteadOf), push option, followTags or submodule recursion
-may widen or redirect the push; and every branch the push would update (named, `HEAD`, a refspec
-destination such as `HEAD:main` or `feature:refs/heads/main`, or the current and upstream branch of
-a bare `git push`) must not be main, master, pre, staging, develop, trunk, production or the
-remote's default branch as recorded in refs/remotes/<remote>/HEAD (any letter case), and must be a
-plain branch under refs/heads. A GIT_* variable in the hook's environment (other than GIT_TERMINAL_PROMPT,
-GIT_EDITOR, GIT_PAGER, GIT_SEQUENCE_EDITOR) refuses every push: the shell's git would read config
-the hook cannot see; the same variables refuse the read-only commands.
+A `gh` segment keeps the wider reading: its `--repo` and file options are checked in every directory
+any earlier segment may have reached.
+
+The remote of a push (the one named, else the one git picks: branch.<b>.pushRemote,
+remote.pushDefault, branch.<b>.remote, origin) must be a configured name; no configured push
+refspec, mirror, receivepack, pushurl, vcs, URL rewrite (insteadOf), push option, followTags or
+submodule recursion may widen or redirect the push; and every branch the push would update (named,
+`HEAD`, a refspec destination such as `HEAD:main` or `feature:refs/heads/main`, or the current and
+upstream branch of a bare `git push`) must not be main, master, pre, staging, develop, trunk,
+production or the remote's default branch as recorded in refs/remotes/<remote>/HEAD (any letter
+case), and must be a plain branch under refs/heads. A GIT_* variable in the hook's environment
+(other than GIT_TERMINAL_PROMPT, GIT_EDITOR, GIT_PAGER, GIT_SEQUENCE_EDITOR) refuses every push: the
+shell's git would read config the hook cannot see; the same variables refuse the read-only commands.
 
 Limits: this is text analysis of one command, not a shell. It does not see aliases or functions
 that shadow `git`, `gh` or `cd`, PATH, a CDPATH or a shell option that is not in the hook's
@@ -188,7 +188,8 @@ filter, `commit.gpgSign`, `merge.verifySignatures` (gpg), `merge.autoStash` (git
 back) or `merge.ff` (a merge commit more or less, or a refusal), nor for what
 `refs/remotes/<remote>/<base>` points at, which is what the last fetch, or the session, wrote there.
 A merge does not update the submodules' folders, whatever submodule.recurse says. A word with a `~`
-anywhere but its start stays refused, so `HEAD~1` goes to the GM. A push is approved by branch name in every repo, whatever the remote's own protections.
+anywhere but its start stays refused, so `HEAD~1` goes to the GM. A push is approved by branch name
+in every repo, whatever the remote's own protections.
 Safety-check prompts skip hooks in Claude Code, so they still wait for the user.
 
 The PreToolUse guard (`pm_permissions.py --pre-tool-use`, Bash only, PM sessions only): the ask
@@ -230,6 +231,7 @@ follows its role: GitHub branch protection on the default branch is the real wal
 """
 
 import contextlib
+import functools
 import importlib
 import json
 import logging
@@ -939,9 +941,14 @@ def _named_folder(word: str) -> str:
     return os.path.expanduser(word)
 
 
-def _after_cd(candidates: Iterable[Folder], arguments: Sequence[str]) -> list[Folder]:
+def _after_cd(
+    candidates: Collection[Folder],
+    arguments: Sequence[str],
+    known: dict[tuple[Folder, str], Folder],
+) -> list[Folder]:
     """The folders a `cd` run in each of `candidates` leads to (the old ones are not among
-    them: the caller decides whether a failed cd keeps them)."""
+    them: the caller decides whether a failed cd keeps them). `known` keeps where each folder and
+    word led, for the next `cd` of the line."""
     if len(arguments) != 1 or arguments[0].startswith("-"):
         raise Unsupported("cd is approved automatically only with one directory and no option")
     word = arguments[0]
@@ -950,8 +957,10 @@ def _after_cd(candidates: Iterable[Folder], arguments: Sequence[str]) -> list[Fo
     target = _named_folder(word)
     if os.environ.get("CDPATH") and not SKIPS_CDPATH.match(target):
         raise Unsupported(f"CDPATH is set, so cd {word} may lead to another folder: {OWN_PATH}")
-    moved = (_checked_folder(word, _moved(folder, target)) for folder in candidates)
-    return list(dict.fromkeys(moved))
+    for folder in candidates:
+        if (folder, word) not in known:
+            known[folder, word] = _checked_folder(word, _moved(folder, target))
+    return list(dict.fromkeys(known[folder, word] for folder in candidates))
 
 
 def _moved(folder: Folder, target: str) -> Folder:
@@ -980,13 +989,14 @@ def _repository(directory: str) -> str | None:
 def _directories(folders: Iterable[Folder]) -> tuple[str, ...]:
     """Every directory to check for a command that may run in any of `folders`; Unsupported when
     the paths of one folder lead to more than one repository."""
+    resolved = functools.cache(os.path.realpath)
     found: list[str] = []
     for folder in folders:
         found += folder.paths
-        real = {os.path.realpath(path) for path in folder.paths}
-        if folder.by_pwd is not None and os.path.realpath(folder.by_pwd) not in real:
+        real = {resolved(path) for path in folder.paths}
+        if folder.by_pwd is not None and resolved(folder.by_pwd) not in real:
             found.append(folder.by_pwd)
-            real.add(os.path.realpath(folder.by_pwd))
+            real.add(resolved(folder.by_pwd))
         if len(real) == 1:
             continue
         repositories = {_repository(path) for path in real}
@@ -1427,6 +1437,7 @@ def _plan(command: str, cwd: str) -> list[GitStep]:
     possible = {_start_folder(cwd): None}
     # Where an `&&` segment runs; None once the list is tainted.
     chained: Collection[Folder] | None = possible
+    known: dict[tuple[Folder, str], Folder] = {}
     steps: list[GitStep] = []
     tokens = _tokens(command)
     narrowing = not any(token in PARENS for token in tokens)
@@ -1443,7 +1454,7 @@ def _plan(command: str, cwd: str) -> list[GitStep]:
         elif segment.piped:
             raise Unsupported(f"a pipe into {words[0]} is not approved automatically")
         elif words[0] == "cd":
-            moved = _after_cd(folders, words[1:])
+            moved = _after_cd(folders, words[1:], known)
             possible = possible | dict.fromkeys(moved)
             chained = None if chained is None else moved
         elif words[0] == "gh":

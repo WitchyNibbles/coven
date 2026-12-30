@@ -624,7 +624,7 @@ def _places_to_judge(candidate: str, bases: Sequence[Path], cwd: Path) -> list[P
     no_name = alone and NO_LITERAL.fullmatch(name)
     if word == candidate and (no_name or (alone and _path_walk().EXPANSION.search(name))):
         return []
-    read = _marks_read(candidate)
+    read = _marks_read(candidate) if "$" in candidate or "[" in candidate else candidate
     places = _walked(read, cwd)
     if no_name:
         return []

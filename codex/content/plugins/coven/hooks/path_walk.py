@@ -150,6 +150,15 @@ def places(path: str, folder: str) -> frozenset[Place]:
     return _walked(path, folder)
 
 
+def named_places(path: str, folder: str) -> frozenset[Place]:
+    """`places` of a path whose every component is a name, none a pattern, as a tool takes one."""
+    if not PATTERN.search(path):
+        return places(path, folder)
+    # `places` reads patterns in its path and none in its folder, so all of it goes there. A
+    # process's own folder in such a path is then in doubt.
+    return places("", os.path.join(folder, path))
+
+
 def _size(text: str) -> int | None:
     """The bytes of `text` as a file name; None when it cannot be one."""
     if "\0" in text:

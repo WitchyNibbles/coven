@@ -7,7 +7,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
-from path_spellings import CURRENT_FOLDER, links
+from path_spellings import CURRENT_FOLDER, links, spellings
 from support import cpu_clock, load_module
 
 SCRIPT = Path(__file__).resolve().parents[2] / "hooks" / "path_walk.py"
@@ -33,23 +33,35 @@ def leads(walk: ModuleType, path: str, folder: Path | str) -> set[tuple[str, boo
     }
 
 
-@pytest.mark.parametrize("spelling", CURRENT_FOLDER.values(), ids=CURRENT_FOLDER)
+@pytest.mark.parametrize("name", CURRENT_FOLDER)
 def test_a_spelling_of_the_current_folder_leads_there_by_a_process_link(
-    walk: ModuleType, work: Path, spelling: str
+    walk: ModuleType, tmp_path: Path, work: Path, name: str
 ) -> None:
-    path = spelling.replace("<pid>", str(os.getpid())) + "/x"
-
-    assert leads(walk, path, work) == {(f"{work}/x", True, False)}
+    assert leads(walk, f"{spellings(tmp_path)[name]}/x", work) == {(f"{work}/x", True, False)}
 
 
 def test_a_link_to_the_current_folder_leads_there_by_a_process_link(
     walk: ModuleType, tmp_path: Path, work: Path
 ) -> None:
-    spellings = links(tmp_path)
+    by_name = links(tmp_path)
 
-    found = {name: leads(walk, f"{spelling}/x", work) for name, spelling in spellings.items()}
+    found = {name: leads(walk, f"{spelling}/x", work) for name, spelling in by_name.items()}
 
-    assert found == {name: {(f"{work}/x", True, False)} for name in spellings}
+    assert found == {name: {(f"{work}/x", True, False)} for name in by_name}
+
+
+@pytest.mark.parametrize("name", ["[to]*", "to-cwd/[id]", "$x", "plain"])
+def test_a_named_place_reads_no_pattern_in_the_path(
+    walk: ModuleType, tmp_path: Path, work: Path, name: str
+) -> None:
+    """`t` and `to-cwd` go by a process: a pattern would lead by them, a name does not match them."""
+    (work / "t").symlink_to("/proc/self/cwd")
+    (work / "to-cwd").symlink_to(tmp_path)
+    where = tmp_path / "[id]" if name == "to-cwd/[id]" else work / name
+
+    places = walk.named_places(name, str(work))
+
+    assert [(place.path, place.by_process) for place in places] == [(str(where), False)]
 
 
 @pytest.mark.parametrize(

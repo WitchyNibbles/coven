@@ -2,6 +2,7 @@
 ways to name the current folder, and the commands that keep the answer they have. Texts only: no
 test runs one in a shell."""
 
+import os
 from pathlib import Path
 
 # The current folder of the process that opens the path, by name; `<pid>` stands for the test's own
@@ -30,6 +31,23 @@ CURRENT_FOLDER: dict[str, str] = {
 }
 
 
+# The same by a link, from the folder the links are in (`links`).
+BY_A_LINK: dict[str, str] = {
+    "link": "to-cwd",
+    "link-to-link": "to-to-cwd",
+    "relative-link": "nested/relative",
+    "link-to-proc": "to-proc/self/cwd",
+    "link-to-fd": "to-fd/../cwd",
+}
+SPELLINGS = (*CURRENT_FOLDER, *BY_A_LINK)
+
+
+def spellings(base: Path) -> dict[str, str]:
+    """Each way to name the current folder, by its name in SPELLINGS; its links are made in `base`."""
+    named = {name: text.replace("<pid>", str(os.getpid())) for name, text in CURRENT_FOLDER.items()}
+    return {**named, **links(base)}
+
+
 def links(base: Path) -> dict[str, str]:
     """Make the links in the folder `base` of a made-up home, and give each one's spelling of the
     current folder."""
@@ -39,13 +57,7 @@ def links(base: Path) -> dict[str, str]:
     (base / "nested" / "relative").symlink_to("../to-cwd")
     (base / "to-proc").symlink_to("/proc")
     (base / "to-fd").symlink_to("/dev/fd")
-    return {
-        "link": f"{base}/to-cwd",
-        "link-to-link": f"{base}/to-to-cwd",
-        "relative-link": f"{base}/nested/relative",
-        "link-to-proc": f"{base}/to-proc/self/cwd",
-        "link-to-fd": f"{base}/to-fd/../cwd",
-    }
+    return {name: f"{base}/{path}" for name, path in BY_A_LINK.items()}
 
 
 # Commands that name /dev, /proc or two slashes and change nothing that is protected.
