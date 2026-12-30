@@ -601,8 +601,9 @@ PICKAXE_COMMANDS = frozenset({"log", "diff", "show"})
 # each takes; the options of `git stash push` without a value.
 GIT_LEADING_OPTIONS = {"-C": 2, "-c": 2, "--no-pager": 1}
 STASH_PUSH_LETTERS = "Sakpqu"
-# The options that name the folder a command runs in (`env -C`, `sudo -D`, `make --directory`).
-FOLDER_OPTIONS = frozenset({"-C", "-D", "--chdir", "--directory"})
+# The options that name the folder a command runs in (`env -C`, `sudo -D`, `make --directory`) or
+# writes its files in (`curl --output-dir`).
+FOLDER_OPTIONS = frozenset({"-C", "-D", "--chdir", "--directory", "--output-dir"})
 # What may end a `cd` before the next command: a subshell, `||`, a pipe, the background.
 PASSING_CD = re.compile(r"[)|]|(?<![&>])&(?![&>])")
 # One unit of a glob: a `[...]` class, a backslash escape, or any other character.
@@ -4662,14 +4663,31 @@ def _glued_text_spans(text: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     for each in _scanned_commands(_scannable(text)) or []:
         words = _unwrapped(_proper_words(each.words))
-        while len(words) > 1 and words[0].value in ("sudo", "xargs") and words[1].raw[:1] != "-":
-            words = _unwrapped(words[1:])
+        # the shell leaves the `{}` of `xargs -I{}` as it is
+        values = [word.value or (word.raw if word.raw in ("{}", "-I{}") else "") for word in words]
+        while (start := _program_after(values, len(values) - len(words))) is not None:
+            words = _unwrapped(words[start - len(values) :])
         option = _glued_text_option(words)
         if option is not None:
             spans += [
                 (word.start, word.end) for word in words[1:] if option.fullmatch(word.value or "")
             ]
     return spans
+
+
+def _program_after(values: Sequence[str], at: int) -> int | None:
+    """Where the program starts that the `sudo` or `xargs` at `at` runs, past the wrapper's own
+    options; a word with an expansion is empty in `values`. None for another word, for an option the
+    wrapper's table does not list or with an empty value (an expansion may be several words), and
+    where nothing follows."""
+    if at >= len(values) or values[at] not in ("sudo", "xargs"):
+        return None
+    # an assignment is left to `_unwrapped`, which reads past the harmless ones only
+    syntax = replace(_WRAPPER_COMMANDS.WRAPPER_SYNTAX[values[at]], assignments=False)
+    start: int | None = _WRAPPER_COMMANDS.option_words(syntax, values, at + 1)
+    if start is None or start >= len(values) or "" in values[at:start]:
+        return None
+    return start
 
 
 def _glued_text_option(words: Sequence[_ShellWord]) -> re.Pattern[str] | None:

@@ -11618,6 +11618,9 @@ def test_a_relative_protected_name_behind_several_option_letters_after_a_cd_is_r
         'cd "$X" && wget -qOcoven-memory/x.md https://example.com/x',
         "cd /srv/app/.claude && curl -sSLosettings.json https://example.com/x",
         "cd / && curl -sSLoetc/codex/requirements.toml https://example.com/x",
+        "curl --output-dir ~ -sSLocoven-memory/x https://example.com/x",
+        "curl --output-dir=$HOME/.config -sSLocoven/config.json https://example.com/x",
+        "curl -sSLocodex/requirements.toml --output-dir /etc https://example.com/x",
     ],
 )
 def test_a_relative_protected_name_glued_behind_letters_is_refused(
@@ -11645,6 +11648,7 @@ def test_letters_that_end_in_a_protected_name_are_no_path_from_another_folder(
         "cd ~/.config && gcc -Iinccovenant/a a.c",
         "ls ~ && wget -qOcoven-memory/x.md https://example.com/x",
         "curl -C - -sSLocoven-memory/x https://example.com/x",
+        "curl --output-dir /srv -sSLocodex/x https://example.com/x",
         "cd ~ && grep -rnecoven-memory docs",
         "cd ~/.config && git commit -amcoven",
     ]
@@ -11673,6 +11677,14 @@ GLUED_TEXTS = [
     "ls | xargs grep -ecoven-memory",
     "sudo grep -ecoven-memory a.txt",
     "sudo timeout 5 grep -ecoven-memory a.txt",
+    # the wrapper's own options before the program
+    "git ls-files -z | xargs -0 grep -ecoven-memory",
+    "ls | xargs -I{} -n 1 grep -ecoven-memory {}",
+    "ls | xargs --null -- grep -ecoven-memory",
+    "sudo -u bob grep -ecoven-memory a.txt",
+    "sudo -nubob timeout 5 grep -ecoven-memory a.txt",
+    "ls | sudo -u bob xargs -r grep -ecoven-memory",
+    "sudo --user=bob git commit -mcoven-memory",
     "git stash push -mcoven-memory",
     "git stash push -umcoven-memory",
     "git -c a=b commit -mcoven-memory",
@@ -11703,6 +11715,15 @@ def test_a_text_glued_to_its_option_is_no_path(store: Path, command: str) -> Non
         "gh mytool create -bcoven-memory/x",
         "ls | xargs mytool -ecoven-memory/x",
         "sudo grep -fcoven-memory/x a.txt",
+        "ls | xargs -0 mytool -ecoven-memory/x",
+        "ls | xargs -0 grep -fcoven-memory/x",
+        "xargs -acoven-memory/x grep -ex",
+        "sudo -u bob mytool -ecoven-memory/x",
+        "sudo -u bob grep -fcoven-memory/x a.txt",
+        "sudo -u bob git archive -ocoven-memory/x HEAD",
+        # where the program starts is not known: an option that may be several words, or not listed
+        "sudo -u $X grep -ecoven-memory/x a.txt",
+        "sudo --new-option grep -ecoven-memory/x a.txt",
         "git stash push -mx --pathspec-from-file=coven-memory/x",
         "git -c a=b commit -Fcoven-memory/x",
         "git -c a=b archive -ocoven-memory/x HEAD",
