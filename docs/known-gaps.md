@@ -121,6 +121,14 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
   that runs inside the Codex home (a git worktree kept there included), and a command that only
   lists, removes or mentions a login file (`find ~/.codex -name auth.json`, `ls` or `rm` of it,
   `echo .credentials.json >> .gitignore`).
+- For `.env` files and `.ssh`, a link is followed for the file tools only. These get through: a Bash
+  command that reaches a secret file by a link, a relative read when the call's folder is already
+  inside `.ssh`, and a search of a folder that has such a link further down.
+- The guards follow the links and `..` of a path they judge, but none sees all that decides where
+  it leads: a bind mount, another process that changes a link between the check and the
+  command, a `CDPATH` that is a shell variable and was not exported, or a variable that stands for
+  `..`. With an exported `CDPATH`, a project manager's push after a `cd` to a plain relative name is
+  not approved: write `cd ./name`.
 - The memory store's pre-commit hook refuses a short list of token patterns. It does not find every
   secret, and it does not stop a PM that commits with the hook removed. A PM is told to send facts
   to the GM instead of writing them.
@@ -187,9 +195,13 @@ store and the approvals in it.
   - a brace expansion with more than 64 words, or a range the guard cannot work out, that makes
     a path of the memory store, coven's config, the settings or plugins: those zones read the word
     as it is written there;
-  - a write through `/proc` or `/dev/fd` to a repo's own `.claude/settings.json`
-    (`cd ~/proj/.claude && echo {} > /proc/self/cwd/settings.json`): the `/proc` rule covers only
-    Claude Code's user folder;
+  - a value glued to its short option when the value holds a glob;
+  - a relative name glued behind several option letters, when the guard has the wrong folder for it:
+    after a `cd` that may not run or may fail, after a subshell that had a `cd` of its own, or in a
+    program whose folder option the guard does not know (`systemd-run`, `unshare`, `nsenter`,
+    `aria2c`);
+  - a path by a process's own link that a reader prints into a program that takes file names from
+    its input (`tar`, `cpio`, `rsync`): the guard knows only `xargs` and `parallel` as such;
   - another command on the same line that puts a program where `claude` is found on `PATH`
     (`cp /tmp/x ~/bin/claude; claude plugin validate plugins/a`, `ln -s`): the plugin check is read
     by its words, and only a function, an alias or `PATH=` on the line takes its exemption away;
@@ -227,6 +239,12 @@ store and the approvals in it.
   `${CODEX_HOME:-...}` (`cat "${CODEX_HOME:-$HOME/.codex}/config.toml"`, also `ls` and `grep`), as
   through `${CLAUDE_CONFIG_DIR:-...}`; so is a write of any other file there
   (`${CODEX_HOME:-$HOME/.codex}/notes.md`).
+- Harmless lines refused because of where a path may lead:
+  - a word that goes by a process's own link, given to a program the guard does not know as a reader
+    (`mytool --stat /proc/123/root/etc/os-release > /tmp/x`, also with no redirect). Write the
+    file's own path (`/etc/os-release`), or read it with `cat`;
+  - an include option whose folder ends like a protected path (`-Iinc/etc/codex/x`). Write a space
+    after the option (`-I inc/etc/codex/x`) or start the folder with `./`.
 - More false positives for the user folder, kept on purpose since they fail closed:
   - an MCP tool's repo-relative path that names `.claude` (github's `path=".claude/CLAUDE.md"`,
     serena's `relative_path=".claude/agents"`): the guard cannot tell the server's root, which
@@ -278,8 +296,10 @@ store and the approvals in it.
   to `/dev/null` or another stream after a `cd` the guard cannot follow is no write. A leading
   `$PWD` or `~+` is read as the folder the session is in. Any write under `/proc` or `/dev/fd`, or
   to `/dev/stdin`, is refused (`/proc/self/cwd` is the shell's folder, `/dev/fd/1` may be a file in
-  the folder); the rest of `/dev` is read as any folder (`/dev/shm` is a tmpfs, `/dev/tcp/HOST/PORT`
-  a bash socket). A `$(` or a backtick quoted as text in a word (``grep -o 'a[^`]*b'``, ``rg
+  the folder), and so is one that a link or a `..` leads there; the rest of `/dev` is read as any
+  folder (`/dev/shm` is a tmpfs, `/dev/tcp/HOST/PORT` a bash socket), but for a stream with more
+  path after it (`/dev/stdout/...`).
+  A `$(` or a backtick quoted as text in a word (``grep -o 'a[^`]*b'``, ``rg
   "x\`y"``) runs nothing when the command reads every word as a pattern, a name or text (`grep`,
   `rg`, `cat`, `echo`, `jq`, `sed`, `find`...) or is a shell whose `-c` text only reads; given to
   `eval`, `watch`, `test`, `printf`, a shell's text that writes, `xargs` or `find -exec` it is
@@ -792,6 +812,13 @@ What `coven opencode` does not do, or does not know. The install steps are in
   rules (no writes to the store or coven's config, no `coven setup`, `coven codex setup` or
   `coven approve`, no remote command whose host is not written out), and a `guard.json` that is not
   committed makes the guard refuse every Bash and MCP call of a PM.
+- The server guard reads the words of a shell command, and some spellings of a closed path get
+  through: one glued to a short option; one with a space in it, quoted or escaped; one read after a
+  `cd` over a link and then up; one read after a `cd` into a folder with brackets or parentheses in
+  its name, or that goes through a folder with parentheses; a glob that climbs by matching `..`; and
+  a last name made of a bracket set and `*`, when it matches a link to a closed place.
+- The server guard refuses any path that goes by a process's own link, a harmless read included
+  (`ls -l /proc/123/cwd`, `readlink`, the Read tool). Write the folder's own path.
 - Approvals and the guard-on flow are not on OpenCode; they are planned for M3. Until then the
   manager follows the No guard flow: every `PROD-STEP` goes to the user, and the GM runs it after
   the user's yes.
