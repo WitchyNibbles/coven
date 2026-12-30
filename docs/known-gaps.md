@@ -125,10 +125,11 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
   command that reaches a secret file by a link, a relative read when the call's folder is already
   inside `.ssh`, and a search of a folder that has such a link further down.
 - The guards follow the links and `..` of a path they judge, but none sees all that decides where
-  it leads: a bind mount, another process that changes a link between the check and the
-  command, a `CDPATH` that is a shell variable and was not exported, or a variable that stands for
-  `..`. With an exported `CDPATH`, a project manager's push after a `cd` to a plain relative name is
-  not approved: write `cd ./name`.
+  it leads: a bind mount, a second name the system gives the root folder (WSL, macOS), a link or a
+  folder that changes between the check and the command, by the command's own earlier steps too, or
+  a variable that stands for `..` or for `/proc`. Only the push check for project managers reads
+  `CDPATH`, and only an exported one: it then approves no push after a `cd` to a plain relative name
+  (write `cd ./name`). The production guard and OpenCode's guard judge a `cd` without it.
 - The memory store's pre-commit hook refuses a short list of token patterns. It does not find every
   secret, and it does not stop a PM that commits with the hook removed. A PM is told to send facts
   to the GM instead of writing them.
@@ -240,6 +241,9 @@ store and the approvals in it.
   through `${CLAUDE_CONFIG_DIR:-...}`; so is a write of any other file there
   (`${CODEX_HOME:-$HOME/.codex}/notes.md`).
 - Harmless lines refused because of where a path may lead:
+  - the most common one: inline Python that names a process's folder, or a script or a test with such
+    a name that a heredoc writes and the same call runs. Write the script with the Write tool and run
+    it in its own Bash call;
   - a word that goes by a process's own link, given to a program the guard does not know as a reader
     (`mytool --stat /proc/123/root/etc/os-release > /tmp/x`, also with no redirect). Write the
     file's own path (`/etc/os-release`), or read it with `cat`;

@@ -6,13 +6,13 @@
   included. The deny-secrets hook refuses a read of either: each holds a token that starts sessions
   in your name. Another project's `auth.json` stays readable unless the command also names a Codex
   home or runs inside one. [What still gets through](docs/known-gaps.md).
-- Every guard hook now judges a path where it really leads: the production guard, the push check for
-  project managers, deny-secrets, OpenCode's server guard and the gate for Codex. A project manager's
-  write or push by a running process's folder (`/proc/<pid>/cwd`, `/dev/fd/...`), or by a link to
-  one, is refused, and so is any session's Write or Edit, and on OpenCode any read: write the
-  folder's own path. The production guard also judges a file glued to a short option (`-oFILE`) and
-  one that `tee` writes behind `env` or `timeout`. Read, Grep and Glob no longer reach a `.env` file
-  or the `.ssh` folder by a link. [What still gets through](docs/known-gaps.md).
+- The guard hooks now also judge a path by where its links lead: the production guard, the push check
+  for project managers, deny-secrets, OpenCode's server guard and the gate for Codex. A project
+  manager's write or push by a running process's folder (`/proc/<pid>/cwd`, `/dev/fd/...`), or by a
+  link to one, is refused, and so is any session's Write or Edit, and on OpenCode any read: write
+  the folder's own path. The production guard also judges a file glued to a short option (`-oFILE`)
+  and one that `tee` writes behind `env` or `timeout`. Read, Grep and Glob refuse a path that leads
+  to a `.env` file or the `.ssh` folder by a link. [What still gets through](docs/known-gaps.md).
 - Managers can take a reasoned recommendation within the task when a revert undoes its effects
   and it touches no production, sends nothing outside the machine and deletes no data. Business
   rules, known defects and conflicting readings of the task still come to you. The general
