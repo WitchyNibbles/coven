@@ -3211,12 +3211,16 @@ def test_a_glob_that_opens_a_closed_folder_stays_closed(near_home: World, comman
         "cd src && cat .*/to-cwd/x",
         "cd src && cat .*/*/x",
         "cat 'end$/x'",
+        "cat '[...all]/x'",
+        "cat 'pages/[:id]/to-cwd/x'",
+        "cd 'pages/[:id]' && cat to-cwd/x",
     ],
 )
 def test_a_glob_that_goes_by_a_process_link_stays_closed(world: World, command: str) -> None:
     project = world.other / "app"
     touch(project / "src" / "a.py")
-    for name in ("to-cwd", ".to-cwd", "end$"):
+    touch(project / "pages" / "[:id]" / "a.py")
+    for name in ("to-cwd", ".to-cwd", "end$", "[...all]", "pages/[:id]/to-cwd"):
         (project / name).symlink_to("/proc/self/cwd")
     said = world.call("Bash", "command", command, cwd=project)
     assert said is not None

@@ -569,22 +569,26 @@ class View:
         return self._read_roots if mode is Mode.READ else self._written_roots
 
 
-def _end_of_line_marks_read(candidate: str) -> str:
-    """The candidate with a character no name holds for each `$` that starts no variable (`*$/`, a
-    regular expression), which the walk would read as any text; a name on the disk keeps its own."""
-
-    def read(mark: re.Match[str]) -> str:
-        end = mark.end()
-        there = end < _path_walk().LONGEST_OPENED and os.path.lexists(candidate[:end])
-        return "$" if there else NOT_IN_A_NAME
-
-    return END_OF_LINE_MARK.sub(read, candidate)
+def _marks_read(candidate: str) -> str:
+    """The candidate with each mark that the walk would read as any text, and a shell would not,
+    spelled so that the walk does not either. A component that is on the disk (`[...all]`, a folder
+    of a web project) stays as written."""
+    parts = candidate.split("/")
+    end = -1
+    for at, part in enumerate(parts):
+        end += 1 + len(part)
+        read = _slices_read(END_OF_LINE_MARK.sub(NOT_IN_A_NAME, part))
+        if read == part:
+            continue
+        if end >= _path_walk().LONGEST_OPENED or not os.path.lexists(candidate[:end]):
+            parts[at] = read
+    return "/".join(parts)
 
 
 def _slices_read(part: str) -> str:
     """A component with a character no name holds after each `[` of `[:`, `[.` or `[=` that starts a
-    set and no class by name (`t[:40]`, `[.number`). The walk would read those as any text; a shell
-    reads a class only inside a set, and closed: `[[:alpha:]]`."""
+    set and no class by name (`t[:40]`, `[.number`): a shell reads a class only inside a set, and
+    closed: `[[:alpha:]]`."""
     first = part.find("[")
     closed = {mark: part.rfind(f"{mark}]") for mark in ":.="}
 
@@ -620,7 +624,7 @@ def _places_to_judge(candidate: str, bases: Sequence[Path], cwd: Path) -> list[P
     no_name = alone and NO_LITERAL.fullmatch(name)
     if word == candidate and (no_name or (alone and _path_walk().EXPANSION.search(name))):
         return []
-    read = "/".join(map(_slices_read, _end_of_line_marks_read(candidate).split("/")))
+    read = _marks_read(candidate)
     places = _walked(read, cwd)
     if no_name:
         return []
