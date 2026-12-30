@@ -1243,7 +1243,7 @@ def _git_folders(args: Sequence[Word]) -> int:
     return count
 
 
-def _is_gh_action(words: Sequence[Word], actions: frozenset[str]) -> bool:
+def is_gh_action(words: Sequence[Word], actions: frozenset[str]) -> bool:
     """Whether the command is `gh pr|issue|release <action>` with one of `actions`."""
     return (
         len(words) > 2
@@ -1263,7 +1263,7 @@ def _message_command(
     subcommand = _git_subcommand(words)
     if subcommand is not None and words[subcommand].value in git_commands:
         return GIT_MESSAGE, words[subcommand + 1 :]
-    return (GH_MESSAGE, words[3:]) if _is_gh_action(words, gh_actions) else None
+    return (GH_MESSAGE, words[3:]) if is_gh_action(words, gh_actions) else None
 
 
 def _pattern_words(words: Sequence[Word]) -> list[Word]:
@@ -1638,7 +1638,7 @@ def _is_inert(words: Sequence[Word]) -> bool:
         return not any(_runs_a_command(word.value, COMMAND_OPTIONS[name]) for word in words[1:])
     if name == "git":
         return _git_is_inert(words)
-    return _is_gh_action(words, CODE_GH_ACTIONS)
+    return is_gh_action(words, CODE_GH_ACTIONS)
 
 
 def _text_words(words: Sequence[Word]) -> list[Word]:

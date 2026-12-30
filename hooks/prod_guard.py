@@ -597,6 +597,14 @@ GLOB_CHARS = frozenset("*?[")
 GLUED_PATH = re.compile(r"-[A-Za-z0-9]{2,}([/~$.].*)", re.DOTALL)
 # The git commands whose `-S` and `-G` take a text to look for in the changes.
 PICKAXE_COMMANDS = frozenset({"log", "diff", "show"})
+# The options of git before its subcommand that `_glued_text_option` reads past, and how many words
+# each takes; the options of `git stash push` without a value.
+GIT_LEADING_OPTIONS = {"-C": 2, "-c": 2, "--no-pager": 1}
+STASH_PUSH_LETTERS = "Sakpqu"
+# The options that name the folder a command runs in (`env -C`, `sudo -D`, `make --directory`).
+FOLDER_OPTIONS = frozenset({"-C", "-D", "--chdir", "--directory"})
+# What may end a `cd` before the next command: a subshell, `||`, a pipe, the background.
+PASSING_CD = re.compile(r"[)|]|(?<![&>])&(?![&>])")
 # One unit of a glob: a `[...]` class, a backslash escape, or any other character.
 GLOB_UNIT = re.compile(r"\[[!^]?\]?[^\]]*\]|\\.|.", re.DOTALL)
 # A bracket set the shell reads and fnmatch does not: a negated one (`[^`) or one with a class by name.
@@ -4608,6 +4616,63 @@ def _glued_names_zone(
     )
 
 
+def _clustered_names(words: Iterable[str], zone: _Zone) -> list[str]:
+    """The relative values glued behind several option letters that start with a name on the way to
+    the zone (`coven/x` of `-sSLocoven/x`): the letters before one do not tell where it starts."""
+    places = {place for root in zone.roots for place in (str(root), os.path.realpath(root))}
+    names = {part for place in places for part in Path(place).parts}
+    found: dict[str, None] = {}
+    for word in words:
+        if not word.startswith("-") or GLOB_CHARS.intersection(word):
+            continue
+        first = word.partition("/")[0]
+        for name in names:
+            at = len(first) - len(name)
+            if at > 2 and first.endswith(name) and first[1:at].isalnum():
+                found[word[at:]] = None
+    return list(found)
+
+
+def _clusters_reach(text: str, glob_text: str, cwd: str, zone: _Zone, *, known: bool) -> bool:
+    """Whether a value of `_clustered_names` leads into the zone from a folder its command may run
+    in. The name alone is no sign, since any letters may end in it; only where the folder cannot be
+    told is the value judged as one glued to a single letter is. A search pattern or a message is
+    no path (`_glued_text_spans`)."""
+    folders: list[str | None] = [cwd if known else None]
+    judged = _blank(text, _glued_text_spans(text)).replace(LINE_CONTINUATION, "")
+    passing = PASSING_CD.search(judged) is not None
+    for segment, step in zip(COMMAND_SPLIT.split(judged), _write_targets(judged), strict=True):
+        words = _words_of(segment)
+        if names := _clustered_names(words, zone):
+            for folder in (*folders, *_folders_by_option(words, folders[-1])):
+                if folder is None:
+                    if _glued_names_zone(names, glob_text, cwd, zone, moved=True):
+                        return True
+                elif any(
+                    _in_zone(_resolve(name, folder), zone) or _walks_in(name, folder, zone)
+                    for name in names
+                ):
+                    return True
+        if step.moves:
+            moved = _after_pinned_cd(folders[-1], step.folder)
+            # a folder off the way to the zone is dropped: the list stays short in a long text
+            stays = [
+                folder
+                for folder in folders
+                if folder != moved and (folder is None or _is_root_or_parent(folder, zone))
+            ]
+            folders = [*stays, moved] if passing else [moved]
+    return False
+
+
+def _folders_by_option(words: Sequence[str], current: str | None) -> list[str | None]:
+    """The folders a command's own options may run it in (FOLDER_OPTIONS), read from `current`.
+    The words are split at `=` (`_words_of`), so `--chdir=x` is two."""
+    named = [after for option, after in itertools.pairwise(words) if option in FOLDER_OPTIONS]
+    named += [word[2:] for word in words if word.startswith("-C") and len(word) > 2]
+    return [_after_pinned_cd(current, folder) for folder in named if folder != "-"]
+
+
 def _glued_text_spans(text: str) -> list[tuple[int, int]]:
     """Where in a text the options are that hold a search pattern or a message glued on
     (`_glued_text_option`), behind the wrappers the guard reads past too. Empty when the scanner
@@ -4615,6 +4680,8 @@ def _glued_text_spans(text: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     for each in _scanned_commands(_scannable(text)) or []:
         words = _unwrapped(_proper_words(each.words))
+        while len(words) > 1 and words[0].value in ("sudo", "xargs") and words[1].raw[:1] != "-":
+            words = _unwrapped(words[1:])
         option = _glued_text_option(words)
         if option is not None:
             spans += [
@@ -4631,9 +4698,16 @@ def _glued_text_option(words: Sequence[_ShellWord]) -> re.Pattern[str] | None:
     name = words[0].value if words else None
     if name in shell_words.SEARCH_LETTERS:
         return _text_after(shell_words.SEARCH_LETTERS[name], "e")
-    if name == "gh":
+    if name == "gh" and shell_words.is_gh_action(words, shell_words.GH_ACTIONS):
         return _text_after((), "btn")
-    subcommand = (_git_parts(words) or (None, None))[1]
+    if name != "git":
+        return None
+    at = 1
+    while at < len(words) and (taken := GIT_LEADING_OPTIONS.get(words[at].value or "")):
+        at += taken
+    subcommand, *after = [word.value for word in words[at : at + 2]] or [None]
+    if subcommand == "stash" and after == ["push"]:
+        return _text_after(STASH_PUSH_LETTERS, "m")
     if subcommand == "grep":
         return _text_after(shell_words.GIT_GREP_LETTERS, "e")
     if subcommand in shell_words.GIT_MESSAGE_COMMANDS:
@@ -4823,6 +4897,10 @@ def _expanded_text_reaches(text: str, where: _Where, zone: _Zone, *, glob_text: 
     if any(_in_zone(_resolve(word, cwd), zone) or _walks_in(word, cwd, zone) for word in words):
         return True
     if _glued_reaches(text, glob_text, cwd, zone, moved=cwd_moves):
+        return True
+    if _clustered_names(words, zone) and _clusters_reach(
+        text, glob_text, cwd, zone, known=cwd_known
+    ):
         return True
     if _counts_links(zone) and _joined_by_process(text, cwd, zone):
         return True

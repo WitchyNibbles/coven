@@ -11155,6 +11155,10 @@ LONG_COMMANDS = {
     "for-loops": "; ".join(
         f"for v{at} in a b; do ls d/some-longer-name/$v{at}; done" for at in range(400)
     ),
+    "clusters-in-subshells": "; ".join(
+        f"(cd d/some-longer-name/{at} && mytool -Iinc{at}codex/some-longer-name)"
+        for at in range(300)
+    ),
 }
 
 
@@ -11542,23 +11546,111 @@ CLUSTERED_OPTIONS: dict[str, str] = {
     "tar": "tar -czf{F} /tmp/a",
     "unknown-tool": "mytool -abc{F}",
 }
+# Protected paths as named from a folder above them, and that folder.
+RELATIVE_PLACES: list[tuple[str, str]] = [
+    ("coven/config.json", "{H}/.config"),
+    ("hooks.json", "{H}/.codex"),
+    ("settings.json", "{C}"),
+    ("plugins/x", "{C}"),
+    ("codex/requirements.toml", "/etc"),
+    ("etc/codex/requirements.toml", "/"),
+]
 
 
 @pytest.mark.parametrize("option", CLUSTERED_OPTIONS)
 def test_a_protected_path_glued_behind_several_option_letters_is_refused(
     store: Path, option: str
 ) -> None:
-    absolute = [path for path, cwd in GLUED_PLACES.values() if cwd == "/tmp"]
     homes = ["$HOME/.claude/x.md", "${HOME}/.claude/x.md", "~/.claude/x.md", "~/coven-memory/x"]
-    programs = [
-        CLUSTERED_OPTIONS[option].replace("{F}", pinned(path)) for path in (*absolute, *homes)
+    places = [*GLUED_PLACES.values(), *RELATIVE_PLACES, *((path, "/tmp") for path in homes)]
+    passed = [
+        command
+        for path, cwd in places
+        for command in allowed_commands(
+            store,
+            [
+                wrapper.replace("{}", CLUSTERED_OPTIONS[option].replace("{F}", pinned(path)))
+                for wrapper in (READ_PAST | OTHER_WRAPPERS).values()
+            ],
+            pinned(cwd),
+        )
     ]
+    assert passed == []
+
+
+@pytest.mark.parametrize("option", CLUSTERED_OPTIONS)
+@pytest.mark.parametrize(
+    "line",
+    [
+        "cd {D} && {}",
+        "cd {D}; {}",
+        "cd {D} || exit 1; {}",
+        "pushd {D} && {}",
+        "cd {D} && (cd /srv && ls); {}",
+        "cd /srv && cd {D} && {}",
+        "(cd {D} && {})",
+        "env -C {D} {}",
+        "sudo -D {D} {}",
+        "env --chdir={D} \\\n {}",
+        "sh -c 'cd {D} && {}'",
+    ],
+)
+def test_a_relative_protected_name_behind_several_option_letters_after_a_cd_is_refused(
+    store: Path, line: str, option: str
+) -> None:
+    places = [("coven-memory/x", "{H}"), *RELATIVE_PLACES]
     commands = [
-        wrapper.replace("{}", program)
-        for program in programs
-        for wrapper in (READ_PAST | OTHER_WRAPPERS).values()
+        line.replace("{D}", pinned(folder)).replace(
+            "{}", CLUSTERED_OPTIONS[option].replace("{F}", pinned(path))
+        )
+        for path, folder in places
+        if folder != "/"  # an absolute path's own parts: judged from the session's folder above
     ]
     assert allowed_commands(store, commands) == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd ~ && wget -qOcoven-memory/x.md https://example.com/x",
+        "cd && wget -qOcoven-memory/x.md https://example.com/x",
+        "cd /etc && curl -sSLocodex/requirements.toml https://example.com/x",
+        "cd ~/.config && curl -sSLocoven/config.json https://example.com/x",
+        "cd ~/.config && curl -sSLo'coven/config.json' https://example.com/x",
+        'cd "$X" && wget -qOcoven-memory/x.md https://example.com/x',
+        "cd /srv/app/.claude && curl -sSLosettings.json https://example.com/x",
+        "cd / && curl -sSLoetc/codex/requirements.toml https://example.com/x",
+    ],
+)
+def test_a_relative_protected_name_glued_behind_letters_is_refused(
+    store: Path, command: str
+) -> None:
+    assert allowed_commands(store, [command]) == []
+
+
+@pytest.mark.parametrize("cwd", ["/tmp", "{H}/proj"])
+def test_letters_that_end_in_a_protected_name_are_no_path_from_another_folder(
+    store: Path, cwd: str
+) -> None:
+    commands = [
+        "gcc -Icodex a.c",
+        "gcc -Iinccodex -DWITHcoven a.c",
+        "curl -sSLocodex/x https://example.com/x",
+        "curl -sSLocoven/config.json https://example.com/x",
+        "curl -sSLosettings.json https://example.com/x",
+        "wget -qOcoven-memory/x.md https://example.com/x",
+        "cd src && wget -qOcoven-memory/x.md https://example.com/x",
+        "cd src && curl -sSLocodex/x https://example.com/x",
+        "cd /etc/ssl && tar -tzfcodex/x.tgz",
+        "cd ~ && tar -czfcoven-memory.tgz docs",
+        "cd ~ && wget -qOcoven-memory-notes/x.md https://example.com/x",
+        "cd ~/.config && gcc -Iinccovenant/a a.c",
+        "ls ~ && wget -qOcoven-memory/x.md https://example.com/x",
+        "curl -C - -sSLocoven-memory/x https://example.com/x",
+        "cd ~ && grep -rnecoven-memory docs",
+        "cd ~/.config && git commit -amcoven",
+    ]
+    assert allowed_commands(store, commands, pinned(cwd)) == commands
 
 
 # A search pattern or a message is no path, glued to its option or not.
@@ -11578,6 +11670,15 @@ GLUED_TEXTS = [
     "LC_ALL=C grep -ecoven-memory a.txt",
     "timeout 5 grep -ecoven-memory a.txt",
     "cd ~/.config && grep -ecoven a.txt",
+    "gh issue comment 3 -bcoven-memory",
+    "gh release create v1 -ncoven-memory",
+    "ls | xargs grep -ecoven-memory",
+    "sudo grep -ecoven-memory a.txt",
+    "sudo timeout 5 grep -ecoven-memory a.txt",
+    "git stash push -mcoven-memory",
+    "git stash push -umcoven-memory",
+    "git -c a=b commit -mcoven-memory",
+    "git -C /srv/a -c a=b --no-pager log -Scoven-memory",
 ]
 
 
@@ -11597,6 +11698,17 @@ def test_a_text_glued_to_its_option_is_no_path(store: Path, command: str) -> Non
         "mytool -ecoven-memory/x",
         "grep -ecoven-memory a.txt; mytool -ocoven-memory/x",
         "git commit -mx && git archive -ocoven-memory/x HEAD",
+        # `gh` outside the actions that take a title, a body or notes
+        "gh api repos/a/b -tcoven-memory/x",
+        "gh run download 3 -ncoven-memory/x",
+        "gh pr list -bcoven-memory/x",
+        "gh mytool create -bcoven-memory/x",
+        "ls | xargs mytool -ecoven-memory/x",
+        "sudo grep -fcoven-memory/x a.txt",
+        "git stash push -mx --pathspec-from-file=coven-memory/x",
+        "git -c a=b commit -Fcoven-memory/x",
+        "git -c a=b archive -ocoven-memory/x HEAD",
+        "cd ~ && grep -rnecoven-memory docs; wget -qOcoven-memory/x https://example.com/x",
     ],
 )
 def test_a_file_glued_to_an_option_is_refused_beside_a_glued_text(
