@@ -97,12 +97,22 @@ def patch_paths(text: str) -> list[str]:
 
 
 def written(path: str, cwd: str) -> tuple[str, ...]:
-    """The file Codex opens for `path`, and where links lead from there when that is elsewhere."""
+    """The file Codex opens for `path`, and each other file it may be: where links lead from there,
+    the path as given, and where the kernel opens that (path_walk.places). Every component is a
+    name, none a pattern."""
+    import path_walk
+
     joined = os.path.join(cwd, path)
     if CONTROL.search(joined):  # Codex drops some of them: `a<newline>b` is the file `ab`
         raise UnreadableCallError(f"a control character in the path {joined!r}")
     named = os.path.normpath(joined)
-    return tuple(dict.fromkeys((named, os.path.realpath(named))))
+    # The walk reads patterns in its path, and none in its folder.
+    walk = ("", joined) if path_walk.PATTERN.search(path) else (path, cwd)
+    places = path_walk.places(*walk)
+    if not places:
+        raise UnreadableCallError("a path that cannot be followed")
+    opened = sorted(place.path for place in places)
+    return tuple(dict.fromkeys((named, os.path.realpath(named), joined, *opened)))
 
 
 def _runs_a_patch(command: str) -> bool:
