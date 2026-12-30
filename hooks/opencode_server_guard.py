@@ -47,14 +47,19 @@ What it refuses:
   `.claude/worktrees/` folder; from a working folder in coven's checkout, a line runs only when it
   only reads, adds (or lists) a worktree under `.claude/worktrees/`, or first moves into one the
   way a line moves out of a folder that holds the profile (it is then judged from the worktree);
+- a path or a working folder that goes by a process's own link (`/proc/<pid>/cwd`,
+  `/proc/<pid>/root`, `/dev/fd/<n>/...`, or a link to one), to read or to write: it leads
+  elsewhere for this hook than for the command, so the text says to write the folder's own path.
+  So is one that costs too much to follow, and a `cd` by a glob that leads into /proc;
 - a command substitution (`$(...)`, backticks) that builds a program name, a path or a `cd`
   target, because what it prints is not seen: the text says to inline the substitution or write
   the path literally (a quoted heredoc body is literal text, not read for this);
 - `coven opencode` with anything but `doctor` or `--help`, and a pipe into a shell.
 
 Paths are judged after `~`, `$HOME`, variables set on the same line, `..`, globs, braces, quote
-removal and symbolic links (`Path.resolve`), against the payload's `cwd` (or the shell's
-`workdir`) and every folder a `cd` of the line moves to. Shell text is read twice: as words (the
+removal and symbolic links (`Path.resolve`, and path_walk.py, without which every call that is not
+a WebFetch is refused), against the payload's `cwd` (or the shell's `workdir`) and every folder a
+`cd` of the line moves to. Shell text is read twice: as words (the
 shell_words scanner, through nested `bash -c`, `eval`, `find -exec` and `$(...)`), and as plain
 text with its quotes removed, whose every word is also tried as a path. This is a guard for a
 model that follows its role, not a sandbox: a script that builds a path at run time is not seen.
@@ -78,6 +83,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from functools import cached_property
 from pathlib import Path
+from types import ModuleType
 from typing import Any, NoReturn, Protocol, Self
 
 # `-I` leaves this folder off sys.path, so put it there for hook_support, the one module found so.
@@ -216,6 +222,30 @@ def _resolve(text: str, base: Path) -> Path | None:
     return found
 
 
+PROCESS_LINK_RULE = (
+    "a path that goes by a process's own link (its folder, its root, a file it holds open), or that"
+    " cannot be followed, is closed; write the folder's own path"
+)
+
+
+def _path_walk() -> ModuleType:
+    module: ModuleType = hook_support.sibling("path_walk")
+    return module
+
+
+def _walked(path: str, folder: Path) -> list[Path]:
+    """Where the kernel may open `path`, read from `folder` (path_walk.places), without the places
+    that still hold a pattern; empty for a text that cannot be a file name. Raises RefusedError
+    when that depends on the process that opens it, which is this hook here and another one when
+    the call runs, or when it cannot be told."""
+    walk = _path_walk()
+    found = walk.places(path, str(folder))
+    too_long = not found and len(path.encode(errors="replace")) > walk.LONGEST_WORD
+    if too_long or any(place.by_process for place in found):
+        raise RefusedError(PROCESS_LINK_RULE)
+    return [Path(place.path) for place in found if not walk.PATTERN.search(place.path)]
+
+
 def _folder_of(word: str, cwd: Path) -> Path | None:
     """The real path a word names from `cwd`, `~` read as the shell reads it."""
     return _resolve(_tilde(word, cwd), cwd)
@@ -291,6 +321,9 @@ SHELL_ONLY_VARIABLES = frozenset({"OLDPWD"})
 # A glob bracket that bash reads differently from Python: `[^x]`, `[!x]`, `[[:alpha:]]`, `[[.x.]]`.
 BRACKET_CLASS = re.compile(r"\[[\^!]|\[\[[:.=]")
 GLOB_MARKS = "*?["
+# A pattern with no literal character, a regular expression as a rule: `[^,]*`, `.*`, `[a-z]+`. It
+# never goes back over what it has read: a long run of `[]` would take for ever.
+NO_LITERAL = re.compile(r"(?:\[[!^]?+\]?+[^\]]*+\]|[*?+.^|\\])++")
 ENVIRON_TEXT = re.compile(r"/proc\b[^\s;|&<>()]*\benviron\b")
 LOOPBACK_PORT = re.compile(
     r"(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[?::1?\]?)\s*[: ]\s*\d+", re.IGNORECASE
@@ -531,10 +564,21 @@ class View:
         return self._read_roots if mode is Mode.READ else self._written_roots
 
 
+def _names_no_file(candidate: str, bases: Sequence[Path]) -> bool:
+    """Whether a candidate is a word with no folder that says no name of a file: it holds a
+    variable the guard cannot read, or it is a pattern with no literal character. The walk would
+    take either for every link of the folder it is read from."""
+    folder, name = os.path.split(candidate)
+    if not (NO_LITERAL.fullmatch(name) or _path_walk().EXPANSION.search(name)):
+        return False
+    return Path(folder) in bases
+
+
 def check_word(word: str, bases: Sequence[Path], view: View, mode: Mode) -> None:
     """Raise RefusedError when the word, as a path from any of the folders, is closed to the
-    mode."""
+    mode, or goes by a process's own link."""
     for candidate in _candidates(word, bases, view.cwd, view.names):
+        walked = [] if _names_no_file(candidate, bases) else _walked(candidate, view.cwd)
         if any(mark in candidate for mark in GLOB_MARKS):
             # The folder a glob starts in is not read; what it matches is.
             first = min(candidate.index(mark) for mark in GLOB_MARKS if mark in candidate)
@@ -550,10 +594,15 @@ def check_word(word: str, bases: Sequence[Path], view: View, mode: Mode) -> None
                 rule = holds_closed_place(folder, view, mode)
                 if rule:
                     raise RefusedError(rule)
+            # A glob stands for files that are there; the walk reads the brackets as bash does. A
+            # folder above the glob's own is what `.*` (a regular expression, often) climbs to.
+            walked = [
+                path for path in walked if os.path.lexists(path) and not folder.is_relative_to(path)
+            ]
         else:
             resolved = _resolve(candidate, view.cwd)
             found = [] if resolved is None else [resolved]
-        for path in found:
+        for path in dict.fromkeys((*found, *walked)):
             rule = hit(path, view.scope, mode, coven_open=view.coven_open)
             if not rule:
                 rule = holds_closed_place(path, view, mode)
@@ -622,6 +671,12 @@ def _moves(quoting: Quoting, cwd: Path, names: Names, scope: Scope) -> Moves:
                 # bash runs a bare `cd` for an unset variable, so home is one place it goes.
                 unknown, moved = True, home
             elif any(mark in expanded for mark in GLOB_MARKS):
+                # The folder is not followed, so a later word could not be read from it.
+                if any(place.in_proc for place in _path_walk().places(expanded, str(here))):
+                    raise RefusedError(
+                        "a `cd` by a glob that leads into /proc is closed; write the folder's own"
+                        " path"
+                    )
                 continue
             else:
                 moved = _resolve(expanded, here)
@@ -1834,10 +1889,12 @@ def _directory(payload: Mapping[str, object], tool_input: Mapping[str, object]) 
     cwd = payload.get("cwd")
     if not isinstance(cwd, str) or not cwd:
         raise RefusedError("the working directory of this call cannot be read")
+    _walked(cwd, Path("/"))
     base = _real(Path(cwd))
     workdir = _text(tool_input, "workdir")
     if workdir is None:
         return base
+    _walked(workdir, base)
     moved = _resolve(workdir, base)
     if moved is None:
         raise RefusedError("the working directory of this call cannot be read")
