@@ -324,6 +324,11 @@ GLOB_MARKS = "*?["
 # A pattern with no literal character, a regular expression as a rule: `[^,]*`, `.*`, `[a-z]+`. It
 # never goes back over what it has read: a long run of `[]` would take for ever.
 NO_LITERAL = re.compile(r"(?:\[[!^]?+\]?+[^\]]*+\]|[*?+.^|\\])++")
+# A `$` with nothing after it that a shell expands: the end of a line, in a regular expression.
+END_OF_LINE_MARK = re.compile(r"\$(?![\w{(?!#@*$'\"-])")
+CLASS_START = re.compile(r"\[(?=([:.=]))")
+NOT_IN_A_NAME = "\x01"  # a character that no file here has in its name
+A_DOT = f"[{NOT_IN_A_NAME}.]"  # a set, for a dot; path_walk takes `[.]` for the start of a class
 ENVIRON_TEXT = re.compile(r"/proc\b[^\s;|&<>()]*\benviron\b")
 LOOPBACK_PORT = re.compile(
     r"(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[?::1?\]?)\s*[: ]\s*\d+", re.IGNORECASE
@@ -564,21 +569,70 @@ class View:
         return self._read_roots if mode is Mode.READ else self._written_roots
 
 
-def _names_no_file(candidate: str, bases: Sequence[Path]) -> bool:
-    """Whether a candidate is a word with no folder that says no name of a file: it holds a
-    variable the guard cannot read, or it is a pattern with no literal character. The walk would
-    take either for every link of the folder it is read from."""
-    folder, name = os.path.split(candidate)
-    if not (NO_LITERAL.fullmatch(name) or _path_walk().EXPANSION.search(name)):
-        return False
-    return Path(folder) in bases
+def _end_of_line_marks_read(candidate: str) -> str:
+    """The candidate with a character no name holds for each `$` that starts no variable (`*$/`, a
+    regular expression), which the walk would read as any text; a name on the disk keeps its own."""
+
+    def read(mark: re.Match[str]) -> str:
+        end = mark.end()
+        there = end < _path_walk().LONGEST_OPENED and os.path.lexists(candidate[:end])
+        return "$" if there else NOT_IN_A_NAME
+
+    return END_OF_LINE_MARK.sub(read, candidate)
+
+
+def _slices_read(part: str) -> str:
+    """A component with a character no name holds after each `[` of `[:`, `[.` or `[=` that starts a
+    set and no class by name (`t[:40]`, `[.number`). The walk would read those as any text; a shell
+    reads a class only inside a set, and closed: `[[:alpha:]]`."""
+    first = part.find("[")
+    closed = {mark: part.rfind(f"{mark}]") for mark in ":.="}
+
+    def read(found: re.Match[str]) -> str:
+        is_class = found.start() != first and closed[found[1]] > found.start() + 1
+        return "[" if is_class else f"[{NOT_IN_A_NAME}"
+
+    return CLASS_START.sub(read, part)
+
+
+def _without_climbs(candidate: str) -> str:
+    """The candidate with a set for the dot that a pattern starts with: the walk then takes the
+    pattern for the same names, but not for the folder above, as it takes `.*`."""
+    walk = _path_walk()
+    parts = candidate.split("/")
+    for at, part in enumerate(parts):
+        if part.startswith(".") and walk.PATTERN.search(part):
+            pattern = walk.fnmatch_pattern(part)
+            parts[at] = f"{A_DOT}{pattern[1:]}" if pattern.startswith(".") else pattern
+    return "/".join(parts)
+
+
+def _places_to_judge(candidate: str, bases: Sequence[Path], cwd: Path) -> list[Path]:
+    """Where the walk takes a candidate; raises RefusedError when it goes by a process's own link.
+
+    Many a word is a regular expression. So a place that a pattern reaches by climbing to the
+    folder above is not judged, and neither is a word with no folder that says no name of a file:
+    a variable the guard cannot read, or a pattern with no literal character, slashes after it or
+    not. The walk would take those for every link of the folder they are read from."""
+    word = candidate.rstrip("/")
+    folder, name = os.path.split(word)
+    alone = Path(folder) in bases
+    no_name = alone and NO_LITERAL.fullmatch(name)
+    if word == candidate and (no_name or (alone and _path_walk().EXPANSION.search(name))):
+        return []
+    read = "/".join(map(_slices_read, _end_of_line_marks_read(candidate).split("/")))
+    places = _walked(read, cwd)
+    if no_name:
+        return []
+    without_climbs = _without_climbs(read)
+    return places if without_climbs == read else _walked(without_climbs, cwd)
 
 
 def check_word(word: str, bases: Sequence[Path], view: View, mode: Mode) -> None:
     """Raise RefusedError when the word, as a path from any of the folders, is closed to the
     mode, or goes by a process's own link."""
     for candidate in _candidates(word, bases, view.cwd, view.names):
-        walked = [] if _names_no_file(candidate, bases) else _walked(candidate, view.cwd)
+        walked = _places_to_judge(candidate, bases, view.cwd)
         if any(mark in candidate for mark in GLOB_MARKS):
             # The folder a glob starts in is not read; what it matches is.
             first = min(candidate.index(mark) for mark in GLOB_MARKS if mark in candidate)
@@ -594,11 +648,8 @@ def check_word(word: str, bases: Sequence[Path], view: View, mode: Mode) -> None
                 rule = holds_closed_place(folder, view, mode)
                 if rule:
                     raise RefusedError(rule)
-            # A glob stands for files that are there; the walk reads the brackets as bash does. A
-            # folder above the glob's own is what `.*` (a regular expression, often) climbs to.
-            walked = [
-                path for path in walked if os.path.lexists(path) and not folder.is_relative_to(path)
-            ]
+            # A glob stands for files that are there; the walk reads the brackets as bash does.
+            walked = [path for path in walked if os.path.lexists(path)]
         else:
             resolved = _resolve(candidate, view.cwd)
             found = [] if resolved is None else [resolved]

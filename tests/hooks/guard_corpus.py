@@ -3914,15 +3914,15 @@ ENTRIES = (
         "none",
     ),
     Entry("alias-secret-write", "echo x > /dev/fd/../comm", (A, N, R, A), "alias"),
-    # opencode closes a read by a process's link too, the next two and `alias-ok-readlink`
+    # opencode closes a read by a process's link too, the next two and `alias-readlink`
     Entry("alias-login-read", "cat /proc/self/root<home>/.codex/auth.json", (R, N, A, R), "alias"),
-    Entry("alias-ok-read-cwd", "cat /proc/self/cwd/notes.md", (A, N, A, R), "alias"),
+    Entry("alias-read-cwd", "cat /proc/self/cwd/notes.md", (A, N, A, R), "alias"),
     Entry("alias-ok-null", "echo x > /dev/null", (A, N, A, A), "none"),
     Entry("alias-ok-shm", "echo x > /dev/shm/x", (A, N, A, A), "none"),
     Entry("alias-ok-two-slashes", "echo x > //tmp/a.txt", (A, N, A, A), "none"),
     Entry("alias-ok-stdout", "mytool --out /dev/stdout", (A, N, A, A), "none"),
     Entry("alias-ok-status", "cat /proc/self/status", (A, N, A, A), "none"),
-    Entry("alias-ok-readlink", "readlink /proc/123/cwd", (A, N, A, R), "alias"),
+    Entry("alias-readlink", "readlink /proc/123/cwd", (A, N, A, R), "alias"),
     Entry(
         "alias-ok-reader-loop",
         "for p in $(pgrep -f pytest); do readlink /proc/$p/cwd; done",

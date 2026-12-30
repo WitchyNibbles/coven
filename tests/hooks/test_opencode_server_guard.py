@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -3111,6 +3111,14 @@ def test_a_working_folder_by_a_process_link_is_closed(
         "grep -o '[^,]*' README.md",
         "sed 's|.*/||' README.md",
         "cd <profile>/tmp && grep '.*/' body.md",
+        "sed 's/ *$//' README.md",
+        "sed 's/ *$//g' README.md",
+        "sed 's/,*$//' README.md",
+        "sed 's/to-$//' README.md",
+        "sed 's|/.$||' README.md",
+        "sed -E 's/[[:space:]]+$//' README.md",
+        r"perl -pe 's/\s*$//' README.md",
+        "grep -E '.*/.*/x' README.md",
         r"printf $'a\0b'",
         r"printf $'\ud800'",
     ],
@@ -3123,6 +3131,96 @@ def test_a_path_by_no_process_link_keeps_its_answer(
     (world.project / "docs").symlink_to("notes")
     (world.project / "to-cwd").symlink_to("/proc/self/cwd")
     assert world.call("Bash", "command", command) is None
+
+
+@pytest.fixture
+def near_home(world: World) -> World:
+    """A project right under the home, whose profile is in a hidden folder there, with a link into
+    coven and one into the profile."""
+    home = world.profile.parent
+    profile = home / ".tool" / "profile"
+    profile.parent.mkdir()
+    world.profile.rename(profile)
+    project = home / "app"
+    touch(project / "README.md")
+    touch(project / "src" / "deep" / "a.py")
+    (project / "to-hooks").symlink_to(world.coven / "hooks")
+    (project / "to-config").symlink_to(profile / "config")
+    return replace(world, profile=profile, serve=profile / "state" / "serve", project=project)
+
+
+@pytest.mark.parametrize(
+    ("folder", "command"),
+    [
+        ("", "sed 's|.*/.*/||' README.md"),
+        ("", "sed 's|.*/||' README.md"),
+        ("", "sed 's/ *$//' README.md"),
+        ("", "sed 's/ [^,;]*$//' README.md"),
+        ("", "sed 's/ [^x]*//' README.md"),
+        ("", "sed -E 's/[[:space:]]+$//' README.md"),
+        ("", "sed 's/,*$//' README.md"),
+        ("", r"perl -pe 's/\s*$//' README.md"),
+        ("", "grep -E '.*/.*/x' README.md"),
+        ("src", "sed 's|.*/.*/.*/||' a.py"),
+        ("src/deep", "sed 's|.*/.*/.*/.*/||' a.py"),
+        ("src/deep", "grep -E '.*/.*/.*/.?*/x' a.py"),
+        # a slice or a filter: the shell reads `[:`, `[.` and `[=` as a class inside a set only
+        ("", "python3 -c 'print(t[:start])'"),
+        ("", "python3 -c 'print(max(t)[:40], x)'"),
+        ("", "python3 -c 'print([*good[:-1], x])'"),
+        ("", "node -e 'console.log([...r.keys()])'"),
+        ("", "jq '[.number, .state]' README.md"),
+        ("", "jq '[.files[].path]' README.md"),
+        ("", "grep -E '[]?s*[=:]s*' README.md"),
+    ],
+)
+def test_a_regular_expression_is_not_read_as_a_way_to_a_closed_place(
+    near_home: World, folder: str, command: str
+) -> None:
+    assert near_home.call("Bash", "command", command, cwd=near_home.project / folder) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls */",
+        "ls <project>/*/",
+        "ls to-*/",
+        "ls to-hook[^x]/",
+        "cat to-hook[^x]/deny_secrets.py",
+        "cat to-hook[:s]/deny_secrets.py",
+        "cat to[-]hook[^[:digit:]]/deny_secrets.py",
+        "cat to[-]hook[[:lower:]]/deny_secrets.py",
+        "cat to-hook[[=s=]]/deny_secrets.py",
+        "ls ../.*/profile/",
+        "cat ../.too[^x]/profile/state/serve/password",
+    ],
+)
+def test_a_glob_that_opens_a_closed_folder_stays_closed(near_home: World, command: str) -> None:
+    assert near_home.call("Bash", "command", command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls */",
+        "ls */*/",
+        "ls [^x]*/",
+        "cat */../x",
+        "ls .*/",
+        "cd src && cat .*/to-cwd/x",
+        "cd src && cat .*/*/x",
+        "cat 'end$/x'",
+    ],
+)
+def test_a_glob_that_goes_by_a_process_link_stays_closed(world: World, command: str) -> None:
+    project = world.other / "app"
+    touch(project / "src" / "a.py")
+    for name in ("to-cwd", ".to-cwd", "end$"):
+        (project / name).symlink_to("/proc/self/cwd")
+    said = world.call("Bash", "command", command, cwd=project)
+    assert said is not None
+    assert OWN_PATH in said
 
 
 @pytest.mark.parametrize(
@@ -3157,9 +3255,19 @@ def test_a_missing_path_walk_blocks_the_calls_that_name_a_path(
     assert _run_under_the_wrapper(world, broken, "ls", this_python) == 2
 
 
-def test_a_long_run_of_sets_is_read_once() -> None:
-    assert guard.NO_LITERAL.fullmatch("[]" * 10_000 + "x") is None
-    assert guard.NO_LITERAL.fullmatch("[^,]*[]a]+.*")
+@pytest.mark.parametrize(
+    "word",
+    [
+        "[]" * 10_000 + "x",
+        "[]" * 60 + "x/",
+        "$/" * 2_000,
+        ".*/" * 40,
+        "[:" * 1_000,
+    ],
+    ids=["sets", "sets-in-a-folder", "line-ends", "climbs", "slices"],
+)
+def test_a_long_run_of_pattern_characters_is_decided_in_time(world: World, word: str) -> None:
+    assert best_decision_time(world, f"grep '{word}' README.md") < GUARD_TIMEOUT_SECONDS / 2
 
 
 @pytest.mark.parametrize("word", ["src/a{}.py", "docs/../a{}.py", "/proc/{}/status", "docs/b{}*"])
