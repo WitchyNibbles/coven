@@ -11484,8 +11484,9 @@ def test_a_protected_path_glued_to_a_short_option_is_refused(
         "cd ~/.codex && mytool -ohooks.json",
         "cd ~/.claude && mytool -osettings.json",
         "cd /etc && mytool -ocodex/requirements.toml",
+        "cd ~ && mytool -abc.config/coven/config.json",
     ],
-    ids=["store", "config", "config-holder", "codex-settings", "settings", "codex-managed"],
+    ids=["store", "config", "config-holder", "codex-settings", "settings", "managed", "cluster"],
 )
 def test_a_protected_name_glued_to_a_short_option_after_a_cd_is_refused(
     store: Path, command: str
@@ -11510,5 +11511,145 @@ def test_a_harmless_value_glued_to_a_short_option_runs(store: Path, cwd: str) ->
         "mytool -o*",
         "cd ~/proj && cut -d. -f1 a.txt",
         "cd .. && gcc -I. -I.. a.c",
+        "curl -sSLo/srv/x https://example.com/x",
+        "wget -qO- https://example.com/x",
+        "sed -nes/a/b/p a.txt",
+        "tar -tzf/srv/a.tgz",
+        "head -n$N a.txt",
     ]
     assert allowed_commands(store, commands, pinned(cwd)) == commands
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd src && python3 - plugins -xr <<'E'\nx = 'a/.claude'\nE",
+        "cd src && python3 - coven -xr <<'E'\nx = 'a/.config'\nE",
+        "cd src && ls .config -oout && python3 - <<'E'\nx = 'coven/a'\nE",
+    ],
+)
+def test_words_apart_in_a_text_do_not_join_beside_an_innocent_glued_value(
+    store: Path, command: str
+) -> None:
+    assert allowed_commands(store, [command], pinned("{H}/proj")) == [command]
+
+
+# The last letter of the cluster takes the file; `$HOME` and `~` are how people write the places.
+CLUSTERED_OPTIONS: dict[str, str] = {
+    "wget": "wget -qO{F} https://example.com/x",
+    "curl": "curl -sSLo{F} https://example.com/x",
+    "sort": "sort -uo{F} /tmp/a",
+    "tar": "tar -czf{F} /tmp/a",
+    "unknown-tool": "mytool -abc{F}",
+}
+
+
+@pytest.mark.parametrize("option", CLUSTERED_OPTIONS)
+def test_a_protected_path_glued_behind_several_option_letters_is_refused(
+    store: Path, option: str
+) -> None:
+    absolute = [path for path, cwd in GLUED_PLACES.values() if cwd == "/tmp"]
+    homes = ["$HOME/.claude/x.md", "${HOME}/.claude/x.md", "~/.claude/x.md", "~/coven-memory/x"]
+    programs = [
+        CLUSTERED_OPTIONS[option].replace("{F}", pinned(path)) for path in (*absolute, *homes)
+    ]
+    commands = [
+        wrapper.replace("{}", program)
+        for program in programs
+        for wrapper in (READ_PAST | OTHER_WRAPPERS).values()
+    ]
+    assert allowed_commands(store, commands) == []
+
+
+# A search pattern or a message is no path, glued to its option or not.
+GLUED_TEXTS = [
+    "grep -ecoven-memory a.txt",
+    "grep -rnecoven-memory docs",
+    "grep -rne/etc/codex/x docs",
+    "rg -ecoven-memory docs",
+    "git grep -ecoven-memory",
+    "git commit -mcoven-memory",
+    "git commit -amcoven-memory",
+    "git -C /srv/a commit -mcoven-memory",
+    "git tag -a v1 -mcoven-memory",
+    "git log -Scoven-memory",
+    "git diff -G/etc/codex/x",
+    "gh pr create -tcoven-memory -bx",
+    "LC_ALL=C grep -ecoven-memory a.txt",
+    "timeout 5 grep -ecoven-memory a.txt",
+    "cd ~/.config && grep -ecoven a.txt",
+]
+
+
+@pytest.mark.parametrize("command", GLUED_TEXTS)
+def test_a_text_glued_to_its_option_is_no_path(store: Path, command: str) -> None:
+    assert allowed_commands(store, [command]) == [command]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -fcoven-memory/x a.txt",
+        "git commit -Fcoven-memory/x",
+        "git commit -F/etc/codex/x",
+        "git log --output=coven-memory/x",
+        "git log --output=/etc/codex/x",
+        "mytool -ecoven-memory/x",
+        "grep -ecoven-memory a.txt; mytool -ocoven-memory/x",
+        "git commit -mx && git archive -ocoven-memory/x HEAD",
+    ],
+)
+def test_a_file_glued_to_an_option_is_refused_beside_a_glued_text(
+    store: Path, command: str
+) -> None:
+    assert allowed_commands(store, [command]) == []
+
+
+# --- `sort` and `git` behind a wrapper: only an option names the file they write ---
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "LC_ALL=C sort ~/.claude/a.txt; mkdir /tmp/x",
+        "cd ~/.claude && LC_ALL=C sort ~/.claude/a.txt",
+        "timeout 5 sort -u ~/.claude/*.txt; mkdir /tmp/x",
+    ],
+)
+def test_a_wrapped_sort_that_reads_the_user_folder_runs(store: Path, command: str) -> None:
+    assert allowed_commands(store, [command]) == [command]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "LC_ALL=C sort -o ~/.claude/a.txt /tmp/a",
+        "LC_ALL=C sort -o ~/.claude/a.txt ~/.claude/a.txt",
+        "timeout 5 sort --output ~/.claude/a.txt /tmp/a",
+        "cat ~/.claude/a.txt | LC_ALL=C sort -o ~/s; sh ~/s",
+        "sort ~/.claude/a.txt; mkdir /tmp/x",  # refused without a wrapper, as ever
+        "cat ~/.claude/a.txt | /usr/bin/sort -o /tmp/x",
+    ],
+)
+def test_a_sort_that_may_write_beside_the_user_folder_is_refused(store: Path, command: str) -> None:
+    assert allowed_commands(store, [command]) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "files"),
+    [
+        ("sort -uo ~/a.txt b.txt", ["~/a.txt"]),
+        ("sort ~/a.txt", []),
+        ("git log --output=/tmp/s", ["/tmp/s"]),
+        ("git -C /srv/a diff --out ~/s", ["~/s"]),
+        ("git log ~/a.txt", []),
+    ],
+)
+@pytest.mark.parametrize("wrapper", ["timeout 5", "LC_ALL=C", "nice env -i"])
+def test_the_files_a_wrapped_sort_or_git_names_are_found(
+    line: str, files: list[str], wrapper: str
+) -> None:
+    # No answer of the guard shows git's: every line that needs them is refused for its git too.
+    commands = pg._scanned_commands(f"{wrapper} {line}")
+    words = pg._unwrapped(commands[0].words)
+    assert pg._files_by_argument(commands[0], words) == files

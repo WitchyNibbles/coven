@@ -592,6 +592,11 @@ LINE_CONTINUATION = "\\\n"
 # inside a word (\v, \x1c) and on a newline, which makes `--version` a second command.
 LINE_BLANKS = re.compile(r"[ \t]+")
 GLOB_CHARS = frozenset("*?[")
+# The path glued behind several short options (`-qO$HOME/x`): from the first character after the
+# letters that can start one.
+GLUED_PATH = re.compile(r"-[A-Za-z0-9]{2,}([/~$.].*)", re.DOTALL)
+# The git commands whose `-S` and `-G` take a text to look for in the changes.
+PICKAXE_COMMANDS = frozenset({"log", "diff", "show"})
 # One unit of a glob: a `[...]` class, a backslash escape, or any other character.
 GLOB_UNIT = re.compile(r"\[[!^]?\]?[^\]]*\]|\\.|.", re.DOTALL)
 # A bracket set the shell reads and fnmatch does not: a negated one (`[^`) or one with a class by name.
@@ -3440,11 +3445,9 @@ def _rooted_folder_may_hold(before: Sequence[str], zone: _Zone) -> bool:
 
 
 def _names_parent(words: Iterable[str], zone: _Zone) -> bool:
-    """Whether some word of the text, or a value glued to a short option (`_glued_names`), can name
-    a folder that holds the zone (`~/.config`), or the words can climb to one written from `/`
-    (`_climbs_to`)."""
+    """Whether some word of the text can name a folder that holds the zone (`~/.config`), or the
+    words can climb to one written from `/` (`_climbs_to`)."""
     words = tuple(words)
-    words = (*words, *_glued_names(words))
     return any(_may_name_folder(word, parent) for word in words for parent in zone.parents) or any(
         _climbs_to(words, parent) for parent in zone.parents if os.path.isabs(parent)
     )
@@ -3477,15 +3480,17 @@ def _may_name_folder(word: str, folder: str) -> bool:
     return any(_matches(folder, part) for part in word.split("/") if part)
 
 
-def _relative_glob_names_zone(words: Sequence[str], zone: _Zone, *, in_body: bool = False) -> bool:
+def _relative_glob_names_zone(
+    words: Sequence[str], zone: _Zone, *, in_body: bool = False, beside: Sequence[str] = ()
+) -> bool:
     """A relative glob, or for a zone with a holding folder a plain name, with a component that
     can be the zone's own folder: after a `cd` (or `env -C`, `git -C`, `find`) the session cwd no
     longer tells where a relative path points. For a holding folder written from `/`, a word is
-    also read as where it ends up (`etc/ssl/../codex` is `etc/codex`). A value glued to a short
-    option is a word too (`_glued_names`)."""
-    parent_named = not zone.parents or _names_parent(words, zone)
+    also read as where it ends up (`etc/ssl/../codex` is `etc/codex`). The holding folder may be
+    named `beside` the words, by others of the text."""
+    parent_named = not zone.parents or _names_parent((*words, *beside), zone)
     rooted = any(os.path.isabs(parent) for parent in zone.parents)
-    for word in (*words, *_glued_names(words)):
+    for word in words:
         if word.startswith(("/", "~", "$")):
             continue
         if not zone.parents and not GLOB_CHARS.intersection(word):
@@ -4549,20 +4554,97 @@ def _creates_climbing(step: _Step, current: str, zone: _Zone) -> bool:
 def _word_paths(word: str) -> list[str]:
     """The paths a word may name: itself, what follows its `=` (`of=x`, `--output=x`) and what
     follows a short option's letter (`-ox`); never an option."""
-    found = [word, word.partition("=")[2], _glued_value(word)]
+    found = [word, word.partition("=")[2]]
+    if word.startswith("-") and not word.startswith("--"):
+        found.append(word[2:])
     return [path for path in found if path and not path.startswith("-")]
 
 
-def _glued_value(word: str) -> str:
-    """What follows a short option's letter (`x` of `-ox`); empty for any other word."""
-    return word[2:] if word.startswith("-") and not word.startswith("--") else ""
+def _glued_names(text: str) -> list[str]:
+    """The values glued to the short options of a text, but those with a glob: the shell reads a
+    glob in `-o*.x` as one of the whole word, never of the value alone. Which letter of a cluster
+    takes the value is not known: it is read after the first letter, and from where a path starts
+    after several (GLUED_PATH)."""
+    found: dict[str, None] = {}
+    for word in _words_of(text):
+        if len(word) > 2 and word.startswith("-") and not word.startswith("--"):
+            found[word[2:]] = None
+            if path := GLUED_PATH.match(word):
+                found[path[1]] = None
+    return [value for value in found if not GLOB_CHARS.intersection(value)]
 
 
-def _glued_names(words: Iterable[str]) -> list[str]:
-    """The values glued to the short options among the words, but those with a glob: the shell
-    reads a glob in `-o*.x` as one of the whole word, never of the value alone."""
-    values = dict.fromkeys(map(_glued_value, words))
-    return [value for value in values if value and not GLOB_CHARS.intersection(value)]
+def _glued_reaches(text: str, glob_text: str, cwd: str, zone: _Zone, *, moved: bool) -> bool:
+    """Whether a value glued to a short option (`_glued_names`), read as a word of its own, names
+    the zone or leads into it, for a text whose words were judged as written. `moved` tells that
+    the text runs, or may go, elsewhere than `cwd`. A search pattern or a message is no path: when
+    a value counts, the ones that are neither (`_glued_text_spans`) are judged alone."""
+    glued = _glued_names(text)
+    if not glued or not _glued_names_zone(glued, glob_text, cwd, zone, moved=moved):
+        return False
+    paths = _glued_names(_blank(text, _glued_text_spans(text)))
+    return paths == glued or _glued_names_zone(paths, glob_text, cwd, zone, moved=moved)
+
+
+def _glued_names_zone(
+    glued: Sequence[str], glob_text: str, cwd: str, zone: _Zone, *, moved: bool
+) -> bool:
+    """Whether one of the values names the zone, resolves or walks into it, or does so after a
+    `cd` or from a holding folder that the text or a value names (`make -C.config`)."""
+    if any(
+        _names_token(name, zone.tokens)
+        or _in_zone(_resolve(name, cwd), zone)
+        or _walks_in(name, cwd, zone)
+        for name in glued
+    ):
+        return True
+    if not glued or not zone.parents or not (moved or _names_parent(glued, zone)):
+        return False
+    words = _words_of(_without_patterns(glob_text))
+    plain = [word for word in words if not GLOB_CHARS.intersection(word)]
+    # one of the two must be a glued value: the plain words alone were judged as written
+    return _relative_glob_names_zone(glued, zone, beside=plain) or (
+        _names_parent(glued, zone) and _relative_glob_names_zone(plain, zone, beside=glued)
+    )
+
+
+def _glued_text_spans(text: str) -> list[tuple[int, int]]:
+    """Where in a text the options are that hold a search pattern or a message glued on
+    (`_glued_text_option`), behind the wrappers the guard reads past too. Empty when the scanner
+    cannot follow the text."""
+    spans: list[tuple[int, int]] = []
+    for each in _scanned_commands(_scannable(text)) or []:
+        words = _unwrapped(_proper_words(each.words))
+        option = _glued_text_option(words)
+        if option is not None:
+            spans += [
+                (word.start, word.end) for word in words[1:] if option.fullmatch(word.value or "")
+            ]
+    return spans
+
+
+def _glued_text_option(words: Sequence[_ShellWord]) -> re.Pattern[str] | None:
+    """The options of a command that hold a text glued on: the pattern of a grep and of `git log
+    -S`, the message of `git commit` and `gh pr create`; None for a command with none. The letters
+    before the text's are ones without a value, so a file (`grep -f`, `git commit -F`) is none."""
+    shell_words = _shell_words()
+    name = words[0].value if words else None
+    if name in shell_words.SEARCH_LETTERS:
+        return _text_after(shell_words.SEARCH_LETTERS[name], "e")
+    if name == "gh":
+        return _text_after((), "btn")
+    subcommand = (_git_parts(words) or (None, None))[1]
+    if subcommand == "grep":
+        return _text_after(shell_words.GIT_GREP_LETTERS, "e")
+    if subcommand in shell_words.GIT_MESSAGE_COMMANDS:
+        return _text_after(shell_words.GIT_MESSAGE.quiet_letters, "m")
+    return _text_after((), "SG") if subcommand in PICKAXE_COMMANDS else None
+
+
+def _text_after(quiet: Iterable[str], letters: str) -> re.Pattern[str]:
+    """A short option word: letters of `quiet`, then one of `letters` with its text glued on."""
+    before = f"[{''.join(sorted(quiet))}]*" if quiet else ""
+    return re.compile(f"-{before}[{letters}].+", re.DOTALL)
 
 
 def _counts_links(zone: _Zone) -> bool:
@@ -4575,7 +4657,7 @@ def _walks_in(word: str, current: str | None, zone: _Zone) -> bool:
     the word (`_word_paths`) goes by a process's own link, where that counts (`_counts_links`); for
     any zone, that a walked place of a path with no glob is in it. A relative path after a `cd` that
     cannot be followed is not walked."""
-    for path in _word_paths(word):
+    for path in _word_paths(word) if zone.writes_inside else [word]:
         if current is None and not path.startswith(("/", "~", "$")):
             continue
         places = _walked_places(path, current or os.sep, zone)
@@ -4740,10 +4822,7 @@ def _expanded_text_reaches(text: str, where: _Where, zone: _Zone, *, glob_text: 
         return True
     if any(_in_zone(_resolve(word, cwd), zone) or _walks_in(word, cwd, zone) for word in words):
         return True
-    glued = _glued_names(words)
-    if any(
-        _names_token(name, zone.tokens) or _in_zone(_resolve(name, cwd), zone) for name in glued
-    ):
+    if _glued_reaches(text, glob_text, cwd, zone, moved=cwd_moves):
         return True
     if _counts_links(zone) and _joined_by_process(text, cwd, zone):
         return True
@@ -5568,10 +5647,16 @@ def _wrapper_end(words: Sequence[_ShellWord]) -> int:
 
 
 def _unwrap(words: Sequence[_ShellWord], zone: _Zone) -> Sequence[_ShellWord]:
+    """The words of the command behind its wrappers (`_unwrapped`), for a zone with `shell_reads`;
+    the words as they are for any other."""
+    return _unwrapped(words) if zone.shell_reads else words
+
+
+def _unwrapped(words: Sequence[_ShellWord]) -> Sequence[_ShellWord]:
     """The words of the command that follows what only sets its environment or limits it
-    (READ_ENVIRONMENT assignments, `timeout`, `nice`, `env`: `_wrapper_end`), for a zone with
-    `shell_reads`; the words as they are for any other, and where nothing follows."""
-    while zone.shell_reads and len(words) > 1:
+    (READ_ENVIRONMENT assignments, `timeout`, `nice`, `env`: `_wrapper_end`); the words as they
+    are where nothing follows."""
+    while len(words) > 1:
         head = words[0]
         if BINDING.match(head.raw):
             follows = 1 if READ_ENVIRONMENT.fullmatch(head.raw) else 0
@@ -5807,11 +5892,18 @@ def _files_by_argument(each: _SimpleCommand, words: Sequence[_ShellWord]) -> lis
     """The files a simple command's arguments name for it to write (None: one that may expand):
     the ones the scanner finds under its first word, and the ones of `words`, the command after
     what the guard reads past (`_proper_words`, `_unwrap`), by its program's own name without its
-    folder."""
+    folder. Of these, a word that may expand is read as written, but `tee`'s, each of which is a
+    file: `sort ~/a.txt` reads that file, and only an option names one to write."""
     if not words or words[0].value is None:
         return list(each.argument_writes)
-    name = _basename(words[0].value)
-    return [*each.argument_writes, *_shell_words().written_by_argument(name, words[1:])]
+    shell_words = _shell_words()
+    name, args = _basename(words[0].value), words[1:]
+    if name != "tee":
+        args = [
+            shell_words.Word(word.start, word.end, word.raw, word.value or _unquoted(word.raw))
+            for word in args
+        ]
+    return [*each.argument_writes, *shell_words.written_by_argument(name, args)]
 
 
 def _acting_reader_reads(name: str, args: Sequence[_ShellWord], zone: _Zone) -> bool:
