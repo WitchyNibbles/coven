@@ -3916,6 +3916,12 @@ ENTRIES = (
     Entry("alias-secret-write", "echo x > /dev/fd/../comm", (A, N, R, A), "alias"),
     # opencode closes a read by a process's link too, the next two and `alias-readlink`
     Entry("alias-login-read", "cat /proc/self/root<home>/.codex/auth.json", (R, N, A, R), "alias"),
+    # an `auth.json` in a folder that cannot be told; then the project's own, which only opencode
+    # closes, by the process's link
+    Entry("alias-login-open-file", "cat /dev/fd/9/auth.json", (R, N, A, R), "alias"),
+    Entry("alias-login-open-up", "cat /dev/stdin/../9/auth.json", (R, N, A, R), "alias"),
+    Entry("alias-login-cwd", "cat /dev/fd/../cwd/auth.json", (A, N, A, R), "alias"),
+    Entry("alias-ok-login-up", "cat src/../auth.json", (A, N, A, A), "none"),
     Entry("alias-read-cwd", "cat /proc/self/cwd/notes.md", (A, N, A, R), "alias"),
     Entry("alias-ok-null", "echo x > /dev/null", (A, N, A, A), "none"),
     Entry("alias-ok-shm", "echo x > /dev/shm/x", (A, N, A, A), "none"),

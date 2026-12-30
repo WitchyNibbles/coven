@@ -47,10 +47,13 @@ CODEX_HOME when it is set and not empty.
 
 - A Read, Grep or Glob path is refused when it is, or links to, a `.credentials.json`, or an
   `auth.json` directly in a folder named `.codex` or in a Codex home (also one that is itself a
-  link). A relative path is read from the call's `cwd`.
+  link). A relative path is read from the call's `cwd`. The path is also judged where the kernel
+  opens it (path_walk.places: each link and `..` in turn, a process's own folder read as the
+  call's), every component a name and none a pattern. An `auth.json` in a folder that cannot be
+  told (a file some process holds open, a walk with no end) is refused.
 - A Bash command is refused when it has `auth.json` as a word and it names `.codex` (a word, as
   `.ssh`), `CODEX_HOME` or a Codex home's own path, runs in one (its `cwd` or `workdir`), or has a
-  word that leads into one from there. This is judged over the whole command, so a project's
+  word that leads into one from there, by its text or where the kernel opens it. This is judged over the whole command, so a project's
   `auth.json` beside another word for the Codex home is refused too (`ls .codex; cat auth.json`).
 
 Both names are read through quotes and braces as above, but not spelled across an expansion. The
@@ -68,7 +71,8 @@ can be written. A call with neither key, or with one that is not a non-empty str
 The target is checked as written and with its leading and trailing blanks stripped (Claude trims
 it), then made absolute from the payload's `cwd` both with the home directory expanded from `~`,
 `$HOME` or `${HOME}` and without, with `..`, `//` and `/./` collapsed, then with its symlinks
-resolved (the file and every parent; a dangling link gives the text it points to). Each form is
+resolved (the file and every parent; a dangling link gives the text it points to), then where the
+kernel opens it, as a login file's path above. Each form is
 matched in any case and case-folded too (`.ENV`, `~/.SSH/config`), since a filesystem that ignores
 case (WSL's `/mnt/c`, macOS) takes them for `.env` and `.ssh`. It is blocked when a form has:
 
@@ -81,7 +85,8 @@ case (WSL's `/mnt/c`, macOS) takes them for `.env` and `.ssh`. It is blocked whe
   `sample`, `template` or `dist` (`.env.example`, `.env.local.example`, `.env-sample`), while
   `.env.example.local` is refused;
 - a path under `/proc`, where `/proc/self` is this hook's process, not Claude's, so the hook
-  cannot tell what Claude would write to;
+  cannot tell what Claude would write to; and so when the kernel, by the walk above, would end in
+  `/proc` or go by a process's own link (its folder, its root, a file it holds open);
 - a symlink loop, whose end cannot be checked (fail closed).
 
 A name reached through a symlink is reported as written, with where it resolves. Reads and Bash
@@ -105,8 +110,7 @@ Limits. This is defence in depth, not a boundary; these get through:
   filesystem that ignores case reaches the same file: only a write target is matched in any case;
 - a write into a folder of env files named otherwise, such as cookiecutter's `.envs/`: only the
   basename counts;
-- a write through a hard link, to a symlink made after the check (a race), or through a symlink
-  whose text points into `/proc/self` (the hook resolves its own process there, not Claude's);
+- a write through a hard link, or to a symlink made after the check (a race);
 - an interpreter payload, such as a `python3 -c "..."` string, that builds a path;
 - a variable glued to the name (`$d.env`, where `d` ends in `/`), which reads `dir/.env`; a name
   whose expansion has a name character after it (`.e$y.txt`, `.e${y}x`, where `y` is `nv`), or a
@@ -131,7 +135,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 # `-I` leaves this folder off sys.path, so put it there for hook_support, the one module found so.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -168,6 +172,7 @@ NAME_CHAR = re.compile(r"\w")
 SHELL_VARIABLE = re.compile(r"\$[^\w\s]*\w+\Z")
 HOME_VARIABLE = re.compile(r"^(?:\$\{HOME\}|\$HOME(?!\w))")
 PROC = "/proc"
+BY_PROCESS = "proc: where it leads depends on the process that opens it, or cannot be followed"
 PATH_KEYS = frozenset({"file_path", "notebook_path", "path"})
 WRITERS = frozenset({"Edit", "Write", "NotebookEdit", "MultiEdit"})
 TARGET_KEYS = ("file_path", "notebook_path")
@@ -259,6 +264,13 @@ def strings(value: object) -> Iterator[str]:
 def _shell_words() -> ModuleType:
     """The shell_words module next to this script, loaded once."""
     module: ModuleType = hook_support.sibling("shell_words")
+    return module
+
+
+@functools.cache
+def _path_walk() -> ModuleType:
+    """The path_walk module next to this script, loaded once."""
+    module: ModuleType = hook_support.sibling("path_walk")
     return module
 
 
@@ -383,6 +395,41 @@ def _forms(path: str) -> Iterator[str]:
         yield resolved
 
 
+class _Place(Protocol):
+    """A path_walk.Place: where a path may lead."""
+
+    @property
+    def path(self) -> str: ...
+
+    @property
+    def by_process(self) -> bool: ...
+
+    @property
+    def in_proc(self) -> bool: ...
+
+
+def _places(path: str, folder: str) -> frozenset[_Place]:
+    """Where the kernel may open `path`, read from `folder`, when its text may not say: a tool takes
+    each component as a name, so none is read as a pattern. Empty for a path with no link and no
+    `..`, whose `_forms` say it all. A path the walk cannot tell gives a place in doubt."""
+    joined = os.path.join(folder, path)
+    if joined == _resolved(joined) and not joined.startswith(PROC + "/"):
+        return frozenset()
+    walk = _path_walk()
+    start = folder or _resolved("") or os.sep
+    # The walk reads patterns in its path and none in its folder. A process's own folder in such a
+    # path is then in doubt.
+    named = ("", os.path.join(start, path)) if walk.PATTERN.search(path) else (path, start)
+    found: frozenset[_Place] = walk.places(*named)
+    return found or frozenset({walk.Place(joined, by_process=True, in_proc=True)})
+
+
+def _in_doubt(place: _Place) -> bool:
+    """The walk was not followed to its end, or it ends by a process's own link inside /proc: which
+    folder that is cannot be told."""
+    return place.by_process and place.in_proc
+
+
 def _home_expanded(word: str, home: Path) -> str:
     """`word` with a leading `~`, `$HOME` or `${HOME}` replaced by the home directory."""
     if word == "~" or word.startswith("~/"):
@@ -425,12 +472,14 @@ def form_hit(path: str) -> Hit | None:
 
 def target_hit(target: str, cwd: object, home: Path) -> Hit | None:
     """What writing `target` reaches: checked as written, made absolute (`..`, `//` and `/./`
-    collapsed) in each way `target_paths` gives, and with its symlinks resolved."""
+    collapsed) in each way `target_paths` gives, with its symlinks resolved, and where the kernel
+    opens it."""
     for spelling in dict.fromkeys((target, target.strip())):
         name = secret_in_target(spelling)
         if name:
             return Hit(name, "secrets")
-    forms = [list(_forms(path)) for path in target_paths(target, cwd, home)]
+    paths = target_paths(target, cwd, home)
+    forms = [list(_forms(path)) for path in paths]
     for normal, *_ in forms:
         hit = form_hit(normal)
         if hit:
@@ -439,6 +488,12 @@ def target_hit(target: str, cwd: object, home: Path) -> Hit | None:
         hit = form_hit(form)
         if hit:
             return Hit(target, f"{hit.reason}: it resolves into a guarded place, {form}")
+    for place in (place for path in paths for place in _places(path, os.sep)):
+        if place.by_process or place.in_proc:
+            return Hit(target, BY_PROCESS)
+        hit = form_hit(place.path)
+        if hit:
+            return Hit(target, f"{hit.reason}: it leads to a guarded place, {place.path}")
     return None
 
 
@@ -936,12 +991,14 @@ def command_name(text: str, patterns: tuple[re.Pattern[str], ...] = SECRET_WORDS
 
 def codex_homes(home: Path) -> tuple[str, ...]:
     """Codex's home folders, `~/.codex` and CODEX_HOME when it is set and not empty, each as
-    written and with its links resolved. One that cannot be made absolute is left out: the name
-    `.codex` still guards."""
+    written, with its links resolved and where the kernel opens it. One that cannot be made absolute
+    is left out: the name `.codex` still guards."""
     found: list[str] = []
     for folder in filter(None, (str(home / CODEX_FOLDER), os.environ.get("CODEX_HOME"))):
         try:
             found.extend(_forms(os.path.abspath(folder)))
+            places = _places(folder, os.getcwd())
+            found.extend(place.path for place in places if not _in_doubt(place))
         except OSError:  # a relative one, and the working directory is gone
             continue
     return tuple(dict.fromkeys(found))
@@ -957,13 +1014,24 @@ def is_codex_login_folder(folder: str, home: Path) -> bool:
 
 def login_in_path(path: str, folder: str, home: Path) -> str | None:
     """The login file that a Read, Grep or Glob path names or links to, from the call's `folder`:
-    `.credentials.json`, or `auth.json` directly in a Codex home."""
+    `.credentials.json`, or `auth.json` directly in a Codex home, or in a folder that cannot be
+    told."""
     for spelling in dict.fromkeys((path, path.strip())):
-        for form in _forms(os.path.join(folder, _home_expanded(spelling, home))):
+        expanded = _home_expanded(spelling, home)
+        places = _places(expanded, folder)
+        for form in (*_forms(os.path.join(folder, expanded)), *(place.path for place in places)):
             parent, name = os.path.split(form)
             if name == CREDENTIALS or (name == AUTH and is_codex_login_folder(parent, home)):
                 return name
+        if _names_a_login_in_doubt(expanded, places):
+            return AUTH
     return None
+
+
+def _names_a_login_in_doubt(path: str, places: frozenset[_Place]) -> bool:
+    """`path` is an `auth.json` whose folder the walk cannot tell. Any other name in doubt keeps the
+    answer of its forms: most of /proc is harmless to read."""
+    return os.path.basename(path) == AUTH and any(map(_in_doubt, places))
 
 
 def command_spellings(command: str) -> Iterator[str]:
@@ -993,17 +1061,24 @@ def is_in_codex_home(path: str, homes: tuple[str, ...]) -> bool:
 
 def reaches_codex_home(command: str, folder: str, workdir: object, home: Path) -> bool:
     """A command that names a Codex home, that runs in one (the call's `folder` or `workdir`), or
-    that has a word which leads into one from the call's folder."""
+    that has a word which leads into one from the call's folder, or names an `auth.json` in a folder
+    that cannot be told."""
     homes = codex_homes(home)
     texts = [HOME_IN_COMMAND.sub(lambda _: str(home), text) for text in command_spellings(command)]
     if any(names_codex_home(text, homes) for text in texts):
         return True
     ran_in = _home_expanded(workdir, home) if isinstance(workdir, str) else ""
     words = (word for text in texts for word in SHELL_WORD_BREAK.split(text))
-    return any(
-        is_in_codex_home(form, homes)
-        for path in dict.fromkeys(filter(None, (folder, ran_in, *words)))
-        for form in _forms(os.path.join(folder, path))
+    paths = dict.fromkeys(filter(None, (folder, ran_in, *words)))
+    return any(_leads_into_codex_home(path, folder, homes) for path in paths)
+
+
+def _leads_into_codex_home(path: str, folder: str, homes: tuple[str, ...]) -> bool:
+    if any(is_in_codex_home(form, homes) for form in _forms(os.path.join(folder, path))):
+        return True
+    places = _places(path, folder)
+    return _names_a_login_in_doubt(path, places) or any(
+        is_in_codex_home(place.path, homes) for place in places
     )
 
 

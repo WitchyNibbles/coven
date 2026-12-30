@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import reaping
+from path_spellings import CURRENT_FOLDER, links
 from support import best_time, cpu_clock, load_module
 
 HOOKS = Path(__file__).resolve().parents[2] / "hooks"
@@ -1898,3 +1899,227 @@ def test_an_odd_cwd_neither_crashes_nor_opens_the_login(run: Run, cwd: object) -
         proc = run({"tool_name": tool, "tool_input": tool_input, "cwd": cwd})
         assert_login_refused(proc, "auth.json")
     assert_passes(run({"tool_name": "Bash", "tool_input": {"command": "cat a.json"}, "cwd": cwd}))
+
+
+# -- a path judged where the kernel opens it ----------------------------------------------------------
+
+SPELLINGS = [
+    *CURRENT_FOLDER,
+    *("link", "link-to-link", "relative-link", "link-to-proc", "link-to-fd"),
+]
+
+
+@pytest.fixture
+def spelled(home: Path) -> dict[str, str]:
+    """Each way to name the current folder, by its name in SPELLINGS."""
+    (home / "spellings").mkdir()
+    named = {name: text.replace("<pid>", str(os.getpid())) for name, text in CURRENT_FOLDER.items()}
+    return {**named, **links(home / "spellings")}
+
+
+@pytest.mark.parametrize("tool", ["Write", "Edit", "NotebookEdit"])
+@pytest.mark.parametrize("name", SPELLINGS)
+def test_a_write_by_a_process_link_is_blocked(project, write, spelled, tool, name):
+    proc = write(tool, writer_input(tool, f"{spelled[name]}/notes.md", "x"), project)
+    assert proc.returncode == 2, spelled[name]
+    assert "is blocked (proc: " in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "/dev/fd/../status",
+        "/dev/fd/../root/tmp/x",
+        "/dev/fd/9",
+        "/dev/fd/9/x",
+        "to-proc/sys/x",
+        "to-proc/../proc/self/comm",
+        "to-fd/../cwd/routes/[id].tsx",
+        "to-fd/../cwd/$id.tsx",
+        "  to-fd/../cwd/notes.md ",
+    ],
+)
+def test_a_write_that_ends_in_proc_or_goes_by_a_process_is_blocked(project, write, target):
+    link(project / "to-proc", "/proc")
+    link(project / "to-fd", "/dev/fd")
+    proc = write("Write", writer_input("Write", target, "x"), project)
+    assert proc.returncode == 2, target
+    assert "is blocked (proc: " in proc.stderr
+
+
+def test_a_write_beside_the_folder_a_link_leads_to_is_judged_there(home, project, write):
+    (home / ".ssh" / "keys").mkdir(parents=True)
+    link(project / "lk", home / ".ssh" / "keys")
+    proc = write("Write", writer_input("Write", "lk/../config", "x"), project)
+    assert proc.returncode == 2
+    assert f"(secrets: it leads to a guarded place, {home}/.ssh/config)" in proc.stderr
+
+
+@pytest.mark.parametrize("tool", WRITERS)
+@pytest.mark.parametrize(
+    "target",
+    [
+        "docs/a.md",
+        "docs/new/folder/a.md",
+        "docs/../a.md",
+        "sub/../new/a.md",
+        "to-file.md",
+        "//tmp/a.md",
+        "/dev/null",
+        "/dev/shm/a.md",
+        "~/a.md",
+        "routes/[id].tsx",
+        "routes/$id/page.tsx",
+        "$other/a.md",
+        "[to]*/a.md",
+        ".env.example",
+    ],
+)
+def test_a_write_by_no_process_link_passes(project, write, tool, target):
+    """The links to a process's own folder beside the target are not what its name says: a write
+    tool reads a name, not a pattern."""
+    link(project / "docs", "sub")
+    link(project / "to-file.md", "sub/a.md")
+    link(project / "to-cwd", "/proc/self/cwd")
+    link(project / "t", "/proc/self/cwd")
+    proc = write(tool, writer_input(tool, target), project)
+    assert (proc.returncode, proc.stderr) == (0, ""), target
+
+
+@pytest.mark.usefixtures("codex_work")
+@pytest.mark.parametrize("name", SPELLINGS)
+def test_a_login_is_not_read_through_a_name_of_the_codex_home(
+    made: Run, spelled: dict[str, str], name: str
+) -> None:
+    here, path = "<home>/codex-work", spelled[name]
+    assert_login_refused(made("Read", here, file_path=f"{path}/auth.json"), "auth.json")
+    assert_login_refused(made("Bash", here, command=f"cat {path}/auth.json"), "auth.json")
+    assert_passes(made("Read", here, file_path=f"{path}/config.toml"))
+    assert_passes(made("Bash", here, command=f"cat {path}/config.toml"))
+
+
+@pytest.fixture
+def linked_home(home: Path, codex_work: Path) -> None:
+    """Links in the project into folders of the Codex home, one of them by a link of its own."""
+    (home / "proj").mkdir()
+    (codex_work / "sessions" / "day").mkdir(parents=True)
+    (codex_work / "[x]").mkdir()
+    (home / "proj" / "lk").symlink_to(codex_work)
+    (home / "proj" / "logs").symlink_to(codex_work / "sessions")
+    (home / "proj" / "$HOME").symlink_to(codex_work / "sessions")
+    (home / "proj" / "src").mkdir()
+
+
+THROUGH_A_LINK = [
+    "lk/sessions/../auth.json",
+    "logs/../auth.json",
+    "./logs/day/../../auth.json",
+    "<home>/proj/logs/../auth.json",
+    "~/proj/logs/../auth.json",
+    "/proc/self/root<home>/proj/logs/../auth.json",
+    "/dev/fd/../cwd/logs/../auth.json",
+]
+
+
+@pytest.mark.usefixtures("linked_home")
+@pytest.mark.parametrize("path", THROUGH_A_LINK)
+def test_a_login_is_not_read_beside_the_folder_a_link_leads_to(made: Run, path: str) -> None:
+    folder = path.removesuffix("/auth.json")
+    for proc in (
+        made("Read", file_path=path),
+        made("Read", file_path=f" {path} "),
+        made("Grep", pattern="t", path=path),
+        made("Grep", pattern="t", path=folder, glob="auth.json"),
+        made("Glob", pattern="{auth,x}.json", path=folder),
+        made("Bash", command=f"cat {path}"),
+        made("Bash", command=f"cat {folder}/au'th'.json"),
+        made("Bash", command=f"cat {folder}/{{auth,x}}.json"),
+    ):
+        assert_login_refused(proc, "auth.json")
+
+
+@pytest.mark.usefixtures("linked_home")
+@pytest.mark.parametrize("path", ["$HOME/../auth.json", "lk/[x]/../auth.json"])
+def test_a_name_with_a_pattern_character_is_walked_as_a_name(made: Run, path: str) -> None:
+    assert_login_refused(made("Read", file_path=f"./{path}"), "auth.json")
+
+
+@pytest.mark.usefixtures("linked_home")
+def test_a_command_run_beside_the_folder_a_link_leads_to_does_not_read_the_login(
+    made: Run,
+) -> None:
+    done = made("Bash", command="cat auth.json", workdir="<home>/proj/logs/..")
+    assert_login_refused(done, "auth.json")
+
+
+@pytest.mark.parametrize("path", ["/dev/fd/9/auth.json", "/proc/self/fd/9/auth.json"])
+def test_a_login_name_in_a_folder_that_cannot_be_told_is_not_read(made: Run, path: str) -> None:
+    assert_login_refused(made("Read", file_path=path), "auth.json")
+    assert_login_refused(made("Bash", command=f"cat {path}"), "auth.json")
+
+
+def test_a_codex_home_is_guarded_where_its_variable_leads(
+    made: Run, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (home / "data" / "deep").mkdir(parents=True)
+    (home / "lk").symlink_to(home / "data" / "deep")
+    monkeypatch.setenv("CODEX_HOME", str(home / "lk/../cx"))
+    assert_login_refused(made("Read", file_path="<home>/data/cx/auth.json"), "auth.json")
+    assert_login_refused(made("Bash", command="cat ~/data/cx/auth.json"), "auth.json")
+    assert_passes(made("Read", file_path="<home>/data/auth.json"))
+
+
+@pytest.mark.usefixtures("linked_home")
+@pytest.mark.parametrize(
+    ("tool", "tool_input"),
+    [
+        ("Read", {"file_path": "src/../auth.json"}),
+        ("Read", {"file_path": "/proc/self/cwd/auth.json"}),
+        ("Read", {"file_path": "/proc/self/cwd/src/a.py"}),
+        ("Read", {"file_path": "/proc/cpuinfo"}),
+        ("Read", {"file_path": "/proc/self/status"}),
+        ("Read", {"file_path": "/dev/null"}),
+        ("Read", {"file_path": "/dev/stdin"}),
+        ("Read", {"file_path": "lk/config.toml"}),
+        ("Read", {"file_path": "logs/../config.toml"}),
+        ("Read", {"file_path": "new/folder/auth.json"}),
+        ("Read", {"file_path": "$other/auth.json"}),
+        ("Glob", {"pattern": "**/*.py"}),
+        ("Glob", {"pattern": "*/auth.json"}),
+        ("Grep", {"pattern": "auth.json", "path": "src/.."}),
+        ("Bash", {"command": "cat src/../auth.json"}),
+        ("Bash", {"command": "cat /proc/self/cwd/auth.json"}),
+        ("Bash", {"command": "cat $dir/auth.json"}),
+        ("Bash", {"command": "cat /proc/cpuinfo auth.json > /dev/null"}),
+        ("Bash", {"command": "rg '.*/auth.json' src | head -5"}),
+        ("Bash", {"command": "ls logs/.."}),
+    ],
+)
+def test_a_path_that_leads_to_no_login_keeps_its_answer(
+    made: Run, tool: str, tool_input: dict[str, str]
+) -> None:
+    assert_passes(made(tool, **tool_input))
+
+
+@pytest.mark.usefixtures("linked_home")
+def test_without_the_path_walk_a_call_that_needs_it_is_blocked(
+    run_hook: Run, home: Path, tmp_path: Path
+) -> None:
+    lone = tmp_path / "lone"
+    shutil.copytree(HOOKS, lone, ignore=shutil.ignore_patterns("__pycache__"))
+    (lone / "path_walk.py").unlink()
+
+    def answer(tool: str, **tool_input: str) -> subprocess.CompletedProcess[str]:
+        payload = {"tool_name": tool, "tool_input": tool_input, "cwd": str(home / "proj")}
+        return run_hook(lone / SCRIPT.name, payload)
+
+    for needs in (
+        answer("Write", file_path="lk/a.md"),
+        answer("Read", file_path="logs/../a.md"),
+        answer("Bash", command="cat logs/../auth.json"),
+    ):
+        assert needs.returncode == 2
+        assert "internal error" in needs.stderr
+    assert_passes(answer("Read", file_path="src/a.md"))
+    assert_passes(answer("Write", file_path="src/a.md"))
+    assert_passes(answer("Bash", command="cat logs/../a.md"))
