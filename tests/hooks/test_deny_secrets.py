@@ -2123,3 +2123,123 @@ def test_without_the_path_walk_a_call_that_needs_it_is_blocked(
     assert_passes(answer("Read", file_path="src/a.md"))
     assert_passes(answer("Write", file_path="src/a.md"))
     assert_passes(answer("Bash", command="cat logs/../a.md"))
+
+
+# -- a secret file read through a link ----------------------------------------------------------------
+
+
+@pytest.fixture
+def linked_secrets(home: Path, tmp_path: Path) -> None:
+    """Links in the project, with harmless names, to guarded files and to ordinary ones."""
+    project = home / "proj"
+    real = tmp_path / "real"
+    for folder in (project / "src", home / ".ssh" / "day", real / "sub", real / "ENV~1"):
+        folder.mkdir(parents=True)
+    (real / ".envrc.d").mkdir()
+    for name in (".env", ".env.local", ".env.example", ".ENV", "environment", "a.py"):
+        (real / name).write_text("x", encoding="utf-8")
+    link(project / "keys", home / ".ssh")
+    link(project / "keys-again", "keys")
+    link(project / "day", home / ".ssh" / "day")
+    link(project / "pub", home / ".ssh" / "id_rsa.pub")
+    link(project / "settings", real / ".env")
+    link(project / "settings-again", "settings")
+    link(project / "local", real / ".env.local")
+    link(project / "upper", real / ".ENV")
+    link(project / "gone", real / "none" / ".env")
+    link(project / "[id]", home / ".ssh")
+    link(project / "sample", real / ".env.example")
+    link(project / "other", real)
+    link(project / "short", real / "ENV~1")
+    link(project / "hooks", real / ".envrc.d")
+    link(project / "plain", real / "environment")
+
+
+@pytest.mark.usefixtures("linked_secrets")
+@pytest.mark.parametrize(
+    ("path", "name"),
+    [
+        ("keys/id_rsa", ".ssh"),
+        ("keys", ".ssh"),
+        ("keys-again/new/id_rsa", ".ssh"),
+        ("day/../id_rsa", ".ssh"),
+        ("pub", ".ssh"),
+        ("[id]/id_rsa", ".ssh"),
+        ("<home>/proj/keys/id_rsa", ".ssh"),
+        ("~/proj/keys/id_rsa", ".ssh"),
+        ("/proc/self/cwd/keys/id_rsa", ".ssh"),
+        ("settings", ".env"),
+        ("settings-again", ".env"),
+        ("src/../settings", ".env"),
+        ("local", ".env.local"),
+        ("upper", ".ENV"),
+        ("gone", ".env"),
+    ],
+)
+def test_a_secret_is_not_read_through_a_link(made: Run, path: str, name: str) -> None:
+    for proc in (
+        made("Read", file_path=path),
+        made("Read", file_path=f" {path} "),
+        made("Grep", pattern="t", path=path),
+        made("Glob", pattern=path),
+    ):
+        assert_login_refused(proc, name)
+
+
+@pytest.mark.usefixtures("linked_secrets")
+@pytest.mark.parametrize(
+    ("tool", "tool_input"),
+    [
+        ("Glob", {"pattern": "*", "path": "keys"}),
+        ("Glob", {"pattern": "keys/**/*"}),
+        ("Glob", {"pattern": "{src,keys}/id_rsa"}),
+        ("Grep", {"pattern": "t", "path": "src", "glob": "../keys/*"}),
+    ],
+)
+def test_a_search_does_not_enter_the_ssh_folder_through_a_link(
+    made: Run, tool: str, tool_input: dict[str, str]
+) -> None:
+    assert_login_refused(made(tool, **tool_input), ".ssh")
+
+
+@pytest.mark.usefixtures("linked_secrets")
+@pytest.mark.parametrize(
+    "path",
+    [
+        "sample",
+        "other",
+        "other/a.py",
+        "other/sub/../a.py",
+        "short",
+        "short/a.py",
+        "hooks",
+        "hooks/a.sh",
+        "plain",
+        "other/environment",
+        "missing.txt",
+        "no/such/folder/a.py",
+        "src/a.py",
+        "/proc/cpuinfo",
+    ],
+)
+def test_a_link_to_no_secret_is_read(made: Run, path: str) -> None:
+    for proc in (
+        made("Read", file_path=path),
+        made("Grep", pattern="t", path=path),
+        made("Glob", pattern=path),
+        made("Glob", pattern="*.py", path=path),
+    ):
+        assert_passes(proc)
+
+
+@pytest.mark.usefixtures("linked_secrets")
+def test_a_template_in_a_linked_folder_is_read(made: Run) -> None:
+    assert_passes(made("Read", file_path="other/.env.example"))
+
+
+def test_an_env_file_behind_a_link_and_a_short_name_is_not_read(
+    made: Run, home: Path, tmp_path: Path
+) -> None:
+    (home / "proj").mkdir()
+    link(home / "proj" / "settings", tmp_path / "ENV~1" / ".env")
+    assert_login_refused(made("Read", file_path="settings"), ".env")

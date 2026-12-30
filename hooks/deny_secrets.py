@@ -73,9 +73,9 @@ The target is checked as written and with its leading and trailing blanks stripp
 it), then made absolute from the payload's `cwd` both with the home directory expanded from `~`,
 `$HOME` or `${HOME}` and without, with `..`, `//` and `/./` collapsed, then with its symlinks
 resolved (the file and every parent; a dangling link gives the text it points to), then where the
-kernel opens it, as a login file's path above. Each form is
-matched in any case and case-folded too (`.ENV`, `~/.SSH/config`), since a filesystem that ignores
-case (WSL's `/mnt/c`, macOS) takes them for `.env` and `.ssh`. It is blocked when a form has:
+kernel opens it, as a login file's path above. Each form is matched in any case and case-folded too
+(`.ENV`, `~/.SSH/config`), since a filesystem that ignores case (WSL's `/mnt/c`, macOS) takes them
+for `.env` and `.ssh`. It is blocked when a form has:
 
 - a `.ssh` component (the word rule above, so `notes.ssh.md` passes);
 - a component that can be the DOS short name drvfs gives `.env…` or `.ssh` (`ENV~1`, `ENV~1.LOC`,
@@ -90,8 +90,15 @@ case (WSL's `/mnt/c`, macOS) takes them for `.env` and `.ssh`. It is blocked whe
   `/proc` or go by a process's own link (its folder, its root, a file it holds open);
 - a symlink loop, whose end cannot be checked (fail closed).
 
-A name reached through a symlink is reported as written, with where it resolves. Reads and Bash
-commands stay case-sensitive for `.env…` and `.ssh`. A DOS short name of `.env…` or `.ssh` is also
+A name reached through a symlink is reported as written, with where it resolves. The text of a read
+and of a Bash command stays case-sensitive for `.env…` and `.ssh`.
+
+A Read, Grep or Glob path is refused too when a link or a `..` in it leads to a `.ssh` component or
+an env file by the rules above, in any case, with its links resolved or where the kernel opens it. A
+DOS short name met only there does not count. The refusal gives the name it leads to. A link to a
+template, or to a folder such as `.envrc.d/`, passes.
+
+A DOS short name of `.env…` or `.ssh` is also
 refused, in any case, as a component of a Read, Grep or Glob path and as a component of a word of
 a Bash command (its data parts blanked, as for `.env`; words split at blanks, quotes, `;`, `&`,
 `|`, parentheses, `<`, `>`, `=`, `:`, `,`, braces and backslashes): `cat /mnt/c/p/ENV~1` and
@@ -108,7 +115,10 @@ command that names a template (`cat .env.example`) still is.
 Limits. This is defence in depth, not a boundary; these get through:
 
 - a Read or a Bash command that spells `.env` or `.ssh` in another case (`.ENV`), which on a
-  filesystem that ignores case reaches the same file: only a write target is matched in any case;
+  filesystem that ignores case reaches the same file: only a write target, and where a link of a
+  read leads, are matched in any case;
+- a Bash command that reaches an env file or `.ssh` by a link, and a relative read in a `cwd` that
+  is itself in `.ssh`: only their text is checked for those names;
 - a write into a folder of env files named otherwise, such as cookiecutter's `.envs/`: only the
   basename counts;
 - a write through a hard link, or to a symlink made after the check (a race);
@@ -1030,6 +1040,21 @@ def login_in_path(path: str, folder: str, home: Path) -> str | None:
     return None
 
 
+def secret_by_link(path: str, folder: str, home: Path) -> str | None:
+    """The `.env…` file or `.ssh` that a Read, Grep or Glob path leads to from the call's `folder`,
+    by a link or a `..`, in any case. The path's own text is `secret_name`'s to judge. A short name
+    met on the way is no secret: a folder of any kind may have it."""
+    for spelling in dict.fromkeys((path, path.strip())):
+        expanded = _home_expanded(spelling, home)
+        _, *resolved = _forms(os.path.join(folder, expanded))
+        for form in (*resolved, *(place.path for place in _places(expanded, folder))):
+            full_names = ("" if short_name(part) else part for part in form.split("/"))
+            name = secret_in_target("/".join(full_names))
+            if name:
+                return name
+    return None
+
+
 def _names_a_login_in_doubt(path: str, places: frozenset[_Place]) -> bool:
     """`path` is an `auth.json` whose folder the walk cannot tell. Any other name in doubt keeps the
     answer of its forms: most of /proc is harmless to read."""
@@ -1096,8 +1121,8 @@ def text_hit(checked: Checked, cwd: object, workdir: object, home: Path) -> Hit 
     Glob or Bash call, or a short name in one of its paths or as a word of its command (the data
     parts blanked). The basename of a path that is an env template is left out. A word of a command
     that holds a brace is read as the names it expands to too, and a command as its quotes and
-    expansions read it (`quoted_name`). A login file is also found through a link of a path, and
-    Codex's `auth.json` with a Codex home (`login_in_path`, `codex_login`)."""
+    expansions read it (`quoted_name`). A guarded file is also found through a link of a path
+    (`login_in_path`, `secret_by_link`), and Codex's `auth.json` with a Codex home (`codex_login`)."""
     text = checked.text
     if checked.kind == BRACES:
         return Hit(f"{text[:BRACE_WORD_SHOWN]}...", UNREADABLE_BRACES)
@@ -1106,7 +1131,9 @@ def text_hit(checked: Checked, cwd: object, workdir: object, home: Path) -> Hit 
     folder = cwd if isinstance(cwd, str) and cwd.startswith("/") else ""
     name = secret_name(text, checked.kind)
     if not name and checked.kind == PATH:
-        name = login_in_path(checked.text, folder, home)
+        name = login_in_path(checked.text, folder, home) or secret_by_link(
+            checked.text, folder, home
+        )
     if name:
         return Hit(name, "secrets")
     if checked.kind != COMMAND:
