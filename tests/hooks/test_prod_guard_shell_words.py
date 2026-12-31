@@ -524,6 +524,33 @@ WRITES_FURTHER_IN = {
     "heredoc-unquoted": "bash <<E\nrm -rf {w}\nE",
     "heredoc-wrapped": "sudo -n bash -s <<'E'\nrm -rf {w}\nE",
     "heredoc-piped": "cat <<'E' | bash\nrm -rf {w}\nE",
+    "heredoc-assigned": "A=1 bash <<'E'\nrm -rf {w}\nE",
+    "heredoc-assigned-twice": "A=1 b+=2 bash <<'E'\nrm -rf {w}\nE",
+    "heredoc-assigned-quoted": "A='x y' B=\"$C d\" bash <<'E'\nrm -rf {w}\nE",
+    "heredoc-assigned-output": "A=$(ls a) B=`ls b` bash <<'E'\nrm -rf {w}\nE",
+    "heredoc-assigned-wrapped": "A=1 sudo bash <<'E'\nrm -rf {w}\nE",
+    "heredoc-assigned-pipe": "cat <<'E' | A=1 bash\nrm -rf {w}\nE",
+    "heredoc-assigned-pipe-quoted": "cat <<'E' | A='x y' bash\nrm -rf {w}\nE",
+    "heredoc-quoted-shell": "'bash' <<'E'\nrm -rf {w}\nE",
+    "heredoc-quoted-part": "b\"as\"h <<'E'\nrm -rf {w}\nE",
+    "heredoc-quoted-wrapped": "sudo 'bash' <<'E'\nrm -rf {w}\nE",
+    "heredoc-quoted-pipe": "cat <<'E' | \"bash\"\nrm -rf {w}\nE",
+    "heredoc-escaped-shell": "\\bash <<'E'\nrm -rf {w}\nE",
+    "heredoc-first": "<<'E' bash\nrm -rf {w}\nE",
+    "heredoc-first-assigned": "A=1 <<'E' bash\nrm -rf {w}\nE",
+    "heredoc-first-wrapped": "<<'E' sudo bash\nrm -rf {w}\nE",
+    "heredoc-after-a-redirect": ">/tmp/o 2>&1 bash <<'E'\nrm -rf {w}\nE",
+    "heredoc-ksh": "ksh <<'E'\nrm -rf {w}\nE",
+    "heredoc-ksh-piped": "cat <<'E' | ksh\nrm -rf {w}\nE",
+    "string-ksh-wrapped": "sudo ksh -c 'rm -rf {w}'",
+    "heredoc-assigned-unfollowed": "echo $'a'; A=1 bash <<'E'\nrm -rf {w}\nE",
+    "after-a-counted-loop-unfollowed": "echo $'a'; for ((i=0; i<3; i++)); do ls; done; rm -rf {w}",
+    "in-running-braces-unfollowed": "echo $'a'; x=${ rm -rf {w}; }",
+    "in-a-default-unfollowed": "echo $'a'; touch ${x:- {w}}",
+    "in-a-counted-loop-unfollowed": "echo $'a'; for ((i=0; i<3; i++)); do rm -rf {w}; done",
+    "after-a-test-unfollowed": "echo $'a'; [[ $a =~ ^(a|b)$ ]] && rm -rf {w}",
+    "after-arithmetic-unfollowed": "echo $'a' $((2*(1+2))); (( x = (1+2) )); rm -rf {w}",
+    "after-a-heredoc-unfollowed": "echo $'a'; cat <<'E'\ndon't\nE\nrm -rf {w}",
     "heredoc-group": "{ sh; } <<'E'\nrm -rf {w}\nE",
     "heredoc-in-unfollowed": "echo $'a'; bash <<'E'\nrm -rf {w}\nE",
     "heredoc-in-a-heredoc": "sh <<'O'\nsh <<'E'\nrm -rf {w}\nE\nO",
@@ -543,6 +570,94 @@ def test_a_written_word_is_found_where_a_command_may_stand(
     message = refusal(write.replace("{w}", word))
     assert message is not None
     assert word in message
+
+
+# Openings that make a text one the guard does not follow: the first only by its `$'...'`.
+OPENINGS = {"quote": "echo $'a'; ", "number": 'echo $$"x"; ', "function": "echo $$(ls)\n"}
+
+
+@pytest.mark.parametrize("word", WORDS.values(), ids=WORDS)
+@pytest.mark.parametrize("write", WRITES.values(), ids=WRITES)
+@pytest.mark.parametrize("opening", OPENINGS.values(), ids=OPENINGS)
+def test_a_written_word_in_a_text_that_is_not_followed_is_refused(
+    store: Path, opening: str, write: str, word: str
+) -> None:
+    call = pg._call(bash(opening + write.replace("{w}", word)))
+    refused = pg._unread_word_rule(call, store, "pm", NOW)
+    assert refused is not None
+    assert word in refused.message
+
+
+# What may stand before a word that starts with the group.
+BEFORE_A_GROUP = {
+    "redirect": "echo x > {w}",
+    "redirect-append": "echo x >> {w}",
+    "redirect-glued-append": "echo x >>{w}",
+    "redirect-glued-clobber": "echo x >|{w}",
+    "redirect-glued-both": "ls &>{w}",
+    "redirect-number": "ls 2> {w}",
+    "end-of-options": "touch -- {w}",
+    "variable": "touch $x {w}",
+    "variable-braces": "touch ${x} {w}",
+    "variable-default": "touch ${x:-a b} {w}",
+    "set": "touch [a] {w}",
+    "quoted": "touch 'a' {w}",
+    "assignment": "touch a=b {w}",
+    "substitution": "touch $(ls) {w}",
+    "backticks": "touch `ls` {w}",
+    "process": "tee >(cat) {w}",
+    "option-p": "mkdir -p {w}",
+    "opener-as-an-operand": "touch do {w}",
+    "in-as-an-operand": "touch in {w}",
+    "glued-option": "dd of={w}",
+    "glued-long-option": "mytool --out={w}",
+    "brace": "touch {{w},b}",
+    "tabs": "touch a\t{w}",
+    "second-command": "(ls); touch a {w}",
+    "loop": "while read a; do touch $a {w}; done",
+}
+
+
+@pytest.mark.parametrize("before", BEFORE_A_GROUP.values(), ids=BEFORE_A_GROUP)
+@pytest.mark.parametrize("opening", ["", *OPENINGS.values()], ids=["followed", *OPENINGS])
+def test_a_written_word_that_starts_with_the_group_is_refused(
+    refusal: Refusal, opening: str, before: str
+) -> None:
+    message = refusal(opening + before.replace("{w}", "(a|b)/x"))
+    assert message is not None
+    assert "(a|b)/x" in message
+
+
+# Ordinary commands after a `$'...'`, which the guard does not follow: allowed as before.
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for ((i=0; i<3; i++)); do echo $i; done",
+        "for (( i = (1+2); i < 9; i++ )); do echo $i > /tmp/x; done",
+        "[[ $a =~ ^(a|b)$ ]] && echo a",
+        "if [[ -n $a && ( $b == c || $b == (d|e) ) ]]; then ls; fi",
+        "echo $((2*(1+2)))",
+        "echo $(( (1 + 2) * 3 )) > /tmp/x",
+        "(( x = (1 + 2) * 3 )); rm -f /tmp/x",
+        "a=(x y); b+=(z); echo ${a[1]} > /tmp/o",
+        "local -a a=(x y); rm -f /tmp/x",
+        "for f in *(N); do grep -q a $f; done",
+        "case $x in (a|b) ls;; (c) rm -f /tmp/x;; esac",
+        "case $x in a|b) (ls);; esac",
+        "f() (ls); f",
+        "f() { ls; }; f; (cd /tmp && make)",
+        "if (cd /tmp); then rm -f /tmp/x; fi; ! (grep -q a /tmp/x)",
+        "time -p (make) > /tmp/o",
+        "diff <(ls a) <(ls b) > /tmp/x; ls | tee >(wc -l) > /tmp/x",
+        "echo $(ls) `ls` > /tmp/x",
+        "[[ $a =~ ^(a|b)$ ]]\ncat <<'E' > /tmp/x\nit's (a) b(c)\nE\n(ls)",
+    ],
+)
+def test_an_ordinary_command_after_a_quote_that_is_not_followed_is_allowed(
+    refusal: Refusal, command: str
+) -> None:
+    assert refusal(command) is None
+    assert refusal(f"IFS=$'\\n'; {command}") is None
 
 
 # The same words where no file is written, and parentheses that open a command, an array, a test or a
