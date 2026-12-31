@@ -1119,6 +1119,45 @@ def test_simple_commands_give_up_on_any_other_substitution_even_when_asked(comma
     assert module.simple_commands(command, substitutions=True) is None
 
 
+CAT_FORM = "(cat <<'E'\nbody\nE\n)"
+
+
+@pytest.mark.parametrize("substitutions", [False, True])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo $$(ls)",
+        'echo "$$(ls)"',
+        "echo a$$(ls)b",
+        "echo $x$$(ls)",
+        "$$(ls)",
+        "echo > $$(ls)",
+        f'echo "$${CAT_FORM}"',
+    ],
+)
+def test_simple_commands_give_up_on_a_process_number_before_a_parenthesis(
+    command: str, substitutions: bool
+) -> None:
+    """The two `$` are one expansion, so the parenthesis opens no `$(...)`."""
+    assert module.simple_commands(command, substitutions=substitutions) is None
+
+
+def test_simple_commands_read_a_process_number_anywhere_else() -> None:
+    (command,) = module.simple_commands("echo $$ $$x", substitutions=True)
+    assert [word.raw for word in command.words] == ["echo", "$$", "$$x"]
+    assert [word.value for word in command.words] == ["echo", None, None]
+
+
+@pytest.mark.parametrize("text", ["$$(ls)", f"$${CAT_FORM}"], ids=["plain", "cat"])
+def test_a_process_number_before_a_parenthesis_makes_no_text_data(text: str) -> None:
+    """Each reader answers as it does for `${x}`, which the scanner does not follow either."""
+    command, twin = f'git commit -m "{text}"', 'git commit -m "${x}"'
+    assert without_data(twin) == code_text(twin) == twin
+    assert without_data(command) == code_text(command) == command
+    assert module.quoted_heredoc_spans(twin) is None
+    assert module.quoted_heredoc_spans(command) is None
+
+
 def test_simple_commands_mark_each_command_a_pipe_joins_to_the_one_before():
     commands = module.simple_commands("ls a | head; find b |& head")
     assert [(c.words[0].value, c.after_pipe) for c in commands if c.words] == [

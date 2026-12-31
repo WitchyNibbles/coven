@@ -529,6 +529,8 @@ class _Lexer:
             self.pos += 1
 
     def _dollar(self, word: _WordBuilder, *, in_double_quotes: bool) -> None:
+        if self.text.startswith("$(", self.pos + 1):
+            raise _GiveUp  # `$$` is the process number: the parenthesis opens no `$(...)`
         following = self.text[self.pos + 1 : self.pos + 2]
         if following == "(" and self.substitutions and self._plain_substitution(word):
             return

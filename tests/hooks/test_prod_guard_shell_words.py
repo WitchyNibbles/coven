@@ -6,7 +6,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from corpus_harness import pg
+from corpus_harness import Context, Runner, pg
+from guard_corpus import ENTRIES, GUARDS, R
 from test_prod_guard import NOW, bash, home
 
 type Refusal = Callable[[str], str | None]
@@ -79,3 +80,44 @@ def test_a_harmless_command_is_allowed(refusal: Refusal, command: str) -> None:
 def test_a_write_to_a_protected_folder_is_refused(refusal: Refusal) -> None:
     """The table above says something only if the same question can be answered with a refusal."""
     assert refusal("rm -f ~/.claude/settings.json") is not None
+
+
+@pytest.mark.parametrize(
+    ("command", "others"),
+    [
+        ("echo $$(ls); pwd", {"pwd"}),
+        ('echo "$$(ls)"; pwd', {"pwd"}),
+        ("$$(ls); pwd", {"pwd"}),
+        ("cat <<E\n$$(ls)\nE\npwd", {"pwd"}),
+        ("echo $$$(ls)", {"ls)"}),
+        ("echo \\$$(ls)", {"ls)"}),
+        ("echo $(ls)", {"ls)"}),
+        ("echo $((1+2)) ${x} $x $; pwd", {"pwd"}),
+    ],
+)
+def test_live_code_reads_a_process_number_as_one_expansion(command: str, others: set[str]) -> None:
+    """A command starts at the start of the text and where `others` do: never in a parenthesis after
+    a process number, but in a `$(...)` after a whole or an escaped one."""
+    starts = {command[start:].lstrip() for start, _ in pg._LiveCode(command).starts()}
+    assert starts == {command, *others}
+
+
+# Each on a line of its own after a refused command, as a command and after a `;`.
+PROCESS_NUMBER_LINES = ("\necho $$(true)", "\n; echo $$(true)")
+
+
+@pytest.mark.parametrize("guard", GUARDS)
+def test_a_process_number_before_a_parenthesis_opens_no_refused_command(
+    runners: dict[str, Runner], context: Context, guard: str
+) -> None:
+    """The scanner gives up on such a line, and no hook that calls it takes that for an allow. The
+    same line with `${x}` lets no row of the corpus through either, so no row is left out."""
+    refused = [entry for entry in ENTRIES if entry.verdict(guard) == R]
+    assert refused
+    allowed = [
+        (entry.id, line)
+        for entry in refused
+        for line in PROCESS_NUMBER_LINES
+        if runners[guard](context.fill(entry.command) + line, context.cwd).verdict != R
+    ]
+    assert not allowed

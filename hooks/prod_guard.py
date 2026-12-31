@@ -437,7 +437,7 @@ SHELL_TEXT_OPTION = re.compile(
 CODE_RUN = re.compile(r"[^\\'\"$`#<>();&|\n]+")
 QUOTED_RUN = re.compile(r"[^\\\"$`]+")
 PLAIN_EXPANSION = re.compile(
-    r"""\$\(\([^()'"`\\]*\)\)|\$\{(?:[^{}"'`\\]|\$\{[^{}"'`\\]*\})*\}|\$(?![({'"])"""
+    r"""\$\$|\$\(\([^()'"`\\]*\)\)|\$\{(?:[^{}"'`\\]|\$\{[^{}"'`\\]*\})*\}|\$(?![({'"])"""
 )
 IN_BACKTICKS = re.compile(r"(?:[^\\`]|\\.)*", re.DOTALL)
 HEREDOC_START = re.compile(
