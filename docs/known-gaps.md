@@ -227,10 +227,11 @@ runs with.
     before it becomes the target, when that operand starts with another variable
     (`C=~; cp /tmp/x $C/.claude/skills/y $Z`): the last operand is taken as the target.
 - A guard hook that runs past its time limit or cannot start (its files are gone, say) blocks the call
-  from Claude Code 2.1.295 on. An older version ignores that setting: there a hook that runs out of
-  time lets the call through, and so does a deleted hook script where `sh` is bash (it exits 127).
-  When the plugin's folder goes away during a session, every tool call is refused until it is back or
-  you restart.
+  from Claude Code 2.1.295 on. So when the plugin's folder goes away during a session, every tool
+  call is refused until it is back. A session started without the plugin has no guard: install it
+  again first. An older version ignores that setting: there a hook that runs out of time lets the call
+  through, and so does a missing `fail-closed.sh` where `sh` is bash (it exits 127; dash exits 2,
+  which blocks).
 - False positives, which fail closed (the call is refused, and the PM asks the GM):
   `cd ~/.config/git && ls co*`, a Bash `cat` of a repo's `.claude/settings.json` (use the Read
   tool), a symlink in `~/projects` that points at `~`, a read of `~/.claude/plugins/` by a command

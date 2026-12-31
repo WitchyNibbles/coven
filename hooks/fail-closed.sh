@@ -2,9 +2,10 @@
 # Run a Claude Code hook so that a crash blocks the tool call instead of letting it through.
 # Usage: /bin/sh fail-closed.sh <python-hook> [args]
 #
-# Claude Code blocks a call only on exit code 2: any other non-zero exit is a non-blocking error
-# and the call goes ahead. A hook that fails before its own error handling runs (a syntax error, a
-# missing module, a missing interpreter) would therefore fail open. The hook runs as
+# Claude Code blocks a call on exit code 2. After any other non-zero exit the call goes ahead, unless
+# the hook's entry says "onFailure": "block", as the guards' entries in hooks.json do, and that needs
+# Claude Code 2.1.295. On an older version a hook that fails before its own error handling runs (a
+# syntax error, a missing module, a missing interpreter) would therefore fail open. The hook runs as
 # `python3 -I launch.py <hook> [args]`, one interpreter per call, with stdin, stdout and stderr
 # untouched; exit 0 (allow) and exit 2 (block) pass through, any other exit becomes 2. With no
 # command at all, it blocks.
