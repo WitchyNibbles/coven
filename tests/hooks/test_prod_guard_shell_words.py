@@ -1379,6 +1379,9 @@ def test_two_folders_are_followed_and_not_two_for_each_cd(tmp_path: Path) -> Non
 
 
 # Many `cd`s in one text, each by a way of its own to a second folder, and many lines that go on.
+# CPU time, not wall-clock (`cpu_clock`). At 3,000 characters the slowest three cost 1.7 s (deeper),
+# 1.2 s (lines-deeper) and 1.0 s (unread) on a developer machine, the others less. A CI runner was seen
+# to take 3 times as long, and the bound is the hook's own limit.
 MANY_CDS = {
     "back-over-a-link": "cd ~/app-link/src; cd ../..; rm -rf build; ",
     "down-a-link-and-back": "cd ~/app-link; cd ..; ",
@@ -1397,7 +1400,7 @@ MANY_CDS = {
 def test_a_text_with_many_cds_ends_in_an_answer_in_time(
     linked: Refusal, store: Path, move: str
 ) -> None:
-    command = move * (6_000 // len(move)) + "tee notes.txt"
+    command = move * (3_000 // len(move)) + "tee notes.txt"
     call = pg._call(bash(command, str(home() / "work" / "app")))
     with cpu_clock() as clock:
         pg._zone_rule(call, store, "pm", NOW)

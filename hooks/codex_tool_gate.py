@@ -116,7 +116,8 @@ def written(path: str, cwd: str) -> tuple[str, ...]:
     from path_walk import named_places
 
     joined = os.path.join(cwd, path)
-    if CONTROL.search(joined):  # Codex drops some of them: `a<newline>b` is the file `ab`
+    # Codex's versions differ in what they do with a control character (the module's docstring says how)
+    if CONTROL.search(joined):
         raise UnreadableCallError(f"a control character in the path {joined!r}")
     named = os.path.normpath(joined)
     places = named_places(path, cwd)

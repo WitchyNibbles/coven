@@ -8219,7 +8219,9 @@ def _bash_touches(call: Call, zone: _Zone, *, follow_cds: bool = False) -> bool:
         )
         variants = (_loop_variants(bash.command, *texts) if zone.writes_inside else []) or [texts]
         # as the shell joins a line that a backslash ends to the next: besides the text as written,
-        # since it joins none in a comment, in single quotes or in a quoted heredoc
+        # since it joins none in a comment, in single quotes or in a quoted heredoc. A line that
+        # ends in an even number of backslashes is joined here too, though the shell joins none:
+        # this reading can only refuse
         joined = [
             (text.replace(LINE_CONTINUATION, ""), globbing.replace(LINE_CONTINUATION, ""))
             for text, globbing in variants
