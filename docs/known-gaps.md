@@ -459,8 +459,8 @@ stay.
   compound command, and neither reads what a shell inside an output process substitution is fed.
   Slice 3a took on the pipe alone (rule 1); the other feeds need the one shell tree. The push check
   for project managers reads more: a shell or `source` that is handed a process substitution, itself
-  or through the group or loop around it, is refused when the command names git, gh or a push. The
-  text of a here-string is judged as commands of its own. It does not follow every way a shell is
+  or through the group or loop around it, is refused when what stands in that substitution names git,
+  gh or a push. The text of a here-string is judged as commands of its own. It does not follow every way a shell is
   fed: a file that reaches it through what stands around it, the input of a function the command
   defines, a shell inside another command's substitution, and a shell or a start-up file behind a
   word the check does not know still pass. It also refuses some harmless lines: a loop that runs a
