@@ -125,6 +125,14 @@ HARMLESS = {
   One test per hook that names each lost row. No verdict of the corpus moves. `opencode_server_guard` stays
   as it is (no row is lost there); the Codex copies follow.
 
+  Outside double quotes zsh takes the second `$` for a start and bash does not: there the answer is the one
+  that refuses, before `(`, `{`, `[` and a quote.
+- [ ] **Step 7: Two more forms in the push check.** `pm_permissions._Scanner._dollar` gives up (Unsupported)
+  on `$[`, the old arithmetic, in and out of double quotes, and on a `$` that a backslash and a line end cut
+  from the `(`, `{`, `[` or `$` after it. Failing tests first: each corpus row that `pm_permissions` refuses
+  is still refused beside each of the two forms. Harmless rows: `grep "a$[bc]" notes.txt`,
+  `echo "$[1+2]"`, and an ordinary command over two lines that expands a variable on the second.
+
 ### Task 2: A word that differs is refused where a file is written
 
 **Files:** Modify `hooks/prod_guard.py` and its Codex copy, `tests/hooks/test_prod_guard_shell_words.py`.
