@@ -69,19 +69,21 @@ def children() -> dict[int, str]:
     """Every child of this process, the dead ones not yet waited for included: pid to state.
 
     /proc is read as bytes: any process may name itself with bytes that are not UTF-8
-    (`prctl(PR_SET_NAME)`), and one odd name must not stop the reaper.
+    (`prctl(PR_SET_NAME)`), and one odd name must not stop the reaper. It is listed with
+    `os.listdir`: `Path.iterdir` uses `os.scandir`, which shows a hook test the made-up processes
+    of `machine.py`.
     """
     found: dict[int, str] = {}
     me = os.getpid()
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
             continue
         try:
-            stat = (entry / "stat").read_bytes()
+            stat = Path(f"/proc/{name}/stat").read_bytes()
             # The command is in parentheses and may hold anything: read after the last one.
             state, parent = stat.rpartition(b")")[2].split()[:2]
             if int(parent) == me:
-                found[int(entry.name)] = state.decode()
+                found[int(name)] = state.decode()
         except (OSError, ValueError):
             continue  # it ended while we looked, or it is not a process we can read
     return found

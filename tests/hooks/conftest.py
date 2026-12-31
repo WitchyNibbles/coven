@@ -9,6 +9,7 @@ from pathlib import Path
 
 import corpus_harness as harness
 import isolation
+import machine
 import orphans
 import pytest
 
@@ -51,6 +52,8 @@ def _run_hook(
 isolated_home = isolation.isolated_home
 git_isolation = isolation.git_isolation
 no_orphans = orphans.no_orphans
+# Only here: the hooks are what lists the machine's folders.
+fixed_machine = machine.fixed_machine
 
 
 @pytest.fixture

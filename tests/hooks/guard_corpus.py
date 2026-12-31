@@ -3958,6 +3958,8 @@ ENTRIES = (
     Entry("alias-oc-moved-glob", "cd /pro*/self && cat cwd/notes.md", (A, N, A, R), "alias"),
     Entry("alias-ok-scratch", "cd <profile>/tmp && cat body.md", (A, N, A, A), "none"),
     Entry("alias-ok-cpuinfo", "cat /proc/cpuinfo", (A, N, A, A), "none"),
+    # Allowed for the fixed listing of tests/machine.py. From MAX_GLOB_MATCHES processes on, OpenCode's
+    # guard refuses it by design: test_a_glob_with_as_many_matches_as_the_limit_is_refused.
     Entry("alias-ok-open-files", "ls /proc/*/fd", (A, N, A, A), "none"),
     Entry("alias-ok-regex", "sed 's|.*/||' notes.md", (A, N, A, A), "none"),
     # a file a program writes, behind a wrapper, named by the program's path or glued to an option;
