@@ -608,6 +608,7 @@ FOLDER_OPTIONS = frozenset({"-C", "-D", "--chdir", "--directory", "--output-dir"
 PASSING_CD = re.compile(r"[)|]|(?<![&>])&(?![&>])")
 # One unit of a glob: a `[...]` class, a backslash escape, or any other character.
 GLOB_UNIT = re.compile(r"\[[!^]?\]?[^\]]*\]|\\.|.", re.DOTALL)
+UNIT_OUTSIDE_A_CLASS = re.compile(r"\\.|.", re.DOTALL)
 # A bracket set the shell reads and fnmatch does not: a negated one (`[^`) or one with a class by name.
 SHELL_SET = re.compile(r"\[\^|\[[^\]\[/]*\[[:=.]")
 # A whole set, its classes by name read as such, and a component of a word that may hold some. In
@@ -3354,10 +3355,17 @@ def _parts_reach_sibling(pattern: Sequence[str], zone: _Zone) -> bool:
     return False
 
 
+def _glob_units(pattern: str) -> list[str]:
+    """The units of a glob (GLOB_UNIT). No class closes after the last `]`, so none is looked for
+    there: each `[` of an open run would cost a search to the end."""
+    end = pattern.rfind("]") + 1
+    return GLOB_UNIT.findall(pattern[:end]) + UNIT_OUTSIDE_A_CLASS.findall(pattern[end:])
+
+
 def _can_start_with(pattern: str, prefix: str) -> bool:
     """Whether some name that starts with `prefix` matches the glob `pattern` (read as fnmatch
     reads it: a leading `*` can match a dot)."""
-    units = GLOB_UNIT.findall(pattern)
+    units = _glob_units(pattern)
 
     @functools.cache
     def extends(at: int, done: int) -> bool:
@@ -3413,10 +3421,17 @@ def _parts_reach(pattern: Sequence[str], roots: Iterable[tuple[str, ...]]) -> bo
     return False
 
 
+def _without_classes(part: str) -> str:
+    """The glob component without its classes (CHARACTER_CLASS), looked for up to the last `]`
+    only, as in `_glob_units`."""
+    end = part.rfind("]") + 1
+    return CHARACTER_CLASS.sub("", part[:end]) + part[end:]
+
+
 def _has_no_literal(part: str) -> bool:
     """Whether a glob component is only `*`, `?` and `[...]` classes: it can match almost any name.
     A class of one character (`[w]`) matches only that character, so it is a literal."""
-    return set(CHARACTER_CLASS.sub("", ONE_CHARACTER_CLASS.sub(r"\1", part))) <= {"*", "?"}
+    return set(_without_classes(ONE_CHARACTER_CLASS.sub(r"\1", part))) <= {"*", "?"}
 
 
 def _matches_any(names: Iterable[str], part: str) -> bool:

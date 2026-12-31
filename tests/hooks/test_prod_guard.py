@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
@@ -11153,6 +11154,7 @@ LONG_COMMANDS = {
     "brackets": "readlink /proc/123/cwd; echo [^" + "[" * 30_000,
     "negated-brackets": "readlink /proc/123/cwd; echo " + "[!" * 15_000,
     "bracket-pairs": "readlink /proc/123/cwd; echo " + "[]" * 15_000,
+    "brackets-in-a-written-path": "readlink /proc/123/cwd; rm -rf ~/" + "[" * 30_000,
     "lines": "readlink /proc/123/cwd" + "\n" * 30_000 + "pwd",
     "for-loops": "; ".join(
         f"for v{at} in a b; do ls d/some-longer-name/$v{at}; done" for at in range(400)
@@ -11202,6 +11204,48 @@ def test_every_open_bracket_of_a_run_is_written_as_literal() -> None:
 @pytest.mark.parametrize("pattern", ["notes.md", "[a][!b]*[]c][!]d]", "[[a]", "a]"])
 def test_a_pattern_whose_sets_all_close_stays_as_it_is(pattern: str) -> None:
     assert pg._closed(pattern) == pattern
+
+
+@pytest.mark.parametrize(
+    ("quick", "whole"),
+    [
+        (pg._glob_units, pg.GLOB_UNIT.findall),
+        (pg._without_classes, lambda pattern: pg.CHARACTER_CLASS.sub("", pattern)),
+    ],
+    ids=["units", "without-classes"],
+)
+def test_a_glob_read_up_to_its_last_closing_bracket_reads_the_same(
+    quick: Callable[[str], object], whole: Callable[[str], object]
+) -> None:
+    patterns = (
+        "".join(chars) for size in range(7) for chars in itertools.product("[]!^\\a*", repeat=size)
+    )
+
+    differing = [pattern for pattern in patterns if quick(pattern) != whole(pattern)]
+
+    assert differing == []
+
+
+@pytest.mark.parametrize(
+    ("read", "length"),
+    [
+        (lambda run: pg._matches("notes", run), 100_000),
+        (lambda run: pg._can_start_with(run, "notes."), 200_000),
+        (pg._has_no_literal, 200_000),
+    ],
+    ids=["matches", "can-start-with", "has-no-literal"],
+)
+def test_a_run_of_open_brackets_is_not_read_in_the_square_of_its_length(
+    read: Callable[[str], bool], length: int
+) -> None:
+    run = "[" * length
+
+    start = time.process_time()
+    found = read(run)
+    spent = time.process_time() - start
+
+    assert not found
+    assert spent < 5  # the square costs over three times that, one pass under a second
 
 
 def test_a_missing_path_walk_module_blocks(run_hook: Run, store: Path, tmp_path: Path) -> None:

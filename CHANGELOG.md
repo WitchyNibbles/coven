@@ -13,8 +13,8 @@
   the folder's own path. The production guard also judges a file glued to a short option (`-oFILE`)
   and one that `tee` writes behind `env` or `timeout`. Read, Grep and Glob refuse a path that leads
   to a `.env` file or the `.ssh` folder by a link. [What still gets through](docs/known-gaps.md).
-- The production guard answers a command with thousands of unclosed brackets in about 1 s. It took
-  about 17 s, or was refused as too slow on a slower machine.
+- A command with 30,000 unclosed brackets is answered by the production guard in under 2 s where it
+  took 13 to 16 s, or was refused as too slow on a slower machine.
 - Managers can take a reasoned recommendation within the task when a revert undoes its effects
   and it touches no production, sends nothing outside the machine and deletes no data. Business
   rules, known defects and conflicting readings of the task still come to you. The general
