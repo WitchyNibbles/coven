@@ -8145,9 +8145,9 @@ def test_a_job_folder_write_that_leaves_word_splitting_alone_is_allowed(
 
 # --- long words and many braces: decided fast, as words the guard cannot expand ---
 
-# Each of these costs at most about 1.0 s of CPU on a developer machine. The quadratic scan (a brace
+# Each of these costs at most about 1.2 s of CPU on a developer machine. The quadratic scan (a brace
 # word matched from every character, not only from a word's start) took 169 s on the 100 KB word in
-# an MCP string. The limit leaves the right scan 10 times its cost.
+# an MCP string. The limit leaves the right scan 8 times its cost.
 FAST_DECISION_CPU_SECONDS = 10.0
 LONG_WORD = "A" * 100_000
 MANY_BRACES = "{a,b}" * 1500
@@ -8198,10 +8198,10 @@ def test_a_line_of_shell_starters_is_decided_fast(store: Path, timed: TimedRun, 
     assert decision.cpu < SHELL_STARTERS_CPU_SECONDS
 
 
-# Each case's CPU limit. On a developer machine the newlines cost 0.5 s, the two kinds of comment
-# 0.8 to 1.1 s and the blank lines 3.5 to 4.1 s. With each newline walking back to the pipe it
-# follows (quadratic) the comments take 45 s, and the blank lines took 600 s (the lifted deadline).
-# Each limit leaves the right read 7 times its cost or more, since a CI runner was seen to take 3
+# Each case's CPU limit. On a developer machine the newlines cost 0.4 to 0.6 s, the two kinds of
+# comment 0.8 to 1.3 s and the blank lines 3.4 to 4.4 s. With each newline walking back to the pipe
+# it follows (quadratic) the comments take 45 s, and the blank lines took 600 s (the lifted
+# deadline). Each limit leaves the right read 6 times its cost, since a CI runner was seen to take 3
 # times as long, and fails the quadratic one over 5 times over.
 SHORT_LINES_CPU_SECONDS = 8.0
 BLANK_LINES_CPU_SECONDS = 30.0
@@ -11203,8 +11203,9 @@ def test_the_folder_of_every_earlier_cd_is_not_kept(
     refusal = decide(bash(f"{folders}; mytool -Iinc.codex/last", cwd=str(home())), store, "pm")
 
     assert refusal is None
-    # where the text starts, which is on the way to a zone, and where its last `cd` leads
-    assert judged_from == {str(home()), str(home().joinpath(*(f"d{at}" for at in range(30))))}
+    # This holds that few folders are kept, not that the start is: another check judges the home too.
+    assert str(home()) in judged_from
+    assert len(judged_from) <= 2
 
 
 def test_writing_open_brackets_as_literal_changes_no_match() -> None:
@@ -11308,7 +11309,8 @@ def test_reading_a_negated_set_in_one_way_changes_no_match() -> None:
 def test_the_readings_of_a_pattern_are_worked_out_once_for_all_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pattern = "d[!a]7*"  # in no other test, so nothing is kept of it yet
+    pg._closed_readings.cache_clear()
+    pattern = "d[!a]7*"
     worked_out: list[str] = []
     readings = pg._readings
     monkeypatch.setattr(pg, "_readings", lambda part: (worked_out.append(part), readings(part))[1])

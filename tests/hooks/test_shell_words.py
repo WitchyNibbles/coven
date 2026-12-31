@@ -940,8 +940,8 @@ def test_no_lone_search_by_default():
     assert code_text(command) == command
 
 
-# Each line costs at most 0.2 s of CPU on a developer machine, and twice that at twice the length.
-# The limit leaves the one pass 10 times its cost.
+# Each line costs at most 0.24 s of CPU on a developer machine, and twice that at twice the length.
+# The limit leaves the one pass 8 times its cost.
 LONG_SEARCH_CPU_SECONDS = 2.0
 
 
@@ -1233,17 +1233,17 @@ def test_a_quoted_or_escaped_close_word_closes_nothing(command):
 # CPU time, not wall-clock, with the cycle collector paused (`cpu_clock`): a loaded CI runner
 # stretches the wall time of a right read past a bound that a slow one would still miss, and a
 # collection pass costs what the worker's heap holds, not what the read does. At 50,000 words the
-# right read costs 0.1 to 0.2 s of CPU on a developer machine, 0.5 s at most (the commands). The
+# right read costs 0.2 to 0.3 s of CPU on a developer machine, 0.55 s for the commands. The
 # reads these tests exist to catch are quadratic: about 10 s when each word finds the start of its
 # command from all its words (words, braces, ifs), and 10 to 26 s when each separator looks over
-# all the commands before it (commands). The limit leaves the right read 6 times its cost, since a
+# all the commands before it (commands). The limit leaves the right read 5.4 times its cost, since a
 # CI runner was seen to take 3 times as long, and fails the quadratic ones over 3 times over. The
 # reads are as long as that spread needs: a slow read grows with the square of the length and the
 # right one with the length.
 LINEAR_READ_CPU_SECONDS = 3.0
-# At 50,000 lines the right read costs 0.2 s of CPU at most. The quadratic one: about 9 s when each
+# At 50,000 lines the right read costs 0.3 s of CPU at most. The quadratic one: about 9 s when each
 # separator, each newline included, looks over all the commands before it. The limit leaves the
-# right read 7 times its cost and fails the quadratic one 6 times over.
+# right read 5 times its cost and fails the quadratic one 6 times over.
 NEWLINE_READ_CPU_SECONDS = 1.5
 
 
