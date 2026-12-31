@@ -158,6 +158,7 @@ runs with.
     or interpreter code (`python3 -c`, `perl -e`) with a literal path to a folder that holds a
     guarded zone (`~`, `~/.config`, `~/.claude`, the store's parents); for Claude Code's user
     folder, a written word with such an expansion fails closed when it may lead there (see below);
+  - a session start, a coven change or another guarded command behind some assignments;
   - a script written in one call and run in a later one;
   - plugins loaded with `--plugin-dir`;
   - `git clean` or `git mv` in `~`, when `~` is a git repo;

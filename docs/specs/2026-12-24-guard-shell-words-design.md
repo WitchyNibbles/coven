@@ -58,7 +58,8 @@ text below in the known gaps.
 
 From real sessions (213,830 distinct commands, counted, none quoted here), a draft of rule 1 newly refuses
 fewer than 20. One is a real write (a removal by a zsh qualifier); the rest are texts whose quotes the
-guard cannot follow. No real command uses `~name`. The harmless forms are in the test table, each with today's answer:
+guard cannot follow. No real command uses `~name`. The harmless forms are in the test table, each with
+today's answer:
 
 | Shape | Example |
 | --- | --- |
