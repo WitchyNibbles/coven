@@ -861,6 +861,8 @@ STILL_ALLOWED = {
     "array-item": 'b["k"]=(c d); rm -f /tmp/x',
     "read-in-a-case": "case $x in (a) grep -c ^c(a) /tmp/a;; esac",
     "read-tilde": "ls ~nobody-here/x",
+    "read-tilde-last": "make && cat ~nobody-here/x",
+    "read-group-last": "make && ls (a|b)",
     "read-numbers": "ls /tmp/a<1-9>",
     "read-input": "wc -l < /tmp/a(N)",
     "read-string": "bash -c 'ls /tmp/a(N)'",
@@ -882,6 +884,50 @@ STILL_ALLOWED = {
 @pytest.mark.parametrize("command", STILL_ALLOWED.values(), ids=STILL_ALLOWED)
 def test_a_parenthesis_in_no_written_word_is_allowed(refusal: Refusal, command: str) -> None:
     assert refusal(command) is None
+
+
+# What may stand before a git command with a format and changes nothing of what it does.
+BEFORE_GIT = {
+    "time": "time ",
+    "timeout": "timeout 5 ",
+    "env": "env A=1 ",
+    "assignment": "A=1 ",
+    "assignment-quoted": "A='x y' ",
+    "command": "command ",
+    "many": "make && A=1 time timeout 5 ",
+}
+
+
+@pytest.mark.parametrize("before", BEFORE_GIT.values(), ids=BEFORE_GIT)
+def test_a_git_format_is_allowed_behind_a_wrapper(refusal: Refusal, before: str) -> None:
+    assert refusal(f"{before}git for-each-ref --format=%(refname:short)") is None
+
+
+@pytest.mark.parametrize("before", BEFORE_GIT.values(), ids=BEFORE_GIT)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "tee a%(b)",
+        "rm -f a%(b)",
+        "git for-each-ref > a%(b)",
+        "git rm a(b)",
+        "tee a%(b) git",
+    ],
+)
+def test_a_write_behind_a_wrapper_is_no_git_format(
+    refusal: Refusal, before: str, command: str
+) -> None:
+    assert "write the path out" in (refusal(before + command) or "").lower()
+
+
+@pytest.mark.parametrize("command", ["command time -o a%(b) git log", "xargs -a a%(b) git log"])
+def test_a_wrappers_own_word_is_no_git_format(refusal: Refusal, command: str) -> None:
+    assert refusal(command) is not None
+
+
+@pytest.mark.parametrize("command", ["rm -f ~nobody-here/x", "rm -f (a|b)", "tee (a|b)"])
+def test_a_written_word_that_ends_the_text_is_refused(refusal: Refusal, command: str) -> None:
+    assert refusal(f"make && {command}") is not None
 
 
 def test_a_session_with_no_role_may_write_any_word(store: Path) -> None:

@@ -6312,7 +6312,17 @@ class _ReadCommands:
         headed = first and first[0].value in PATTERN_HEADS
         if headed or not self._starts_at(self._commands[at], place.command):
             return name in READ_COMMANDS
-        return self._only_reads(at)
+        return self._is_git_format(at, place) or self._only_reads(at)
+
+    def _is_git_format(self, at: int, place: _Apart) -> bool:
+        """Whether the word at `place` is a format (`%(refname)`) among the words of the git that the
+        command at `at` runs, behind any wrappers and assignments."""
+        if self._commands is None or self._text[place.at - 1] != "%":
+            return False
+        words = self._commands[at].words
+        program = _WRAPPER_COMMANDS.unwrapped([word.value or word.raw for word in words]).command
+        start = words[-len(program)].start if program else 0
+        return program[:1] == ["git"] and place.at - self._offset >= start
 
     def _starts_at(self, scanned: _SimpleCommand, command: int) -> bool:
         """Whether the scanner's command starts where `_LiveCode` has its start, but for blanks."""
@@ -6325,7 +6335,9 @@ class _ReadCommands:
         if input_file:
             found = bisect.bisect_right(self._starts, (start, len(self._words) + 1)) - 1
             return self._starts[found][1] if found >= 0 else None
-        found = bisect.bisect_right(self._words, (place.at - self._offset, len(self._text), 0)) - 1
+        # past every word that starts there, one that ends the text too
+        after = place.at - self._offset, len(self._text) + 1
+        found = bisect.bisect_right(self._words, after) - 1
         if found < 0 or place.at - self._offset >= self._words[found][1]:
             return None
         return self._words[found][2]
