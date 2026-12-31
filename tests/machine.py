@@ -13,8 +13,8 @@ with, for the calls made in the test's own process:
 
 What it does not cover: a hook that a test starts as a subprocess lists the real machine, and so
 does a call at import time. Only listings are fixed: whether one named path exists, or is a link,
-is still read from the disk. A folder given as an open descriptor is listed for real
-(`shutil.rmtree` lists that way).
+is still read from the disk. `os.listdir` is not replaced. A folder given as an open descriptor is
+listed for real (`shutil.rmtree` lists that way).
 
 As with `isolation.py`, `tests/hooks/conftest.py` binds the fixture by name:
 
@@ -63,8 +63,7 @@ FOLDERS: dict[str, Listing] = {
         "sys": Kind.FOLDER,
     },
     "/srv": {},
-    "/tmp": {".X11-unix": Kind.FOLDER},
-    "/tmp/.X11-unix": {},
+    "/tmp": {},
     "/usr": dict.fromkeys(("bin", "lib", "local", "share"), Kind.FOLDER),
 }
 # Made-up folders that rows name, which the fixed machine does not have.
@@ -81,6 +80,7 @@ ABSENT = frozenset(
         "/work",
     }
 )
+ABSENT_TEXT = "not on the fixed machine of tests/machine.py"
 A_PATTERN = re.compile(r"[^/]*[*?\[$`][^/]*")  # a whole name that holds a pattern's character
 # The library folders, not `sys.prefix`: that is /usr for a system's own Python.
 PYTHON_FOLDERS = tuple(
@@ -159,8 +159,11 @@ def fixed_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
                     Entry(each, os.path.join(written, each), kind) for each, kind in listing.items()
                 ]
                 return nullcontext(iter(entries))
-            if name in ABSENT or A_PATTERN.search(name):
-                raise FileNotFoundError(2, "not on the fixed machine of tests/machine.py", written)
+            if name in ABSENT:
+                raise FileNotFoundError(2, ABSENT_TEXT, written)
+        # Only where the path really leads: a link named like a pattern may lead to a real folder.
+        if A_PATTERN.search(folder):
+            raise FileNotFoundError(2, ABSENT_TEXT, written)
         # Not an Exception, so no hook's `except Exception` or `except OSError` can swallow it.
         pytest.fail(
             f"the code under test lists {written} (really {folder}), a folder of this machine: add"

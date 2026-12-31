@@ -79,6 +79,14 @@ def test_an_unknown_folder_fails_the_test_with_an_error_no_hook_swallows() -> No
     assert not isinstance(failed.value, Exception)  # so `except Exception` lets it through
 
 
+def test_a_scratch_link_named_like_a_pattern_does_not_hide_an_unknown_folder(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "a[b]").symlink_to("/opt")
+    with pytest.raises(pytest.fail.Exception, match=r"a\[b\] \(really /opt\)"):
+        os.scandir(tmp_path / "a[b]")
+
+
 def test_an_unknown_folder_fails_the_test_through_a_whole_hook(
     runners: dict[str, harness.Runner], context: harness.Context
 ) -> None:

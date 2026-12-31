@@ -16,6 +16,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import machine
 import pytest
 from isolation import require_scratch_home
 from path_spellings import HARMLESS, SPELLINGS, links, spellings
@@ -3252,19 +3253,51 @@ def test_a_missing_path_walk_blocks_the_calls_that_name_a_path(
     assert _run_under_the_wrapper(world, broken, "ls", this_python) == 2
 
 
+CLIMBS = ".*/" * 40
+
+
+@pytest.fixture
+def crowded_tmp(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Put 300 hidden folders in the fixed machine's /tmp (a `.*` enters no other), and return
+    their paths."""
+    names = [f".d{number}" for number in range(300)]
+    monkeypatch.setitem(machine.FOLDERS, "/tmp", dict.fromkeys(names, machine.Kind.FOLDER))
+    folders = [f"/tmp/{name}" for name in names]
+    for folder in folders:
+        monkeypatch.setitem(machine.FOLDERS, folder, {})
+    return folders
+
+
+def test_a_climb_through_a_crowded_tmp_enters_its_folders_and_stays_refused(
+    world: World, crowded_tmp: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed: set[str] = set()
+    scandir = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda path: (listed.add(str(path)), scandir(path))[1])
+    said = world.call("Bash", "command", f"grep '{CLIMBS}' README.md")
+    assert said is not None
+    assert OWN_PATH in said
+    assert set(crowded_tmp) <= listed
+
+
+@pytest.mark.usefixtures("crowded_tmp")
 @pytest.mark.parametrize(
     "word",
     [
         "[]" * 10_000 + "x",
         "[]" * 60 + "x/",
         "$/" * 2_000,
-        ".*/" * 40,
+        CLIMBS,
         "[:" * 1_000,
     ],
     ids=["sets", "sets-in-a-folder", "line-ends", "climbs", "slices"],
 )
 def test_a_long_run_of_pattern_characters_is_decided_in_time(world: World, word: str) -> None:
-    assert best_decision_time(world, f"grep '{word}' README.md") < GUARD_TIMEOUT_SECONDS / 2
+    def decide() -> None:
+        guard._path_walk().places.cache_clear()  # a hook starts with nothing walked yet
+        world.call("Bash", "command", f"grep '{word}' README.md")
+
+    assert best_time(decide) < GUARD_TIMEOUT_SECONDS / 2
 
 
 @pytest.mark.parametrize("word", ["src/a{}.py", "docs/../a{}.py", "/proc/{}/status", "docs/b{}*"])
