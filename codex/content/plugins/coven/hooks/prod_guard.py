@@ -608,11 +608,14 @@ FOLDER_OPTIONS = frozenset({"-C", "-D", "--chdir", "--directory", "--output-dir"
 PASSING_CD = re.compile(r"[)|]|(?<![&>])&(?![&>])")
 # One unit of a glob: a `[...]` class, a backslash escape, or any other character.
 GLOB_UNIT = re.compile(r"\[[!^]?\]?[^\]]*\]|\\.|.", re.DOTALL)
+UNIT_OUTSIDE_A_CLASS = re.compile(r"\\.|.", re.DOTALL)
 # A bracket set the shell reads and fnmatch does not: a negated one (`[^`) or one with a class by name.
 SHELL_SET = re.compile(r"\[\^|\[[^\]\[/]*\[[:=.]")
 # A whole set, its classes by name read as such, and a component of a word that may hold some. In
 # one, what is no literal character: a set, a wildcard, a quote, a regular expression's escape (`\\n`).
-WHOLE_SET = r"\[[!^]?\]?(?:\[[:=.][^\]\[\n]{0,32}\]|[^\]\[\n]|\[(?![:=.])){0,255}\]"
+# The `!` or `^` of a negated set is never given back (`?+`): the set's body could take it too, and a
+# match that fails would try both ways for each set.
+WHOLE_SET = r"\[[!^]?+\]?(?:\[[:=.][^\]\[\n]{0,32}\]|[^\]\[\n]|\[(?![:=.])){0,255}\]"
 SET_COMPONENT = re.compile(rf"(?:{WHOLE_SET}|\\.|[^\s;&|<>()`=,{{}}/\\\[])+")
 NO_LITERAL = re.compile(rf"(?:{WHOLE_SET}|\\\w|[*?'\"])+")
 # A heredoc: its delimiter's word, the rest of its line, and its body.
@@ -3142,6 +3145,13 @@ def _real(zone: _Zone) -> _Real:
     )
 
 
+def _root_parts(zone: _Zone) -> list[tuple[str, ...]]:
+    """The components of the zone's roots, as written and as real paths: once each, since the two
+    are most often the same."""
+    written = [root.parts for root in zone.roots]
+    return list(dict.fromkeys(written + [Path(root).parts for root in _real(zone).roots]))
+
+
 def _walked_places(word: str, folder: str, zone: _Zone) -> frozenset[_Place]:
     """Where a word, read from `folder`, may lead (path_walk.places), `~` and variables expanded
     as `_resolve` expands them. Nothing for a word whose first component still has an expansion,
@@ -3161,19 +3171,20 @@ def _walks_by_alias(word: str, folder: str, zone: _Zone) -> bool:
     return any(place.by_process or place.in_proc for place in _walked_places(word, folder, zone))
 
 
-def _places_hit(places: Iterable[_Place], zone: _Zone, judged: str | None = None) -> bool:
+@functools.cache  # for one call, as `_real`: a word's places are judged again as a changed word
+def _places_hit(places: frozenset[_Place], zone: _Zone, judged: str | None = None) -> bool:
     """Whether a walked place is in the zone: one that still has a glob is matched as a glob, any
     other judged as a path (`_in_zone`). `judged` is a path the caller has judged already."""
     paths = {place.path for place in places} - {judged}
     if not paths:
         return False
-    roots = [root.parts for root in zone.roots] + [Path(root).parts for root in _real(zone).roots]
+    roots = _root_parts(zone)
     for path in filter(None, paths):
         if not GLOB_CHARS.intersection(path):
             if _in_zone(path, zone):
                 return True
             continue
-        parts = Path(path).parts  # a place is normal already
+        parts = (os.sep, *path[1:].split(os.sep))  # a place is absolute and normal already
         reaches = _parts_reach(parts, roots) or _parts_reach_sibling(parts, zone)
         if reaches and not _glob_in_own(path, os.sep, zone):
             return True
@@ -3264,9 +3275,32 @@ def _readings(part: str) -> tuple[str, ...]:
     return (part, walk.fnmatch_pattern(part))
 
 
+def _closed(pattern: str) -> str:
+    """The same pattern for fnmatch, with each `[` that no `]` closes written `[[]`. fnmatch takes
+    such a one literally, but only after a search to the end: a run costs the square of its length."""
+    start = pattern.find("[")
+    while start != -1:
+        first = start + 1
+        first += pattern.startswith("!", first)
+        first += pattern.startswith("]", first)  # a `]` in the first place is in the set
+        end = pattern.find("]", first)
+        if end == -1:  # then no later `[` is closed either
+            return pattern[:start] + pattern[start:].replace("[", "[[]")
+        start = pattern.find("[", end + 1)
+    return pattern
+
+
+@functools.lru_cache(maxsize=1024)  # one component is matched against thousands of names
+def _closed_readings(part: str) -> tuple[str, ...]:
+    return tuple(_closed(reading) for reading in _readings(part))
+
+
 def _matches(name: str, part: str) -> bool:
-    """Whether the glob component `part` matches `name` in one of its readings (`_readings`)."""
-    return any(fnmatch.fnmatchcase(name, reading) for reading in _readings(part))
+    """Whether the glob component `part` matches `name` in one of its readings (`_readings`). One
+    with no glob character has only itself as a reading, and matches only that name."""
+    if GLOB_CHARS.isdisjoint(part):
+        return name == part
+    return any(fnmatch.fnmatchcase(name, reading) for reading in _closed_readings(part))
 
 
 def _glob_in_own(word: str, base: str, zone: _Zone) -> bool:
@@ -3339,10 +3373,17 @@ def _parts_reach_sibling(pattern: Sequence[str], zone: _Zone) -> bool:
     return False
 
 
+def _glob_units(pattern: str) -> list[str]:
+    """The units of a glob (GLOB_UNIT). No class closes after the last `]`, so none is looked for
+    there: each `[` of an open run would cost a search to the end."""
+    end = pattern.rfind("]") + 1
+    return GLOB_UNIT.findall(pattern[:end]) + UNIT_OUTSIDE_A_CLASS.findall(pattern[end:])
+
+
 def _can_start_with(pattern: str, prefix: str) -> bool:
     """Whether some name that starts with `prefix` matches the glob `pattern` (read as fnmatch
     reads it: a leading `*` can match a dot)."""
-    units = GLOB_UNIT.findall(pattern)
+    units = _glob_units(pattern)
 
     @functools.cache
     def extends(at: int, done: int) -> bool:
@@ -3390,18 +3431,26 @@ def _glob_reaches(word: str, cwd: str, roots: Sequence[tuple[str, ...]]) -> bool
 
 
 def _parts_reach(pattern: Sequence[str], roots: Iterable[tuple[str, ...]]) -> bool:
-    """`_glob_reaches` of a glob's components."""
+    """`_glob_reaches` of a glob's components, the last ones first: most paths differ from a root
+    there and share the start."""
     for root in roots:
         depth = min(len(pattern), len(root))
-        if all(_matches(root[i], pattern[i]) for i in range(depth)):
+        if all(_matches(root[i], pattern[i]) for i in reversed(range(depth))):
             return True
     return False
+
+
+def _without_classes(part: str) -> str:
+    """The glob component without its classes (CHARACTER_CLASS), looked for up to the last `]`
+    only, as in `_glob_units`."""
+    end = part.rfind("]") + 1
+    return CHARACTER_CLASS.sub("", part[:end]) + part[end:]
 
 
 def _has_no_literal(part: str) -> bool:
     """Whether a glob component is only `*`, `?` and `[...]` classes: it can match almost any name.
     A class of one character (`[w]`) matches only that character, so it is a literal."""
-    return set(CHARACTER_CLASS.sub("", ONE_CHARACTER_CLASS.sub(r"\1", part))) <= {"*", "?"}
+    return set(_without_classes(ONE_CHARACTER_CLASS.sub(r"\1", part))) <= {"*", "?"}
 
 
 def _matches_any(names: Iterable[str], part: str) -> bool:
@@ -4883,7 +4932,7 @@ def _expanded_text_reaches(text: str, where: _Where, zone: _Zone, *, glob_text: 
     cwd, cwd_known = where.cwd, where.known
     if _names_token(text, zone.tokens) or _names_token(_unquoted(text), zone.tokens):
         return True
-    roots = [root.parts for root in zone.roots] + [Path(root).parts for root in _real(zone).roots]
+    roots = _root_parts(zone)
     words = _words_of(text)
     cwd_moves = (
         not cwd_known
@@ -8172,6 +8221,7 @@ def explain(
     unknown included, restricts it. `restricted` is the refusal a restricted session meets even
     when `role` is None, and `message` is the refusal this session meets."""
     _real.cache_clear()
+    _places_hit.cache_clear()
     call = _call(payload)
     reading = _read_store(call, store, now, use_approvals=use_approvals)
     rule = _restricted_refusal(call, store, ASSUMED_ROLE if role is None else role, now)
