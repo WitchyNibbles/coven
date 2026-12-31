@@ -18,7 +18,8 @@
   `.claude` further in after a `cd` it cannot follow (use a written-out `cd`, or none), and after a
   `cd` over a link and back. A command cut over several lines is judged as the shell reads it. The
   push check for project managers also refuses the forms around a process number and cut lines that it
-  could not follow. [What still gets through](docs/known-gaps.md#production-guard).
+  could not follow, and a shell that is handed text which names git, gh or a push, in more of the ways
+  a shell can be fed. [What still gets through](docs/known-gaps.md#production-guard).
 - The production guard answers a command with a run of 30,000 unclosed brackets in under 2 s, not 13
   to 16 s. A regular expression with some twenty or more negated sets (`[^a]*`) is no longer slow or
   refused as too slow. A glob over thousands of folders (`rm -rf many/*/.x*`) is judged about

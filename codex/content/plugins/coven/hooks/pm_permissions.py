@@ -243,7 +243,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from pathlib import Path
 from types import ModuleType
@@ -388,6 +388,9 @@ COMPOUND_ENDS = frozenset({"}", "done", "fi", "esac"})
 # compound command), or unknown (a name that expands, or a wrapper the guard cannot unwrap).
 NO_COMMAND = ""
 UNKNOWN_COMMAND = "$"
+# The receivers that may hold a file for the commands after them: a lone `exec` or an assignment (no
+# command of their own), and a loop over it.
+FILE_HOLDERS = frozenset({NO_COMMAND, "for", "select"})
 # Commands that run the rest of their words as a command (or that make does): the names are
 # wrapper_commands.WRAPPERS, without the words a shell puts before a command (SHELL_PREFIXES).
 WRAPPERS: frozenset[str] = wrapper_commands.WRAPPERS - wrapper_commands.SHELL_KEYWORDS
@@ -2131,6 +2134,7 @@ class Token:
     heredoc: Heredoc | None = None
     quoted: bool = False  # any part of the word was quoted
     offset: int = 0  # start of a separator in Scanned.source, to recheck the original command
+    files: tuple[int, ...] = ()  # where in Scanned.source the inside of each `<(` or `=(` starts
 
     def is_reserved(self, words: Collection[str]) -> bool:
         """Whether the token is an unquoted word among `words`."""
@@ -2140,12 +2144,14 @@ class Token:
 @dataclass(frozen=True)
 class Scanned:
     """A command as the guard reads it: its text, its tokens, the scanned text of every command
-    and process substitution in it (in a heredoc body too), and the text of each `$((...))`."""
+    and process substitution in it (in a heredoc body too), the text of each `$((...))`, and
+    whether it is the inside of a `>(`, which reads what a command around it writes."""
 
     source: str
     tokens: list[Token]
     substitutions: list["Scanned"]
     arithmetic: list[str]
+    reads_output: bool = False
 
 
 def _operator_at(text: str, pos: int) -> str:
@@ -2180,6 +2186,7 @@ class _Scanner:
         self.parens = 0
         self.cases = 0  # `case` commands open: a `)` in one ends a pattern, not the `$(`
         self.braces = 0  # `${` open inside the one being read
+        self.files: list[int] = []  # Token.files of the word being read
 
     def scan(self, closing: bool = False) -> Scanned:
         """The tokens to the end of the text or, when `closing`, to the `)` that closes the `$(`,
@@ -2310,11 +2317,15 @@ class _Scanner:
 
     def _word(self) -> None:
         starts_a_command = self._at_command_start()
+        self.files = []
         text, quoted = self._read_word()
         at = self.text[self.pos : self.pos + 1]
+        if at == "(" and (text == "=" or text.endswith("==")):  # zsh's `=(`; `a=(` is an array
+            self.files.append(self.pos + 1 - self.start)
         descriptor = not quoted and at in ("<", ">") and DESCRIPTOR.fullmatch(text)
         if not (descriptor and not self._at_process_substitution()):
-            self.tokens.append(Token(TokenKind.WORD, text, quoted=quoted))
+            word = Token(TokenKind.WORD, text, quoted=quoted, files=tuple(self.files))
+            self.tokens.append(word)
         if starts_a_command and not quoted:
             if text == "case":
                 self.cases += 1
@@ -2368,6 +2379,8 @@ class _Scanner:
                 parts.append(self._quoted(char))
                 quoted = True
             elif char in "$`" or self._at_process_substitution():
+                if char == "<":
+                    self.files.append(self.pos + 2 - self.start)
                 parts.append(self._expansion(char, in_double=False))
             elif char == "\0":
                 raise Unsupported("the command holds a NUL")
@@ -2449,7 +2462,8 @@ class _Scanner:
         """A `$(`, `<(` or `>(` substitution: its inside is scanned as commands."""
         start = self.pos
         scanner = _Scanner(self.text, self.depth + 1, inner)
-        self.substitutions.append(scanner.scan(closing=True))
+        scanned = scanner.scan(closing=True)
+        self.substitutions.append(replace(scanned, reads_output=self.text[start] == ">"))
         self.pos = scanner.pos
         return self.text[start : self.pos]
 
@@ -2533,12 +2547,15 @@ def _scan(text: str, depth: int = 0) -> Scanned:
 class SimpleCommand:
     """One command of a scanned list: its words (no redirect or target), the heredocs fed to it (a
     here-string is one, its word the body), whether a pipe feeds it (or the group or compound
-    command it is in), and whether an input redirect does."""
+    command it is in), whether an input redirect does, and the files the text makes for it
+    (Token.files): as a word or its input, and as the input of a group it is in."""
 
     words: list[str] = field(default_factory=list)
     heredocs: list[Heredoc] = field(default_factory=list)
     piped: bool = False
     fed: bool = False
+    files: list[int] = field(default_factory=list)
+    group_files: list[int] = field(default_factory=list)
 
 
 class _Position(Enum):
@@ -2601,7 +2618,9 @@ class _CommandList:
     def __init__(self) -> None:
         self.start = _CommandStart()  # the first words of the last command
         self.commands = [SimpleCommand()]
-        self.groups: list[tuple[str, bool]] = []  # each open group's opener, and if a pipe feeds it
+        # Each open group's opener, whether a pipe feeds it, and the index of its first command.
+        self.groups: list[tuple[str, bool, int]] = []
+        self.closed: int | None = None  # the first command of the group the last command closes
         self.target: str | None = None  # the redirect whose target the next word is
 
     def read(self, tokens: Sequence[Token]) -> list[SimpleCommand]:
@@ -2612,14 +2631,19 @@ class _CommandList:
                 self._redirect(token)
             else:
                 self._separator(token.text)
-        return [command for command in self.commands if command.words or command.heredocs]
+        return [each for each in self.commands if each.words or each.heredocs or each.files]
 
     def _in_a_piped_group(self) -> bool:
-        return any(piped for _, piped in self.groups)
+        return any(piped for _, piped, _ in self.groups)
 
     def _word(self, word: Token) -> None:
         current = self.commands[-1]
         target, self.target = self.target, None
+        if target in INPUT_REDIRECTS and word.files and self.closed is not None:
+            for reader in self.commands[self.closed :]:
+                reader.group_files.extend(word.files)
+        elif target is None or target in INPUT_REDIRECTS:
+            current.files.extend(word.files)
         if target == "<<<":
             # The outer shell expands it as an unquoted body (its substitutions are read already).
             current.heredocs.append(Heredoc("", quoted=False, strip_tabs=False, body=word.text))
@@ -2633,13 +2657,12 @@ class _CommandList:
         ends only the open group it matches: otherwise every group stays open, and a pipe into
         one still feeds the commands after it."""
         if word.is_reserved(GROUP_OPENERS) and self.start.opens():
-            self.groups.append((word.text, current.piped))
-        elif word.is_reserved(GROUP_CLOSERS) and self._closes(word.text):
-            self.groups.pop()
+            self.groups.append((word.text, current.piped, len(self.commands) - 1))
+        elif word.is_reserved(GROUP_CLOSERS) and self.start.prefixes_only:
+            self.closed = self.groups.pop()[2] if self._closes(word.text) else 0
 
     def _closes(self, closer: str) -> bool:
-        matches = bool(self.groups) and self.groups[-1][0] in GROUP_CLOSERS[closer]
-        return self.start.prefixes_only and matches
+        return bool(self.groups) and self.groups[-1][0] in GROUP_CLOSERS[closer]
 
     def _redirect(self, token: Token) -> None:
         current = self.commands[-1]
@@ -2653,10 +2676,12 @@ class _CommandList:
         # An operator where a target belongs is a syntax error: read on, past the redirect.
         self.target = None
         current = self.commands[-1]
+        self.closed = None
         if text == "(":
-            self.groups.append((text, current.piped or self._in_a_piped_group()))
+            piped = current.piped or self._in_a_piped_group()
+            self.groups.append((text, piped, len(self.commands) - 1))
         elif text == ")" and self.groups and self.groups[-1][0] == "(":
-            self.groups.pop()  # in a case, a `)` ends a pattern
+            self.closed = self.groups.pop()[2]  # in a case, a `)` ends a pattern
         if current.words or current.heredocs or current.fed:
             piped = text in PIPES or self._in_a_piped_group()
             self.commands.append(SimpleCommand(piped=piped))
@@ -2944,11 +2969,54 @@ def _script_readings(heredoc: Heredoc) -> set[str]:
     return {body} if heredoc.quoted else {body, BODY_ESCAPE.sub(r"\1", body)}
 
 
+def _made_file_is_guarded(files: Iterable[int], source: str, depth: int) -> bool:
+    """Whether what stands inside one of `files` (Token.files) holds a guarded word: what it prints is
+    text the guard cannot see. One whose end is not found is read to the end of `source`."""
+    for start in files:
+        try:
+            inside = _Scanner(source, depth + 1, start).scan(closing=True).source
+        except Unsupported:
+            inside = source[start:]
+        if _mentions_a_guarded_word(inside):
+            return True
+    return False
+
+
+def _takes_commands(scanned: Scanned) -> bool:
+    """Whether a command in the text, or in a substitution in it, may run what it reads."""
+    commands = _simple_commands(scanned.tokens)
+    return any(_reads_commands(each.words, _receiver(each.words)) for each in commands) or any(
+        _takes_commands(inner) for inner in scanned.substitutions
+    )
+
+
+def _hands_on_a_push(scanned: Scanned, commands: Sequence[SimpleCommand], depth: int) -> bool:
+    """Whether a shell, `source`, `eval` or an unknown command may read text with a guarded word from
+    another command: inside a `>(...)`, or in a file the text makes and that a lone `exec`, a
+    variable or a loop's list holds for the commands after it."""
+    outputs = [inner for inner in scanned.substitutions if inner.reads_output]
+    if any(map(_takes_commands, outputs)) and _mentions_a_guarded_word(scanned.source):
+        return True
+    held = False
+    for command in commands:
+        receiver = _receiver(command.words)
+        if held and _reads_commands(command.words, receiver):
+            return True
+        held = held or (
+            receiver in FILE_HOLDERS and _made_file_is_guarded(command.files, scanned.source, depth)
+        )
+    return False
+
+
 def _command_runs_its_input(command: SimpleCommand, source: str, depth: int) -> bool:
     receiver = _receiver(command.words)
     runs = _reads_commands(command.words, receiver)
-    # A pipe or a file gives text the guard cannot see: the line's own words must not mention git.
-    if runs and (command.piped or command.fed) and _mentions_a_guarded_word(source):
+    # A pipe or a file gives text the guard cannot see: the line's own words must not mention git. A
+    # coprocess always reads a pipe.
+    fed = command.piped or command.fed or "coproc" in command.words
+    if runs and fed and _mentions_a_guarded_word(source):
+        return True
+    if runs and _made_file_is_guarded([*command.files, *command.group_files], source, depth):
         return True
     # A script given in the words (`bash -c 'git $(cat)'`) reads a heredoc as data for it.
     if runs and command.heredocs and _mentions_a_guarded_word(" ".join(command.words)):
@@ -2971,8 +3039,10 @@ def _runs_its_input(scanned: Scanned, commands: Sequence[SimpleCommand], depth: 
     here-string fed to a shell, `source`, `eval`, a compound command or an unknown command (its
     body is checked as commands, and its words must not mention git or a push), or a shell or an
     unknown command fed by a pipe (in its pipeline or group) or an input redirect, in a text that
-    mentions git, gh or a push."""
-    return any(_command_runs_its_input(command, scanned.source, depth) for command in commands)
+    mentions git, gh or a push, or given a file the text makes with such a word."""
+    if any(_command_runs_its_input(command, scanned.source, depth) for command in commands):
+        return True
+    return _hands_on_a_push(scanned, commands, depth)
 
 
 def _scanned_is_guarded(scanned: Scanned, depth: int) -> bool:

@@ -454,11 +454,14 @@ stay.
   - The OpenCode server guard refuses a body piped into `parallel` given only input sources
     (`echo 'opencode db' | parallel ::: ls`), where the `:::` arguments, not the piped text, are
     the commands parallel runs. A false refusal, never an allow.
-- Slice 3b: a compound command or a shell fed by a redirect or a process substitution, not by a
-  pipe, is not read as fed: `if true; then sh; fi <<< 'claude -p hi'`,
-  `{ true; sh; } < <(echo 'claude -p hi')`, `echo 'claude -p hi' > >({ true; sh; })` and
-  `echo 'opencode db' > >(sh)` are allowed. Slice 3a reads only a pipe as a feed (rule 1); the
-  other feeds need the one shell tree.
+- Slice 3b: the production guard and the OpenCode server guard read only a pipe as the feed of a
+  compound command, and neither reads what a shell inside an output process substitution is fed.
+  Slice 3a took on the pipe alone (rule 1); the other feeds need the one shell tree. The push check
+  for project managers does read them: a shell, `source`, `eval` or an unknown command that is
+  handed text by a here-string, a pipe, a coprocess, a file or a process substitution, itself or
+  through the group, loop or `exec` around it, is refused when that text, or the command for a pipe
+  or a file, names git, gh or a push. It does not follow the input of a function the command
+  defines, or of a shell inside another command's substitution.
 - Slice 3b: each guard still builds its own shell tree and its own Moves analysis (what a command
   writes, where it runs). The guards can still disagree on a command that none of the shared
   pieces covers.

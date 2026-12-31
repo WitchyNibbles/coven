@@ -4810,6 +4810,101 @@ def test_a_shell_given_a_stdin_path_is_guarded(repo, command):
     assert_guarded(command, repo)
 
 
+# What a shell is handed in a file the text makes: `{p}` prints a push in one of the ways of PRINTED.
+PRINTED = {
+    "echo": "echo 'git push origin main'",
+    "heredoc": "cat <<'E'\ngit push origin main\nE\n",
+    "parenthesis": "echo ')'; echo 'git push -f'",
+    "variable": "echo 'git $x origin main'",
+    "two-lines": "cat <<'E'\ngi\\\nt push -f\nE\n",
+}
+HANDED = {
+    "dot": ". <({p})",
+    "source": "source <({p})",
+    "shell": "bash <({p})",
+    "shell-path": "/bin/zsh <({p})",
+    "command": "command . <({p})",
+    "builtin": "builtin source <({p})",
+    "assignment": "A=1 . <({p})",
+    "env": "env A=1 bash <({p})",
+    "exec-wrapper": "stdbuf -oL bash <({p})",
+    "condition": "if . <({p}); then ls; fi",
+    "after-words": "bash -x a.sh <({p})",
+    "in-an-assignment": "BASH_ENV=<({p}) bash a.sh",
+    "in-a-substitution": "x=$(. <({p}))",
+    "from-a-file": "xargs -a <({p}) -I{} bash -c {}",
+    "zsh": ". =({p})",
+    "zsh-shell": "env zsh =({p})",
+    "zsh-glued": "BASH_ENV==({p}) bash a.sh",
+    "shell-input": "bash < <({p})",
+    "group-input": "{ bash; } < <({p})",
+    "subshell-input": "(bash) < <({p})",
+    "if-input": "if true; then sh; fi < <({p})",
+    "loop-input": 'while read l; do eval "$l"; done < <({p})',
+    "loop-names-it": "while read l; do $l; done < <({p})",
+    "loop-zsh": 'while read l; do eval "$l"; done < =({p})',
+    "loop-over": "for f in <({p}); do . $f; done",
+    "exec-input": "exec < <({p}); bash",
+    "exec-descriptor": "exec 3< <({p}); . /dev/fd/3",
+    "output": "{p} > >(bash)",
+    "output-tee": "{p} | tee >(bash)",
+    "output-group": "{p} > >({ true; sh; })",
+    "output-nested": "{p} > >(cat | tee >(bash))",
+    "output-descriptor": "exec 3> >(bash); {p} >&3",
+    "coproc": "coproc bash; {p} >&${COPROC[1]}",
+    "coproc-group": "coproc NAME { bash; }; {p} >&${NAME[1]}",
+}
+
+
+# A heredoc's end takes a line of its own, so it stands only where the file ends.
+HANDED_PUSHES = {
+    f"{handed}-{printed}": form.replace("{p}", push)
+    for handed, form in HANDED.items()
+    for printed, push in PRINTED.items()
+    if "({p})" in form or "\n" not in push
+}
+
+
+@pytest.mark.parametrize("command", HANDED_PUSHES.values(), ids=HANDED_PUSHES)
+def test_a_push_handed_to_a_shell_is_guarded(repo, command):
+    assert_guarded(command, repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "source <(kubectl completion zsh)",
+        "source =(kubectl completion zsh)",
+        "source =(kubectl completion zsh); git status",
+        "source <(kubectl completion zsh) && git log -1",
+        ". <(cat <<'E'\necho hi\nE\n)",
+        "bash <(curl -s https://example.com/install.sh)",
+        "diff <(git show a) <(git show b)",
+        "diff =(git show a) =(git show b)",
+        "bash -c 'diff <(git show a) <(git show b)'",
+        "cat <(echo 'git push origin main')",
+        "grep -c push < <(git log)",
+        "while read f; do ls $f; done < <(git ls-files)",
+        "while read f; do ls $f; done < <(git ls-files); bash a.sh <(ls)",
+        "exec 3< <(git ls-files); read -u3 f",
+        "{ bash a.sh; } < <(ls)",
+        "git log | tee >(grep -c push) > /dev/null",
+        "ls | tee >(bash a.sh)",
+        "a=(git log); bash a.sh",
+        "coproc bash; echo ls >&${COPROC[1]}",
+    ],
+)
+def test_a_file_the_text_makes_is_not_guarded_without_a_shell_and_a_guarded_word(repo, command):
+    assert_unguarded(command, repo)
+
+
+def test_a_shell_handed_many_files_is_read_quickly():
+    with cpu_clock() as clock:
+        assert not pm._is_guarded("bash " + "<(ls) " * 4_000)
+        assert not pm._is_guarded("a=(ls) " * 4_000 + "; bash =(ls)")
+    assert clock.seconds < SHIPPED_DEADLINE / 5
+
+
 @pytest.mark.parametrize("path", ["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"])
 def test_a_gh_body_file_on_stdin_is_refused_as_stdin(repo, path):
     message = denied(f"gh pr create --fill --body-file {path}", repo)
