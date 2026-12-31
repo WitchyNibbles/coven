@@ -3,9 +3,12 @@ the user approved the exact command. Every system, host and command here is inve
 runs a remote CLI: a command is only a string the guard reads."""
 
 import argparse
+import fnmatch
 import io
+import itertools
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -2712,11 +2715,11 @@ def test_a_read_in_a_commit_message_stays_data(run: Run, store: Path) -> None:
     assert run(bash(command), role="pm").returncode == 0
 
 
-# The 4,000 reads cost about 2.9 s of CPU on a developer machine, with the cycle collector paused
-# (`cpu_clock`, in the `timed` fixture). Read in quadratic time (the quote
-# mask made again for each read) they took 36 s. The limit leaves the linear read 5 times its cost
-# and the quadratic one fails it 2.4 times over.
-ROLE_RULE_CPU_SECONDS = 15.0
+# The 4,000 reads cost 3.2 to 4.4 s of CPU on a developer machine, with the cycle collector paused
+# (`cpu_clock`, in the `timed` fixture). Read in quadratic time (the quote mask made again for each
+# read) they take 63 s. The limit leaves the linear read 5 times its cost, since a CI runner
+# was seen to take 3 times as long, and the quadratic one fails it 2.8 times over.
+ROLE_RULE_CPU_SECONDS = 22.0
 
 
 def test_the_role_rule_reads_a_long_line_in_linear_time(store: Path, timed: TimedRun) -> None:
@@ -8142,9 +8145,9 @@ def test_a_job_folder_write_that_leaves_word_splitting_alone_is_allowed(
 
 # --- long words and many braces: decided fast, as words the guard cannot expand ---
 
-# Each of these costs at most about 1.0 s of CPU on a developer machine. The quadratic scan (a brace
+# Each of these costs at most about 1.2 s of CPU on a developer machine. The quadratic scan (a brace
 # word matched from every character, not only from a word's start) took 169 s on the 100 KB word in
-# an MCP string. The limit leaves the right scan 10 times its cost.
+# an MCP string. The limit leaves the right scan 8 times its cost.
 FAST_DECISION_CPU_SECONDS = 10.0
 LONG_WORD = "A" * 100_000
 MANY_BRACES = "{a,b}" * 1500
@@ -8195,12 +8198,13 @@ def test_a_line_of_shell_starters_is_decided_fast(store: Path, timed: TimedRun, 
     assert decision.cpu < SHELL_STARTERS_CPU_SECONDS
 
 
-# Each case's CPU limit. On a developer machine the first three cost at most 0.5 s and the blank
-# lines 2.7 s. With each newline walking back to the pipe it follows (quadratic) they took 29, 14,
-# 14 and 600 s (the lifted deadline). Each limit leaves the right read 7 times its cost or more and
-# fails the quadratic one about 3 times over or more.
-SHORT_LINES_CPU_SECONDS = 5.0
-BLANK_LINES_CPU_SECONDS = 20.0
+# Each case's CPU limit. On a developer machine the newlines cost 0.4 to 0.6 s, the two kinds of
+# comment 0.8 to 1.3 s and the blank lines 3.4 to 4.4 s. With each newline walking back to the pipe
+# it follows (quadratic) the comments take 45 s, and the blank lines took 600 s (the lifted
+# deadline). Each limit leaves the right read 6 times its cost, since a CI runner was seen to take 3
+# times as long, and fails the quadratic one over 5 times over.
+SHORT_LINES_CPU_SECONDS = 8.0
+BLANK_LINES_CPU_SECONDS = 30.0
 
 
 @pytest.mark.parametrize(
@@ -11149,28 +11153,192 @@ LONG_COMMANDS = {
     "a-reader": f"ls {LONG_WORDS}",
     "another-program": f"mytool {LONG_WORDS}",
     "brackets": "readlink /proc/123/cwd; echo [^" + "[" * 30_000,
-    "lines": "readlink /proc/123/cwd" + "\n" * 30_000 + "pwd",
+    "negated-brackets": "readlink /proc/123/cwd; echo " + "[!" * 15_000,
+    "bracket-pairs": "readlink /proc/123/cwd; echo " + "[]" * 15_000,
+    "brackets-in-a-written-path": "readlink /proc/123/cwd; rm -rf ~/" + "[" * 30_000,
+    "lines": "readlink /proc/123/cwd" + "\n" * 15_000 + "pwd",
     "for-loops": "; ".join(
         f"for v{at} in a b; do ls d/some-longer-name/$v{at}; done" for at in range(400)
     ),
     "clusters-in-subshells": "; ".join(
-        f"(cd d/some-longer-name/{at} && mytool -Iinc{at}codex/some-longer-name)"
-        for at in range(300)
+        f"(cd some-longer-name-{at} && mytool -Iinc{at}codex/some-longer-name)" for at in range(270)
     ),
 }
+# Each row is only so long that the DEADLINE is at least 5 times what it costs on a developer
+# machine, since a CI runner was seen to take 3 times as long. `lines` costs 3.0 to 3.2 s, and 150 s
+# when each separator looks over all the commands before it. `clusters-in-subshells` costs 2.8 to
+# 3.1 s; the slow read of its folders has a test of its own, right below.
+LEAST_LENGTH = {"lines": 15_000, "clusters-in-subshells": 18_000}  # 20,000 for the others
 
 
-@pytest.mark.parametrize("command", LONG_COMMANDS.values(), ids=list(LONG_COMMANDS))
+@pytest.mark.parametrize("name", LONG_COMMANDS)
 def test_a_long_refused_command_is_answered_inside_the_deadline(
-    store: Path, neutral: Path, timed: TimedRun, command: str
+    store: Path, neutral: Path, timed: TimedRun, name: str
 ) -> None:
+    command = LONG_COMMANDS[name]
     last = "; mytool --out /proc/self/cwd/.claude/notes.md"
 
     done = timed(bash(command + last, cwd=str(home())))
 
-    assert len(command) > 20_000
+    assert len(command) > LEAST_LENGTH.get(name, 20_000)
     assert done.code == 2
     assert done.cpu < 20  # the hook's shipped DEADLINE, which the fixtures lift
+
+
+def test_the_folder_of_every_earlier_cd_is_not_kept(
+    store: Path, neutral: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    judged_from: set[str] = set()
+    leads_in = pg._leads_in
+
+    def noted(word: str, folder: str, zone: object) -> bool:
+        if word == ".codex/last":
+            judged_from.add(folder)
+        found: bool = leads_in(word, folder, zone)
+        return found
+
+    monkeypatch.setattr(pg, "_leads_in", noted)
+    folders = "; ".join(f"(cd d{at} && pwd)" for at in range(30))
+
+    refusal = decide(bash(f"{folders}; mytool -Iinc.codex/last", cwd=str(home())), store, "pm")
+
+    assert refusal is None
+    # This holds that few folders are kept, not that the start is: another check judges the home too.
+    assert str(home()) in judged_from
+    assert len(judged_from) <= 2
+
+
+def test_writing_open_brackets_as_literal_changes_no_match() -> None:
+    names = ("", "a", "[", "]", "!", "-", "[a", "a]", "[]", "[!a]", "[[", "..")
+    patterns = (
+        "".join(chars) for size in range(7) for chars in itertools.product("[]!-a*", repeat=size)
+    )
+
+    differing = [
+        (name, pattern)
+        for pattern in patterns
+        for closed in [pg._closed(pattern)]
+        if closed != pattern
+        for name in names
+        if fnmatch.fnmatchcase(name, closed) != fnmatch.fnmatchcase(name, pattern)
+    ]
+
+    assert differing == []
+
+
+def test_every_open_bracket_of_a_run_is_written_as_literal() -> None:
+    assert pg._closed("[" * 30_000) == "[[]" * 30_000
+
+
+@pytest.mark.parametrize("pattern", ["notes.md", "[a][!b]*[]c][!]d]", "[[a]", "a]"])
+def test_a_pattern_whose_sets_all_close_stays_as_it_is(pattern: str) -> None:
+    assert pg._closed(pattern) == pattern
+
+
+@pytest.mark.parametrize(
+    ("quick", "whole"),
+    [
+        (pg._glob_units, pg.GLOB_UNIT.findall),
+        (pg._without_classes, lambda pattern: pg.CHARACTER_CLASS.sub("", pattern)),
+    ],
+    ids=["units", "without-classes"],
+)
+def test_a_glob_read_up_to_its_last_closing_bracket_reads_the_same(
+    quick: Callable[[str], object], whole: Callable[[str], object]
+) -> None:
+    patterns = (
+        "".join(chars) for size in range(7) for chars in itertools.product("[]!^\\a*", repeat=size)
+    )
+
+    differing = [pattern for pattern in patterns if quick(pattern) != whole(pattern)]
+
+    assert differing == []
+
+
+@pytest.mark.parametrize(
+    ("read", "length", "bound"),
+    [
+        (lambda run: pg._matches("notes", run), 100_000, 5),
+        (lambda run: pg._can_start_with(run, "notes."), 200_000, 1),
+        (pg._has_no_literal, 200_000, 1),
+    ],
+    ids=["matches", "can-start-with", "has-no-literal"],
+)
+def test_a_run_of_open_brackets_is_not_read_in_the_square_of_its_length(
+    read: Callable[[str], bool], length: int, bound: int
+) -> None:
+    run = "[" * length
+
+    with cpu_clock() as clock:
+        found = read(run)
+
+    assert not found
+    assert clock.seconds < bound  # the square costs over fifteen times that
+
+
+def test_a_regular_expression_with_many_negated_sets_is_answered_quickly(
+    store: Path, neutral: Path, timed: TimedRun
+) -> None:
+    done = timed(bash(f"grep -E '{'[^a]*' * 30}x' notes.txt", cwd=str(neutral)))
+
+    assert done.code == 0
+    assert done.cpu < 5  # read in two ways each, 30 such sets cost over a thousand seconds
+
+
+def test_reading_a_negated_set_in_one_way_changes_no_match() -> None:
+    def in_two_ways(pattern: re.Pattern[str]) -> re.Pattern[str]:
+        assert "[!^]?+" in pattern.pattern
+        return re.compile(pattern.pattern.replace("[!^]?+", "[!^]?"))
+
+    old_component, old_no_literal = in_two_ways(pg.SET_COMPONENT), in_two_ways(pg.NO_LITERAL)
+    texts = (
+        "".join(chars) for size in range(8) for chars in itertools.product("[]^!:a*", repeat=size)
+    )
+
+    differing = [
+        text
+        for text in texts
+        if bool(pg.NO_LITERAL.fullmatch(text)) != bool(old_no_literal.fullmatch(text))
+        or [found.span() for found in pg.SET_COMPONENT.finditer(text)]
+        != [found.span() for found in old_component.finditer(text)]
+    ]
+
+    assert differing == []
+
+
+def test_the_readings_of_a_pattern_are_worked_out_once_for_all_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pg._closed_readings.cache_clear()
+    pattern = "d[!a]7*"
+    worked_out: list[str] = []
+    readings = pg._readings
+    monkeypatch.setattr(pg, "_readings", lambda part: (worked_out.append(part), readings(part))[1])
+
+    found = [name for name in map("d{}".format, range(3_000)) if pg._matches(name, pattern)]
+
+    assert found[:2] == ["d17", "d27"]
+    assert worked_out == [pattern]
+
+
+def test_a_name_matches_a_component_as_fnmatch_reads_each_of_its_readings() -> None:
+    names = ("", "a", "aa", ".", "..", "a.", "$", "\\", "\\a", "!", "^", "-", "[", "]", "\n", "a\n")
+    patterns = (
+        "".join(chars)
+        for size in range(4)
+        for chars in itertools.product("[]!^-\\*?.$a\n", repeat=size)
+    )
+
+    differing = [
+        (name, pattern)
+        for pattern in patterns
+        for readings in [pg._readings(pattern)]
+        for name in names
+        if pg._matches(name, pattern)
+        != any(fnmatch.fnmatchcase(name, reading) for reading in readings)
+    ]
+
+    assert differing == []
 
 
 def test_a_missing_path_walk_module_blocks(run_hook: Run, store: Path, tmp_path: Path) -> None:
@@ -11203,6 +11371,25 @@ def test_a_glob_over_thousands_of_folders_is_answered_quickly(
 
     assert done.code == (2 if to_home else 0)
     assert done.cpu < 2
+
+
+def test_a_folder_that_a_link_no_longer_names_is_free_at_the_next_call(
+    store: Path, neutral: Path
+) -> None:
+    link = home() / ".claude"
+    for name in ("first", "second"):
+        (neutral / name).mkdir()
+    (neutral / "alias").symlink_to(neutral / "first")
+    write = bash("rm -rf alias/*.md", cwd=str(neutral))
+
+    link.symlink_to(neutral / "first")
+    before = decide(write, store, "pm")
+    link.unlink()
+    link.symlink_to(neutral / "second")
+    after = decide(write, store, "pm")
+
+    assert before is not None
+    assert after is None
 
 
 # A process's folder written with an expansion that a split at braces and parentheses cuts apart.
