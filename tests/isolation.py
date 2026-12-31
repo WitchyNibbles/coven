@@ -76,12 +76,16 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def git_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Git reads one test-owned config and identity, never the user's, and never the outer repo."""
-    config = tmp_path / "gitconfig"
+def git_isolation(isolated_home: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git reads one test-owned config and identity, never the user's, and never the outer repo.
+
+    The config is the scratch home's `~/.gitconfig`, which git also finds in a test that drops
+    every GIT_* variable."""
+    config = require_scratch_home() / ".gitconfig"
     config.write_text(
         "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n"
-        # No detached auto-maintenance: it holds lock files while a test copies the repo.
+        # No detached auto-maintenance: it holds lock files while a test copies the repo, and from
+        # git 2.47 on each commit starts one, which stays in the process table until the run ends.
         "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n"
     )
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))

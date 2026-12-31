@@ -60,7 +60,8 @@ def git(repo, *args):
 @pytest.fixture(autouse=True)
 def isolated_git(monkeypatch):
     """No GIT_* variables (a pre-commit run sets some); the conftest already moved HOME and the
-    XDG folders, so there is no user git config either."""
+    XDG folders, so the only user git config is the tests' own `~/.gitconfig` in the scratch home,
+    which keeps git's background maintenance off."""
     for name in [k for k in os.environ if k.startswith("GIT_")]:
         monkeypatch.delenv(name)
 
