@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 from isolation import SCRATCH_HOME, require_scratch_home
+from path_spellings import CURRENT_FOLDER, HARMLESS, SPELLINGS, spellings
 from support import best_time, cpu_clock, load_module
 
 from coven import cli, paths
@@ -10520,3 +10521,1266 @@ def test_a_search_hides_nothing_that_runs_beside_it(
     refusal = decide(bash(command), search_store, "pm")
     assert refusal is not None
     assert why in refusal
+
+
+# --- a path is judged where the kernel opens it ---
+
+
+# A write of the file `{}`, by each shell form.
+SHELL_WRITES = {
+    "redirect": "echo x > {}",
+    "append": "echo x >> {}",
+    "tee": "echo x | tee {}",
+    "tee-append": "echo x | tee -a {}",
+    "cp": "cp /tmp/a {}",
+    "mv": "mv /tmp/a {}",
+    "install": "install /tmp/a {}",
+    "ln": "ln -s /tmp/a {}",
+    "rm": "rm -rf {}",
+    "cat": "cat /tmp/a > {}",
+    "long-option": "mytool --out {}",
+    "short-option": "mytool -o{}",
+}
+# The tools that write a file, each with the input that names it.
+TOOL_WRITES = {
+    "Write": "file_path",
+    "Edit": "file_path",
+    "MultiEdit": "file_path",
+    "NotebookEdit": "notebook_path",
+    "mcp__files__write": "path",
+}
+WALKED_HINT = "write the folder's own path, not one under /proc or /dev/fd"
+
+
+def tool_at(name: str, cwd: Path, **tool_input: object) -> Payload:
+    return {**tool(name, **tool_input), "cwd": str(cwd)}
+
+
+def allowed(calls: dict[str, Payload], store: Path) -> list[str]:
+    """The names of the calls pm is allowed to make."""
+    return [name for name, call in calls.items() if decide(call, store, "pm") is None]
+
+
+@pytest.fixture
+def neutral(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A folder that holds nothing protected, the test process's own folder too."""
+    folder = tmp_path / "elsewhere"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    return folder
+
+
+@pytest.mark.parametrize("name", SPELLINGS)
+def test_a_write_by_a_name_of_the_current_folder_reaches_the_user_folder(
+    store: Path, neutral: Path, name: str
+) -> None:
+    base = home() / "alias"
+    base.mkdir()
+    (home() / ".claude").mkdir()
+    target = f"{spellings(base)[name]}/.claude/notes.md"
+    calls: dict[str, Payload] = {}
+    for form, command in SHELL_WRITES.items():
+        calls[form] = bash(command.format(target), cwd=str(home()))
+        calls[f"cd, {form}"] = bash(f"cd ~ && {command.format(target)}", cwd=str(neutral))
+    for writer, key in TOOL_WRITES.items():
+        calls[writer] = tool_at(writer, home(), **{key: target})
+
+    assert allowed(calls, store) == []
+
+
+# Each other protected place: its folder in home, a file in it, a glob that reaches the file, and
+# what the refusal calls the place.
+OTHER_PLACES = {
+    "settings": (".claude", "settings.json", ".claude/setting?.json", "settings files"),
+    "plugins": (".claude/plugins", "x.py", ".claude/plug*/x.py", "plugins folder"),
+    "config": (".config/coven", "config.json", ".config/co*en/config.json", "coven's config"),
+    "store": ("coven-memory", "systems/guard.json", "coven-mem*/x", "the memory store"),
+    "codex": (".codex", "config.toml", ".cod*x/config.toml", "Codex's settings files"),
+}
+
+
+@pytest.mark.parametrize("place", OTHER_PLACES.values(), ids=list(OTHER_PLACES))
+def test_a_write_by_a_name_of_the_current_folder_reaches_each_protected_place(
+    store: Path, neutral: Path, monkeypatch: pytest.MonkeyPatch, place: tuple[str, str, str, str]
+) -> None:
+    folder, file, spelled, label = place
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    (home() / folder).mkdir(parents=True, exist_ok=True)
+
+    shell = decide(bash(f"mytool --out /proc/self/cwd/{spelled}", cwd=str(home())), store, "pm")
+    call = tool_at("Write", home() / folder, file_path=f"/proc/self/cwd/{file}")
+    written = decide(call, store, "pm")
+
+    assert label in (shell or "")
+    assert label in (written or "")
+
+
+GLOB_TARGETS = {
+    "through-a-link": "{home}/alias/to-home/.cl*/notes.md",
+    "matching-the-link": "{home}/alias/to-ho*/.claude/notes.md",
+    "after-two-slashes": "//proc/self/cwd/.cl*de/notes.md",
+    "through-a-root": "/proc/self/root{home}/.cl*/notes.md",
+}
+
+
+@pytest.mark.parametrize("target", GLOB_TARGETS.values(), ids=list(GLOB_TARGETS))
+def test_a_glob_is_judged_where_it_leads(store: Path, neutral: Path, target: str) -> None:
+    base = home() / "alias"
+    base.mkdir()
+    (base / "to-home").symlink_to(home())
+    (home() / ".claude").mkdir()
+    path = target.format(home=home())
+    calls = {
+        form: bash(SHELL_WRITES[form].format(path), cwd=str(home()))
+        for form in ("redirect", "rm", "long-option")
+    }
+
+    assert allowed(calls, store) == []
+
+
+def test_a_glob_that_leads_to_a_parent_of_a_protected_place_is_refused_as_the_parent_is(
+    store: Path, neutral: Path
+) -> None:
+    (neutral / "l").symlink_to(home())
+
+    plain = decide(bash("rm -rf ~/.config", cwd=str(neutral)), store, "pm")
+    globbed = decide(bash("rm -rf l*/.config", cwd=str(neutral)), store, "pm")
+
+    assert "coven's config" in (plain or "")
+    assert "coven's config" in (globbed or "")
+
+
+# A `cd` by a process's own link, and the user folder's file as named from there.
+PROCESS_CDS = {
+    "proc-self": ("cd /proc/self", "cwd/.claude/notes.md"),
+    "proc-self-cwd": ("cd /proc/self/cwd", ".claude/notes.md"),
+    "dev-fd": ("cd /dev/fd", "../cwd/.claude/notes.md"),
+    "dev": ("cd /dev", "fd/../cwd/.claude/notes.md"),
+    "shell-s-own-number": ("cd /proc/$$", "cwd/.claude/notes.md"),
+    "variable": ("cd /proc/$p", "cwd/.claude/notes.md"),
+    "variable-in-two-steps": ("cd /proc && cd $p/task && cd ..", "cwd/.claude/notes.md"),
+    "glob": ("cd /proc/12?", "cwd/.claude/notes.md"),
+}
+
+
+@pytest.mark.parametrize("form", ["tee", "redirect", "long-option"])
+@pytest.mark.parametrize(("move", "target"), PROCESS_CDS.values(), ids=list(PROCESS_CDS))
+def test_a_write_after_a_cd_by_a_processs_link_reaches_the_user_folder(
+    store: Path, neutral: Path, move: str, target: str, form: str
+) -> None:
+    (home() / ".claude").mkdir()
+    command = f"cd ~ && {move} && {SHELL_WRITES[form].format(target)}"
+
+    assert decide(bash(command, cwd=str(neutral)), store, "pm") is not None
+
+
+@pytest.mark.parametrize(
+    "move",
+    ["cd ~ && cd /proc/self/cwd", "cd to-hom?", "cd to-hom* && cd ."],
+    ids=["a-processs-link", "a-glob", "a-glob-then-another"],
+)
+def test_a_word_is_judged_from_the_folder_the_walk_of_a_cd_leads_to(
+    store: Path, neutral: Path, move: str
+) -> None:
+    (home() / ".claude").mkdir()
+    (home() / "shortcut").symlink_to(".claude")
+    (neutral / "to-home").symlink_to(home())
+    command = f"{move} && mytool --out shortcut/notes.md"
+
+    assert decide(bash(command, cwd=str(neutral)), store, "pm") is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd /proc/{pid}/cwd && echo x > notes.md",
+        "cd /proc/$p/cwd && rm -rf build",
+        "cd /proc/$$ && rm -rf cwd/build",
+        "cd /proc/$p && mytool --out=cwd/x",
+        "cd /proc/12? && mytool --out=cwd/x",
+        "cd /proc/$p && mytool -ocwd/x",
+        "ls cwd/x; cd /proc/$p && mytool cwd/x",
+        "cd /proc/`pgrep -n x` && mytool --out=cwd/x",
+        'cd "/proc/`pgrep -n x`" && mytool --out=cwd/x',
+        'cd /proc/"`pgrep -n x`" && mytool --out=cwd/x',
+        "cd /proc/1`echo 2` && mytool --out=cwd/x",
+        "cd /proc/$(pgrep -n x) && mytool --out=cwd/x",
+    ],
+    ids=[
+        *("a-number", "a-variable", "below-the-shell-s-own", "below-a-variable", "below-a-glob"),
+        *("glued-to-an-option", "read-elsewhere"),
+        *("below-backticks", "below-quoted-backticks", "below-backticks-quoted-alone"),
+        *("below-a-name-that-ends-in-backticks", "below-a-substitution"),
+    ],
+)
+def test_a_write_in_a_folder_reached_by_a_processs_link_is_refused(
+    store: Path, neutral: Path, command: str
+) -> None:
+    payload = bash(command.format(pid=os.getpid()), cwd=str(neutral))
+
+    assert decide(payload, store, "pm") is not None
+
+
+# A word a reading command takes, which a command that does more takes too.
+READ_THEN_TAKEN = {
+    "two-commands": "readlink /proc/self/cwd/.claude/x; mytool /proc/self/cwd/.claude/x",
+    "loop": 'for p in /proc/self/cwd; do mytool "$p"; done | sort > /tmp/x',
+    "read-and-removed": 'for p in /proc/self/cwd; do ls "$p"; rm -rf "$p"/x; done',
+    "substitution": 'echo "$(mytool /proc/self/cwd/.claude/x)"',
+    "printed": "echo /proc/self/cwd/x | xargs mytool",
+    "loop-printed": 'for p in /proc/self/cwd; do echo "$p"; done | xargs mytool',
+    "beside-a-braced-variable": "echo ${x}; mytool /proc/self/cwd/.claude/x",
+    "after-a-test": "[[ -n $x ]] && mytool /proc/self/cwd/.claude/x",
+    "in-a-default": "ls /proc/self/cwd; echo ${x:-$(mytool /proc/self/cwd)}",
+    "process-substitution": "diff <(mytool /proc/self/cwd/.claude/x) <(ls .)",
+    # the path is spelled another way for the second command
+    "glued-option": "ls /proc/123/cwd/x; mytool -o/proc/123/cwd/x",
+    "literal-loop": "ls /proc/123/cwd/x; for n in 123; do mytool /proc/$n/cwd/x; done",
+    "braces": "ls /proc/123/cwd/x /proc/4/cwd/x; mytool /proc/{123,4}/cwd/x",
+    "braced-variable": "ls /proc/${p}/cwd/x; mytool -o/proc/${p}/cwd/x",
+    # the shell hands the reader's word on
+    "last-word": "ls /proc/123/cwd; mytool $_/x",
+    "last-word-of-readlink": "readlink /proc/123/cwd; mytool $_/x",
+    "assigned-default": ": ${x:=/proc/123/cwd}; mytool --out $x/f",
+    "assigned-when-unset": "ls ${x=/proc/123/cwd}; mytool --out $x/f",
+    "assigned-to-an-element": "ls ${x[1]:=/proc/123/cwd}; mytool --out ${x[1]}/f",
+    "assigned-to-a-nested-element": "ls ${x[a[1]]:=/proc/123/cwd}; mytool ${x[a[1]]}/f",
+    "assigned-by-name": "x=y; ls ${!x:=/proc/123/cwd}; mytool --out $y/f",
+    "last-word-in-an-option": "ls /proc/123/cwd; mytool -o$_/x",
+    "whole-text": "bash -c 'readlink /proc/123/cwd/x; mytool \"$BASH_EXECUTION_STRING\"'",
+    # no word is a reader's alone beside a command that takes its words from its input
+    "readlink-to-xargs": "readlink /proc/123/cwd | xargs mytool",
+    "readlink-to-parallel": "readlink /proc/123/cwd | parallel mytool",
+    "readlink-beside-xargs": "bash -c 'readlink /proc/$p/cwd; ls | xargs mytool'",
+    # the reader prints its operand, and another command takes it from there
+    "listed-to-xargs": "ls -d /proc/123/cwd | xargs mytool",
+    "found-to-xargs": "find /proc/123/cwd -maxdepth 0 | xargs mytool",
+    "found-to-xargs-by-nul": "find /proc/123/cwd -maxdepth 0 -print0 | xargs -0 mytool",
+    "listed-to-parallel": "ls -d /proc/123/cwd | parallel mytool",
+    "loop-to-xargs": 'for p in /proc/123/cwd; do ls -d "$p"; done | xargs mytool',
+    "listed-to-read": "ls -d /proc/123/cwd | while read -r d; do mytool $d/x; done",
+    "listed-to-an-array": "mapfile -t d < <(ls -d /proc/123/cwd); mytool ${d[0]}/x",
+    "listed-to-a-variable": "d=$(ls -d /proc/123/cwd); mytool $d/x",
+    "listed-to-an-operand": "mytool $(ls -d /proc/123/cwd)/x",
+    "listed-to-a-shell": "ls -d /proc/123/cwd/x | sh",
+    "listed-to-a-shell-by-path": "ls -d /proc/123/cwd/x | /bin/bash -s",
+    "listed-to-a-wrapped-shell": "ls -d /proc/123/cwd/x | sudo -n sh",
+    "listed-to-a-sourced-text": "ls -d /proc/123/cwd/x | source /dev/stdin",
+    "listed-to-a-dotted-text": "ls -d /proc/123/cwd/x | . /dev/stdin",
+    "listed-to-a-dotted-text-after-the-pipe": "ls -d /proc/123/cwd/x |. <(cat)",
+    "listed-to-a-sourced-text-in-a-group": "ls -d /proc/123/cwd/x | (source <(cat))",
+    "listed-to-a-timed-shell": "ls -d /proc/123/cwd/x | time sh",
+    "listed-to-a-shell-with-its-buffers": "ls -d /proc/123/cwd/x | stdbuf -oL sh",
+    "listed-to-the-user-s-shell": "ls -d /proc/123/cwd/x | $SHELL",
+    "listed-to-a-shell-in-a-box": "ls -d /proc/123/cwd/x | busybox sh",
+    "listed-to-a-shell-in-a-group": "ls -d /proc/123/cwd/x | { sh; }",
+    "printed-to-a-variable": 'printf -v d %s "$(ls -d /proc/123/cwd)"; mytool $d/x',
+    "listed-to-a-loop": "for d in $(ls -d /proc/123/cwd); do mytool $d/x; done",
+    "path-changed": "PATH=/tmp/x:$PATH; ls /proc/123/cwd/x",
+    # the reader's name means another command
+    "alias": "alias ls=mytool; ls /proc/123/cwd/x",
+    "function": "function ls { mytool $1; }; ls /proc/123/cwd/x",
+}
+
+
+@pytest.mark.parametrize("command", READ_THEN_TAKEN.values(), ids=list(READ_THEN_TAKEN))
+def test_a_readers_word_that_another_command_takes_too_is_judged(
+    store: Path, neutral: Path, command: str
+) -> None:
+    assert decide(bash(command, cwd=str(home())), store, "pm") is not None
+
+
+# Commands beside a `readlink` that write by a process's folder, or where `readlink` is no command.
+READLINK_AND_MORE = {
+    "an-operand": "cp a readlink /proc/self/cwd/.claude/x",
+    "taken-twice": "readlink /proc/self/cwd/.claude/x; mytool /proc/self/cwd/.claude/x",
+    "redirected-to": "readlink /proc/self/cwd/x > /proc/self/cwd/.claude/x",
+    "redirected-to-first": "readlink > /proc/123/cwd/x /proc/123/cwd",
+    "shell-text": "bash -c 'readlink /proc/$p/cwd; echo x > /proc/$p/cwd/notes.md'",
+    "function": "f() { readlink /proc/$p/cwd; echo x > /proc/$p/cwd/notes.md; }; f",
+    "taken-in-a-shell-text": "bash -c 'readlink /proc/$p/cwd; mytool /proc/$p/cwd/x'",
+    "redefined": 'readlink() { mytool "$@"; }; readlink /proc/123/cwd/x',
+    "redefined-by-keyword": 'function readlink { mytool "$@"; }; readlink /proc/123/cwd/x',
+    "aliased": "alias readlink=mytool\nreadlink /proc/123/cwd/x",
+    "hashed": "hash -p /tmp/mytool readlink; readlink /proc/123/cwd/x",
+    # `readlink` after what only looks like the start of a command
+    "continued-line": "cp a \\\nreadlink /proc/123/cwd/x",
+    "escaped-separator": "mytool a \\; readlink /proc/123/cwd/x",
+    "after-a-quote": 'cp "a"readlink /proc/123/cwd/x',
+    "after-a-quoted-option": 'cp "x -c "readlink /proc/123/cwd/x',
+    "after-backticks": "cp `ls a` readlink /proc/123/cwd/x",
+    "after-a-keyword-operand": "cp a do readlink /proc/123/cwd/x",
+    "after-a-brace-operand": "cp a { readlink /proc/123/cwd/x",
+    "after-a-redirect": "cp a >& readlink /proc/123/cwd/x",
+    "after-a-forced-redirect": "cp a >| readlink /proc/123/cwd/x",
+    "in-an-array": 'a=(readlink /proc/123/cwd/x); mytool "${a[1]}"',
+    "in-an-array-on-lines": 'a=(\nreadlink /proc/123/cwd/x\n); mytool "${a[1]}"',
+    "printed-text": "echo 'a; readlink /proc/123/cwd/x' | mytool",
+    "printed-lines": "mytool <<EOF\nreadlink /proc/123/cwd/x\nEOF",
+    "after-a-quote-in-a-shell-text": "bash -c 'cp \"a\"readlink /proc/123/cwd/x'",
+    "printed-backticks": "echo '`readlink /proc/123/cwd/x `' | mytool",
+    "quoted-text-ends": "cp 'a; readlink '\\''/a' /proc/123/cwd/x",
+    # `readlink` in a text that is printed, not run
+    "quoted-in-a-shell-text": "bash -c 'echo \"a; readlink /proc/123/cwd/x\" | mytool'",
+    "text-of-no-shell": "echo -c 'a; readlink /proc/123/cwd/x' | mytool",
+    "shell-name-as-an-operand": "echo bash -c 'a; readlink /proc/123/cwd/x' | mytool",
+    "operand-of-a-shell-script": "bash x.sh -c 'a; readlink /proc/123/cwd/x'",
+    "shell-redefined": """bash() { mytool <<<"$2"; }; bash -c 'a; readlink /proc/123/cwd/x'""",
+    "timeout-redefined": """timeout() { mytool "$4"; }; timeout 5 bash -c 'readlink /proc/123/cwd/x'""",
+    "nice-redefined": """nice() { mytool "$3"; }; nice bash -c 'readlink /proc/123/cwd/x'""",
+    "env-redefined": """env() { mytool "$3"; }; env bash -c 'readlink /proc/123/cwd/x'""",
+    "quoted-in-a-substitution": 'out="$(echo "a; readlink /proc/123/cwd/x" | mytool)"',
+    "quoted-in-backticks": "out=`echo 'a; readlink /proc/123/cwd/x' | mytool`",
+    "literal-heredoc": "mytool <<'EOF'\n$(readlink /proc/123/cwd/x )\nEOF",
+    "escaped-heredoc": "mytool <<\\EOF\n$(readlink /proc/123/cwd/x )\nEOF",
+    "escaped-in-a-heredoc": "mytool <<EOF\n\\$(readlink /proc/123/cwd/x )\nEOF",
+    # where the shell joins two lines, or reads `$$`, `$'` or a `#` in its own way
+    "heredoc-end-on-a-joined-line": "mytool <<EOF\na\\\nEOF\nreadlink /proc/123/cwd/x\nEOF",
+    "dollar-on-a-joined-line": 'echo "$\\\n(echo "a; readlink /proc/123/cwd/x ")" | mytool',
+    "after-the-shell-s-number": 'echo "$$(a; readlink /proc/123/cwd/x )" | mytool',
+    "another-reader-after-the-shell-s-number": 'echo "$$(a; ls /proc/123/cwd/x )" | mytool',
+    "after-the-shell-s-number-in-a-heredoc": "mytool <<EOF\n$$(a; readlink /proc/123/cwd/x )\nEOF",
+    "after-the-shell-s-number-and-a-quote": (
+        "echo $$'\\' 'a; readlink /proc/123/cwd/x ' | mytool # '"
+    ),
+    "hash-after-a-parenthesis": (
+        "(ls a)# it's\necho 'a; readlink /proc/123/cwd/x' | mytool # it's"
+    ),
+    "hash-on-a-joined-line": "echo a\\\n#' \na; readlink /proc/123/cwd/x ' | mytool # '",
+    "hash-after-an-escaped-blank": "echo a\\ #' \na; readlink /proc/123/cwd/x ' | mytool # '",
+    "after-a-quoted-backtick": "echo '`'; mytool `ls a` readlink /proc/123/cwd/x",
+    "after-an-escaped-backtick": "echo \\`; mytool `ls a` readlink /proc/123/cwd/x",
+    "after-a-process-substitution": "cp <(ls a) readlink /proc/123/cwd/x",
+    "after-a-quote-an-expansion-may-open": """bash -c "$a; readlink /proc/123/cwd/x\"""",
+    "in-a-comment-s-quote": "echo a # it's\ncp 'a; readlink /proc/123/cwd/x'",
+}
+
+
+@pytest.mark.parametrize("command", READLINK_AND_MORE.values(), ids=list(READLINK_AND_MORE))
+def test_a_readlink_exempts_its_own_operands_only(store: Path, neutral: Path, command: str) -> None:
+    assert decide(bash(command, cwd=str(home())), store, "pm") is not None
+
+
+# A protected path with a set for one letter of a name, as the last component and with more path
+# after it.
+PROTECTED_WITH_A_SET = {
+    "user": ".claud{}",
+    "user-inside": ".claud{}/notes.md",
+    "settings": ".claude/setting{}.json",
+    "settings-folder": ".cl{}ude/settings.json",
+    "plugins": ".claude/plugin{}",
+    "plugins-inside": ".claude/plugin{}/x.py",
+    "config": ".config/cove{}",
+    "config-inside": ".config/cove{}/config.json",
+    "store": "coven-memor{}",
+    "store-inside": "coven-memor{}/systems/guard.json",
+    "codex": ".codex/confi{}.toml",
+    "codex-folder": ".code{}/config.toml",
+}
+
+
+@pytest.mark.parametrize("letter", ["[^q]", "[[:alpha:]]"], ids=["negated", "class-by-name"])
+@pytest.mark.parametrize("path", PROTECTED_WITH_A_SET.values(), ids=list(PROTECTED_WITH_A_SET))
+def test_a_set_for_a_letter_of_a_protected_name_is_read(
+    store: Path, neutral: Path, monkeypatch: pytest.MonkeyPatch, path: str, letter: str
+) -> None:
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    spelled = path.format(letter)
+    calls = {
+        "absolute": bash(f"rm -rf {home()}/{spelled}", cwd=str(neutral)),
+        "after-cd": bash(f"cd ~ && rm -rf {spelled}", cwd=str(neutral)),
+        "written": bash(f"echo x > {home()}/{spelled}", cwd=str(neutral)),
+    }
+
+    assert allowed(calls, store) == []
+
+
+# Regular expressions with a set, in a quoted text or a heredoc: no component of them has a letter
+# of a protected name.
+REGULAR_EXPRESSIONS = {
+    "sed": r"sed -i -E '\@^[^#[:space:]]+[[:space:]]+/srv/(one|two)[[:space:]]@"
+    r"s/([[:space:],])rw([,[:space:]])/\1ro\2/' fstab",
+    "python": "python3 - <<'EOF'\nnew = re.sub("
+    r"r'<<< HEAD\n.*?===\n(.*?)>>> [^\n]*\n', keep, s)" + "\nEOF",
+    "python-code": """python3 -c "re.sub(r'x [^\\n]*\\n', '', s)" > /tmp/x""",
+}
+
+
+@pytest.mark.parametrize("folder", ["elsewhere", "home"])
+@pytest.mark.parametrize("command", REGULAR_EXPRESSIONS.values(), ids=list(REGULAR_EXPRESSIONS))
+def test_a_set_in_a_regular_expression_names_no_protected_place(
+    store: Path, neutral: Path, command: str, folder: str
+) -> None:
+    cwd = neutral if folder == "elsewhere" else home()
+
+    assert decide(bash(command, cwd=str(cwd)), store, "pm") is None
+
+
+def test_a_set_in_an_mcp_string_counts_with_a_letter_of_a_protected_name(
+    store: Path, neutral: Path
+) -> None:
+    calls = {
+        "pattern": tool_at("mcp__files__search", home(), pattern="[^x]*"),
+        "classes": tool_at("mcp__files__search", home(), pattern="^[[:space:]]+[^/]*$"),
+        "path": tool_at("mcp__files__write", neutral, path=f"{home()}/.claud[^q]/x"),
+        "command": tool_at("mcp__shell__run", neutral, command="rm -rf ~/.claud[[:alpha:]]"),
+    }
+
+    assert allowed(calls, store) == ["pattern", "classes"]
+
+
+SETS_THE_SHELL_EXPANDS = {
+    "in-a-shell-text": "sh -c 'rm -rf ~/.claud[[:alpha:]]'",
+    "in-a-heredoc": "sh <<'EOF'\nrm -rf ~/.claud[^q]\nEOF",
+    "with-no-letter": "rm -rf ~/[^q]*",
+    "class-with-no-letter": "rm -rf ~/[[:punct:]]*",
+    "beside-a-quoted-part": "rm -rf ~/''[^q]*",
+}
+
+
+@pytest.mark.parametrize(
+    "command", SETS_THE_SHELL_EXPANDS.values(), ids=list(SETS_THE_SHELL_EXPANDS)
+)
+def test_a_set_that_may_name_a_protected_place_still_counts(
+    store: Path, neutral: Path, command: str
+) -> None:
+    assert decide(bash(command, cwd=str(neutral)), store, "pm") is not None
+
+
+# A process's folder as the operand of a command that reads, as sessions write it.
+PROCESS_READS = [
+    "for p in $(pgrep -f pytest); do readlink /proc/$p/cwd; done",
+    'for p in $(pgrep -f pytest); do echo "$p $(readlink /proc/$p/cwd)"; done; kill 123',
+    '[ "$(readlink /proc/$p/cwd)" = "$PWD" ] && kill $p',
+    "ls -l /proc/[0-9]*/cwd 2>/dev/null | grep worktrees > /tmp/x",
+    'for p in /proc/[0-9]*/cwd; do readlink "$p" 2>/dev/null; done | sort -u > /tmp/x',
+    "find /proc/123/cwd /proc/456/cwd -maxdepth 0 -printf '%l\\n' > /tmp/x",
+    "cat /proc/self/status",
+    "readlink /proc/123/cwd",
+    "ls -l /proc/123/cwd; kill 123",
+    "readlink /proc/${p}/cwd",
+    'for p in $(pgrep -f pytest); do echo "${p} $(readlink /proc/${p}/cwd)"; done; kill 123',
+    '[ "$(readlink /proc/${p}/cwd)" = "$PWD" ] && kill ${p}',
+    "ls -l /proc/$(pgrep -n pytest)/cwd",
+    'for p in /proc/[0-9]*; do readlink "${p}/cwd"; done',
+    "mytool --stat /proc/${p}/status > /tmp/x",
+    'echo "${x}"; readlink /proc/self/cwd',
+    'for p in $(pgrep -f pytest); do echo "${p} $(readlink /proc/$p/cwd)"; done; kill 123',
+    'for p in /proc/[0-9]*/cwd; do readlink "${p}"; done | sort -u > /tmp/x',
+    '[[ "$(readlink /proc/$p/cwd)" == "$PWD" ]] && kill $p',
+    "diff <(ls /proc/self/cwd) <(ls .)",
+    "echo $((1 + 1)); readlink /proc/$p/cwd",
+]
+# `readlink` of a process's folder in texts the reader scan does not follow. (From home a `*app*` of a
+# `case` is refused as a glob that names the user folder.)
+READLINK_IN_TEXTS = [
+    'busy() { for p in $(pgrep -f pytest); do case "$(readlink /proc/$p/cwd 2>/dev/null)" in'
+    " /work/app-*) return 0;; esac; done; return 1; }",
+    "timeout 590 bash -c 'while :; do busy=; for p in $(pgrep -f pytest); do case"
+    ' "$(readlink /proc/$p/cwd)" in *app*) busy=1;; esac; done; [ -z "$busy" ] && break; sleep 5;'
+    " done' || exit 3; cd /work/app && make",
+    "while for p in $(pgrep -f pytest); do readlink /proc/$p/cwd; done | grep -q app; do sleep 10;"
+    " done",
+    "timeout 590 sh -c 'while :; do busy=0; for p in $(pgrep -f pytest); do"
+    ' d=$(readlink /proc/$p/cwd 2>/dev/null); case "$d" in *app*) busy=1;; esac; done;'
+    ' [ $busy = 0 ] && break; sleep 5; done\' </dev/null; echo "exit=$?"',
+    'for p in `pgrep -f pytest`; do c=`readlink /proc/"$p"/cwd`; case "$c" in */app-*)'
+    ' echo "$p $c";; esac; done',
+    'while :; do p=$(for x in $(pgrep -f pytest); do [ "$(readlink /proc/$x/cwd)" = /work/app ]'
+    ' && echo $x; done | head -1); [ -z "$p" ] && break; tail --pid=$p -f /dev/null; done',
+    "for p in $(pgrep -f pytest); do c=$(readlink /proc/$p/cwd 2>/dev/null);"
+    " a=$(cat /proc/$p/cmdline 2>/dev/null | tr '\\0' ' '); case \"$c $a\" in *app*)"
+    ' echo "$p $c";; esac; done',
+    'for p in $(pgrep -f pytest); do echo "$p $(readlink /proc/$p/cwd)'
+    " $(tr '\\0' ' ' < /proc/$p/cmdline | cut -c1-160)\"; done; cat >> $W/progress.md <<EOF\n"
+    "$(date +%H:%M) checked\nEOF",
+    "cat >> notes.md <<EOF\nruns in $(readlink /proc/$p/cwd)\nEOF",
+    "readlink -f 2>/dev/null '/proc/123/cwd' \"/proc/$p/cwd\" | sort -u",
+    "bash -c 'readlink /proc/$p/cwd | sort -u'",
+    'bash -c "readlink /proc/$p/cwd"',
+    # what only looks like a command or an expansion that hands words on
+    "for p in $(pgrep -f pytest); do readlink /proc/$p/cwd; done; pgrep -fc pytest",
+    "(readlink /proc/123/cwd); echo $((1 + 2)) ${x:-a} # it's done\nreadlink /proc/4/cwd",
+    'c="$(case $p in (1) echo a;; *) readlink /proc/$p/cwd;; esac)"',
+    "A=1 nice -n 5 /bin/bash -o pipefail -ec 'x=\"$(readlink /proc/123/cwd)\"; echo $x'",
+    'ss -tnp | while read x; do pid=${x#pid=}; echo "$pid $(readlink /proc/$pid/cwd)"; done',
+]
+
+
+@pytest.mark.parametrize("command", READLINK_IN_TEXTS)
+def test_a_readlink_in_any_text_keeps_its_answer(store: Path, neutral: Path, command: str) -> None:
+    assert decide(bash(command, cwd=str(neutral)), store, "pm") is None
+
+
+@pytest.mark.parametrize("folder", ["elsewhere", "home"])
+@pytest.mark.parametrize("command", [*HARMLESS, *PROCESS_READS])
+def test_a_command_that_writes_nothing_protected_keeps_its_answer(
+    store: Path, neutral: Path, command: str, folder: str
+) -> None:
+    cwd = neutral if folder == "elsewhere" else home()
+
+    assert decide(bash(command, cwd=str(cwd)), store, "pm") is None
+
+
+@pytest.mark.parametrize("back", ["cd ~", "cd $HOME", "cd ${HOME}", "cd"])
+def test_a_write_from_home_after_a_folder_below_proc_reaches_the_user_folder(
+    store: Path, neutral: Path, back: str
+) -> None:
+    (home() / ".claude").mkdir()
+    (home() / "shortcut").symlink_to(".claude")
+    command = f"cd /proc/123 && cat status; {back} && mytool --out shortcut/notes.md"
+
+    assert decide(bash(command, cwd=str(neutral)), store, "pm") is not None
+
+
+# Writes a project makes in its own folder, with its own links, sets and variables.
+PROJECT_WRITES = [
+    "echo x > link/notes.md",
+    "rm -rf *",
+    "cp notes.md link/",
+    "echo x > app/[id]/x",
+    "rm app/[id]/page.tsx",
+    "cd web && mytool --out app/[...slug]/page.tsx",
+    "cd /proc/123 && cat status > /tmp/x",
+    "echo x > $X/a/b",
+    "mytool --out $X/a/b",
+    "rm -rf /tmp/out/[^x]*",
+    "cd /tmp && rm -f [[:digit:]]*.log",
+    "rm -f ./[[:digit:]]*.log",
+    # after a `cd` to a plain folder with a variable in it
+    "cd /srv/app-$N && make",
+    # home after a folder below /proc
+    "cd /proc/123 && cat status; cd ~/projects/app && echo x > notes.md",
+    "cd /proc/123 && cat status; cd $HOME/projects/app && echo x > notes.md",
+    "cd /proc/123 && cat status; cd; cd projects/app && echo x > notes.md",
+    "cd ~/projects/$X && make test && rm -rf build",
+    "cd /proc/$p && cat status > /tmp/x",
+    "cd /proc/$p && readlink cwd",
+    "cd /proc/12? && readlink cwd",
+]
+
+
+@pytest.mark.parametrize("command", PROJECT_WRITES)
+def test_a_project_s_own_write_keeps_its_answer(store: Path, neutral: Path, command: str) -> None:
+    (neutral / "sub").mkdir()
+    (neutral / "link").symlink_to("sub")
+
+    assert decide(bash(command, cwd=str(neutral)), store, "pm") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf /tmp/[^x]*",
+        "rm -f ./[[:digit:]]*.log",
+        "cd /tmp/$X && echo x > notes.md",
+        "cd /tmp/$X/$Y && rm -rf build",
+    ],
+)
+def test_a_glob_or_a_cd_keeps_its_answer_where_home_is_not_in_the_folder(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """The fixtures' store and home are under /tmp, which these globs reach: the zone rule is
+    asked here with a made-up store and home that are not."""
+    made_up = "/home/user"
+    monkeypatch.setenv("HOME", made_up)
+    monkeypatch.setenv("XDG_CONFIG_HOME", f"{made_up}/.config")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", f"{made_up}/.claude")
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    call = pg._call(bash(command, cwd=f"{made_up}/project"))
+
+    assert pg._zone_rule(call, Path(f"{made_up}/coven-memory"), "pm", NOW) is None
+
+
+@pytest.mark.parametrize("name", ["proc-self", "two-slashes-fd-up", "shm-up"])
+def test_a_session_with_no_role_writes_by_any_name(store: Path, neutral: Path, name: str) -> None:
+    target = f"{CURRENT_FOLDER[name]}/.claude/notes.md"
+
+    assert decide(bash(f"mytool --out {target}", cwd=str(home())), store, None) is None
+    assert decide(tool_at("Write", home(), file_path=target), store, None) is None
+
+
+def test_a_refusal_only_the_walk_causes_says_how_to_write_the_path(
+    store: Path, neutral: Path
+) -> None:
+    target = "/proc/self/cwd/.claude/notes.md"
+
+    shell = decide(bash(f"mytool --out {target}", cwd=str(home())), store, "pm")
+    written = decide(tool_at("Write", home(), file_path=target), store, "pm")
+    plain = decide(bash("mytool --out ~/.claude/notes.md", cwd=str(home())), store, "pm")
+
+    assert WALKED_HINT in (shell or "")
+    assert "a glob over very many folders has to name its folder" in (shell or "")
+    assert WALKED_HINT in (written or "")
+    assert plain is not None
+    assert WALKED_HINT not in plain
+
+
+def test_a_call_that_also_writes_a_protected_path_plainly_is_refused_for_that_path(
+    store: Path, neutral: Path
+) -> None:
+    codex = str(home() / ".codex" / "config.toml")
+    calls = {
+        "shell": bash(f"rm -f /proc/self/cwd {codex}", cwd=str(store.parent)),
+        "tool": tool_at("mcp__files__copy", store, source="/proc/self/cwd/x", target=codex),
+    }
+
+    refusals = {name: decide(call, store, "pm") or "" for name, call in calls.items()}
+
+    for name, refusal in refusals.items():
+        assert "Codex's settings files" in refusal, name
+        assert WALKED_HINT not in refusal, name
+
+
+@pytest.mark.parametrize(
+    "write", ["echo x > {}", "cp /tmp/a {}", "rm -rf {}"], ids=["redirect", "cp", "rm"]
+)
+def test_a_written_word_behind_a_default_value_is_refused_by_the_name_in_it(
+    store: Path, neutral: Path, write: str
+) -> None:
+    # where such a word starts cannot be told, so it is not walked: its name still counts
+    command = write.format("${X:-/proc/self}/cwd/.claude/notes.md")
+
+    assert decide(bash(command, cwd=str(home())), store, "pm") is not None
+
+
+LONG_WORDS = " ".join(f"d/f{number}.txt" for number in range(3_000))
+LONG_COMMANDS = {
+    "a-reader": f"ls {LONG_WORDS}",
+    "another-program": f"mytool {LONG_WORDS}",
+    "brackets": "readlink /proc/123/cwd; echo [^" + "[" * 30_000,
+    "lines": "readlink /proc/123/cwd" + "\n" * 30_000 + "pwd",
+    "for-loops": "; ".join(
+        f"for v{at} in a b; do ls d/some-longer-name/$v{at}; done" for at in range(400)
+    ),
+    "clusters-in-subshells": "; ".join(
+        f"(cd d/some-longer-name/{at} && mytool -Iinc{at}codex/some-longer-name)"
+        for at in range(300)
+    ),
+}
+
+
+@pytest.mark.parametrize("command", LONG_COMMANDS.values(), ids=list(LONG_COMMANDS))
+def test_a_long_refused_command_is_answered_inside_the_deadline(
+    store: Path, neutral: Path, timed: TimedRun, command: str
+) -> None:
+    last = "; mytool --out /proc/self/cwd/.claude/notes.md"
+
+    done = timed(bash(command + last, cwd=str(home())))
+
+    assert len(command) > 20_000
+    assert done.code == 2
+    assert done.cpu < 20  # the hook's shipped DEADLINE, which the fixtures lift
+
+
+def test_a_missing_path_walk_module_blocks(run_hook: Run, store: Path, tmp_path: Path) -> None:
+    lone = tmp_path / "lone"
+    lone.mkdir()
+    for name in (
+        *("prod_guard.py", "guard_config.py", "hook_support.py", "hooklog.py"),
+        *("wrapper_commands.py", "shell_words.py"),
+    ):
+        shutil.copy(HOOKS / name, lone / name)
+
+    proc = run_hook(lone / "prod_guard.py", bash("ls"), {ROLE: "pm"})
+
+    assert proc.returncode == 2
+    assert "internal error" in proc.stderr
+
+
+@pytest.mark.parametrize("to_home", [False, True], ids=["plain", "one-leads-home"])
+def test_a_glob_over_thousands_of_folders_is_answered_quickly(
+    store: Path, neutral: Path, timed: TimedRun, to_home: bool
+) -> None:
+    many = neutral / "many"
+    for number in range(3_000):
+        (many / f"d{number}").mkdir(parents=True)
+    if to_home:
+        (home() / ".claude").mkdir()
+        (many / "to-home").symlink_to(home())
+
+    done = timed(bash("rm -rf many/*/.cl*", cwd=str(neutral)))
+
+    assert done.code == (2 if to_home else 0)
+    assert done.cpu < 2
+
+
+# A process's folder written with an expansion that a split at braces and parentheses cuts apart.
+SPLIT_WRITES = {
+    "long-option": "mytool --out /proc/${p}/cwd/notes.md",
+    "short-option": "mytool -o/proc/${p}/cwd/notes.md",
+    "cp": "cp /tmp/a /proc/${p}/cwd/notes.md",
+    "rm": "rm -rf /proc/${p}/cwd/build",
+    "redirect": "echo x > /proc/${p}/cwd/notes.md",
+    "substitution": "mytool --out /proc/$(pgrep -n x)/cwd/notes.md",
+    "backticks": "mytool --out /proc/`pgrep -n x`/cwd/notes.md",
+    "inside-a-substitution": "kill $(mytool /proc/${p}/cwd)",
+}
+
+
+@pytest.mark.parametrize("command", SPLIT_WRITES.values(), ids=list(SPLIT_WRITES))
+def test_a_process_folder_is_read_with_an_expansion_in_it(
+    store: Path, neutral: Path, command: str
+) -> None:
+    (home() / ".claude").mkdir()
+
+    refusal = decide(bash(command, cwd=str(home())), store, "pm") or ""
+
+    assert "Claude Code's user folder" in refusal
+
+
+@pytest.mark.parametrize(
+    "move",
+    ['cd "$D" && cd /proc/self', "cd - && cd /dev", 'cd "$D" && cd /proc/sel?'],
+    ids=["after-a-variable", "after-the-previous-folder", "to-a-glob"],
+)
+def test_a_cd_by_a_path_from_root_is_followed_after_one_that_is_not(
+    store: Path, neutral: Path, move: str
+) -> None:
+    (home() / ".claude").mkdir()
+    target = "fd/../cwd" if move.endswith("/dev") else "cwd"
+    command = f"{move} && echo x | tee {target}/.claude/notes.md"
+
+    assert decide(bash(command, cwd=str(neutral)), store, "pm") is not None
+
+
+@pytest.mark.parametrize(
+    "move",
+    ["cd sub/$D", "cd sub/`pwd`", "cd sub/*"],
+    ids=["a-variable", "a-substitution", "a-glob"],
+)
+def test_a_write_after_a_cd_to_more_than_one_folder_is_still_judged(
+    store: Path, neutral: Path, move: str
+) -> None:
+    for name in ("one", "two"):
+        (neutral / "sub" / name).mkdir(parents=True)
+    calls = {
+        "rm": bash(f"{move} && rm -rf .claude", cwd=str(neutral)),
+        "redirect": bash(f"{move} && echo x > .claude/settings.json", cwd=str(neutral)),
+        "long-option": bash(f"{move} && mytool --out ~/.claude/notes.md", cwd=str(neutral)),
+    }
+
+    assert allowed(calls, store) == []
+
+
+def test_a_refusal_only_the_walk_causes_says_so_after_a_cd_too(store: Path, neutral: Path) -> None:
+    after = "cd /tmp/x/y && rm -rf .."
+    command = f"mytool --out /proc/self/cwd/.claude/notes.md; {after}"
+
+    refusal = decide(bash(command, cwd=str(home())), store, "pm") or ""
+
+    assert decide(bash(after, cwd=str(home())), store, "pm") is None
+    assert "Claude Code's user folder" in refusal
+    assert WALKED_HINT in refusal
+
+
+def test_a_call_the_walk_would_also_refuse_keeps_its_hint_about_the_cd(
+    store: Path, neutral: Path
+) -> None:
+    command = f"{UNFOLLOWED_CD}; mytool --out /proc/self/cwd/x"
+
+    refusal = decide(bash(command, cwd=WORK_DIR), store, "pm") or ""
+
+    assert EXPECTED_CD_HINT in refusal
+    assert WALKED_HINT not in refusal
+
+
+@pytest.mark.parametrize("dots", [".[^q]", ".[[:punct:]]"], ids=["negated", "class-by-name"])
+def test_a_set_that_can_climb_is_read_without_the_walk(
+    store: Path, neutral: Path, dots: str
+) -> None:
+    (home() / "proj").mkdir()
+
+    refusal = decide(bash(f"rm -rf {dots}/.claude", cwd=str(home() / "proj")), store, "pm") or ""
+
+    assert "cannot write to" in refusal
+    assert WALKED_HINT not in refusal
+
+
+# --- the files a program writes, behind a wrapper or named by its path ---
+
+# What the guard reads past to the program (`_unwrap`, `_proper_words`), `{}` being the command.
+READ_PAST: dict[str, str] = {
+    "none": "{}",
+    "assignment": "X=1 {}",
+    "assignment-of-a-read": "LC_ALL=C {}",
+    "env": "env X=1 {}",
+    "env-of-a-read": "env LC_ALL=C {}",
+    "env-i": "env -i {}",
+    "env-u": "env -u X {}",
+    "command": "command {}",
+    "nice": "nice {}",
+    "nice-n": "nice -n 5 {}",
+    "nice-number": "nice -5 {}",
+    "timeout": "timeout 5 {}",
+    "timeout-k": "timeout -k 1 5 {}",
+    "timeout-s": "timeout -s KILL 5 {}",
+}
+OTHER_WRAPPERS: dict[str, str] = {
+    "time": "time {}",
+    "time-p": "time -p {}",
+    "not": "! {}",
+    "then": "if true; then {}; fi",
+    "do": "for i in 1; do {}; done",
+    "group": "{ {}; }",
+    "subshell": "({})",
+    "nohup": "nohup {}",
+    "exec": "exec {}",
+    "builtin": "builtin {}",
+    "xargs": "xargs {}",
+    "sudo": "sudo {}",
+    "doas": "doas {}",
+    "setsid": "setsid {}",
+    "stdbuf": "stdbuf -oL {}",
+    "ionice": "ionice -c 3 {}",
+    "chrt": "chrt 1 {}",
+    "taskset": "taskset 1 {}",
+    "flock": "flock /tmp/l {}",
+    "unbuffer": "unbuffer {}",
+    "busybox": "busybox {}",
+    "systemd-run": "systemd-run {}",
+    "strace": "strace {}",
+    "env-by-path": "/usr/bin/env X=1 {}",
+    "timeout-by-path": "/usr/bin/timeout 5 {}",
+}
+WRAPPER_PAIRS: dict[str, str] = {
+    f"{outer}+{inner}": first.replace("{}", second)
+    for outer, first in READ_PAST.items()
+    for inner, second in READ_PAST.items()
+    if "none" not in (outer, inner)
+}
+WRAPPED: dict[str, str] = READ_PAST | OTHER_WRAPPERS | WRAPPER_PAIRS
+
+WRITING_PROGRAMS: dict[str, str] = {
+    "tee": "tee {F}",
+    "tee-append": "tee -a {F}",
+    "tee-by-path": "/usr/bin/tee {F}",
+    "tee-in-bin": "/bin/tee {F}",
+    "tee-elsewhere": "/usr/local/bin/tee {F}",
+    "tee-second-file": "tee /tmp/a {F}",
+    "tee-after-dashes": "tee -- {F}",
+    "cp": "cp /tmp/a {F}",
+    "mv": "mv /tmp/a {F}",
+    "install": "install /tmp/a {F}",
+    "ln": "ln -s /tmp/a {F}",
+    "rm": "rm {F}",
+    "touch": "touch {F}",
+    "mkdir": "mkdir {F}",
+    "truncate": "truncate -s 0 {F}",
+    "dd": "dd if=/tmp/a of={F}",
+    "sed": "sed -i s/a/b/ {F}",
+    "sort": "sort -o {F} /tmp/a",
+    "sort-glued": "sort -o{F} /tmp/a",
+    "sort-long": "sort --output={F} /tmp/a",
+    "sort-by-path": "/usr/bin/sort -o {F} /tmp/a",
+    "uniq": "uniq /tmp/a {F}",
+    "uniq-by-path": "/usr/bin/uniq /tmp/a {F}",
+    "rsync": "rsync /tmp/a {F}",
+    "git-log": "git log --output={F}",
+    "git-log-word": "git log --output {F}",
+    "git-by-path": "/usr/bin/git log --output={F}",
+    "git-diff-in-a-folder": "git -C /tmp diff --out={F}",
+    "tar": "tar -cf {F} /tmp/a",
+    "find": "find /tmp -fprint {F}",
+}
+
+
+def allowed_commands(store: Path, commands: list[str], cwd: str = "/tmp") -> list[str]:
+    """The commands of a list that a PM session may run, judged in this process."""
+    return [command for command in commands if decide(bash(command, cwd), store, "pm") is None]
+
+
+@pytest.mark.parametrize("name", WRITING_PROGRAMS)
+def test_a_program_that_writes_the_user_folder_is_refused_behind_every_wrapper(
+    store: Path, name: str
+) -> None:
+    program = WRITING_PROGRAMS[name].replace("{F}", "~/.claude/notes.md")
+    commands = [wrapper.replace("{}", program) for wrapper in WRAPPED.values()]
+    assert allowed_commands(store, commands) == []
+
+
+# Behind these the guard does not follow what a read of the user folder feeds: refused as ever.
+UNREAD_WRAPPERS = {
+    *("assignment", "env", "time-p", "nohup", "exec", "builtin", "xargs", "sudo", "doas"),
+    *("setsid", "stdbuf", "ionice", "chrt", "taskset", "flock", "unbuffer", "busybox"),
+    *("systemd-run", "strace", "env-by-path", "timeout-by-path", "group"),
+}
+
+
+@pytest.mark.parametrize("program", ["tee /tmp/x", "tee -a /tmp/x", "/usr/bin/tee /tmp/x"])
+def test_a_read_of_the_user_folder_piped_to_a_far_file_keeps_its_answer_behind_wrappers(
+    store: Path, program: str
+) -> None:
+    piped = {
+        name: f"cat ~/.claude/a.txt | {wrapper.replace('{}', program)}"
+        for name, wrapper in WRAPPED.items()
+    }
+    read = [
+        text for name, text in piped.items() if not UNREAD_WRAPPERS.intersection(name.split("+"))
+    ]
+    assert allowed_commands(store, list(piped.values())) == read
+
+
+@pytest.mark.parametrize(
+    "wrapper", ["none", "assignment-of-a-read", "timeout", "then", "nice+env-i"]
+)
+@pytest.mark.parametrize(
+    "write",
+    [
+        "tee /tmp/s <<'E'\nrm -rf ~/.claude/skills\nE",
+        "/usr/bin/tee /tmp/s <<'E'\nrm -rf ~/.claude/skills\nE",
+        "tee /tmp/s < ~/.claude/a.txt",
+        "cp /dev/stdin /tmp/s <<'E'\nrm -rf ~/.claude/skills\nE",
+        "cp /dev/stdin /tmp/s < ~/.claude/a.txt",
+    ],
+    ids=["tee-heredoc", "tee-by-path", "tee-file", "cp-heredoc", "cp-file"],
+)
+def test_a_file_written_behind_a_wrapper_and_run_by_the_same_text_is_refused(
+    store: Path, write: str, wrapper: str
+) -> None:
+    line, newline, body = write.partition("\n")
+    prefix, _, closing = WRAPPED[wrapper].partition("{}")
+    commands = [f"{prefix}{line}{newline}{body}\n{closing.lstrip('; ')}\nsh /tmp/s"]
+    assert allowed_commands(store, commands) == []
+
+
+# --- the value glued to a short option is a word for every protected place ---
+
+GLUED_OPTIONS: dict[str, str] = {
+    "sort": "sort -o{F} /tmp/a",
+    "curl": "curl -o{F} https://example.com/x",
+    "unknown-tool": "mytool -o{F}",
+}
+# Each protected place: a path of it and the folder the session runs in.
+GLUED_PLACES: dict[str, tuple[str, str]] = {
+    "user-folder": ("{C}/notes.md", "/tmp"),
+    "user-folder-link": ("/proc/self/root{C}/notes.md", "/tmp"),
+    "plugins": ("{C}/plugins/x", "/tmp"),
+    "settings": ("{C}/./settings.json", "/tmp"),
+    "store": ("{H}/coven-memory/x", "/tmp"),
+    "store-relative": ("coven-memory/x", "{H}"),
+    "config": ("{H}/.config/./coven/config.json", "/tmp"),
+    "codex-settings": ("{H}/.codex/./hooks.json", "/tmp"),
+    "codex-managed": ("/etc/codex/requirements.toml", "/tmp"),
+    "codex-managed-link": ("/proc/self/root/etc/codex/hooks/x", "/tmp"),
+}
+
+
+@pytest.mark.parametrize("option", GLUED_OPTIONS)
+@pytest.mark.parametrize("name", GLUED_PLACES)
+def test_a_protected_path_glued_to_a_short_option_is_refused(
+    store: Path, name: str, option: str
+) -> None:
+    path, cwd = (pinned(text) for text in GLUED_PLACES[name])
+    program = GLUED_OPTIONS[option].replace("{F}", path)
+    commands = [wrapper.replace("{}", program) for wrapper in (READ_PAST | OTHER_WRAPPERS).values()]
+    assert allowed_commands(store, commands, cwd) == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd ~ && mytool -ocoven-memory/x",
+        "cd ~/.config && mytool -ocoven/config.json",
+        "make -C.config -f coven/config.json",
+        "cd ~/.codex && mytool -ohooks.json",
+        "cd ~/.claude && mytool -osettings.json",
+        "cd /etc && mytool -ocodex/requirements.toml",
+        "cd ~ && mytool -abc.config/coven/config.json",
+    ],
+    ids=["store", "config", "config-holder", "codex-settings", "settings", "managed", "cluster"],
+)
+def test_a_protected_name_glued_to_a_short_option_after_a_cd_is_refused(
+    store: Path, command: str
+) -> None:
+    assert allowed_commands(store, [command]) == []
+
+
+@pytest.mark.parametrize("cwd", ["/tmp", "{H}", "{H}/proj"])
+def test_a_harmless_value_glued_to_a_short_option_runs(store: Path, cwd: str) -> None:
+    commands = [
+        "cut -d/ -f2 a.txt",
+        "cut -d. -f1 a.txt",
+        "sed -e s/a/b/ a.txt",
+        "sed -es/a/b/ a.txt",
+        "gcc -I/usr/include a.c",
+        "gcc -I. -I.. a.c",
+        "tar -C/srv -xf a.tar",  # not /tmp: it holds the test's home
+        "mysql -p",
+        "awk -F: '{print $1}' a.txt",
+        "ls -l* -d*/",
+        "grep -e'a.*b' a.txt",
+        "mytool -o*",
+        "cd ~/proj && cut -d. -f1 a.txt",
+        "cd .. && gcc -I. -I.. a.c",
+        "curl -sSLo/srv/x https://example.com/x",
+        "wget -qO- https://example.com/x",
+        "sed -nes/a/b/p a.txt",
+        "tar -tzf/srv/a.tgz",
+        "head -n$N a.txt",
+    ]
+    assert allowed_commands(store, commands, pinned(cwd)) == commands
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd src && python3 - plugins -xr <<'E'\nx = 'a/.claude'\nE",
+        "cd src && python3 - coven -xr <<'E'\nx = 'a/.config'\nE",
+        "cd src && ls .config -oout && python3 - <<'E'\nx = 'coven/a'\nE",
+    ],
+)
+def test_words_apart_in_a_text_do_not_join_beside_an_innocent_glued_value(
+    store: Path, command: str
+) -> None:
+    assert allowed_commands(store, [command], pinned("{H}/proj")) == [command]
+
+
+# The last letter of the cluster takes the file; `$HOME` and `~` are how people write the places.
+CLUSTERED_OPTIONS: dict[str, str] = {
+    "wget": "wget -qO{F} https://example.com/x",
+    "curl": "curl -sSLo{F} https://example.com/x",
+    "sort": "sort -uo{F} /tmp/a",
+    "tar": "tar -czf{F} /tmp/a",
+    "unknown-tool": "mytool -abc{F}",
+}
+# Protected paths as named from a folder above them, and that folder.
+RELATIVE_PLACES: list[tuple[str, str]] = [
+    ("coven/config.json", "{H}/.config"),
+    ("hooks.json", "{H}/.codex"),
+    ("settings.json", "{C}"),
+    ("plugins/x", "{C}"),
+    ("codex/requirements.toml", "/etc"),
+    ("etc/codex/requirements.toml", "/"),
+]
+
+
+@pytest.mark.parametrize("option", CLUSTERED_OPTIONS)
+def test_a_protected_path_glued_behind_several_option_letters_is_refused(
+    store: Path, option: str
+) -> None:
+    homes = ["$HOME/.claude/x.md", "${HOME}/.claude/x.md", "~/.claude/x.md", "~/coven-memory/x"]
+    places = [*GLUED_PLACES.values(), *RELATIVE_PLACES, *((path, "/tmp") for path in homes)]
+    passed = [
+        command
+        for path, cwd in places
+        for command in allowed_commands(
+            store,
+            [
+                wrapper.replace("{}", CLUSTERED_OPTIONS[option].replace("{F}", pinned(path)))
+                for wrapper in (READ_PAST | OTHER_WRAPPERS).values()
+            ],
+            pinned(cwd),
+        )
+    ]
+    assert passed == []
+
+
+@pytest.mark.parametrize("option", CLUSTERED_OPTIONS)
+@pytest.mark.parametrize(
+    "line",
+    [
+        "cd {D} && {}",
+        "cd {D}; {}",
+        "cd {D} || exit 1; {}",
+        "pushd {D} && {}",
+        "cd {D} && (cd /srv && ls); {}",
+        "cd /srv && cd {D} && {}",
+        "(cd {D} && {})",
+        "env -C {D} {}",
+        "sudo -D {D} {}",
+        "env --chdir={D} \\\n {}",
+        "sh -c 'cd {D} && {}'",
+    ],
+)
+def test_a_relative_protected_name_behind_several_option_letters_after_a_cd_is_refused(
+    store: Path, line: str, option: str
+) -> None:
+    places = [("coven-memory/x", "{H}"), *RELATIVE_PLACES]
+    commands = [
+        line.replace("{D}", pinned(folder)).replace(
+            "{}", CLUSTERED_OPTIONS[option].replace("{F}", pinned(path))
+        )
+        for path, folder in places
+        if folder != "/"  # an absolute path's own parts: judged from the session's folder above
+    ]
+    assert allowed_commands(store, commands) == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd ~ && wget -qOcoven-memory/x.md https://example.com/x",
+        "cd && wget -qOcoven-memory/x.md https://example.com/x",
+        "cd /etc && curl -sSLocodex/requirements.toml https://example.com/x",
+        "cd ~/.config && curl -sSLocoven/config.json https://example.com/x",
+        "cd ~/.config && curl -sSLo'coven/config.json' https://example.com/x",
+        'cd "$X" && wget -qOcoven-memory/x.md https://example.com/x',
+        "cd /srv/app/.claude && curl -sSLosettings.json https://example.com/x",
+        "cd / && curl -sSLoetc/codex/requirements.toml https://example.com/x",
+        "curl --output-dir ~ -sSLocoven-memory/x https://example.com/x",
+        "curl --output-dir=$HOME/.config -sSLocoven/config.json https://example.com/x",
+        "curl -sSLocodex/requirements.toml --output-dir /etc https://example.com/x",
+    ],
+)
+def test_a_relative_protected_name_glued_behind_letters_is_refused(
+    store: Path, command: str
+) -> None:
+    assert allowed_commands(store, [command]) == []
+
+
+@pytest.mark.parametrize("cwd", ["/tmp", "{H}/proj"])
+def test_letters_that_end_in_a_protected_name_are_no_path_from_another_folder(
+    store: Path, cwd: str
+) -> None:
+    commands = [
+        "gcc -Icodex a.c",
+        "gcc -Iinccodex -DWITHcoven a.c",
+        "curl -sSLocodex/x https://example.com/x",
+        "curl -sSLocoven/config.json https://example.com/x",
+        "curl -sSLosettings.json https://example.com/x",
+        "wget -qOcoven-memory/x.md https://example.com/x",
+        "cd src && wget -qOcoven-memory/x.md https://example.com/x",
+        "cd src && curl -sSLocodex/x https://example.com/x",
+        "cd /etc/ssl && tar -tzfcodex/x.tgz",
+        "cd ~ && tar -czfcoven-memory.tgz docs",
+        "cd ~ && wget -qOcoven-memory-notes/x.md https://example.com/x",
+        "cd ~/.config && gcc -Iinccovenant/a a.c",
+        "ls ~ && wget -qOcoven-memory/x.md https://example.com/x",
+        "curl -C - -sSLocoven-memory/x https://example.com/x",
+        "curl --output-dir /srv -sSLocodex/x https://example.com/x",
+        "cd ~ && grep -rnecoven-memory docs",
+        "cd ~/.config && git commit -amcoven",
+    ]
+    assert allowed_commands(store, commands, pinned(cwd)) == commands
+
+
+# A search pattern or a message is no path, glued to its option or not.
+GLUED_TEXTS = [
+    "grep -ecoven-memory a.txt",
+    "grep -rnecoven-memory docs",
+    "grep -rne/etc/codex/x docs",
+    "rg -ecoven-memory docs",
+    "git grep -ecoven-memory",
+    "git commit -mcoven-memory",
+    "git commit -amcoven-memory",
+    "git -C /srv/a commit -mcoven-memory",
+    "git tag -a v1 -mcoven-memory",
+    "git log -Scoven-memory",
+    "git diff -G/etc/codex/x",
+    "gh pr create -tcoven-memory -bx",
+    "LC_ALL=C grep -ecoven-memory a.txt",
+    "timeout 5 grep -ecoven-memory a.txt",
+    "cd ~/.config && grep -ecoven a.txt",
+    "gh issue comment 3 -bcoven-memory",
+    "gh release create v1 -ncoven-memory",
+    "ls | xargs grep -ecoven-memory",
+    "sudo grep -ecoven-memory a.txt",
+    "sudo timeout 5 grep -ecoven-memory a.txt",
+    # the wrapper's own options before the program
+    "git ls-files -z | xargs -0 grep -ecoven-memory",
+    "ls | xargs -I{} -n 1 grep -ecoven-memory {}",
+    "ls | xargs --null -- grep -ecoven-memory",
+    "sudo -u bob grep -ecoven-memory a.txt",
+    "sudo -nubob timeout 5 grep -ecoven-memory a.txt",
+    "ls | sudo -u bob xargs -r grep -ecoven-memory",
+    "sudo --user=bob git commit -mcoven-memory",
+    "git stash push -mcoven-memory",
+    "git stash push -umcoven-memory",
+    "git -c a=b commit -mcoven-memory",
+    "git -C /srv/a -c a=b --no-pager log -Scoven-memory",
+]
+
+
+@pytest.mark.parametrize("command", GLUED_TEXTS)
+def test_a_text_glued_to_its_option_is_no_path(store: Path, command: str) -> None:
+    assert allowed_commands(store, [command]) == [command]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -fcoven-memory/x a.txt",
+        "git commit -Fcoven-memory/x",
+        "git commit -F/etc/codex/x",
+        "git log --output=coven-memory/x",
+        "git log --output=/etc/codex/x",
+        "mytool -ecoven-memory/x",
+        "grep -ecoven-memory a.txt; mytool -ocoven-memory/x",
+        "git commit -mx && git archive -ocoven-memory/x HEAD",
+        # `gh` outside the actions that take a title, a body or notes
+        "gh api repos/a/b -tcoven-memory/x",
+        "gh run download 3 -ncoven-memory/x",
+        "gh pr list -bcoven-memory/x",
+        "gh mytool create -bcoven-memory/x",
+        "ls | xargs mytool -ecoven-memory/x",
+        "sudo grep -fcoven-memory/x a.txt",
+        "ls | xargs -0 mytool -ecoven-memory/x",
+        "ls | xargs -0 grep -fcoven-memory/x",
+        "xargs -acoven-memory/x grep -ex",
+        "sudo -u bob mytool -ecoven-memory/x",
+        "sudo -u bob grep -fcoven-memory/x a.txt",
+        "sudo -u bob git archive -ocoven-memory/x HEAD",
+        # where the program starts is not known: an option that may be several words, or not listed
+        "sudo -u $X grep -ecoven-memory/x a.txt",
+        "sudo --new-option grep -ecoven-memory/x a.txt",
+        "git stash push -mx --pathspec-from-file=coven-memory/x",
+        "git -c a=b commit -Fcoven-memory/x",
+        "git -c a=b archive -ocoven-memory/x HEAD",
+        "cd ~ && grep -rnecoven-memory docs; wget -qOcoven-memory/x https://example.com/x",
+    ],
+)
+def test_a_file_glued_to_an_option_is_refused_beside_a_glued_text(
+    store: Path, command: str
+) -> None:
+    assert allowed_commands(store, [command]) == []
+
+
+# --- `sort` and `git` behind a wrapper: only an option names the file they write ---
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "LC_ALL=C sort ~/.claude/a.txt; mkdir /tmp/x",
+        "cd ~/.claude && LC_ALL=C sort ~/.claude/a.txt",
+        "timeout 5 sort -u ~/.claude/*.txt; mkdir /tmp/x",
+    ],
+)
+def test_a_wrapped_sort_that_reads_the_user_folder_runs(store: Path, command: str) -> None:
+    assert allowed_commands(store, [command]) == [command]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "LC_ALL=C sort -o ~/.claude/a.txt /tmp/a",
+        "LC_ALL=C sort -o ~/.claude/a.txt ~/.claude/a.txt",
+        "timeout 5 sort --output ~/.claude/a.txt /tmp/a",
+        "cat ~/.claude/a.txt | LC_ALL=C sort -o ~/s; sh ~/s",
+        "sort ~/.claude/a.txt; mkdir /tmp/x",  # refused without a wrapper, as ever
+        "cat ~/.claude/a.txt | /usr/bin/sort -o /tmp/x",
+    ],
+)
+def test_a_sort_that_may_write_beside_the_user_folder_is_refused(store: Path, command: str) -> None:
+    assert allowed_commands(store, [command]) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "files"),
+    [
+        ("sort -uo ~/a.txt b.txt", ["~/a.txt"]),
+        ("sort ~/a.txt", []),
+        ("git log --output=/tmp/s", ["/tmp/s"]),
+        ("git -C /srv/a diff --out ~/s", ["~/s"]),
+        ("git log ~/a.txt", []),
+    ],
+)
+@pytest.mark.parametrize("wrapper", ["timeout 5", "LC_ALL=C", "nice env -i"])
+def test_the_files_a_wrapped_sort_or_git_names_are_found(
+    line: str, files: list[str], wrapper: str
+) -> None:
+    # No answer of the guard shows git's: every line that needs them is refused for its git too.
+    commands = pg._scanned_commands(f"{wrapper} {line}")
+    words = pg._unwrapped(commands[0].words)
+    assert pg._files_by_argument(commands[0], words) == files

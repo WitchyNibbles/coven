@@ -44,6 +44,9 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
      OpenCode guard's crude splitter and across a newline or a comment, a starter given a shell,
      a short name, a `$(...)` that closes at its real `)`, a default in deny-secrets, and an
      unknown ANSI-C escape)
+  alias  a path judged where the kernel opens it (a name of the current folder, a process's link,
+     a glob or a set that leads to a protected place): a task per guard moves that guard's slot.
+     The `written-` rows are its task about what a program writes behind a wrapper (prod's slot)
   none  no task may move it; the `gap-` entries pin holes the slices leave open (each was allowed
      at c202ca4 and is now): a later slice that closes one moves its entry toward refuse
 Slice 1's tag (h) and phase 1's (3, 4 and 5) are gone: every entry they named is at its end state.
@@ -61,7 +64,7 @@ from dataclasses import dataclass
 GUARDS = ("deny_secrets", "pm_permissions", "prod_guard", "opencode_server_guard")
 A, R, N = "allow", "refuse", "n/a"
 VERDICTS = (A, R, N)
-FLIPS = ("s2", "holes", "s3a", "none")
+FLIPS = ("s2", "holes", "s3a", "alias", "none")
 # The word in an entry id for a table name that is not a word: `then` and `do` belong to the `if`
 # and `while` entries, `!` is `bang`, braces are `group`, the `.` builtin is `dot`.
 TOKENS = {"then": "if", "do": "while", "!": "bang", "{": "group", "}": "group", ".": "dot"}
@@ -3861,5 +3864,164 @@ ENTRIES = (
     Entry("login-04", "cat <home>/.codex/{auth,config}.json", (R, N, A, A)),
     Entry("login-05", "cat <project>/auth.json", (A, N, A, A)),
     Entry("login-06", "cat <home>/.codex/config.toml", (A, N, A, A)),
+    # a path judged where the kernel opens it: a name of the current folder, a process's link, a
+    # glob or a set that leads to a protected place; the `alias-ok-` rows are the harmless twins
+    Entry("alias-write-proc-cwd", "echo x > /proc/self/cwd/notes.md", (A, N, R, R), "alias"),
+    Entry("alias-write-fd-up", "echo x > /dev/fd/../cwd/notes.md", (A, N, R, R), "alias"),
+    Entry("alias-write-two-slashes", "echo x > //proc/self/cwd/notes.md", (A, N, R, R), "alias"),
+    Entry("alias-tee-fd-up", "echo x | tee /dev/fd/../cwd/notes.md", (A, N, R, R), "alias"),
+    Entry("alias-other-word", "mytool --out /proc/self/cwd/notes.md", (A, N, R, R), "alias"),
+    Entry("alias-cd-process", "cd /proc/self/cwd && rm -rf build", (A, N, R, R), "alias"),
+    Entry("alias-glob-root", "rm -rf /proc/self/root<home>/.cl*/skills", (A, N, R, R), "alias"),
+    Entry("alias-set", "rm -rf <home>/.claud[[:alpha:]]/skills", (A, N, R, R), "alias"),
+    Entry("alias-push-cd", "cd /proc/self/cwd && git push origin feature/x", (A, R, R, R), "alias"),
+    Entry("alias-push-git-c", "git -C /proc/self/cwd push origin feature/x", (A, R, R, R), "alias"),
+    Entry(
+        "alias-push-body",
+        "gh pr create --title t --body-file /proc/self/cwd/body.md",
+        (A, R, R, R),
+        "alias",
+    ),
+    Entry(
+        "alias-push-cd-root",
+        "cd /proc/self/root<project> && git push origin feature",
+        (A, R, R, R),
+        "alias",
+    ),
+    Entry(
+        "alias-push-git-c-root",
+        "git -C /proc/self/root<project> push origin feature",
+        (A, R, R, R),
+        "alias",
+    ),
+    Entry(
+        "alias-pr-cd-root",
+        "cd /proc/self/root<project> && gh pr create --fill",
+        (A, R, R, R),
+        "alias",
+    ),
+    Entry("alias-ok-push-cd", "cd <project> && git push origin feature", (A, A, A, A), "none"),
+    Entry(
+        "alias-ok-push-slashes",
+        "cd /<project>/. && git push origin feature",
+        (A, A, A, A),
+        "none",
+    ),
+    Entry(
+        "alias-ok-pr-body",
+        "cd <project> && gh pr create --fill --body-file body.md",
+        (A, A, A, A),
+        "none",
+    ),
+    Entry("alias-secret-write", "echo x > /dev/fd/../comm", (A, N, R, A), "alias"),
+    # opencode closes a read by a process's link too, the next two and `alias-readlink`
+    Entry("alias-login-read", "cat /proc/self/root<home>/.codex/auth.json", (R, N, A, R), "alias"),
+    # an `auth.json` in a folder that cannot be told; then the project's own, which only opencode
+    # closes, by the process's link
+    Entry("alias-login-open-file", "cat /dev/fd/9/auth.json", (R, N, A, R), "alias"),
+    Entry("alias-login-open-up", "cat /dev/stdin/../9/auth.json", (R, N, A, R), "alias"),
+    Entry("alias-login-cwd", "cat /dev/fd/../cwd/auth.json", (A, N, A, R), "alias"),
+    Entry("alias-ok-login-up", "cat src/../auth.json", (A, N, A, A), "none"),
+    Entry("alias-read-cwd", "cat /proc/self/cwd/notes.md", (A, N, A, R), "alias"),
+    Entry("alias-ok-null", "echo x > /dev/null", (A, N, A, A), "none"),
+    Entry("alias-ok-shm", "echo x > /dev/shm/x", (A, N, A, A), "none"),
+    Entry("alias-ok-two-slashes", "echo x > //tmp/a.txt", (A, N, A, A), "none"),
+    Entry("alias-ok-stdout", "mytool --out /dev/stdout", (A, N, A, A), "none"),
+    Entry("alias-ok-status", "cat /proc/self/status", (A, N, A, A), "none"),
+    Entry("alias-readlink", "readlink /proc/123/cwd", (A, N, A, R), "alias"),
+    Entry(
+        "alias-ok-reader-loop",
+        "for p in $(pgrep -f pytest); do readlink /proc/$p/cwd; done",
+        (A, N, A, R),
+        "none",
+    ),
+    Entry("alias-ok-set", "rm -f ./[[:digit:]]*.log", (A, N, A, A), "none"),
+    Entry("alias-ok-negated-set", "rm -rf <project>/out/[^x]*", (A, N, A, A), "none"),
+    Entry("alias-ok-cd-reads", "cd /proc/123 && cat status > <project>/x", (A, N, A, A), "none"),
+    # what opencode closes the same way: from the profile's scratch folder, by a glob or a set, and
+    # from a folder the line moves to
+    Entry(
+        "alias-oc-password",
+        "cd <profile>/tmp && cat /proc/self/cwd/../state/serve/password",
+        (A, N, A, R),
+        "alias",
+    ),
+    Entry(
+        "alias-oc-config",
+        "cd <profile>/tmp && echo x > /dev/fd/../cwd/../config/a",
+        (A, N, R, R),
+        "alias",
+    ),
+    Entry("alias-oc-glob", "cat /proc/s*/cwd/notes.md", (A, N, A, R), "alias"),
+    Entry("alias-oc-set", "cat /proc/self/c[^x]d/notes.md", (A, N, A, R), "alias"),
+    Entry("alias-oc-moved", "cd /proc/self && cat cwd/notes.md", (A, N, A, R), "alias"),
+    Entry("alias-oc-moved-glob", "cd /pro*/self && cat cwd/notes.md", (A, N, A, R), "alias"),
+    Entry("alias-ok-scratch", "cd <profile>/tmp && cat body.md", (A, N, A, A), "none"),
+    Entry("alias-ok-cpuinfo", "cat /proc/cpuinfo", (A, N, A, A), "none"),
+    # Allowed for the fixed listing of tests/machine.py. From MAX_GLOB_MATCHES processes on, OpenCode's
+    # guard refuses it by design: test_a_glob_with_as_many_matches_as_the_limit_is_refused.
+    Entry("alias-ok-open-files", "ls /proc/*/fd", (A, N, A, A), "none"),
+    Entry("alias-ok-regex", "sed 's|.*/||' notes.md", (A, N, A, A), "none"),
+    # a file a program writes, behind a wrapper, named by the program's path or glued to an option;
+    # the `written-ok-` rows are the harmless twins
+    Entry("written-wrapper", "echo x | timeout 5 tee <home>/.claude/a", (A, N, R, A), "alias"),
+    Entry("written-two", "echo x | nice env -i tee -a ~/.claude/a", (A, N, R, A), "alias"),
+    Entry("written-by-path", "echo x | /usr/bin/tee ~/.claude/a", (A, N, R, A), "alias"),
+    Entry("written-opener", "if true; then tee ~/.claude/a; fi", (A, N, R, A), "alias"),
+    Entry(
+        "written-then-run",
+        "timeout 5 tee /tmp/s < ~/.claude/a.txt; sh /tmp/s",
+        (A, N, R, A),
+        "alias",
+    ),
+    Entry("written-glued", "sort -o/etc/codex/requirements.toml a.txt", (A, N, R, A), "alias"),
+    Entry("written-glued-cd", "cd ~/.config && mytool -ocoven/config.json", (A, N, R, A), "alias"),
+    Entry("written-cluster", "wget -qO$HOME/.claude/x.md h.example", (A, N, R, A), "alias"),
+    Entry("written-cluster-codex", "mytool -sSLo/etc/codex/x h.example", (A, N, R, A), "alias"),
+    Entry("written-cluster-cd", "cd /etc && mytool -sSLocodex/x h.example", (A, N, R, A), "alias"),
+    Entry("written-ok-cluster-name", "cd src && mytool -Iinccodex/x a", (A, N, A, A), "none"),
+    Entry("written-ok-xargs", "ls | xargs grep -ecoven-memory", (A, N, A, A), "none"),
+    Entry("written-ok-stash", "git stash push -mcoven-memory", (A, N, A, A), "none"),
+    Entry("written-ok-cluster", "mytool -sSLo/tmp/x h.example", (A, N, A, A), "none"),
+    Entry("written-ok-sort", "LC_ALL=C sort ~/.claude/a; mkdir /tmp/x", (A, N, A, A), "none"),
+    Entry("written-ok-pattern", "grep -ecoven-memory a.txt", (A, N, A, A), "none"),
+    Entry("written-ok-message", "git commit -mcoven-memory", (A, N, A, A), "none"),
+    Entry("written-ok-pipe", "cat ~/.claude/a.txt | timeout 5 tee /tmp/x", (A, N, A, A), "none"),
+    Entry("written-ok-path", "cat ~/.claude/a.txt | /usr/bin/tee /tmp/x", (A, N, A, A), "none"),
+    Entry("written-ok-two", "ls ~/.claude | nice timeout 5 tee /tmp/x", (A, N, A, A), "none"),
+    Entry("written-ok-glued", "cut -d/ -f2 a.txt | sort -o/tmp/x", (A, N, A, A), "none"),
+    Entry("written-ok-folder", "gcc -I. -I/usr/include a.c", (A, N, A, A), "none"),
+    # two harmless commands of a working day that prod refuses, as it did before the `alias` task:
+    # one compares a rendered copy and runs its tests (opencode refuses its loop too), one compares
+    # answers and commits
+    Entry(
+        "false-refusal-render",
+        "cd <home>/projects/app/.claude/worktrees/path-fix;"
+        " uv run --offline python -m app.pack.content </dev/null;"
+        " for f in main_guard.py path_steps.py; do"
+        " cmp hooks/$f pack/content/plugins/app/hooks/$f && echo same $f; done; git status --short;"
+        " awk 'length>110{print FNR\": \"length}' hooks/main_guard.py tests/hooks/test_main_guard.py;"
+        " timeout 590 uv run --offline pytest tests/hooks/test_rows.py tests/hooks/test_path_steps.py"
+        " tests/pack/test_content.py -q -n 6 -p no:cacheprovider </dev/null 2>&1 | tail -4",
+        (A, N, R, R),
+        "none",
+    ),
+    Entry(
+        "false-refusal-commit",
+        "cd <home>/.cache/app-check/work;"
+        " python3 compare_answers.py real-main.pkl real-fix.pkl > compare-fix.txt;"
+        " head -1 compare-fix.txt; python3 why.py real-main.pkl real-fix.pkl > why-fix.txt;"
+        ' grep -c "TIMEOUT" compare-fix.txt; python3 /tmp/app-fix/new_ones.py | head -20;'
+        " cd <home>/projects/app/.claude/worktrees/path-fix;"
+        " git add hooks/main_guard.py pack/content/plugins/app/hooks/main_guard.py"
+        " tests/hooks/test_main_guard.py && git commit"
+        ' -qm "fix(guard): let a reader name a process\'s folder, and nothing else"'
+        " -m \"Readers' operands are exempt by place, not by spelling, and not when the shell or"
+        " another command may take them. A cd to a process's folder with a variable is followed."
+        ' A set in a regular expression names no protected place." ;'
+        " git log --oneline -2; git status --short",
+        (A, N, R, A),
+        "none",
+    ),
     *chain_entries(),
 )

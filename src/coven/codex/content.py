@@ -36,6 +36,7 @@ HOOK_FILES: Final[tuple[str, ...]] = (
     "hooklog.py",
     "launch.py",
     "memory_context.py",
+    "path_walk.py",
     "pm_permissions.py",
     "prod_guard.py",
     "prod_guard_gate.py",

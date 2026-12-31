@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from isolation import require_scratch_home
+from path_spellings import SPELLINGS, spellings
 from support import load_module
 
 HOOKS = Path(__file__).resolve().parents[2] / "hooks"
@@ -208,16 +209,38 @@ def test_patch_paths_refuses_what_it_cannot_read_as_codex_does(text: str) -> Non
 def test_written_takes_tilde_and_variables_as_names_and_collapses_dots_as_text(
     tmp_path: Path,
 ) -> None:
-    deep = tmp_path / "deep/er"
-    deep.mkdir(parents=True)
+    cwd = str(tmp_path)
+    assert gate.written("~/a", cwd) == (f"{cwd}/~/a",)
+    assert gate.written("$HOME/../a", cwd) == (f"{cwd}/a", f"{cwd}/$HOME/../a")
+    assert gate.written("/x/../a", cwd) == ("/a", "/x/../a")
+
+
+def test_written_adds_the_path_as_given_and_where_the_kernel_opens_it(tmp_path: Path) -> None:
+    (tmp_path / "deep/er").mkdir(parents=True)
     (tmp_path / "work").mkdir()
-    (tmp_path / "work/link").symlink_to(deep)
+    (tmp_path / "work/link").symlink_to(tmp_path / "deep/er")
     cwd = str(tmp_path / "work")
 
-    assert gate.written("~/a", cwd) == (f"{cwd}/~/a",)
-    assert gate.written("$HOME/../a", cwd) == (f"{cwd}/a",)
-    assert gate.written("link/../a", cwd) == (f"{cwd}/a",)
-    assert gate.written("/x/../a", cwd) == ("/a",)
+    beside = (f"{cwd}/a", f"{cwd}/link/../a", f"{tmp_path}/deep/a")
+    assert gate.written("link/../a", cwd) == beside
+    assert gate.written("/dev/fd/../cwd/a", cwd) == (
+        "/dev/cwd/a",
+        "/dev/fd/../cwd/a",
+        f"{cwd}/a",
+    )
+
+
+def test_written_reads_no_component_as_a_pattern(tmp_path: Path) -> None:
+    (tmp_path / "id").symlink_to("/proc/self/cwd")
+    (tmp_path / "i").symlink_to(tmp_path / "elsewhere")
+    cwd = str(tmp_path)
+    for name in ("[id]/a.tsx", "$id/a.tsx", "*/a.tsx"):
+        assert gate.written(name, cwd) == (f"{cwd}/{name}",)
+
+
+def test_written_refuses_a_path_too_long_to_follow(tmp_path: Path) -> None:
+    with pytest.raises(gate.UnreadableCallError):
+        gate.written("a/" * 40_000 + "b", str(tmp_path))
 
 
 def test_written_adds_where_a_link_leads(tmp_path: Path) -> None:
@@ -646,6 +669,85 @@ def test_a_plain_session_may_edit_the_codex_home(judge: Run) -> None:
     assert_allowed(judge("apply_patch", command=add_file("../.codex/config.toml")))
 
 
+# -- a path judged where Codex opens it ---------------------------------------------------------------
+
+
+@pytest.fixture
+def spelled(home: Path) -> dict[str, str]:
+    """Each way to name the current folder, by its name in SPELLINGS."""
+    (home / "spellings").mkdir()
+    return spellings(home / "spellings")
+
+
+@pytest.mark.parametrize("name", SPELLINGS)
+def test_written_gives_the_file_behind_a_name_of_the_current_folder(
+    spelled: dict[str, str], codex_home: Path, name: str
+) -> None:
+    files = gate.written(f"{spelled[name]}/config.toml", str(codex_home))
+    assert f"{spelled[name]}/config.toml" in files
+    assert str(codex_home / "config.toml") in files
+
+
+@pytest.mark.usefixtures("store")
+@pytest.mark.parametrize("name", SPELLINGS)
+def test_a_name_of_the_codex_home_does_not_open_it(
+    run_hook: Run, work: Path, codex_home: Path, spelled: dict[str, str], name: str
+) -> None:
+    patch = call("apply_patch", codex_home, command=add_file(f"{spelled[name]}/config.toml"))
+    image = call("view_image", codex_home, path=f"{spelled[name]}/auth.json")
+    assert_refused(run_hook(SCRIPT, patch, {ROLE: "pm"}, cwd=work), "coven")
+    assert_refused(run_hook(SCRIPT, image, cwd=work), SECRETS)
+
+
+@pytest.fixture
+def linked(work: Path, store: Path, codex_home: Path) -> None:
+    """Links in the project into folders of the Codex home and the store, and to its own folder."""
+    (codex_home / "sessions").mkdir()
+    (work / "logs").symlink_to(codex_home / "sessions")
+    (work / "entries").symlink_to(store / "user")
+    (work / "src").mkdir()
+    (work / "docs").symlink_to("src")
+
+
+@pytest.mark.usefixtures("linked")
+@pytest.mark.parametrize("name", ["logs/../config.toml", "entries/../systems/guard.json"])
+def test_a_pm_session_may_not_patch_beside_the_folder_a_link_leads_to(
+    judge: Run, name: str
+) -> None:
+    assert_refused(judge("apply_patch", "pm", command=add_file(name)), RESTRICTED)
+
+
+@pytest.mark.usefixtures("linked")
+def test_a_login_beside_the_folder_a_link_leads_to_is_not_shown(judge: Run) -> None:
+    assert_refused(judge("view_image", path="logs/../auth.json"), SECRETS)
+
+
+@pytest.mark.usefixtures("linked")
+@pytest.mark.parametrize("role", [None, "pm"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "docs/a.md",
+        "docs/../a.md",
+        "./src/../new/folder/a.md",
+        "routes/[id]/page.tsx",
+        "routes/$id.tsx",
+        "/dev/null",
+    ],
+)
+def test_a_patch_and_an_image_by_an_ordinary_path_pass(
+    judge: Run, role: str | None, name: str
+) -> None:
+    assert_allowed(judge("apply_patch", role, command=add_file(name)))
+    assert_allowed(judge("view_image", role, path=name))
+
+
+@pytest.mark.usefixtures("linked")
+@pytest.mark.parametrize("name", ["/proc/cpuinfo", "/proc/self/cwd/a.png", "/dev/fd/../cwd/a.png"])
+def test_an_image_that_is_no_secret_passes_by_any_path(judge: Run, name: str) -> None:
+    assert_allowed(judge("view_image", path=name))
+
+
 # -- failures ---------------------------------------------------------------------------------------
 
 
@@ -702,6 +804,20 @@ def test_every_failure_refuses_with_a_reason(
     else:
         (package / engine).write_text(source)
     assert_refused(run_hook(package / SCRIPT.name, BASH), reason)
+
+
+def test_without_the_path_walk_a_call_that_names_a_file_is_refused(
+    run_hook: Run, package: Path, work: Path
+) -> None:
+    """No store: the production guard, which needs the module too, is off."""
+    (package / "path_walk.py").unlink()
+    script = package / SCRIPT.name
+    for named in (
+        call("apply_patch", work, command=add_file("src/a.py")),
+        call("view_image", work, path="a.png"),
+    ):
+        assert_refused(run_hook(script, named, cwd=work), UNCHECKED)
+    assert_allowed(run_hook(script, call("Bash", work, command="echo fine"), cwd=work))
 
 
 @pytest.mark.usefixtures("store")

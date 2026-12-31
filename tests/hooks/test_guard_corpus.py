@@ -15,8 +15,9 @@ the run.
 
 A verdict that moved fails with the command, the guard, and the expected and actual values. The
 `flips` field of an entry is `s2` when a task of slice 2 of phase 2 (one reads-its-input test) is
-expected to move it, `s3a` when a task of slice 3a (the listed holes) is, and `none` when no task
-may. An entry changes its expected value only for a listed flip, and never from refuse to allow.
+expected to move it, `s3a` when a task of slice 3a (the listed holes) is, `alias` when a task that
+judges a path where the kernel opens it is, and `none` when no task may. An entry changes its
+expected value only for a listed flip, and never from refuse to allow.
 
 The runners, the context and the guards' fixtures are `conftest.py`'s, built from `corpus_harness.py`.
 """
