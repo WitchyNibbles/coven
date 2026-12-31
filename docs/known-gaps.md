@@ -121,8 +121,8 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
   that runs inside the Codex home (a git worktree kept there included), and a command that only
   lists, removes or mentions a login file (`find ~/.codex -name auth.json`, `ls` or `rm` of it,
   `echo .credentials.json >> .gitignore`).
-- deny-secrets and OpenCode's server guard miss some reads and writes behind a process number or a
-  `$'...'` text that they find elsewhere.
+- deny-secrets and OpenCode's server guard miss some reads and writes behind some forms of quoting or
+  a process number.
 - For `.env` files and `.ssh`, a link is followed for the file tools only. These get through: a Bash
   command that reaches a secret file by a link, a relative read when the call's folder is already
   inside `.ssh`, and a search of a folder that has such a link further down.
@@ -206,20 +206,14 @@ runs with.
     a path of the memory store, coven's config, the settings or plugins: those zones read the word
     as it is written there;
   - a value glued to its short option when the value holds a glob;
-  - a relative path, when the guard has the wrong folder for it: after a `cd` that may not run or may
-    fail, after a subshell that had a `cd` of its own, after a `cd` that the shell resolves by its
-    search path, or in a program that changes the folder itself (`env`, `git`, `systemd-run`,
-    `unshare`, `nsenter`, `aria2c`);
-  - the folder that holds coven's config, removed whole after a `cd` the guard cannot follow;
-  - a word that bash and zsh read differently (a pattern in parentheses, a number range, a `~name` the
-    machine does not know), where the guard does not see it as written: put in a variable or a loop's
-    list and written to later, in a list of files piped into a program that removes them, in a script
-    that a shell gets in another way than as its option's text or a heredoc, in zsh's own form for a
-    process or in a default value within a test, arithmetic or a loop's list, in a zsh function whose
-    body is a shell with a heredoc, or after a heredoc's start that stands in a string or a comment of
-    a text the guard cannot follow;
-  - an expansion at the start of a path or inside a protected name, given to a program the guard does
-    not know, and some brace expansions inside a `$(...)` or behind quotes the guard cannot follow;
+  - a relative path, when the guard has the wrong folder for it: after a `cd` that may not run, may
+    fail or leads elsewhere than its text says, after a subshell that had a `cd` of its own, or in a
+    program whose folder option the guard does not know (`systemd-run`, `unshare`, `nsenter`,
+    `aria2c`); this also holds for a folder above a protected one;
+  - a word that bash and zsh read differently, where the guard does not see it as a written operand:
+    when it arrives through a variable, a list, or a script handed on in another way;
+  - some paths that hold an expansion, when the guard does not know the program or cannot follow the
+    text around them;
   - a path by a process's own link that a reader prints into a program that takes file names from
     its input (`tar`, `cpio`, `rsync`): the guard knows only `xargs` and `parallel` as such;
   - another command on the same line that puts a program where `claude` is found on `PATH`
@@ -260,8 +254,10 @@ runs with.
   through `${CLAUDE_CONFIG_DIR:-...}`; so is a write of any other file there
   (`${CODEX_HOME:-$HOME/.codex}/notes.md`).
 - Harmless lines refused because bash and zsh read a word differently: a name with a pattern in
-  parentheses where a file is written, also when it could match only harmless files, and a line whose
-  quotes the guard cannot follow that holds a `(` glued to a word. Write the path out.
+  parentheses, a number range or an unknown `~name` where a file is written, also when it could match
+  only harmless files: write the path out. So is a line whose quotes the guard cannot follow that
+  holds such a word, or a `(` glued to a word: write the path out, or write the script with the Write
+  tool and run it in its own Bash call.
 - Harmless lines refused because of where a path may lead:
   - the most common one: inline Python that names a process's folder, or a script or a test with such
     a name that a heredoc writes and the same call runs. Write the script with the Write tool and run
@@ -870,7 +866,7 @@ What `coven opencode` does not do, or does not know. The install steps are in
   `cd` over a link and then up; one read after a `cd` into a folder with brackets or parentheses in
   its name, or that goes through a folder with parentheses; a glob that climbs by matching `..`; and
   a last name made of a bracket set and `*`, when it matches a link to a closed place. It also
-  misses some redirects whose file stands on the next line.
+  misses some redirects in a command of several lines.
 - The server guard refuses any path that goes by a process's own link, a harmless read included
   (`ls -l /proc/123/cwd`, `readlink`, the Read tool). Write the folder's own path.
 - Approvals and the guard-on flow are not on OpenCode; they are planned for M3. Until then the

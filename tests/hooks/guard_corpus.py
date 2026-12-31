@@ -4038,7 +4038,8 @@ ENTRIES = (
     ),
     Entry("words-ok-own-cd", "command cd ~/.claude && cat skills/y", (A, N, A, A)),
     Entry("words-ok-line", "echo x > \\\n  /tmp/o", (A, N, A, A)),
-    Entry("words-ok-process", 'echo "pid $$ (main)"', (A, N, A, A)),
+    # the push check has no verdict on it only while it follows the text: given up on, it refuses the git
+    Entry("words-ok-process", 'echo "pid $$("\ngit log --oneline -3\necho ")"', (A, N, A, A)),
     Entry("words-ok-fed", "x=\"$(bash <<'E'\nrm -rf /tmp/x\nE\n)\"", (A, N, A, A)),
     Entry("words-ok-subshell-time", "time (make)", (A, N, A, A)),
     Entry("words-ok-git-format", "git for-each-ref --format=%(refname:short)", (A, N, A, A)),
