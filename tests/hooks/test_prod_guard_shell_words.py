@@ -1,0 +1,81 @@
+"""The production guard and the words a shell may read another way than the guard does: a parenthesis
+in or beside a word, a process number, a `~name`. Every command is only a text the guard judges, in
+this process, on a made-up home: none is run."""
+
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from corpus_harness import pg
+from test_prod_guard import NOW, bash, home
+
+type Refusal = Callable[[str], str | None]
+
+# Everyday commands with a parenthesis, a tilde, a number or a protected folder's name in them. Each
+# is allowed, and stays so.
+HARMLESS: dict[str, str] = {
+    "qualifier-read": "ls -d /tmp/x-*(N)",
+    "qualifier-loop": "for f in *(N); do grep -q a $f; done",
+    "git-format": "git for-each-ref --format=%(refname:short)",
+    "subshell": "(cd /tmp && make)",
+    "subshell-after": "make && (cd /tmp && make) > /tmp/o",
+    "subshell-time": "time (make)",
+    "subshell-if": "if (cd /tmp); then rm -f /tmp/x; fi",
+    "subshell-not": "! (grep -q a /tmp/x) && rm -f /tmp/x",
+    "subshell-continued": "echo a >> /tmp/o; \\\n(cd /tmp && make)",
+    "function": "f() { ls; }; f",
+    "function-subshell": "f() (ls; rm -f /tmp/x); f",
+    "function-word": "function f() { rm -f /tmp/x; }; f",
+    "array": "a=(x y); echo ${a[1]} > /tmp/o",
+    "array-more": "a+=(x y); rm -f /tmp/x",
+    "zsh-flags": 'F=(${(f)"$(git diff --name-only)"}); git add $F',
+    "process-read": "diff <(ls a) <(ls b) > /tmp/x",
+    "process-write": "ls | tee >(wc -l) > /tmp/x",
+    "arithmetic": "echo $((1+2)) > /tmp/x",
+    "arithmetic-nested": "(( x = (1 + 2) * 3 )); rm -f /tmp/x",
+    "test-pattern": "[[ $x =~ ^(a|b)$ ]] && rm -f /tmp/x",
+    "case-pattern": "case $x in (a|b) rm -f /tmp/x;; esac",
+    "quoted-single": "grep -E 'a(b|c)' /tmp/a > /tmp/o",
+    "quoted-double": 'psql -c "select count(*) from t" > /tmp/o',
+    "quoted-python": "python3 -c 'print(1)' > /tmp/o",
+    "quoted-awk": "awk '{ print substr($1, 2) }' /tmp/a > /tmp/o",
+    "escaped": "find . \\( -name a -o -name b \\) -print > /tmp/o",
+    "heredoc-python": "python3 - <<'E'\nprint(len('a')) if f(1) else g(2)\nE",
+    "heredoc-cat": "cat > /tmp/x.py <<'E'\nprint(len('a'))\nE",
+    "pattern-read": "grep -E ^class.(A|B) /tmp/a",
+    "tilde-home": "cp /tmp/a ~/notes.txt",
+    "tilde-quoted": "git commit -m '~name is a word'",
+    "backup-file": "rm -f /tmp/a~",
+    "number-redirect": "sort < 1 > /tmp/o",
+    "source-folder": "cd $X; sed -i s/a/b/ src/coven/cli.py",
+    "test-folder": "cd $W; tee tests/plugins/x.py",
+    "packaged-hook": "cd $X; cp a codex/content/plugins/coven/hooks/b.py",
+    "deep-output": "cd $W; mkdir -p out/coven",
+    "process-number": "echo $$ > /tmp/pid",
+}
+
+
+@pytest.fixture
+def refusal(store: Path) -> Refusal:
+    """`refusal(command)`: why pm's session in ~/work/app may not run `command`, None when it may.
+    The made-up home holds a store, both agents' user folders and coven's config folder."""
+    session = home() / "work" / "app"
+    for folder in (session, home() / ".claude", home() / ".codex", home() / ".config" / "coven"):
+        folder.mkdir(parents=True, exist_ok=True)
+
+    def ask(command: str) -> str | None:
+        payload = bash(command, str(session))
+        message: str | None = pg.explain(payload, store, "pm", NOW, use_approvals=False).message
+        return message
+
+    return ask
+
+
+@pytest.mark.parametrize("command", HARMLESS.values(), ids=HARMLESS)
+def test_a_harmless_command_is_allowed(refusal: Refusal, command: str) -> None:
+    assert refusal(command) is None
+
+
+def test_a_write_to_a_protected_folder_is_refused(refusal: Refusal) -> None:
+    """The table above says something only if the same question can be answered with a refusal."""
+    assert refusal("rm -f ~/.claude/settings.json") is not None
