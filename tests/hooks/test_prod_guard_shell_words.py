@@ -287,6 +287,9 @@ CUT_EXPANSION = {
     "bracket-in-quotes": 'echo "$\\\n[ " ]"; CMD #"',
     "quote": "echo $\\\n'\\''; CMD #'",
     "quote-two-cuts": "echo $\\\n\\\n'\\''; CMD #'",
+    # Between the two parentheses of `$((`: in arithmetic a single quote is plain text.
+    "arithmetic": "echo $(\\\n( ' )); CMD #' ))",
+    "arithmetic-in-quotes": 'echo "$(\\\n( \' ))"; CMD #\' ))"',
     # Cut only once the backticks undo their own backslashes.
     "in-backticks": 'echo `echo "\\$\\\\\n(CMD)"`',
     # The first line end is in a comment, where the shell joins nothing.
@@ -336,22 +339,32 @@ UNFOLLOWED = {
     "old-arithmetic": "echo $[1]; CMD",
 }
 GUARDED_WORD = re.compile(r"\b(g|pu|mer|send-)(it|h|sh|ge|pack)\b")
+# What stands before the form, the command in its place in it, and what cuts its words. Backticks undo
+# one of two backslashes, and then the inner shell joins. In a comment the shell joins nothing.
+CUT_WORDS = {
+    "alone": ("", "CMD", "\\\n"),
+    "after-a-comment": ("# a \\\n", "CMD", "\\\n"),
+    "after-a-comment-with-no-space": ("", "# a\\\nCMD", "\\\n"),
+    "in-backticks": ("", "`CMD`", "\\\\\n"),
+}
 
 
-@pytest.mark.parametrize("before", ["", "# a \\\n"], ids=["alone", "after-a-comment"])
+@pytest.mark.parametrize(("before", "place", "cut"), CUT_WORDS.values(), ids=CUT_WORDS)
 def test_a_guarded_word_cut_over_two_lines_is_found_in_text_that_is_not_followed(
-    runners: dict[str, Runner], context: Context, before: str
+    runners: dict[str, Runner], context: Context, before: str, place: str, cut: str
 ) -> None:
     guard = "pm_permissions"
     refused = [entry for entry in ENTRIES if entry.verdict(guard) == R]
     assert refused
-    allowed = [
-        (name, entry.id)
-        for name, form in UNFOLLOWED.items()
-        for entry in refused
-        for command in [GUARDED_WORD.sub("\\1\\\\\n\\2", context.fill(entry.command))]
-        if runners[guard](before + form.replace("CMD", command), context.cwd).verdict != R
-    ]
+    allowed = []
+    for entry in refused:
+        words = GUARDED_WORD.sub(lambda word: cut.join(word.groups()), context.fill(entry.command))
+        command = place.replace("CMD", words)
+        allowed += [
+            (name, entry.id)
+            for name, form in UNFOLLOWED.items()
+            if runners[guard](before + form.replace("CMD", command), context.cwd).verdict != R
+        ]
     assert not allowed, f"{len(allowed)} lost: {allowed}"
 
 

@@ -132,6 +132,8 @@ HARMLESS = {
   from the `(`, `{`, `[` or `$` after it. Failing tests first: each corpus row that `pm_permissions` refuses
   is still refused beside each of the two forms. Harmless rows: `grep "a$[bc]" notes.txt`,
   `echo "$[1+2]"`, and an ordinary command over two lines that expands a variable on the second.
+  It gives up on an operator cut over two lines too, and its search for a guarded word, in a text it gave up
+  on, finds one that is cut over lines.
 
 ### Task 2: A word that differs is refused where a file is written
 

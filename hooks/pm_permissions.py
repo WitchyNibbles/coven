@@ -347,11 +347,26 @@ HOLDS_GH_PR = re.compile(r"\bgh\s+pr\s+(?:create|view|checks)\b")
 HOLDS_GH_RUN = re.compile(r"\bgh\s+run\b")
 # A git merge (not merge-base, merge-tree or mergetool), for the refusal that names the two forms.
 HOLDS_MERGE = re.compile(r"\bgit\s[^;&|\n]*?(?<![\w/-])merge(?![\w/-])")
+
+
+def _over_lines(word: str) -> str:
+    """A pattern for `word` with line ends allowed between its letters, each with the tabs that `<<-`
+    takes from the next line. A shell joins the lines that a backslash cuts, and QUOTE_CHARS leaves
+    only the line end of such a cut, whatever the number of its backslashes."""
+    return r"(?:\n\t*)*".join(word)
+
+
 # What the PreToolUse guard looks for in the words of a command it cannot unwrap: a push, merge or
 # send-pack word, or a gh word.
-HOLDS_GUARDED = re.compile(r"\b(?:push|merge|send-pack)\b|(?<![\w.-])gh(?![\w.-])")
+HOLDS_GUARDED = re.compile(
+    rf"\b(?:{'|'.join(map(_over_lines, ('push', 'merge', 'send-pack')))})\b"
+    rf"|(?<![\w.-]){_over_lines('gh')}(?![\w.-])"
+)
 # A git or gh word, for a command the guard cannot read.
-HOLDS_GIT_OR_GH = re.compile(r"(?<![\w.-])(?:git|gh)(?![\w.-])")
+HOLDS_GIT_OR_GH = re.compile(rf"(?<![\w.-])(?:{_over_lines('git')}|{_over_lines('gh')})(?![\w.-])")
+# The letters of git and of pull, in any word: only then is a text read for a git pull.
+HOLDS_GIT_LETTERS = re.compile(_over_lines("git"))
+HOLDS_PULL_LETTERS = re.compile(_over_lines("pull"))
 # The git subcommands the guard runs decide() for, and the characters that make a word something
 # the shell expands into an unknown one (a subcommand, or a command name). `[` and `[[` are tests.
 GUARDED_SUBCOMMANDS = frozenset({"push", "merge", "pull", "send-pack"})
@@ -533,13 +548,11 @@ DOUBLE_QUOTED_RUN = re.compile(r"[^\"\\$`\0]+")
 PARAMETER_RUN = re.compile(r"[^}\\'\"$`\0]+")
 BACKTICK_RUN = re.compile(r"[^`\\]+")
 # A `$` the scanner does not follow. Anywhere: the old arithmetic `$[..]`, and a `$` that a backslash
-# and a line end cut from what it starts, which the shell joins first.
-UNFOLLOWED_DOLLAR = re.compile(r"\$(?:\[|(?:\\\n)+[$({\[])")
+# and a line end cut from what it starts, or a `$((` cut in its middle: the shell joins them first.
+UNFOLLOWED_DOLLAR = re.compile(r"\$(?:\[|(?:\\\n)+[$({\[]|\((?:\\\n)+\()")
 # Outside double quotes also `$'..'` and `$".."`, cut or not, and a process number that bash and zsh
 # read apart: zsh starts an expansion or a `$'..'` at its second `$`.
-UNFOLLOWED_BARE_DOLLAR = re.compile(r"\$(?:\\\n)*(?:['\"]|\$(?:\\\n)*[({\['\"])")
-# A line end that a backslash cuts out of the text, or an escaped backslash, which cuts nothing.
-CUT_LINE = re.compile(r"(\\\\)|\\\n")
+UNFOLLOWED_BARE_DOLLAR = re.compile(r"\$(?:(?:\\\n)*['\"]|\$(?:\\\n)*[({\['\"])")
 BODY_RUN = re.compile(r"[^\\$`]+")
 PAREN = re.compile(r"[()]")
 # What a backslash escapes inside double quotes, inside backticks and in an unquoted heredoc body.
@@ -2731,15 +2744,10 @@ def _pull_in_words(words: Sequence[str]) -> bool:
     )
 
 
-def _unquoted_readings(text: str) -> tuple[str, str]:
-    """A text to search for a word, with its quotes and backslashes removed: as written, and with
-    the lines joined that a backslash cuts, as a shell joins them unless they are quoted."""
-    return QUOTE_CHARS.sub("", text), QUOTE_CHARS.sub("", CUT_LINE.sub(r"\1", text))
-
-
 def _mentions_pull(text: str, depth: int = 0) -> bool:
     """Read command strings too. A bare pull could be docker's, or the branch in `git log pull`."""
-    if not any("pull" in plain and "git" in plain for plain in _unquoted_readings(text)):
+    plain = QUOTE_CHARS.sub("", text)
+    if not (HOLDS_PULL_LETTERS.search(plain) and HOLDS_GIT_LETTERS.search(plain)):
         return False
     try:
         scanned = _scan(text, depth)
@@ -2759,16 +2767,14 @@ def _mentions_pull(text: str, depth: int = 0) -> bool:
 def _holds_a_guarded_word(command: Sequence[str]) -> bool:
     # The quotes inside a word (`bash -c "git pu''sh"`) are the inner shell's to resolve.
     text = " ".join(command)
-    return any(map(HOLDS_GUARDED.search, _unquoted_readings(text))) or _mentions_pull(text)
+    return bool(HOLDS_GUARDED.search(QUOTE_CHARS.sub("", text))) or _mentions_pull(text)
 
 
 def _mentions_a_guarded_word(text: str) -> bool:
     """Whether text the guard cannot read as commands holds a git, gh, push, merge or send-pack
-    word, once its quotes and backslashes are removed (`g''it`, `\\git`) or its cut lines joined."""
-    return any(
-        HOLDS_GIT_OR_GH.search(plain) or HOLDS_GUARDED.search(plain)
-        for plain in _unquoted_readings(text)
-    )
+    word, once its quotes and backslashes are removed (`g''it`, `\\git`), also over lines."""
+    plain = QUOTE_CHARS.sub("", text)
+    return bool(HOLDS_GIT_OR_GH.search(plain) or HOLDS_GUARDED.search(plain))
 
 
 def _find_actions(words: Sequence[str]) -> list[list[str]]:

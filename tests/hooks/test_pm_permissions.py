@@ -3773,6 +3773,8 @@ def test_the_guard_reads_a_command_as_the_scanner_splits_it(command, guarded):
         'echo "$\\\n{a}"',
         'echo "$\\\n[1]"',
         'echo "$\\\n\\\n(a)"',
+        "echo $(\\\n(1))",
+        'echo "$(\\\n\\\n(1))"',
     ],
 )
 def test_the_scanner_gives_up_on_what_it_cannot_follow(text):
@@ -3930,6 +3932,7 @@ def test_the_scanner_gives_up_on_an_operator_cut_over_two_lines(operator):
         f"( {CUT}(git status) )",
         f"diff <({CUT}git log) {CUT}<(git status)",
         f"cat <<{CUT}E\ngit push\nE",
+        f"x=$({CUT}git log) y=$({CUT} (git log))",
         f"git log --grep 'a <{CUT}< b' --author \"a &{CUT}& b\"",
         f"cat <<'E'\ngit push <{CUT}<F\nE",
         f"git status &{CUT} & ls",
@@ -3958,6 +3961,13 @@ def test_a_command_with_each_word_cut_behind_a_cut_operator_is_refused(repo):
         f"echo $((`gi{CUT}t pu{CUT}sh -f`))",
         # Found as written, not joined: the word starts right after the line end.
         f"echo $'a'; echo a{CUT}git push -f",
+        f"echo $'a'; # a{CUT}g{CUT}h api x",
+        # The backticks, or the double quotes, take one backslash and leave the cut to the inner shell.
+        f"echo $'a' `gi\\{CUT}t pu\\{CUT}sh -f`",
+        f"echo $'a' `g\\\\{CUT}h api x`",
+        f'bash -c "gi\\{CUT}t pu\\{CUT}ll"',
+        # `<<-` takes the tabs that start a line, and then the inner shell joins the lines.
+        f"echo $'a'; sh <<-'E'\n\tgi{CUT}\tt pu{CUT}\tsh -f\n\tE",
     ],
 )
 def test_a_guarded_word_cut_over_two_lines_is_found_in_words(repo, command):
@@ -3970,6 +3980,13 @@ def test_a_long_text_of_cut_lines_is_answered_well_inside_the_deadline():
         assert not pm._is_guarded(f"a{CUT}" * 10_000)
         assert not pm._is_guarded(f"ls {CUT}" * 6_000)
         assert not pm._is_guarded(f"ls &{CUT}& " * 4_000 + "ls")
+        for text in (
+            f"g{CUT}" * 10_000,
+            f"pus{CUT}" * 6_000,
+            "g" + CUT * 15_000,
+            "g\\\n\t" * 7_500,
+        ):
+            assert not pm._is_guarded(f"$[ {text}")
     assert clock.seconds < SHIPPED_DEADLINE / 5
 
 

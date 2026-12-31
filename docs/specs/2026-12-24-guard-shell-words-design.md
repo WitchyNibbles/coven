@@ -40,6 +40,8 @@ Rules 1 to 4 hold in a role session only. Every rule only adds refusals.
    `${ … }` and any other form it cannot read, and its callers already refuse or judge the raw text then.
    The guard's own readers and the push check for project managers have readers of their own with the same
    mistake: they read the two `$` as one expansion. In the push check it reached a push to a protected branch.
+   The push check also gives up on an operator that is cut over two lines, and in a text it gave up on it finds
+   a guarded word that is cut over lines.
 
 The guard does not learn zsh's grammar. A group that could match a harmless name only is refused too: the
 way out is to write the path. When the guard cannot follow the quotes of a text at all, a glued `(` outside
