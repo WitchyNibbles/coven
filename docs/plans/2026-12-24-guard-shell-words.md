@@ -117,6 +117,14 @@ HARMLESS = {
 - [ ] **Step 5: Check and commit** with the Codex copies:
   `python3 .coven/check.py fast tests/hooks/test_prod_guard_shell_words.py tests/hooks/test_shell_words.py tests/hooks/test_guard_corpus.py tests/codex/test_content.py`.
 
+- [ ] **Step 6: The two other readers with the same mistake.** `pm_permissions._dollar` and
+  `prod_guard._expansion_end` (through `_glued_expansions`) also take the second `$` of a process number as the
+  start of a substitution. Both read the two `$` as one expansion. Failing tests first: each row of the corpus
+  that `pm_permissions` or `prod_guard` refuses is still refused between a line of quoted text that holds a
+  process number before a parenthesis and a line of quoted text that closes it, and with the first line alone.
+  One test per hook that names each lost row. No verdict of the corpus moves. `opencode_server_guard` stays
+  as it is (no row is lost there); the Codex copies follow.
+
 ### Task 2: A word that differs is refused where a file is written
 
 **Files:** Modify `hooks/prod_guard.py` and its Codex copy, `tests/hooks/test_prod_guard_shell_words.py`.

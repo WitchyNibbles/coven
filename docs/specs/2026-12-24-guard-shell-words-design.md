@@ -38,7 +38,8 @@ Rules 1 to 4 hold in a role session only. Every rule only adds refusals.
    either reading reaches a protected place.
 5. **The scanner reads no substitution after a process number.** It gives up on such a text, as it does on
    `${ … }` and any other form it cannot read, and its callers already refuse or judge the raw text then.
-   The guard's own reader of live code (`_LiveCode`) reads the two `$` as one expansion too.
+   The guard's own readers and the push check for project managers have readers of their own with the same
+   mistake: they read the two `$` as one expansion. In the push check it reached a push to a protected branch.
 
 The guard does not learn zsh's grammar. A group that could match a harmless name only is refused too: the
 way out is to write the path. When the guard cannot follow the quotes of a text at all, a glued `(` outside
