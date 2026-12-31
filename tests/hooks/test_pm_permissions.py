@@ -3890,7 +3890,6 @@ def test_a_command_cut_at_any_position_is_refused_both_ways(repo, command, quote
         f"git log --oneline {CUT}  | grep -v push {CUT}  | head -5",
         f'git commit -m "fix: read a {CUT}push as one"',
         f"git commit -m 'fix: read a {CUT}push as one'",
-        f"git status &{CUT}& ls",
         f"# git {CUT}git log",
         # An escaped backslash joins nothing, nor does one before a carriage return.
         "gi\\\\\nt push",
@@ -3899,6 +3898,51 @@ def test_a_command_cut_at_any_position_is_refused_both_ways(repo, command, quote
 )
 def test_a_harmless_command_over_several_lines_stays_unguarded(repo, command):
     assert_unguarded(command, repo)
+
+
+CUT_OPERATORS = "<< <<- <<< >> <& >& <> >| &> &>> && || |& ;; ;& ;;& <( >( ((".split()
+
+
+@pytest.mark.parametrize("operator", CUT_OPERATORS)
+def test_the_scanner_gives_up_on_an_operator_cut_over_two_lines(operator):
+    for position in range(1, len(operator)):
+        for cut in (CUT, CUT * 2):
+            text = f"a {operator[:position]}{cut}{operator[position:]} b"
+            with pytest.raises(pm.Unsupported, match="cut over two lines"):
+                pm._scan(text)
+            # With a harmless git command in it the text is refused: the price of giving up.
+            assert pm._is_guarded(f"git status; {text}")
+            assert not pm._is_guarded(text)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"git status &&{CUT}ls",
+        f"git log ||{CUT} ls",
+        f"git log |{CUT} head -5",
+        f"git status;{CUT}ls",
+        f"ls &{CUT}git status",
+        f"git log >{CUT}/tmp/o",
+        f"git log >>{CUT} /tmp/o",
+        f"git log <{CUT}/dev/null 2>&{CUT}1",
+        f"({CUT}git status{CUT})",
+        f"( {CUT}(git status) )",
+        f"diff <({CUT}git log) {CUT}<(git status)",
+        f"cat <<{CUT}E\ngit push\nE",
+        f"git log --grep 'a <{CUT}< b' --author \"a &{CUT}& b\"",
+        f"cat <<'E'\ngit push <{CUT}<F\nE",
+        f"git status &{CUT} & ls",
+    ],
+)
+def test_a_line_end_after_a_whole_operator_stays_unguarded(repo, command):
+    assert_unguarded(command, repo)
+
+
+def test_a_command_with_each_word_cut_behind_a_cut_operator_is_refused(repo):
+    # The text is not followed, and the words it is searched for are cut too.
+    for words in (f"gi{CUT}t pu{CUT}sh -f", f"g{CUT}h api x"):
+        assert_guarded(f"cat <{CUT}<E\n'\nE\n{words}\n#'", repo)
 
 
 def test_a_long_text_of_cut_lines_is_answered_well_inside_the_deadline():

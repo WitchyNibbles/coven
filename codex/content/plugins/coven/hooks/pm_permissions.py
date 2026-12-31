@@ -516,6 +516,10 @@ SCAN_OPERATORS = (
     frozenset({"&&", "||", "|&", ";;", ";&", ">>", "<<", ">&", "<&", "&>", ">|", "<>"}),
     frozenset(OPERATOR_CHARS),
 )
+# Cut lines and the character after them. The shell joins the lines first, so an operator before the
+# cut that makes one of LONGER_OPERATORS with that character is not whole.
+AFTER_CUT_LINES = re.compile(r"(?:\\\n)+(.)")
+LONGER_OPERATORS = SCAN_OPERATORS[0] | SCAN_OPERATORS[1] | {"<(", ">(", "(("}
 REDIRECTS = frozenset({">", ">>", "<", "<<", "<<-", "<<<", ">&", "<&", "&>", "&>>", ">|", "<>"})
 HEREDOCS = frozenset({"<<", "<<-"})
 # They feed a command's stdin from a file or a descriptor. A here-string is read as a heredoc.
@@ -2131,10 +2135,14 @@ class Scanned:
 
 
 def _operator_at(text: str, pos: int) -> str:
-    """The longest shell operator at `pos`, where an operator character is."""
+    """The longest shell operator at `pos`, where an operator character is. Unsupported when the
+    operator goes on after a cut (`<`, a backslash and a line end, `<`)."""
     for size, operators in zip((3, 2, 1), SCAN_OPERATORS, strict=True):
         candidate = text[pos : pos + size]
         if candidate in operators:
+            cut = AFTER_CUT_LINES.match(text, pos + size)
+            if cut and candidate + cut[1] in LONGER_OPERATORS:
+                raise Unsupported("an operator is cut over two lines")
             return candidate
     raise Unsupported(f"no operator at {pos}")
 
@@ -2502,7 +2510,8 @@ class _Scanner:
 def _scan(text: str, depth: int = 0) -> Scanned:
     """A command as bash splits it (see `_Scanner`): Unsupported for what the guard cannot follow
     (an unclosed quote, substitution or `${`, a heredoc with no end, a `$` form such as `$'..'` or
-    `$[..]`, a backslash at the very end, a NUL, nesting past MAX_NESTING)."""
+    `$[..]`, an operator cut over two lines, a backslash at the very end, a NUL, nesting past
+    MAX_NESTING)."""
     return _Scanner(text, depth).scan()
 
 
@@ -2969,9 +2978,10 @@ def _is_guarded(command: str) -> bool:
     word; or text the scanner cannot follow that holds a git or gh word. A word in a message, a
     pattern, a file name, a quoted string or a heredoc fed to cat is not one.
 
-    The shell joins cut lines before it reads a token (`<<`, `&&`, a name), but not in single quotes,
-    a comment or a quoted heredoc, so the text counts as written and joined. The permission path
-    needs no second reading: FORBIDDEN refuses every backslash."""
+    The shell joins cut lines before it reads a word, but not in single quotes, a comment or a quoted
+    heredoc, so the text counts as written and joined: in text the scanner cannot follow, a git word
+    cut in two shows only when joined. The permission path needs no second reading: FORBIDDEN refuses
+    every backslash."""
     joined = CUT_LINE.sub(r"\1", command)
     return _text_is_guarded(command, 0) or (joined != command and _text_is_guarded(joined, 0))
 

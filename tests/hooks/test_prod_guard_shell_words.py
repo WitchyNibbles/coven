@@ -297,13 +297,18 @@ CUT_HEREDOC = {
     "plain-delimiter": "cat <\\\n<E\n'\nE\nCMD\n#'",
     "two-cuts": "cat <\\\n\\\n<E\n'\nE\nCMD\n#'",
     "strip-tabs": "cat <\\\n<\\\n-E\n'\n\tE\nCMD\n#'",
+    "strip-tabs-last-cut": "cat <<\\\n-E\n\tE\nCMD\n-E",
+    "here-string": "cat <\\\n<<E\nCMD\nE",
 }
+# The same after a comment line that ends in a backslash, where the shell joins nothing: so neither
+# the text as written nor the text with every cut line joined is what the shell reads.
+CUT_HEREDOC_AFTER_A_COMMENT = {name: f"# a \\\n{form}" for name, form in CUT_HEREDOC.items()}
 
 
 @pytest.mark.parametrize(
     "forms",
-    [OLD_ARITHMETIC, CUT_EXPANSION, CUT_HEREDOC],
-    ids=["arithmetic", "cut-expansion", "cut-heredoc"],
+    [OLD_ARITHMETIC, CUT_EXPANSION, CUT_HEREDOC, CUT_HEREDOC_AFTER_A_COMMENT],
+    ids=["arithmetic", "cut-expansion", "cut-heredoc", "cut-heredoc-after-a-comment"],
 )
 def test_a_form_the_shell_reads_another_way_hides_no_refused_command(
     runners: dict[str, Runner], context: Context, forms: dict[str, str]
