@@ -3,7 +3,9 @@ the user approved the exact command. Every system, host and command here is inve
 runs a remote CLI: a command is only a string the guard reads."""
 
 import argparse
+import fnmatch
 import io
+import itertools
 import json
 import os
 import shutil
@@ -11149,6 +11151,8 @@ LONG_COMMANDS = {
     "a-reader": f"ls {LONG_WORDS}",
     "another-program": f"mytool {LONG_WORDS}",
     "brackets": "readlink /proc/123/cwd; echo [^" + "[" * 30_000,
+    "negated-brackets": "readlink /proc/123/cwd; echo " + "[!" * 15_000,
+    "bracket-pairs": "readlink /proc/123/cwd; echo " + "[]" * 15_000,
     "lines": "readlink /proc/123/cwd" + "\n" * 30_000 + "pwd",
     "for-loops": "; ".join(
         f"for v{at} in a b; do ls d/some-longer-name/$v{at}; done" for at in range(400)
@@ -11171,6 +11175,33 @@ def test_a_long_refused_command_is_answered_inside_the_deadline(
     assert len(command) > 20_000
     assert done.code == 2
     assert done.cpu < 20  # the hook's shipped DEADLINE, which the fixtures lift
+
+
+def test_writing_open_brackets_as_literal_changes_no_match() -> None:
+    names = ("", "a", "[", "]", "!", "-", "[a", "a]", "[]", "[!a]", "[[", "..")
+    patterns = (
+        "".join(chars) for size in range(7) for chars in itertools.product("[]!-a*", repeat=size)
+    )
+
+    differing = [
+        (name, pattern)
+        for pattern in patterns
+        for closed in [pg._closed(pattern)]
+        if closed != pattern
+        for name in names
+        if fnmatch.fnmatchcase(name, closed) != fnmatch.fnmatchcase(name, pattern)
+    ]
+
+    assert differing == []
+
+
+def test_every_open_bracket_of_a_run_is_written_as_literal() -> None:
+    assert pg._closed("[" * 30_000) == "[[]" * 30_000
+
+
+@pytest.mark.parametrize("pattern", ["notes.md", "[a][!b]*[]c][!]d]", "[[a]", "a]"])
+def test_a_pattern_whose_sets_all_close_stays_as_it_is(pattern: str) -> None:
+    assert pg._closed(pattern) == pattern
 
 
 def test_a_missing_path_walk_module_blocks(run_hook: Run, store: Path, tmp_path: Path) -> None:

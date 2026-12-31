@@ -3264,9 +3264,24 @@ def _readings(part: str) -> tuple[str, ...]:
     return (part, walk.fnmatch_pattern(part))
 
 
+def _closed(pattern: str) -> str:
+    """The same pattern for fnmatch, with each `[` that no `]` closes written `[[]`. fnmatch takes
+    such a one literally, but only after a search to the end: a run costs the square of its length."""
+    start = pattern.find("[")
+    while start != -1:
+        first = start + 1
+        first += pattern.startswith("!", first)
+        first += pattern.startswith("]", first)  # a `]` in the first place is in the set
+        end = pattern.find("]", first)
+        if end == -1:  # then no later `[` is closed either
+            return pattern[:start] + pattern[start:].replace("[", "[[]")
+        start = pattern.find("[", end + 1)
+    return pattern
+
+
 def _matches(name: str, part: str) -> bool:
     """Whether the glob component `part` matches `name` in one of its readings (`_readings`)."""
-    return any(fnmatch.fnmatchcase(name, reading) for reading in _readings(part))
+    return any(fnmatch.fnmatchcase(name, _closed(reading)) for reading in _readings(part))
 
 
 def _glob_in_own(word: str, base: str, zone: _Zone) -> bool:
