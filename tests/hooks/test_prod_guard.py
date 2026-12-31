@@ -13,7 +13,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
@@ -11228,25 +11227,24 @@ def test_a_glob_read_up_to_its_last_closing_bracket_reads_the_same(
 
 
 @pytest.mark.parametrize(
-    ("read", "length"),
+    ("read", "length", "bound"),
     [
-        (lambda run: pg._matches("notes", run), 100_000),
-        (lambda run: pg._can_start_with(run, "notes."), 200_000),
-        (pg._has_no_literal, 200_000),
+        (lambda run: pg._matches("notes", run), 100_000, 5),
+        (lambda run: pg._can_start_with(run, "notes."), 200_000, 1),
+        (pg._has_no_literal, 200_000, 1),
     ],
     ids=["matches", "can-start-with", "has-no-literal"],
 )
 def test_a_run_of_open_brackets_is_not_read_in_the_square_of_its_length(
-    read: Callable[[str], bool], length: int
+    read: Callable[[str], bool], length: int, bound: int
 ) -> None:
     run = "[" * length
 
-    start = time.process_time()
-    found = read(run)
-    spent = time.process_time() - start
+    with cpu_clock() as clock:
+        found = read(run)
 
     assert not found
-    assert spent < 5  # the square costs over three times that, one pass under a second
+    assert clock.seconds < bound  # the square costs over fifteen times that
 
 
 def test_a_regular_expression_with_many_negated_sets_is_answered_quickly(
