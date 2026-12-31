@@ -1132,6 +1132,12 @@ CAT_FORM = "(cat <<'E'\nbody\nE\n)"
         "echo $x$$(ls)",
         "$$(ls)",
         "echo > $$(ls)",
+        # Outside quotes bash and zsh read these apart.
+        "echo $${x}",
+        "echo $$'x'",
+        'echo $$"x"',
+        "echo $$[1]",
+        "echo $$$$[1]",
         f'echo "$${CAT_FORM}"',
     ],
 )

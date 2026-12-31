@@ -439,6 +439,9 @@ QUOTED_RUN = re.compile(r"[^\\\"$`]+")
 PLAIN_EXPANSION = re.compile(
     r"""\$\$|\$\(\([^()'"`\\]*\)\)|\$\{(?:[^{}"'`\\]|\$\{[^{}"'`\\]*\})*\}|\$(?![({'"])"""
 )
+# A process number that bash and zsh read apart outside quotes: zsh starts an expansion or a `$'..'`
+# at the second `$`.
+NUMBER_READ_APART = re.compile(r"\$\$[({\['\"]")
 IN_BACKTICKS = re.compile(r"(?:[^\\`]|\\.)*", re.DOTALL)
 HEREDOC_START = re.compile(
     r"<<(?P<tabs>-?)[ \t]*(?P<quote>(?P<pair>['\"])|\\)?(?P<end>[\w.-]+)(?(pair)(?P=pair))"
@@ -621,8 +624,10 @@ HEREDOC_BODY = re.compile(
     r"(?P<body>.*?)(?:^(?(tabs)\t*)(?P=end)$|\Z)",
     re.DOTALL | re.MULTILINE,
 )
-# An escaped character, or the shell's own number (`_number_readings`).
-ESCAPE_OR_NUMBER = re.compile(r"\\.|\$\$", re.DOTALL)
+# An escaped character, or the shell's own number, maybe on two lines, and what may follow a number
+# that a reader could take for the start of an expansion (`_number_readings`).
+ESCAPE_OR_NUMBER = re.compile(r"\\.|\$(?:\\\n)*\$", re.DOTALL)
+AFTER_NUMBER = re.compile(r"(?:\\\n)*[({]")
 # The expansions that a split at braces and parentheses cuts out of their word (`_joined_texts`):
 # `${p}`, then `$(...)` and backticks.
 BRACED_EXPANSION = re.compile(r"\$\{[^{}]*\}")
@@ -4391,14 +4396,14 @@ def _unpinned_word(word: str, current: str | None, zone: _Zone) -> bool:
 
 def _number_readings(text: str) -> list[str]:
     """`text` as written and, where a process number stands before a parenthesis or a brace (`$$(`,
-    `$${`), with that number written out as digits, of the same length. The shell starts no
-    expansion there, but a reader that takes the second `$` for the start of one reads what
-    follows, up to a `)` or `}`, as a part of one word. The text as written stays: zsh may read
-    `$$(x)/.claude` as one word, a pattern."""
+    `$${`), with that number written out as digits, of the same length. In double quotes the shell
+    starts no expansion there, but a reader that takes the second `$` for the start of one reads
+    what follows, up to a `)` or `}`, as a part of one word. Outside quotes zsh does start one and
+    bash does not, so the text as written stays too, and a caller judges both."""
 
     def written_out(found: re.Match[str]) -> str:
-        number = found[0] == "$$" and text[found.end() : found.end() + 1] in ("(", "{")
-        return "00" if number else found[0]
+        number = found[0][0] == "$" and AFTER_NUMBER.match(text, found.end())
+        return "0" * len(found[0]) if number else found[0]
 
     return list(dict.fromkeys((text, ESCAPE_OR_NUMBER.sub(written_out, text))))
 
@@ -5348,7 +5353,9 @@ class _LiveCode:
 
     def _word_part(self, at: int, end: int, level: _Level) -> int:
         """Read past a quote or an expansion; one that holds the line end which starts a heredoc's
-        body is not followed."""
+        body is not followed, nor is a process number that the shells read apart."""
+        if NUMBER_READ_APART.match(self._text, at, end):
+            raise _UnreadError
         after = self._expansion(at, end, level.starts[-1])
         if level.heredocs and "\n" in self._text[at:after]:
             raise _UnreadError

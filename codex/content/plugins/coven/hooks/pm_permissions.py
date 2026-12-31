@@ -528,6 +528,10 @@ PLAIN_RUN = re.compile(r"[^ \t\n'\"\\$`;&|()<>\0]+")
 DOUBLE_QUOTED_RUN = re.compile(r"[^\"\\$`\0]+")
 PARAMETER_RUN = re.compile(r"[^}\\'\"$`\0]+")
 BACKTICK_RUN = re.compile(r"[^`\\]+")
+# A process number that bash and zsh read apart: outside quotes zsh starts an expansion or a `$'..'`
+# at the second `$`; and one split over two lines, which they join at different times.
+NUMBER_READ_APART = re.compile(r"\$(?:\\\n)*\$(?:\\\n)*[({\['\"]")
+NUMBER_ON_TWO_LINES = re.compile(r"\$(?:\\\n)+\$")
 BODY_RUN = re.compile(r"[^\\$`]+")
 PAREN = re.compile(r"[()]")
 # What a backslash escapes inside double quotes, inside backticks and in an unquoted heredoc body.
@@ -2393,7 +2397,12 @@ class _Scanner:
 
     def _dollar(self, in_double: bool) -> str:
         """`$$`, `$(...)`, `$((...))`, `${...}` or a plain `$`, read from the `$`. `$$` is the
-        process number, so its second `$` starts nothing: the `(` in `$$(` is a parenthesis."""
+        process number, so in double quotes its second `$` starts nothing: the `(` in `"$$("` is a
+        plain character. Outside quotes zsh takes that `$` for a start, so there `$$` before `(`,
+        `{`, `[` or a quote is Unsupported: a word ends in another place for each shell."""
+        apart = NUMBER_ON_TWO_LINES.match(self.text, self.pos)
+        if apart or (not in_double and NUMBER_READ_APART.match(self.text, self.pos)):
+            raise Unsupported("bash and zsh read a $$ in the command apart")
         follower = self.text[self.pos + 1 : self.pos + 2]
         if follower == "$":
             self.pos += 2
@@ -2487,8 +2496,8 @@ class _Scanner:
 
 def _scan(text: str, depth: int = 0) -> Scanned:
     """A command as bash splits it (see `_Scanner`): Unsupported for what the guard cannot follow
-    (an unclosed quote, substitution or `${`, a heredoc with no end, `$'..'` or `$".."`, a
-    backslash at the very end, a NUL, nesting past MAX_NESTING)."""
+    (an unclosed quote, substitution or `${`, a heredoc with no end, `$'..'` or `$".."`, a `$$`
+    that bash and zsh read apart, a backslash at the very end, a NUL, nesting past MAX_NESTING)."""
     return _Scanner(text, depth).scan()
 
 

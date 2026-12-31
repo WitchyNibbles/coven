@@ -3749,6 +3749,16 @@ def test_the_guard_reads_a_command_as_the_scanner_splits_it(command, guarded):
         "echo a\0b",
         "echo \"${a:-'b'}\"",
         "cat <<",
+        # A process number that bash and zsh read apart, or one split over two lines.
+        "echo $$(a)",
+        "echo $${a}",
+        "echo $$'a'",
+        'echo $$"a"',
+        "echo $$[1]",
+        "echo $$$$(a)",
+        "echo $$\\\n(a)",
+        "echo $\\\n$(a)",
+        'echo "$\\\n$(a)"',
     ],
 )
 def test_the_scanner_gives_up_on_what_it_cannot_follow(text):
@@ -3765,8 +3775,7 @@ def test_the_scanner_gives_up_on_what_it_cannot_follow(text):
     [
         ('echo "$$(a)"', ["echo", "$$(a)"], []),
         ('echo "$${a}"', ["echo", "$${a}"], []),
-        ("echo $$(a)", ["echo", "$$", "(", "a", ")"], []),
-        ("echo $$'a' $$\"b\"", ["echo", "$$a", "$$b"], []),
+        ("echo $$ /tmp/x.$$ $$a", ["echo", "$$", "/tmp/x.$$", "$$a"], []),
         ("echo $$`a`", ["echo", "$$`a`"], ["a"]),
         # A process number, then a real substitution; two process numbers.
         ("echo $$$(a)", ["echo", "$$$(a)"], ["a"]),
@@ -3792,6 +3801,15 @@ def test_the_scanner_reads_a_process_number_as_one_expansion(text, tokens, subst
         ('echo "$$$(git push -f)"', True),
         ("echo $$(git push -f)", True),
         ("echo $$'a'; git push -f", True),
+        # bash and zsh read these apart, so the git word decides, as in any text not followed.
+        ("echo $$'\\''; git push -f #'", True),
+        ("echo $$'\\'; git push -f; echo \"'\" #\"", True),
+        ("echo $${x: #}; git push -f", True),
+        ("echo $${x; git push -f; echo }", True),
+        ("echo $$[ #]; git push -f", True),
+        ('echo $$"a"; git push -f', True),
+        ("echo $$'a'; ls", False),
+        ("tar -cf /tmp/x.$$ a; git log", False),
         ('echo "pid $$ (main)"', False),
         ('echo "$$(git push -f)"', False),
         ("echo $$", False),

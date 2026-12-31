@@ -89,9 +89,8 @@ def test_a_write_to_a_protected_folder_is_refused(refusal: Refusal) -> None:
 @pytest.mark.parametrize(
     ("command", "others"),
     [
-        ("echo $$(ls); pwd", {"pwd"}),
         ('echo "$$(ls)"; pwd', {"pwd"}),
-        ("$$(ls); pwd", {"pwd"}),
+        ('echo "$${x" $$ /tmp/x.$$; pwd', {"pwd"}),
         ("cat <<E\n$$(ls)\nE\npwd", {"pwd"}),
         ("echo $$$(ls)", {"ls)"}),
         ("echo \\$$(ls)", {"ls)"}),
@@ -104,6 +103,12 @@ def test_live_code_reads_a_process_number_as_one_expansion(command: str, others:
     a process number, but in a `$(...)` after a whole or an escaped one."""
     starts = {command[start:].lstrip() for start, _ in pg._LiveCode(command).starts()}
     assert starts == {command, *others}
+
+
+@pytest.mark.parametrize("follower", ["(ls)", "{x}", "'x'", '"x"', "[1]"])
+def test_live_code_does_not_follow_a_process_number_the_shells_read_apart(follower: str) -> None:
+    assert not pg._LiveCode(f"echo $${follower}; pwd").starts()
+    assert not pg._LiveCode(f"pwd; echo $$$${follower}").starts()
 
 
 # Each on a line of its own after a refused command, as a command and after a `;`.
@@ -195,11 +200,77 @@ def test_a_process_number_glued_to_a_protected_path_is_refused(
     assert refusal(command) is not None
 
 
+# Outside quotes bash reads `$$` whole, and zsh a `$` and then what the second one starts, so a word
+# ends in another place for each. CMD is run by the shell named, and a part of a word or a comment for
+# the other one (a syntax error, for bash and a parenthesis).
+READ_APART = {
+    "zsh-quote": "echo $$'\\''; CMD #'",
+    "zsh-quote-lines": "echo $$'\\''\nCMD\n#'",
+    "zsh-quote-in-a-word": "echo a$$'\\''; CMD #'",
+    "zsh-quote-two-numbers": "echo $$$$'\\''; CMD #'",
+    "zsh-quote-continued": "echo $$\\\n'\\''; CMD #'",
+    "zsh-quote-split": "echo $\\\n$'\\''; CMD #'",
+    "zsh-parenthesis": "echo $$(CMD)",
+    "zsh-parenthesis-after": "echo $$(echo ')'); CMD",
+    "zsh-brace": "echo $${x: #}; CMD",
+    "zsh-brace-continued": "echo $$\\\n{x: #}; CMD",
+    "zsh-brace-split": "echo $\\\n${x: #}; CMD",
+    "zsh-bracket": "echo $$[ #]; CMD",
+    "zsh-bracket-quote": "echo $$[ ' ]; CMD #'",
+    "bash-quote": "echo $$'\\'; CMD; echo \"'\" #\"",
+    "bash-quote-split": "echo $\\\n$'\\'; CMD; echo \"'\" #\"",
+    "bash-brace": "echo $${x; CMD; echo }",
+    "bash-brace-two-numbers": "echo $$$${x; CMD; echo }",
+    "bash-brace-split": "echo $\\\n${x; CMD; echo }",
+    "bash-bracket": "echo $$[ ; CMD ; echo ]",
+    "bash-parenthesis-split-in-quotes": 'echo "$\\\n$("\nCMD\necho ")"',
+    "bash-brace-split-in-quotes": 'echo "$\\\n${"\nCMD\necho "}"',
+    "both-double-quotes": 'echo $$"a"; CMD',
+}
+PROTECTED = {
+    "deny_secrets": ["cat .env", "cat ~/.ssh/id_rsa"],
+    "pm_permissions": ["git push -f", "git push origin main", "gh pr merge 1"],
+    "prod_guard": [
+        "rm -rf ~/.claude/skills",
+        "rm -rf ~/.cl${X}aude",
+        "D=~/.claude; rm -rf $D",
+        "coven setup",
+        "mytool --out /proc/`pgrep -n x`/cwd/notes.md",
+    ],
+    "opencode_server_guard": ["opencode serve", "pkill opencode"],
+}
+
+
+@pytest.mark.parametrize("form", READ_APART.values(), ids=READ_APART)
+@pytest.mark.parametrize("guard", GUARDS)
+def test_a_command_that_one_shell_runs_after_a_process_number_is_refused(
+    runners: dict[str, Runner], context: Context, guard: str, form: str
+) -> None:
+    allowed = [
+        command
+        for command in PROTECTED[guard]
+        if runners[guard](command, context.cwd).verdict == R
+        if runners[guard](form.replace("CMD", command), context.cwd).verdict != R
+    ]
+    assert not allowed
+
+
+@pytest.mark.parametrize("guard", GUARDS)
+def test_each_protected_command_is_refused_on_its_own(
+    runners: dict[str, Runner], context: Context, guard: str
+) -> None:
+    """The test above says something only of a command that is refused by itself."""
+    assert [runners[guard](command, context.cwd).verdict for command in PROTECTED[guard]] == [
+        R for _ in PROTECTED[guard]
+    ]
+
+
 def test_a_process_number_is_written_out_only_where_the_shell_reads_one() -> None:
     texts = {
         "a $$(b) $${c}": ["a $$(b) $${c}", "a 00(b) 00{c}"],
         "$$$$(b)": ["$$$$(b)", "$$00(b)"],
         "$$$(b) \\$$(b) $$ (b) $(b) ${c}": ["$$$(b) \\$$(b) $$ (b) $(b) ${c}"],
         "\\\\$$(b)": ["\\\\$$(b)", "\\\\00(b)"],
+        "$\\\n$(b) $$\\\n{c}": ["$\\\n$(b) $$\\\n{c}", "0000(b) 00\\\n{c}"],
     }
     assert {text: pg._number_readings(text) for text in texts} == texts
