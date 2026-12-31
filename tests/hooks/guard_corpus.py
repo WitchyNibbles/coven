@@ -47,6 +47,8 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
   alias  a path judged where the kernel opens it (a name of the current folder, a process's link,
      a glob or a set that leads to a protected place): a task per guard moves that guard's slot.
      The `written-` rows are its task about what a program writes behind a wrapper (prod's slot)
+  words  a word that bash and zsh read differently, in a command that does more than read: prod
+     refuses it, since it cannot tell which file the word names
   none  no task may move it; the `gap-` entries pin holes the slices leave open (each was allowed
      at c202ca4 and is now): a later slice that closes one moves its entry toward refuse
 Slice 1's tag (h) and phase 1's (3, 4 and 5) are gone: every entry they named is at its end state.
@@ -64,7 +66,7 @@ from dataclasses import dataclass
 GUARDS = ("deny_secrets", "pm_permissions", "prod_guard", "opencode_server_guard")
 A, R, N = "allow", "refuse", "n/a"
 VERDICTS = (A, R, N)
-FLIPS = ("s2", "holes", "s3a", "alias", "none")
+FLIPS = ("s2", "holes", "s3a", "alias", "words", "none")
 # The word in an entry id for a table name that is not a word: `then` and `do` belong to the `if`
 # and `while` entries, `!` is `bang`, braces are `group`, the `.` builtin is `dot`.
 TOKENS = {"then": "if", "do": "while", "!": "bang", "{": "group", "}": "group", ".": "dot"}
@@ -498,7 +500,7 @@ ENTRIES = (
         "git push origin feature > <project>/out.txt 2>&1",
         (A, R, A, A),
     ),
-    Entry("9l-push-tilde-other", "git push origin ~other/x", (A, R, A, A)),
+    Entry("9l-push-tilde-other", "git push origin ~other/x", (A, R, R, A), "words"),
     Entry("9l-push-tilde-home", "git push origin ~/x", (A, R, A, A)),
     Entry("9l-push-tilde-glued-ref", "git push origin feature~1", (A, R, A, A)),
     Entry("9l-push-main", "git push origin main", (A, R, A, A)),

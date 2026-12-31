@@ -118,7 +118,11 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
 - run `coven approve`, `coven setup`, `coven codex setup`, `coven memory adopt|init|save|sync`,
   or `coven` with a subcommand the guard cannot tell;
 - run a remote CLI (ssh, scp, rsync, psql, curl and the like) whose host is not written out in the
-  command, since a target pattern could not see it.
+  command, since a target pattern could not see it;
+- write a file in Bash by a word that bash and zsh read differently (`_unread_word_rule`): one with
+  a pattern in parentheses, a number range (`<1-9>`) or a `~name` the machine does not know. It
+  comes last, and a command that only reads may have such a word. In a text whose quotes and
+  heredocs the guard cannot follow, any such word outside a quoted text counts.
 
 Where a path leads. For the files and folders above, a path is judged as it is written and also
 where its walk leads (path_walk.places: each link and `..` in turn, a process's own folder or root
@@ -955,6 +959,71 @@ COMMAND_OPENERS = frozenset(
     {"if", "then", "elif", "else", "do", "while", "until", "!", "{", "time"}
 )
 COMPOUND_CLOSERS = frozenset({"done", "fi", "}", "esac"})
+# Words that bash and zsh read differently (`_unread_word_rule`): a parenthesis that opens no command,
+# array or function, zsh's number range `<1-9>`, and a `~name` for a name the machine does not know.
+NUMBER_RANGE = re.compile(r"<\d*-\d*>")
+HOME_NAME = re.compile(r"~([^/+\-\d\s;&|()<>'\"`$\\][^/\s;&|()<>'\"`$\\]*)")
+MAY_READ_APART = re.compile(rf"\(|{NUMBER_RANGE.pattern}|{HOME_NAME.pattern}")
+# What a `(` that opens commands may stand after in its command, the two ways to name a function
+# before one, and the start of a command that sets arrays.
+BEFORE_SUBSHELL = re.compile(
+    r"(?:\s|\\\n|(?:do|then|else|elif|if|while|until|!|\{|coproc|time(?:[ \t]+-p)?)(?=[\s\\(]))*"
+)
+NAMED_FUNCTION = re.compile(r"\s*function[ \t]+[^\s()]+\s*")
+EMPTY_GROUP = re.compile(r"\(\s*\)")
+ARRAY_NAME = re.compile(r"[A-Za-z_]\w*(?:\[.*\])?\+?=", re.DOTALL)
+ARRAY_COMMAND = re.compile(
+    r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=|(?:declare|export|float|integer|local|private|readonly|typeset)\s"
+)
+# The start of a short loop up to its words, `for x (a b) ls`, and the end of a `case` header.
+SHORT_LOOP = re.compile(r"(?:for|select)(?:[ \t]+(?!in\b)\w+){0,8}[ \t]*")
+CASE_HEADER_END = re.compile(r"\sin\s*\Z")
+TEST_OPEN = re.compile(r"\[\[(?=\s)")
+TEST_CLOSE = re.compile(r"(?<=\s)\]\](?![^\s;&|)])")
+# The first words of what takes a pattern and writes no file: a loop's or a `case`'s header, a test.
+PATTERN_HEADS = frozenset({"for", "select", "case", "[["})
+# A program after what `_wrapper_end` reads past as a plain assignment, and a word's plain characters.
+PROGRAM_WORD = re.compile(rf"\s*(?:{READ_ENVIRONMENT.pattern}[ \t]+)*(?P<name>[^\s;&|()<>]+)")
+WORD_RUN = re.compile(r"[^\s;&|()<>]+")
+NOT_IN_A_NAME = re.compile(r"[^\w./]")
+# Readers that write a file they are given, so none of their words is only read.
+WRITING_READERS = frozenset({"tee", "cp"})
+# A shell and its options up to the text of its `-c`, behind any wrapper; and, as a whole word, a
+# shell, and a pipe into one, for a heredoc's body.
+SHELL_NAMES = "(?:ba|da|z)?sh"
+BEFORE_SHELL_TEXT = re.compile(
+    rf"(?:^|[\s/;&|(]){SHELL_NAMES}(?:[ \t]+(?:-o[ \t]+\w+|--?[\w-]+))*[ \t]+-\w*c[ \t]*\Z"
+)
+BEFORE_SHELL_TEXT_LIMIT = 200  # characters looked at for one
+SHELL_WORD = re.compile(rf"(?<![^\s/;&|(]){SHELL_NAMES}(?![^\s;&|)])")
+PIPED_SHELL = re.compile(
+    r"\|&?[ \t]*(?:(?:sudo|env|timeout|nice|nohup|command|exec|ssh)[ \t][^|;&\n]*?)?"
+    rf"(?:[\w.~/-]*/)?{SHELL_NAMES}(?![^\s;&|)])"
+)
+# A shell that runs a script file: what a heredoc gives it is that script's input, no commands.
+RUNS_SCRIPT = re.compile(
+    rf"(?:[\w.~/-]*/)?{SHELL_NAMES}(?:[ \t]+-[eux]+)*[ \t]+(?!/dev/|/proc/)(?=[^\s;&|()<>]*[./])[\w.~/$]"
+)
+SHELL_CARRIERS = WRAPPERS | {"ssh"}  # run the shell that one of their words names
+IN_DOUBLE_QUOTES = re.compile(r'\\([$`"\\\n])')
+IN_BODY = re.compile(r"\\([$`\\\n])")  # a heredoc's body or backticks
+# A part of a word: quoted, escaped or plain.
+WORD_PART = re.compile(
+    r"\$?'(?P<single>[^']*)'|\$?\"(?P<double>(?:[^\"\\]|\\.)*)\"|\\(?P<escaped>.)"
+    r"|(?P<plain>[^\s;&|()<>'\"\\]+)",
+    re.DOTALL,
+)
+BODY_TABS = re.compile(r"^\t+", re.MULTILINE)
+# For a text `_LiveCode` does not follow: its quoted strings, escaped characters and comments, a
+# parenthesis glued to a character that lets it open no command, and one after a plain word.
+OPAQUE = re.compile(
+    r"\$'(?:[^'\\]|\\.)*'|'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.|(?<![^\s;&|(])#[^\n]*", re.DOTALL
+)
+GLUED_GROUP = re.compile(r"[^\s;&|()<>$={`]\((?!\s*\))")
+GROUP_AFTER_WORD = re.compile(r"(?<![^\s;&|(])([\w./~*@%+,:-]+)[ \t]+\((?!\s*\))")
+BEFORE_COMMANDS = COMMAND_OPENERS | {"coproc", "in", "-p"}
+WORD_START_NAME = re.compile(rf"(?<![^\s;&|<>(]){HOME_NAME.pattern}")
+SHOWN_WORD = 80  # characters of a refused word in the message
 # A `for` loop over literal words (`_literal_loops`): the names its variable may have (lowercase,
 # none the shell sets itself, as zsh does `reply` or `match`), the words the guard writes in for it
 # (no expansion, glob, quote, blank or `~`, and no `..` component), the loops it counts to find
@@ -5285,6 +5354,274 @@ def _readlink_spans(command: str) -> list[tuple[int, int]]:
     ]
 
 
+class _Apart(NamedTuple):
+    """A word that bash and zsh read differently: where its first such character stands, where the
+    group or the number range ends (`at` for a `~name`), where the word and its command start, and
+    the text the command stands in (the whole one, a `$(...)`, a shell's `-c`)."""
+
+    at: int
+    end: int
+    word: int
+    command: int
+    text: tuple[int, int] = (0, 0)
+
+
+@functools.lru_cache(maxsize=1024)
+def _unknown_home(name: str) -> bool:
+    """Whether `~name` is the home folder of nobody the machine knows."""
+    try:
+        return os.path.expanduser(f"~{name}") == f"~{name}"
+    except ValueError:  # a name no system call takes
+        return True
+
+
+def _program_start(text: str, command: int) -> int:
+    """Where the first word of the command at `command` starts, after the words that open one."""
+    found = AT_PROGRAM.match(text, command)
+    return found.end() if found else command
+
+
+def _unescaped(text: str, escape: re.Pattern[str]) -> str:
+    """`text` with the backslash of each `escape` taken out, a continued line joined."""
+    return escape.sub(lambda found: found[1].strip("\n"), text)
+
+
+def _script(body: str, heredoc: re.Match[str]) -> str:
+    """A heredoc's body as its command gets it."""
+    if heredoc["tabs"]:
+        body = BODY_TABS.sub("", body)
+    return body if heredoc["quote"] else _unescaped(body, IN_BODY)
+
+
+def _unquoted_word(text: str, at: int) -> str:
+    """The word at `at` without its quotes, as its command gets it but for the expansions in it."""
+    parts: list[str] = []
+    while part := WORD_PART.match(text, at):
+        double = part["double"]
+        parts.append(
+            _unescaped(double, IN_DOUBLE_QUOTES)
+            if double is not None
+            else part[part.lastgroup or 0]
+        )
+        at = part.end()
+    return "".join(parts)
+
+
+def _before_shell_text(text: str, start: int, at: int) -> bool:
+    """Whether the quote at `at` opens the text of a shell's `-c`, whatever stands before the shell
+    in the command that starts at `start`."""
+    before = text[max(start, at - BEFORE_SHELL_TEXT_LIMIT) : at]
+    return before.rstrip(BLANKS).endswith("c") and bool(BEFORE_SHELL_TEXT.search(before))
+
+
+class _TextMap:
+    """What `_Words` and the heredocs of one text look up in it, each found once: a long text may
+    ask thousands of times."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self._test_end = -1
+
+    @functools.cached_property
+    def closes(self) -> dict[int, int]:
+        """Where each `(` is closed, quotes not read: right for a stretch that holds none."""
+        found: dict[int, int] = {}
+        opened: list[int] = []
+        for each in re.finditer(r"[()]", self.text):
+            if each[0] == "(":
+                opened.append(each.start())
+            elif opened:
+                found[opened.pop()] = each.start()
+        return found
+
+    def arithmetic_end(self, at: int) -> int:
+        """Where the `((...))` ends whose second parenthesis stands at `at`; 0 when these are two
+        subshells, or may be: a quote or a separator in them."""
+        close = self.closes.get(at, 0)
+        if (
+            at == 0
+            or not close
+            or self.text[at - 1] != "("
+            or self.text[close + 1 : close + 2] != ")"
+        ):
+            return 0
+        holds = any(self.text.find(char, at, close) >= 0 for char in "\"'`\\;\n")
+        return 0 if holds else close + 1
+
+    def test_end(self, at: int) -> int:
+        """Where the `[[` at `at` is closed at the latest; `at` when it is not."""
+        if self._test_end < at:
+            found = TEST_CLOSE.search(self.text, at)
+            self._test_end = found.end() if found else len(self.text) + 1
+        return self._test_end if self._test_end <= len(self.text) else at
+
+    @functools.cached_property
+    def _shells(self) -> list[int]:
+        return [found.start() for found in SHELL_WORD.finditer(self.text)]
+
+    @functools.cached_property
+    def _piped_shells(self) -> list[int]:
+        return [found.start() for found in PIPED_SHELL.finditer(self.text)]
+
+    def feeds_shell(self, command: int, opener: tuple[int, int], line_end: int) -> bool:
+        """Whether a shell of SHELL_STRING_RUNNERS reads the body of the heredoc that `opener` starts
+        in the command at `command`: the command is one, runs one or is a compound with one in it,
+        or its output goes into one on the line."""
+        found = PROGRAM_WORD.match(self.text, _program_start(self.text, command), opener[0])
+        name = _basename(found["name"]) if found else ""
+        if name in SHELL_STRING_RUNNERS and found:
+            return RUNS_SCRIPT.match(self.text, found.start("name"), opener[0]) is None
+        if name in SHELL_CARRIERS and _any_between(self._shells, command, opener[0]):
+            return True
+        if (not name or name in COMPOUND_CLOSERS) and _any_between(self._shells, 0, opener[0]):
+            return True
+        copies = name in BODY_COPIERS or not _reads_body_as_text(name)
+        return copies and _any_between(self._piped_shells, opener[1], line_end)
+
+
+def _any_between(places: Sequence[int], start: int, end: int) -> bool:
+    """Whether one of the sorted `places` is in text[start:end]."""
+    at = bisect.bisect_left(places, start)
+    return at < len(places) and places[at] < end
+
+
+# What an open parenthesis holds for `_Words`, when it is no noted group (the group's place in the
+# list): commands, nothing (`f()`), or what is read past, an array or a group in another.
+HOLDS_COMMANDS, HOLDS_NOTHING, READ_PAST = -1, -2, -3
+
+
+class _Words:
+    """The words of one text or one `$(...)` as `_LiveCode` reads past them: where the command and
+    the word start, also inside a subshell that `_Level.starts` does not follow, and the words that
+    bash and zsh read differently (`apart`). A test and arithmetic hold none."""
+
+    def __init__(self, found: _TextMap, at: int) -> None:
+        self._map = found
+        self._text = found.text
+        self.apart: list[_Apart] = []
+        self.command = self._word = at
+        self._groups: list[int] = []
+        self._function = -1  # where the `()` after a function's name ends
+        self._read_past = 0  # where a test or arithmetic ends
+
+    def _in_word(self) -> bool:
+        return bool(self._groups) and self._groups[-1] != HOLDS_COMMANDS
+
+    def _program(self) -> int:
+        return _program_start(self._text, self.command)
+
+    def start(self, at: int) -> None:
+        """A command starts at `at`."""
+        self.command = self._word = at
+
+    def enter(self) -> None:
+        """Take note of the test that the command may be."""
+        if opened := TEST_OPEN.match(self._text, self._program()):
+            self._read_past = max(self._read_past, self._map.test_end(opened.start()))
+
+    def run(self, at: int, end: int) -> None:
+        """Read past plain characters: blanks end a word, and a `~name` may start one."""
+        if self._in_word():
+            return
+        if "~" in self._text[at:end]:
+            self._names(at, end)
+        self._word = max(self._word, *(self._text.rfind(blank, at, end) + 1 for blank in BLANKS))
+
+    def _names(self, at: int, end: int) -> None:
+        for found in HOME_NAME.finditer(self._text, at, end):
+            start = found.start()
+            starts_word = self._text[start - 1] in BLANKS if start > at else start == self._word
+            if starts_word and start >= self._read_past and _unknown_home(found[1]):
+                self.apart.append(_Apart(start, start, start, self.command))
+
+    def continued(self, at: int) -> None:
+        """A line continued between two words does not start the next one."""
+        if at == self._word and self._text.startswith(LINE_CONTINUATION, at):
+            self._word = at + len(LINE_CONTINUATION)
+
+    def separate(self, at: int) -> None:
+        """Read past the `;`, `&`, `|` or line end at `at`; one of `>&`, `>|` and `&>` ends no
+        command."""
+        if self._in_word():
+            return
+        if at > 0 and self._text[at] in "&|" and self._text[at - 1] in "<>":
+            self._word = at + 1
+        elif not self._text.startswith("&>", at):
+            self.start(at + 1)
+
+    def redirect(self, after: int) -> None:
+        """A redirect's target may start at `after`."""
+        if not self._in_word():
+            self._word = after
+
+    def numbers(self, at: int, end: int) -> None:
+        """Note the number range at `at`."""
+        if not self._in_word() and at >= self._read_past:
+            self.apart.append(_Apart(at, end, self._word, self.command))
+
+    def parenthesis(self, at: int) -> None:
+        if self._text[at] == ")":
+            self._close(at + 1)
+        else:
+            self._groups.append(self._opened(at))
+
+    def _opened(self, at: int) -> int:
+        """What the `(` at `at` opens."""
+        if self._in_word() or at < self._read_past:
+            return READ_PAST
+        if arithmetic := self._map.arithmetic_end(at):
+            self._read_past = arithmetic
+            return READ_PAST
+        if self._opens_commands(at):
+            self.start(at + 1)
+            return HOLDS_COMMANDS
+        if EMPTY_GROUP.match(self._text, at):
+            return HOLDS_NOTHING
+        if self._opens_array(at):
+            return READ_PAST
+        self.apart.append(_Apart(at, at, self._word, self.command))
+        return len(self.apart) - 1
+
+    def _opens_commands(self, at: int) -> bool:
+        """Whether the `(` at `at` opens a subshell or a function's body."""
+        if BEFORE_SUBSHELL.fullmatch(self._text, self.command, at):
+            return True
+        if self._function >= 0 and not self._text[self._function : at].strip():
+            return True
+        return NAMED_FUNCTION.fullmatch(self._text, self.command, at) is not None
+
+    def _opens_array(self, at: int) -> bool:
+        return (
+            self._text[at - 1] == "="
+            and ARRAY_COMMAND.match(self._text, self._program()) is not None
+            and ARRAY_NAME.fullmatch(self._text, self._word, at) is not None
+        )
+
+    def _close(self, after: int) -> None:
+        """Read past the `)` before `after`. A command starts there after a subshell, a `case`'s
+        pattern, the words of a short loop, and a function's `()` when its `{` follows."""
+        held = self._groups.pop() if self._groups else HOLDS_COMMANDS
+        if held == HOLDS_NOTHING:
+            self._function = after
+            starts = FUNCTION_BODY.match(self._text, after) is not None
+        elif held >= 0:
+            self.apart[held] = group = self.apart[held]._replace(end=after)
+            starts = group.at == group.word and self._ends_header(group.at)
+        else:
+            starts = held == HOLDS_COMMANDS
+        if starts:
+            self.start(after)
+
+    def _ends_header(self, at: int) -> bool:
+        """Whether the group at `at` is a `case`'s first pattern or the words of a short loop."""
+        program = self._program()
+        if self._text.startswith("case", program):
+            return (
+                CASE_HEADER_END.search(self._text[max(program, at - SHOWN_WORD) : at]) is not None
+            )
+        return SHORT_LOOP.fullmatch(self._text, program, at) is not None
+
+
 class _UnreadError(Exception):
     """Where the code of a text ends cannot be told."""
 
@@ -5292,46 +5629,73 @@ class _UnreadError(Exception):
 @dataclass
 class _Level:
     """What `_LiveCode` has met in one text or one `$(...)`: where a command starts, the open
-    parentheses (each with whether commands stand in it), the open `case`s, and the heredocs whose
-    bodies follow the line."""
+    parentheses (each with whether commands stand in it) and how many of them hold none, the open
+    `case`s, and the heredocs whose bodies follow the line, each with where its command starts; and
+    its words (`_Words`)."""
 
     starts: list[int]
+    words: _Words
     groups: list[bool] = field(default_factory=list)
+    patterns: int = 0
     cases: int = 0
-    heredocs: list[re.Match[str]] = field(default_factory=list)
+    heredocs: list[tuple[re.Match[str], int]] = field(default_factory=list)
 
 
 class _LiveCode:
     """Where a shell text starts a command that the shell runs: in the text itself, inside its
     `$(...)`, backticks and unquoted heredoc bodies, and in the text of a shell's `-c`, which is
     read as a text of its own, with its own quotes. Nowhere else: not in a quoted text, a comment or
-    a quoted heredoc. A text that it cannot follow to its end starts none."""
+    a quoted heredoc. A text that it cannot follow to its end starts none.
+
+    On the way it notes the words that bash and zsh read differently (`apart`)."""
 
     def __init__(self, text: str) -> None:
         self._text = text
         self._starts: list[tuple[int, int]] = []  # each with where the text it stands in ends
+        self._map = _TextMap(text)
+        self._apart: list[_Apart] = []
+        self._texts: list[str] = []
 
     def starts(self) -> list[tuple[int, int]]:
         self._own_text(0, len(self._text))
         return self._starts
 
-    def _own_text(self, start: int, end: int, until: int | None = None) -> None:
-        """Read text[start:end] as a text of its own, up to `until` when what follows is not known."""
-        known = len(self._starts)
+    def apart(self) -> tuple[list[_Apart], list[str]] | None:
+        """The words that bash and zsh read differently, and the texts a shell reads that this
+        reader does not, as that shell gets them: a heredoc's body, a `-c` text behind a wrapper,
+        in double quotes or not followed. None when the whole text is not followed."""
+        try:
+            self._code(0, len(self._text), within=len(self._text))
+        except (_UnreadError, RecursionError):
+            return None
+        return self._apart, self._texts
+
+    def _own_text(
+        self, start: int, end: int, until: int | None = None, given: str | None = None
+    ) -> None:
+        """Read text[start:end] as a text of its own, up to `until` when what follows is not known.
+        `given` is that text as the shell gets it, when it is another."""
+        known = len(self._starts), len(self._apart), len(self._texts)
         try:
             self._code(start, end if until is None else until, within=end)
+            followed = given is None
         except (_UnreadError, RecursionError):
-            del self._starts[known:]
+            del self._starts[known[0] :]
+            followed = False
+        if not followed:
+            del self._apart[known[1] :], self._texts[known[2] :]
+            self._texts.append(self._text[start:end] if given is None else given)
 
     def _code(self, at: int, end: int, *, closes: str = "", within: int = 0) -> int:
         """Read code from `at` up to `end`, or to the `)` that `closes` a `$(`; gives where it ends.
         `within` is where its text ends when that is known only up to `end`."""
-        level = _Level([at])
+        start = at
+        level = _Level([at], _Words(self._map, at))
         while at < end:
-            if at == level.starts[-1]:
-                self._count_case(at, end, level)
+            self._command_start(at, end, level)
             char = self._text[at]
             if run := CODE_RUN.match(self._text, at, end):
+                level.words.run(at, run.end())
                 at = run.end()
             elif char in ";&|\n":
                 at = self._separator(at, end, level)
@@ -5349,7 +5713,15 @@ class _LiveCode:
         if at > end or (closes and at == end) or (open_yet and within <= end):
             raise _UnreadError
         self._starts += [(start, max(at, within)) for start in level.starts]
+        self._apart += [each._replace(text=(start, at)) for each in level.words.apart]
         return at
+
+    def _command_start(self, at: int, end: int, level: _Level) -> None:
+        """Take note of what a command that starts at `at` opens."""
+        if at == level.starts[-1]:
+            self._count_case(at, end, level)
+        if at == level.words.command:
+            level.words.enter()
 
     def _word_part(self, at: int, end: int, level: _Level) -> int:
         """Read past a quote or an expansion; one that holds the line end which starts a heredoc's
@@ -5357,6 +5729,7 @@ class _LiveCode:
         if NUMBER_READ_APART.match(self._text, at, end):
             raise _UnreadError
         after = self._expansion(at, end, level.starts[-1])
+        level.words.continued(at)
         if level.heredocs and "\n" in self._text[at:after]:
             raise _UnreadError
         return after
@@ -5373,9 +5746,11 @@ class _LiveCode:
             after = self._bodies(at + 1, end, level.heredocs)
             level.heredocs = []
             level.starts.append(after)
+            level.words.start(after)
             return after
+        level.words.separate(at)
         redirects = at > 0 and self._text[at - 1] in "<>"  # `>&`, `>|`
-        if all(level.groups) and not redirects:
+        if not level.patterns and not redirects:
             level.starts.append(at + 1)
         return at + 1
 
@@ -5383,11 +5758,13 @@ class _LiveCode:
         """Read past a parenthesis: one at a program, the `)` of a `case` pattern and that of a
         function before its `{` start a command; an array's or a pattern's do not."""
         after = at + 1
+        level.words.parenthesis(at)
         if self._text[at] == "(":
             opens = AT_PROGRAM.fullmatch(self._text, level.starts[-1], at) is not None
             level.groups.append(opens)
+            level.patterns += not opens
         elif level.groups:
-            level.groups.pop()
+            level.patterns -= not level.groups.pop()
             opens = self._text[at - 1] == "(" and FUNCTION_BODY.match(self._text, after) is not None
         elif level.cases > 0:
             opens = True
@@ -5398,9 +5775,15 @@ class _LiveCode:
         return after
 
     def _redirect(self, at: int, end: int, level: _Level) -> int:
-        """Read past `<` or `>`, the operator and delimiter of a heredoc, or a `<(...)`."""
+        """Read past `<` or `>`, the operator and delimiter of a heredoc, a `<(...)`, or a number
+        range as zsh reads it."""
         if self._text.startswith("(", at + 1):
             return self._code(at + 2, end, closes=")") + 1
+        if numbers := NUMBER_RANGE.match(self._text, at, end):
+            level.words.numbers(at, numbers.end())
+            # bash reads the end of `<1-9>(...)` as a `>(...)`, whose commands it runs
+            return at + 1 if self._text.startswith("(", numbers.end()) else numbers.end()
+        level.words.redirect(at + 1)
         if self._text.startswith("<<<", at):
             return at + 3
         if not self._text.startswith("<<", at):
@@ -5408,7 +5791,7 @@ class _LiveCode:
         heredoc = HEREDOC_START.match(self._text, at, end)
         if heredoc is None:
             raise _UnreadError
-        level.heredocs.append(heredoc)
+        level.heredocs.append((heredoc, level.words.command))
         return heredoc.end()
 
     def _comment(self, at: int, end: int) -> int:
@@ -5420,23 +5803,25 @@ class _LiveCode:
         line_end = self._text.find("\n", at, end)
         return end if line_end < 0 else line_end
 
-    def _bodies(self, at: int, end: int, heredocs: Sequence[re.Match[str]]) -> int:
+    def _bodies(self, at: int, end: int, heredocs: Sequence[tuple[re.Match[str], int]]) -> int:
         """Read past the bodies of `heredocs`, which start at `at`: an unquoted one is expanded,
         and one with a line that is continued is not followed."""
-        stop = at
-        for heredoc in heredocs:
+        stop, line = at, at - 1
+        for heredoc, command in heredocs:
             start = at
             while True:
                 line_end = self._text.find("\n", at, end)
                 stop = end if line_end < 0 else line_end
-                line = self._text[at:stop]
-                if (line.lstrip("\t") if heredoc["tabs"] else line) == heredoc["end"]:
+                body_line = self._text[at:stop]
+                if (body_line.lstrip("\t") if heredoc["tabs"] else body_line) == heredoc["end"]:
                     break
-                if line_end < 0 or (not heredoc["quote"] and line.endswith("\\")):
+                if line_end < 0 or (not heredoc["quote"] and body_line.endswith("\\")):
                     raise _UnreadError
                 at = line_end + 1
             if not heredoc["quote"]:
                 self._expanded(start, at, closes="")
+            if self._map.feeds_shell(command, heredoc.span(), line):
+                self._texts.append(_script(self._text[start:at], heredoc))
             at = stop + 1
         return stop
 
@@ -5459,6 +5844,12 @@ class _LiveCode:
             return at + 1
         if char not in ("'", '"'):
             raise _UnreadError
+        return self._quoted(at, end, start)
+
+    def _quoted(self, at: int, end: int, start: int) -> int:
+        """Read past the quoted string at `at`, which may be the text of a shell's `-c`."""
+        text = self._text
+        char = text[at]
         close = (
             text.find("'", at + 1, end) if char == "'" else self._expanded(at + 1, end, closes='"')
         )
@@ -5468,8 +5859,20 @@ class _LiveCode:
             # in double quotes the text is known only up to its first expansion or escape
             known = QUOTED_RUN.match(text, at + 1, close) if char == '"' else None
             until = close if char == "'" else known.end() if known else at + 1
-            self._own_text(at + 1, close, until)
+            given = self._shell_text(at, close)
+            whole = until == close and given == text[at + 1 : close]
+            self._own_text(at + 1, close, until, None if whole else given)
+        elif _before_shell_text(text, start, at):
+            self._texts.append(self._shell_text(at, close))
         return close + 1
+
+    def _shell_text(self, at: int, close: int) -> str:
+        """The text of a shell's `-c`, whose word starts with the quoted string from `at` to `close`,
+        as the shell gets it: the word may go on after the string."""
+        inside = self._text[at + 1 : close]
+        if self._text[at] == '"':
+            inside = _unescaped(inside, IN_DOUBLE_QUOTES)
+        return inside + _unquoted_word(self._text, close + 1)
 
     def _expanded(self, at: int, end: int, *, closes: str) -> int:
         """Read a text in which only expansions are live, from `at` to the quote that closes it, or
@@ -5497,7 +5900,229 @@ class _LiveCode:
             raise _UnreadError
         if "\\" not in self._text[at:stop]:
             self._own_text(at + 1, stop)
+        else:
+            self._texts.append(_unescaped(self._text[at + 1 : stop], IN_BODY))
         return stop + 1
+
+
+class _UnreadWord(NamedTuple):
+    """A word where a file may be written that bash and zsh read differently, and whether the guard
+    followed the text it stands in."""
+
+    word: str
+    followed: bool
+
+
+def _word_shown(text: str, start: int, at: int, closes: Mapping[int, int]) -> str:
+    """The word at `start` whose first differing character is at `at`, to its end or SHOWN_WORD."""
+    end = at
+    while end < min(len(text), start + SHOWN_WORD):
+        if part := NUMBER_RANGE.match(text, end) or WORD_RUN.match(text, end):
+            end = part.end()
+        elif text[end] == "(" and end in closes:
+            end = closes[end] + 1
+        else:
+            break
+    return " ".join(text[start : max(end, at + 1)].split())[:SHOWN_WORD]
+
+
+def _target_operator(text: str, start: int, word: int) -> str:
+    """`>` when the word at `word`, in the command that starts at `start`, is where a redirect
+    writes, `<` when it is what one reads, else empty."""
+    at = word
+    while at > start and (text[at - 1] in BLANKS or text.startswith(LINE_CONTINUATION, at - 2)):
+        at -= 1 if text[at - 1] in BLANKS else 2
+    if at > start and text[at - 1] in "|&!":
+        at -= 1
+        return ">" if at > start and text[at - 1] == ">" else ""
+    return text[at - 1] if at > start and text[at - 1] in "<>" else ""
+
+
+class _ReadCommands:
+    """The commands of one text, for its words that bash and zsh read differently (`places`): which
+    of them only read. The scanner reads the text with each such word written as a plain one."""
+
+    def __init__(
+        self, text: str, span: tuple[int, int], places: Sequence[_Apart], zone: _Zone, cwd: str
+    ) -> None:
+        self._text, self._zone, self._cwd = text, zone, cwd
+        self._offset, end = span
+        self._commands = _scanned_commands(_scannable(self._plain(places, end)))
+        self._words = sorted(
+            (word.start, word.end, at)
+            for at, each in enumerate(self._commands or ())
+            for word in each.words
+        )
+        self._starts = sorted(
+            (each.start, at) for at, each in enumerate(self._commands or ()) if each.start >= 0
+        )
+        self._reads: dict[int, bool] = {}
+
+    def _plain(self, places: Sequence[_Apart], end: int) -> str:
+        """The text, of the same length, with every group and number range read as letters."""
+        parts, at = [], self._offset
+        for place in places:
+            if place.at >= at:
+                group = NOT_IN_A_NAME.sub("_", self._text[place.at : place.end])
+                parts += [self._text[at : place.at], group]
+                at = place.end
+        return "".join([*parts, self._text[at:end]])
+
+    def allows(self, place: _Apart) -> bool:
+        """Whether no file is written by the word at `place`: it is no target of a redirect that
+        writes, and its command only reads, takes a pattern there (PATTERN_HEADS) or is a git
+        command with a format (`%(refname)`). A command the scanner does not follow, or gives as
+        a part of another one, is judged by its first word."""
+        operator = _target_operator(self._text, place.command, place.word)
+        if operator == ">":
+            return False
+        head = PROGRAM_WORD.match(self._text, _program_start(self._text, place.command))
+        name = head["name"] if head else ""
+        if name in PATTERN_HEADS or (name == "git" and self._text[place.at - 1] == "%"):
+            return True
+        if self._commands is None:
+            return name in READ_COMMANDS
+        at = self._command_at(place, input_file=operator == "<")
+        if at is None:
+            return False
+        first = _proper_words(self._commands[at].words)[:1]
+        # the scanner reads a loop's header and its first command as one
+        headed = first and first[0].value in PATTERN_HEADS
+        if headed or not self._starts_at(self._commands[at], place.command):
+            return name in READ_COMMANDS
+        return self._only_reads(at)
+
+    def _starts_at(self, scanned: _SimpleCommand, command: int) -> bool:
+        """Whether the scanner's command starts where `_LiveCode` has its start, but for blanks."""
+        start, end = sorted((scanned.start + self._offset, command))
+        return not self._text[start:end].strip()
+
+    def _command_at(self, place: _Apart, *, input_file: bool) -> int | None:
+        """Which command has the word at `place`, or reads it as its input; None for no command."""
+        start = place.word - self._offset
+        if input_file:
+            found = bisect.bisect_right(self._starts, (start, len(self._words) + 1)) - 1
+            return self._starts[found][1] if found >= 0 else None
+        found = bisect.bisect_right(self._words, (place.at - self._offset, len(self._text), 0)) - 1
+        if found < 0 or place.at - self._offset >= self._words[found][1]:
+            return None
+        return self._words[found][2]
+
+    def _only_reads(self, at: int) -> bool:
+        if at not in self._reads and self._commands is not None:
+            each = self._commands[at]
+            words = _unwrap(_proper_words(each.words), self._zone)
+            name = _program_name(words[0], self._zone) if words else None
+            self._reads[at] = name not in WRITING_READERS and _command_only_reads(
+                each, self._zone, self._cwd
+            )
+        return self._reads[at]
+
+
+def _written_apart(text: str, places: Sequence[_Apart], zone: _Zone, cwd: str) -> str | None:
+    """The first of the words at `places` that stands where a file is written."""
+    ordered = sorted(places)
+    texts: dict[tuple[int, int], list[_Apart]] = {}
+    for place in ordered:
+        texts.setdefault(place.text, []).append(place)
+    for span, own in texts.items():
+        first, last = (bisect.bisect_left(ordered, (at,)) for at in span)
+        commands = _ReadCommands(text, span, ordered[first:last], zone, cwd)
+        for place in own:
+            if not commands.allows(place):
+                return _word_shown(text, place.word, place.at, _TextMap(text).closes)
+    return None
+
+
+class _Unfollowed:
+    """A text `_LiveCode` does not follow, with what the guard can still tell is no code taken out:
+    quoted heredoc bodies, quoted strings, escaped characters and comments."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._map = _TextMap(text)
+        self.texts: list[str] = []  # what a shell reads in it as a text of its own
+        self._bodies: list[tuple[int, int]] = []  # unquoted: each searched on its own
+        self._code = OPAQUE.sub(self._opaque, self._without_bodies())
+
+    def _without_bodies(self) -> str:
+        """The text with its heredoc bodies blanked: a quote in one pairs with none outside."""
+        spans = []
+        for found in HEREDOC_BODY.finditer(self._text):
+            start, end = found.span("body")
+            if found.end() == end:  # its end is not told: what follows may be code
+                continue
+            spans.append((start, end))
+            opened = found.start()
+            command = 1 + max(self._text.rfind(char, 0, opened) for char in "\n;&|(")
+            if self._map.feeds_shell(command, (opened, found.end("end")), start - 1):
+                self.texts.append(_unescaped(self._text[start:end], IN_BODY))
+            elif not found[2]:
+                self._bodies.append((start, end))
+        return _blank(self._text, spans)
+
+    def _opaque(self, found: re.Match[str]) -> str:
+        """What stands for a quoted string, an escaped character or a comment."""
+        whole = found[0]
+        before = self._text[max(found.start() - 1, 0) : found.start()]
+        between = whole == LINE_CONTINUATION and before in {"", *" \t\n;&|"}
+        if between or whole.startswith("#"):
+            return " " * len(whole)
+        if whole[0] in "'\"" and _before_shell_text(self._text, 0, found.start()):
+            self.texts.append(_unquoted_word(self._text, found.start()))
+        elif whole.startswith('"') and whole != self._text and ("$(" in whole or "`" in whole):
+            self.texts.append(whole)
+        return "Q" * len(whole)
+
+    def word(self) -> str | None:
+        """The first word in it that bash and zsh may read differently, wherever it stands."""
+        parts = [(0, self._code), *((start, self._text[start:end]) for start, end in self._bodies)]
+        for offset, part in parts:
+            at = _first_apart(part)
+            if at is not None:
+                start = 1 + max(part.rfind(char, 0, at) for char in " \t\n;&|()<>")
+                return _word_shown(self._text, offset + start, offset + at, self._map.closes)
+        return None
+
+
+def _first_apart(code: str) -> int | None:
+    """Where a text that is not followed first holds what bash and zsh may read differently."""
+    groups = (found.end() - 1 for found in GROUP_AFTER_WORD.finditer(code) if _is_operand(found[1]))
+    names = (found.start() for found in WORD_START_NAME.finditer(code) if _unknown_home(found[1]))
+    places = [
+        *(found.end() - 1 for found in itertools.islice(GLUED_GROUP.finditer(code), 1)),
+        *(found.start() for found in itertools.islice(NUMBER_RANGE.finditer(code), 1)),
+        *itertools.islice(groups, 1),
+        *itertools.islice(names, 1),
+    ]
+    return min(places, default=None)
+
+
+def _is_operand(word: str) -> bool:
+    """Whether a plain word before a `(` opens no command."""
+    return word not in BEFORE_COMMANDS and any(map(str.isalnum, word))
+
+
+def _unread_word(text: str, zone: _Zone, cwd: str, depth: int = 0) -> _UnreadWord | None:
+    """The first word of a command text, or of a text a shell reads in it, that bash and zsh read
+    differently and that stands where a file is written. In a text the guard cannot follow, any such
+    word counts; past MAX_SHELL_DEPTH, also one in quotes."""
+    if not MAY_READ_APART.search(text):
+        return None
+    read = _LiveCode(text).apart() if depth < MAX_SHELL_DEPTH else None
+    if read is not None:
+        places, texts = read
+        word = _written_apart(text, places, zone, cwd)
+    elif depth < MAX_SHELL_DEPTH:
+        unfollowed = _Unfollowed(text)
+        word, texts = unfollowed.word(), unfollowed.texts
+    else:
+        at, texts = _first_apart(text), []
+        word = None if at is None else _word_shown(text, at, at, {})
+    if word is not None:
+        return _UnreadWord(word, followed=read is not None)
+    inner = (_unread_word(each, zone, cwd, depth + 1) for each in texts)
+    return next((found for found in inner if found is not None), None)
 
 
 def _within(at: int, spans: Iterable[tuple[int, int]]) -> bool:
@@ -7994,6 +8619,23 @@ def _zone_rule(call: Call, store: Path, role: str, _now: datetime) -> Refused | 
     return _zone_refusal(zone, role, unfollowed_cd=unfollowed, by_walk=by_walk)
 
 
+def _unread_word_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
+    """A Bash command that writes a file by a word bash and zsh read differently: the guard cannot
+    tell which file that is."""
+    zone = _with_own(_claude_folder_zone(), call)
+    found = _unread_word(_bash(call).command, zone, call.cwd)
+    if found is None:
+        return None
+    message = (
+        f"{PREFIX} a '{role}' session cannot write to {found.word}: bash and zsh read that word"
+        " differently, so the guard cannot tell which file it names. Write the path out, with no"
+        " pattern in parentheses, number range or ~name"
+    )
+    if not found.followed:
+        message += "; or write the script with the Write tool and run it in its own Bash call"
+    return Refused(message, "unread-word")
+
+
 # A restricted session's Bash checks, in order: the first refusal wins. New checks are new rules.
 # The coven writer rule stands before the start rule, which reads the `codex` of `coven codex setup`
 # as a start in several forms (`env -i coven codex setup`): the writer rule says what it does.
@@ -8004,6 +8646,7 @@ BASH_RULES: tuple[Rule, ...] = (
     _start_rule,
     _remote_host_rule,
     _zone_rule,
+    _unread_word_rule,
 )
 
 

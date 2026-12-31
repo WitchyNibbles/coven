@@ -3,6 +3,7 @@ in or beside a word, a process number, a `~name`. Every command is only a text t
 this process, on a made-up home: none is run."""
 
 import re
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -167,14 +168,39 @@ def test_quoted_text_with_a_process_number_hides_no_refused_command(
         "coven codex setup",
         "rm -rf ~/.cl${X}aude",
         "mytool --out /proc/`pgrep -n x`/cwd/notes.md",
+        "rm -rf ~/.clau(de)/x",
+        "tee /tmp/a<1-9>/x",
+        "mytool --out ~nobody-here/x",
     ],
 )
 def test_quoted_text_with_a_process_number_hides_no_command_from_any_reader(
     refusal: Refusal, command: str, before: str, after: str
 ) -> None:
-    """Forms the corpus does not hold: a writer of the store, and a path by a process's own link."""
+    """Forms the corpus does not hold: a writer of the store, a path by a process's own link, and
+    words that bash and zsh read differently."""
     assert refusal(command) is not None
     assert refusal(before + command + after) is not None
+
+
+@pytest.mark.parametrize("word", ["~/.clau(de)/x", "/tmp/a<1-9>/x", "~nobody-here/x"])
+def test_a_comment_that_ends_in_a_redirect_hides_no_written_word(
+    refusal: Refusal, word: str
+) -> None:
+    message = refusal(f"ls /tmp # a >\nrm -rf {word}")
+    assert message is not None
+    assert word in message
+
+
+@pytest.mark.parametrize("before", ["echo \\${; ", "echo \\${\n", "ls \\${ && "])
+@pytest.mark.parametrize("word", ["~/.clau(de)/x", "/tmp/a<1-9>/x", "~nobody-here/x"])
+def test_an_escaped_expansion_hides_no_written_word(
+    refusal: Refusal, word: str, before: str
+) -> None:
+    """A reader that takes the `${` for an expansion has the writer as a part of the command before."""
+    message = refusal(before + "rm -rf " + word + "}")
+    assert message is not None
+    assert word in message
+    assert refusal(before + "ls " + word + "}") is None
 
 
 @pytest.mark.parametrize(
@@ -409,3 +435,232 @@ def test_a_process_number_is_written_out_only_where_the_shell_reads_one() -> Non
         "$\\\n$(b) $$\\\n{c}": ["$\\\n$(b) $$\\\n{c}", "0000(b) 00\\\n{c}"],
     }
     assert {text: pg._number_readings(text) for text in texts} == texts
+
+
+# A command that writes `{w}`, in every place a command may stand.
+WRITES = {
+    "tee": "tee {w}",
+    "redirect": "echo x > {w}",
+    "append": "echo x >> {w}",
+    "clobber": "echo x >| {w}",
+    "both": "ls &> {w}",
+    "cp": "cp /tmp/a {w}",
+    "rm": "rm -rf {w}",
+    "mv": "mv /tmp/a {w}",
+    "sed": "sed -i s/a/b/ {w}",
+    "sort": "sort -o {w} /tmp/a",
+    "find": "find {w} -delete",
+    "unknown": "mytool --out {w}",
+    "env": "env LC_ALL=C tee {w}",
+    "assigned": "A=1 rm -rf {w}",
+    "after": "ls; cd /tmp && rm -rf {w}",
+    "loop": "for f in a; do rm -rf {w}; done",
+    "subshell": "(rm -rf {w})",
+    "substitution": "x=$(rm -rf {w})",
+    "string": "bash -c 'rm -rf {w}'",
+    "heredoc": "bash <<'E'\nrm -rf {w}\nE",
+    "unfollowed": "echo $'a'; rm -rf {w}",
+}
+# Words that bash and zsh read differently.
+WORDS = {
+    "group": "~/.clau(de)/skills/y",
+    "choice": "~/(.claude|x)/skills/y",
+    "lead": "(a|b)/x",
+    "qualifier": "~/.claude(N)",
+    "at": "~/.clau@(de)",
+    "store": "~/coven-mem(ory)/user/a.md",
+    "config": "~/.config/cov(en)/config.json",
+    "codex": "~/.cod(ex)/config.toml",
+    "managed": "/etc/cod(ex)/requirements.toml",
+    "numbers": "/tmp/a<1-9>/x",
+    "tilde": "~nobody-here/x",
+    "harmless-too": "/tmp/x-*(N)",
+}
+
+
+@pytest.mark.parametrize("word", WORDS.values(), ids=WORDS)
+@pytest.mark.parametrize("write", WRITES.values(), ids=WRITES)
+def test_a_written_word_the_shells_read_differently_is_refused(
+    refusal: Refusal, store: Path, write: str, word: str
+) -> None:
+    """By a rule of its own that names the word; a command an earlier rule refuses keeps that
+    rule's message."""
+    command = write.replace("{w}", word)
+    call = pg._call(bash(command, str(home() / "work" / "app")))
+    *earlier, last = (rule(call, store, "pm", NOW) for rule in pg.BASH_RULES)
+    assert last is not None
+    assert word in last.message
+    assert "write the path out" in last.message.lower()
+    assert refusal(command) == next(filter(None, [*earlier, last])).message
+
+
+# More places a write may stand in: what is around the word opens a group, a string or a body.
+WRITES_FURTHER_IN = {
+    "function-subshell": "f() (ls; rm -rf {w}); f",
+    "function-named": "function f (rm -rf {w}); f",
+    "timed-subshell": "time (ls; rm -rf {w})",
+    "case-first-pattern": "case $x in (a) rm -rf {w};; esac",
+    "case-choice": "case $x in (a|b) rm -rf {w};; esac",
+    "case-plain-pattern": "case $x in a) rm -rf {w};; esac",
+    "loop-short": "for f (a b) rm -rf {w}",
+    "after-test": "[[ $x =~ ^(a|b)$ ]] && rm -rf {w}",
+    "after-arithmetic": "(( x = (1 + 2) * 3 )); rm -rf {w}",
+    "nested-subshell": "((ls); rm -rf {w})",
+    "process": "diff <(rm -rf {w}) /tmp/a",
+    "backticks": "x=`rm -rf {w}`",
+    "backticks-escaped": "x=`rm -rf {w} \\$a`",
+    "double-string": 'bash -c "rm -rf {w}"',
+    "double-string-expansion": 'bash -c "cd $HOME; rm -rf {w}"',
+    "double-string-quotes": 'bash -c "echo \\"a\\"; rm -rf {w}"',
+    "wrapped-string": "sudo bash -c 'rm -rf {w}'",
+    "each-string": "find . -exec sh -c 'rm -rf {w}' \\;",
+    "string-unfollowed": "bash -c 'echo ${x:-`a`}; rm -rf {w}'",
+    "string-in-unfollowed": "echo $'a'; bash -c 'rm -rf {w}'",
+    "string-in-a-string": "bash -c \"bash -c 'rm -rf {w}'\"",
+    "string-in-parts": "bash -c 'rm -rf '\"{w}\"",
+    "string-in-parts-wrapped": "sudo bash -c 'rm -rf '\"{w}\"",
+    "string-in-parts-unfollowed": "echo $'a'; bash -c 'rm -rf '\"{w}\"",
+    "heredoc-with-options": "bash -eu -o pipefail <<'E'\nrm -rf {w}\nE",
+    "heredoc-unquoted": "bash <<E\nrm -rf {w}\nE",
+    "heredoc-wrapped": "sudo -n bash -s <<'E'\nrm -rf {w}\nE",
+    "heredoc-piped": "cat <<'E' | bash\nrm -rf {w}\nE",
+    "heredoc-group": "{ sh; } <<'E'\nrm -rf {w}\nE",
+    "heredoc-in-unfollowed": "echo $'a'; bash <<'E'\nrm -rf {w}\nE",
+    "heredoc-in-a-heredoc": "sh <<'O'\nsh <<'E'\nrm -rf {w}\nE\nO",
+    "after-a-heredoc": "cat <<E\ndon't\nE\nrm -rf {w}\necho 'a'",
+    "after-a-comment": "echo $'a' # don't\nrm -rf {w}\necho 'a'",
+    "continued": "rm -rf \\\n{w}",
+    "group-redirect": "(ls) > {w}",
+    "both-ends": "echo a <> {w}",
+}
+
+
+@pytest.mark.parametrize("word", ["~/.clau(de)/x", "/tmp/a<1-9>/x", "~nobody-here/x"])
+@pytest.mark.parametrize("write", WRITES_FURTHER_IN.values(), ids=WRITES_FURTHER_IN)
+def test_a_written_word_is_found_where_a_command_may_stand(
+    refusal: Refusal, write: str, word: str
+) -> None:
+    message = refusal(write.replace("{w}", word))
+    assert message is not None
+    assert word in message
+
+
+# The same words where no file is written, and parentheses that open a command, an array, a test or a
+# number: allowed as before.
+STILL_ALLOWED = {
+    "no-word-if": "if (cd a); then ls; fi",
+    "no-word-not": "! (x)",
+    "no-word-continued": "\\\n(ls) > /tmp/o",
+    "no-word-timed": "time -p (make) > /tmp/o",
+    "no-word-coprocess": "coproc (make)",
+    "no-word-function": "foo() (echo x)",
+    "no-word-function-lines": "foo()\n(\necho x\n)",
+    "no-word-case": "case $x in (a|b) ls;; esac",
+    "test": "[[ $x =~ ^(a|b)$ ]] && rm /tmp/x",
+    "test-second": "[[ -n $x && $x =~ ^(a|b)$ ]] && rm /tmp/x",
+    "arithmetic": "(( x = (1 + 2) * 3 )); rm /tmp/x",
+    "arithmetic-value": "echo $((2 * (1 + 2))) > /tmp/x",
+    "arithmetic-first": "echo $(( (1 + 2) * 2 )) > /tmp/x",
+    "arithmetic-loop": "for ((i=0; i<(2+1); i++)); do echo $i > /tmp/x; done",
+    "array-in-a-loop": "for i in a; do b=(c d); rm -f /tmp/x; done",
+    "array-declared": "declare -a b=(c d); rm -f /tmp/x",
+    "array-item": 'b["k"]=(c d); rm -f /tmp/x',
+    "read-in-a-case": "case $x in (a) grep -c ^c(a) /tmp/a;; esac",
+    "read-tilde": "ls ~nobody-here/x",
+    "read-numbers": "ls /tmp/a<1-9>",
+    "read-input": "wc -l < /tmp/a(N)",
+    "read-string": "bash -c 'ls /tmp/a(N)'",
+    "read-in-a-substitution": "echo $(ls /tmp/a(N)) > /tmp/o",
+    "read-not-scanned": "cat <<E\n$x\nE\nls /tmp/a(N)",
+    "git-format-piped": "git for-each-ref --format=%(refname) | while read a; do echo $a; done",
+    "heredoc-python-lines": "python3 - <<'E'\nfor a in f(1):\n    g(a)(b)\nE",
+    "heredoc-javascript": "node - <<'E'\nconst f = (a) => g(a); it('x', () => f(1))\nE",
+    "heredoc-javascript-file": "cat > /tmp/a.js <<'E'\nconst f = (a) => g(a)\nE\nnode /tmp/a.js",
+    "heredoc-for-a-script": "bash /tmp/run.sh /dev/stdin <<'E'\nprint(len('a'))\nE",
+    "string-in-parts": "sudo sh -c 'psql -c \"select max(a) from t where b='\"'c'\"'\"'",
+    "heredoc-unfollowed": "echo $'a'; python3 - <<'E'\nprint(len('a'))\nE",
+    "quoted-unfollowed": "echo $'a(b)' 'c(d)' \"e(f)\" g\\(h\\)",
+    "comment-unfollowed": "echo $'a' # see b(c) and d (e)",
+    "tilde-in-git": "git diff HEAD~1 > /tmp/x",
+}
+
+
+@pytest.mark.parametrize("command", STILL_ALLOWED.values(), ids=STILL_ALLOWED)
+def test_a_parenthesis_in_no_written_word_is_allowed(refusal: Refusal, command: str) -> None:
+    assert refusal(command) is None
+
+
+def test_a_session_with_no_role_may_write_any_word(store: Path) -> None:
+    payload = bash("rm -rf ~/x(a) /tmp/a<1-9> ~nobody-here/x", str(home()))
+    assert pg.explain(payload, store, None, NOW, use_approvals=False).message is None
+
+
+def test_a_call_that_reaches_a_protected_folder_keeps_its_message(refusal: Refusal) -> None:
+    message = refusal("rm -rf ~/.claude a(b)")
+    assert message is not None
+    assert message == refusal("rm -rf ~/.claude")
+
+
+def test_a_long_word_is_cut_in_the_message(refusal: Refusal) -> None:
+    message = refusal(f"rm -rf /tmp/{'a' * 200}(b)")
+    assert message is not None
+    assert "/tmp/" + "a" * 75 in message
+    assert "a" * 76 not in message
+
+
+def test_a_text_that_is_not_followed_is_told_a_second_way_out(refusal: Refusal) -> None:
+    way_out = "write the script with the Write tool and run it in its own Bash call"
+    assert way_out in (refusal("echo $'a'; rm -rf x(b)") or "")
+    assert way_out not in (refusal("rm -rf x(b)") or way_out)
+
+
+@pytest.mark.parametrize("form", ["echo $$(ls)", "echo $$'x'", 'echo $$"x"', "echo $${x}"])
+def test_a_written_word_after_a_process_number_read_apart_is_refused(
+    refusal: Refusal, form: str
+) -> None:
+    message = refusal(f"{form}; rm -rf ~/.clau(de)/x")
+    assert message is not None
+
+
+# What may fill a long text: each repeated up to a size.
+CROWDS = {
+    "opened": "(",
+    "opened-apart": "( ",
+    "groups": "a(b) ",
+    "groups-in-one-word": "a(b)",
+    "subshells": "(a);",
+    "functions": "f() (a);",
+    "numbers-started": "<1-",
+    "numbers": "<1-9>",
+    "tildes": " ~a",
+    "single-quotes": "'",
+    "double-quotes": '"',
+    "quoted": " 'a' \"b\"",
+    "strings": " sh -c 'a(b)'",
+    "substitutions": "$(a(b) ",
+    "backticks": "`a(b)` ",
+    "tests": "[[ a(b) ",
+    "arithmetic": "((",
+    "arithmetic-apart": "((;",
+    "lines": "\n(",
+    "heredocs": "sh <<'E'\n",
+    "heredocs-closed": "sh <<'E'\na(b)\nE\n",
+    "cases": "case a in (a) ",
+}
+
+
+@pytest.mark.parametrize("before", ["ls ", "echo $'a'; "], ids=["followed", "unfollowed"])
+@pytest.mark.parametrize("crowd", CROWDS.values(), ids=CROWDS)
+def test_a_crowded_text_ends_in_an_answer_in_time(store: Path, crowd: str, before: str) -> None:
+    """The new rule alone: the time of the rules before it is not its own."""
+    call = pg._call(bash(before + crowd * (30_000 // len(crowd))))
+    started = time.process_time()
+    pg._unread_word_rule(call, store, "pm", NOW)
+    assert time.process_time() - started < 1.0
+
+
+def test_thousands_of_parentheses_end_in_an_answer_in_time(store: Path) -> None:
+    call = pg._call(bash("rm -f " + "(" * 4000 + ")" * 4000))
+    started = time.process_time()
+    pg._unread_word_rule(call, store, "pm", NOW)
+    assert time.process_time() - started < 1.0
