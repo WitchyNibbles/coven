@@ -2986,7 +2986,11 @@ def _scanned_is_guarded(scanned: Scanned, depth: int) -> bool:
     return _runs_its_input(scanned, commands, depth)
 
 
+@functools.cache
 def _text_is_guarded(text: str, depth: int) -> bool:
+    """Whether a text at a depth holds a guarded command. The answers are kept for one call
+    (`_is_guarded`): each level of nested heredocs reads its body in two ways, which mostly give the
+    texts another reading gave."""
     try:
         scanned = _scan(text, depth)
     except Unsupported:
@@ -3000,6 +3004,7 @@ def _is_guarded(command: str) -> bool:
     it, or in a heredoc fed to a shell (see `_runs_its_input`); a `$((...))` with a git or gh
     word; or text the scanner cannot follow that holds a git or gh word. A word in a message, a
     pattern, a file name, a quoted string or a heredoc fed to cat is not one."""
+    _text_is_guarded.cache_clear()
     return _text_is_guarded(command, 0)
 
 

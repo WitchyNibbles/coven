@@ -7065,6 +7065,24 @@ def test_the_guard_blocks_a_push_from_a_folder_that_depends_on_the_process(two_s
     assert OWN_PATH in err
 
 
+def test_nested_scripts_are_answered_well_inside_the_deadline():
+    # 20 s before each reading's answer was kept, 0.7 s since: one level more took twice the time.
+    script = "echo " + "\\" * 512 + "a\n" + "a;b c\n" * 4900
+    for level in range(pm.MAX_NESTING):
+        script = f"sh <<E{level}\n{script}E{level}\n"
+    with cpu_clock() as clock:
+        assert not pm._is_guarded(script)
+    assert clock.seconds < SHIPPED_DEADLINE / 2
+
+
+def test_each_reading_of_a_nested_script_counts():
+    """A backslash less at each level: the push is a command only at the last one."""
+    script = "echo \\\\\\$(git push origin main)\n"
+    for level in range(3):
+        assert pm._is_guarded(f"sh <<E\n{script}E\n"), level
+        script = f"sh <<E{level}\n{script}E{level}\n"
+
+
 @pytest.mark.parametrize("separator", [" && ", "; "])
 def test_a_line_of_many_folders_is_answered_well_inside_the_deadline(linked, separator):
     # 0.2 s at most when it was written; each `cd` adds a path to walk to the folder of the next.
