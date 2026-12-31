@@ -8,6 +8,7 @@ import io
 import itertools
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -11246,6 +11247,36 @@ def test_a_run_of_open_brackets_is_not_read_in_the_square_of_its_length(
 
     assert not found
     assert spent < 5  # the square costs over three times that, one pass under a second
+
+
+def test_a_regular_expression_with_many_negated_sets_is_answered_quickly(
+    store: Path, neutral: Path, timed: TimedRun
+) -> None:
+    done = timed(bash(f"grep -E '{'[^a]*' * 30}x' notes.txt", cwd=str(neutral)))
+
+    assert done.code == 0
+    assert done.cpu < 5  # read in two ways each, 30 such sets cost over a thousand seconds
+
+
+def test_reading_a_negated_set_in_one_way_changes_no_match() -> None:
+    def in_two_ways(pattern: re.Pattern[str]) -> re.Pattern[str]:
+        assert "[!^]?+" in pattern.pattern
+        return re.compile(pattern.pattern.replace("[!^]?+", "[!^]?"))
+
+    old_component, old_no_literal = in_two_ways(pg.SET_COMPONENT), in_two_ways(pg.NO_LITERAL)
+    texts = (
+        "".join(chars) for size in range(8) for chars in itertools.product("[]^!:a*", repeat=size)
+    )
+
+    differing = [
+        text
+        for text in texts
+        if bool(pg.NO_LITERAL.fullmatch(text)) != bool(old_no_literal.fullmatch(text))
+        or [found.span() for found in pg.SET_COMPONENT.finditer(text)]
+        != [found.span() for found in old_component.finditer(text)]
+    ]
+
+    assert differing == []
 
 
 def test_a_missing_path_walk_module_blocks(run_hook: Run, store: Path, tmp_path: Path) -> None:

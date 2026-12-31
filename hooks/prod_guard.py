@@ -613,7 +613,9 @@ UNIT_OUTSIDE_A_CLASS = re.compile(r"\\.|.", re.DOTALL)
 SHELL_SET = re.compile(r"\[\^|\[[^\]\[/]*\[[:=.]")
 # A whole set, its classes by name read as such, and a component of a word that may hold some. In
 # one, what is no literal character: a set, a wildcard, a quote, a regular expression's escape (`\\n`).
-WHOLE_SET = r"\[[!^]?\]?(?:\[[:=.][^\]\[\n]{0,32}\]|[^\]\[\n]|\[(?![:=.])){0,255}\]"
+# The `!` or `^` of a negated set is never given back (`?+`): the set's body could take it too, and a
+# match that fails would try both ways for each set.
+WHOLE_SET = r"\[[!^]?+\]?(?:\[[:=.][^\]\[\n]{0,32}\]|[^\]\[\n]|\[(?![:=.])){0,255}\]"
 SET_COMPONENT = re.compile(rf"(?:{WHOLE_SET}|\\.|[^\s;&|<>()`=,{{}}/\\\[])+")
 NO_LITERAL = re.compile(rf"(?:{WHOLE_SET}|\\\w|[*?'\"])+")
 # A heredoc: its delimiter's word, the rest of its line, and its body.
