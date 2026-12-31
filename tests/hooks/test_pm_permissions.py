@@ -3865,6 +3865,51 @@ def test_an_expansion_that_is_not_followed_leaves_the_answer_to_the_git_word(com
     assert pm._is_guarded(command) is guarded
 
 
+CUT = "\\\n"  # a backslash and a line end: the shell joins the two lines before it reads a word
+
+
+@pytest.mark.parametrize("command", ["git push origin main && true", "gh pr merge 5"])
+@pytest.mark.parametrize("quoted_heredoc", [False, True])
+def test_a_command_cut_at_any_position_is_refused_both_ways(repo, command, quoted_heredoc):
+    # Behind the heredoc only the joined text shows the command.
+    before, after = (f"cat <{CUT}<E\n'\nE\n", "\n#'") if quoted_heredoc else ("", "")
+    lost = []
+    for position in range(1, len(command)):
+        text = before + command[:position] + CUT + command[position:] + after
+        if guard(request(text, repo))[0] != 2:
+            lost.append(("guard", position, text))
+        if verdict(text, repo)["behavior"] != "deny":
+            lost.append(("permission", position, text))
+    assert not lost
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"git log --oneline {CUT}  --stat {CUT}  -n 5",
+        f"git log --oneline {CUT}  | grep -v push {CUT}  | head -5",
+        f'git commit -m "fix: read a {CUT}push as one"',
+        f"git commit -m 'fix: read a {CUT}push as one'",
+        f"git status &{CUT}& ls",
+        f"# git {CUT}git log",
+        # An escaped backslash joins nothing, nor does one before a carriage return.
+        "gi\\\\\nt push",
+        "gi\\\r\nt push",
+    ],
+)
+def test_a_harmless_command_over_several_lines_stays_unguarded(repo, command):
+    assert_unguarded(command, repo)
+
+
+def test_a_long_text_of_cut_lines_is_answered_well_inside_the_deadline():
+    # 0.1 s for the three when it was written, on a developer machine.
+    with cpu_clock() as clock:
+        assert not pm._is_guarded(f"a{CUT}" * 10_000)
+        assert not pm._is_guarded(f"ls {CUT}" * 6_000)
+        assert not pm._is_guarded(f"ls &{CUT}& " * 4_000 + "ls")
+    assert clock.seconds < SHIPPED_DEADLINE / 5
+
+
 def test_deep_nesting_falls_back_to_the_git_word():
     command = "echo " + "$(" * 40 + "git log" + ")" * 40
     assert pm._is_guarded(command)

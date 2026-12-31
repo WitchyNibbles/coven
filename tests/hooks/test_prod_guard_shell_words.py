@@ -286,11 +286,26 @@ CUT_EXPANSION = {
     "bracket-in-quotes": 'echo "$\\\n[ " ]"; CMD #"',
     "quote": "echo $\\\n'\\''; CMD #'",
     "quote-two-cuts": "echo $\\\n\\\n'\\''; CMD #'",
+    # Cut only once the backticks undo their own backslashes.
+    "in-backticks": 'echo `echo "\\$\\\\\n(CMD)"`',
+    # The first line end is in a comment, where the shell joins nothing.
+    "after-a-comment": '# a \\\necho "$\\\n(CMD)"',
+}
+# A `<<` cut in two: joined, the lone quote is in a heredoc body and opens nothing.
+CUT_HEREDOC = {
+    "quoted-delimiter": "cat <\\\n<'E'\n'\nE\nCMD\n#'",
+    "plain-delimiter": "cat <\\\n<E\n'\nE\nCMD\n#'",
+    "two-cuts": "cat <\\\n\\\n<E\n'\nE\nCMD\n#'",
+    "strip-tabs": "cat <\\\n<\\\n-E\n'\n\tE\nCMD\n#'",
 }
 
 
-@pytest.mark.parametrize("forms", [OLD_ARITHMETIC, CUT_EXPANSION], ids=["arithmetic", "cut"])
-def test_an_expansion_the_push_check_cannot_follow_hides_no_refused_command(
+@pytest.mark.parametrize(
+    "forms",
+    [OLD_ARITHMETIC, CUT_EXPANSION, CUT_HEREDOC],
+    ids=["arithmetic", "cut-expansion", "cut-heredoc"],
+)
+def test_a_form_the_shell_reads_another_way_hides_no_refused_command(
     runners: dict[str, Runner], context: Context, forms: dict[str, str]
 ) -> None:
     guard = "pm_permissions"

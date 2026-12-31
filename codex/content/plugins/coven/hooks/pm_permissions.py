@@ -534,6 +534,8 @@ UNFOLLOWED_DOLLAR = re.compile(r"\$(?:\[|(?:\\\n)+[$({\[])")
 # Outside double quotes also `$'..'` and `$".."`, cut or not, and a process number that bash and zsh
 # read apart: zsh starts an expansion or a `$'..'` at its second `$`.
 UNFOLLOWED_BARE_DOLLAR = re.compile(r"\$(?:\\\n)*(?:['\"]|\$(?:\\\n)*[({\['\"])")
+# A line end that a backslash cuts out of the text, or an escaped backslash, which cuts nothing.
+CUT_LINE = re.compile(r"(\\\\)|\\\n")
 BODY_RUN = re.compile(r"[^\\$`]+")
 PAREN = re.compile(r"[()]")
 # What a backslash escapes inside double quotes, inside backticks and in an unquoted heredoc body.
@@ -2965,8 +2967,13 @@ def _is_guarded(command: str) -> bool:
     send-pack or gh command (see `_segment_is_guarded`), in the command, in any substitution in
     it, or in a heredoc fed to a shell (see `_runs_its_input`); a `$((...))` with a git or gh
     word; or text the scanner cannot follow that holds a git or gh word. A word in a message, a
-    pattern, a file name, a quoted string or a heredoc fed to cat is not one."""
-    return _text_is_guarded(command, 0)
+    pattern, a file name, a quoted string or a heredoc fed to cat is not one.
+
+    The shell joins cut lines before it reads a token (`<<`, `&&`, a name), but not in single quotes,
+    a comment or a quoted heredoc, so the text counts as written and joined. The permission path
+    needs no second reading: FORBIDDEN refuses every backslash."""
+    joined = CUT_LINE.sub(r"\1", command)
+    return _text_is_guarded(command, 0) or (joined != command and _text_is_guarded(joined, 0))
 
 
 @dataclass(frozen=True)
