@@ -621,6 +621,8 @@ HEREDOC_BODY = re.compile(
     r"(?P<body>.*?)(?:^(?(tabs)\t*)(?P=end)$|\Z)",
     re.DOTALL | re.MULTILINE,
 )
+# An escaped character, or the shell's own number (`_number_readings`).
+ESCAPE_OR_NUMBER = re.compile(r"\\.|\$\$", re.DOTALL)
 # The expansions that a split at braces and parentheses cuts out of their word (`_joined_texts`):
 # `${p}`, then `$(...)` and backticks.
 BRACED_EXPANSION = re.compile(r"\$\{[^{}]*\}")
@@ -4283,10 +4285,19 @@ def _writes_unpinned(text: str, cwd: str, zone: _Zone) -> bool:
     of the zone or in it, or goes by such a `cd` to a write of a file (`_writes_files`), or writes a relative word after a
     `cd old new` (`_swaps_folder`). Its command substitutions and brace expansions stay in their
     words (`_glued_expansions`), and its heredoc bodies read as text or code are no commands of it
-    (`_without_text_bodies`)."""
-    current: str | None = cwd
+    (`_without_text_bodies`). Each way to read its process numbers counts (`_number_readings`)."""
     shell = _without_text_bodies(text, zone)
-    steps = [_restored(step) for step in _write_targets(_glued_expansions(shell))]
+    return any(
+        _steps_write_unpinned(
+            [_restored(step) for step in _write_targets(_glued_expansions(reading))], cwd, zone
+        )
+        for reading in _number_readings(shell)
+    )
+
+
+def _steps_write_unpinned(steps: Sequence[_Step], cwd: str, zone: _Zone) -> bool:
+    """`_writes_unpinned` of the simple commands of a text, which starts in the folder `cwd`."""
+    current: str | None = cwd
     for index, step in enumerate(steps):
         if any(_unpinned_word(word, current, zone) for word in _step_writes(step)):
             return True
@@ -4376,6 +4387,20 @@ def _unpinned_word(word: str, current: str | None, zone: _Zone) -> bool:
     if not _followed(pinned):
         return _may_name_zone(pinned, current, zone)
     return pinned != word and _changes_holder(pinned, current, zone)
+
+
+def _number_readings(text: str) -> list[str]:
+    """`text` as written and, where a process number stands before a parenthesis or a brace (`$$(`,
+    `$${`), with that number written out as digits, of the same length. The shell starts no
+    expansion there, but a reader that takes the second `$` for the start of one reads what
+    follows, up to a `)` or `}`, as a part of one word. The text as written stays: zsh may read
+    `$$(x)/.claude` as one word, a pattern."""
+
+    def written_out(found: re.Match[str]) -> str:
+        number = found[0] == "$$" and text[found.end() : found.end() + 1] in ("(", "{")
+        return "00" if number else found[0]
+
+    return list(dict.fromkeys((text, ESCAPE_OR_NUMBER.sub(written_out, text))))
 
 
 def _glued_expansions(text: str) -> str:
@@ -4755,10 +4780,11 @@ def _leads_in(word: str, folder: str, zone: _Zone) -> bool:
 def _joined_texts(text: str) -> list[str]:
     """`text` with each expansion that a split at braces and parentheses cuts out of its word
     written as one variable (UNKNOWN_PART), so `/proc/${p}/cwd` is one word: first the braced
-    ones alone, which keeps the words of a `$(...)`, then substitutions too."""
-    braced = BRACED_EXPANSION.sub(UNKNOWN_PART, text)
-    substituted = SUBSTITUTION.sub(UNKNOWN_PART, braced)
-    return [joined for joined in dict.fromkeys((braced, substituted)) if joined != text]
+    ones alone, which keeps the words of a `$(...)`, then substitutions too, in each way to read
+    its process numbers (`_number_readings`)."""
+    braced = [BRACED_EXPANSION.sub(UNKNOWN_PART, reading) for reading in _number_readings(text)]
+    substituted = [SUBSTITUTION.sub(UNKNOWN_PART, joined) for joined in braced]
+    return [joined for joined in dict.fromkeys((*braced, *substituted)) if joined != text]
 
 
 def _joined_by_process(text: str, cwd: str, zone: _Zone) -> bool:
@@ -7897,7 +7923,8 @@ def _line_writer(text: str) -> str | None:
 def _view_writer(text: str) -> str | None:
     found = (
         _segment_writer(segment, continued=continued, cut=cut)
-        for segment, continued, cut in _writer_segments(text)
+        for reading in _number_readings(text)
+        for segment, continued, cut in _writer_segments(reading)
     )
     return next(filter(None, found), None) or _line_writer(text)
 

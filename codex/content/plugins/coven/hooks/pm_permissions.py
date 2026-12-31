@@ -2392,8 +2392,12 @@ class _Scanner:
         return self._substitution(self.pos + 2)  # `<(` or `>(`
 
     def _dollar(self, in_double: bool) -> str:
-        """`$(...)`, `$((...))`, `${...}` or a plain `$`, read from the `$`."""
+        """`$$`, `$(...)`, `$((...))`, `${...}` or a plain `$`, read from the `$`. `$$` is the
+        process number, so its second `$` starts nothing: the `(` in `$$(` is a parenthesis."""
         follower = self.text[self.pos + 1 : self.pos + 2]
+        if follower == "$":
+            self.pos += 2
+            return "$$"
         if self.text.startswith("$((", self.pos):
             return self._arithmetic()
         if follower == "(":

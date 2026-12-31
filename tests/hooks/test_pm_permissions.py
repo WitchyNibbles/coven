@@ -3760,6 +3760,48 @@ def test_the_scanner_gives_up_on_what_it_cannot_follow(text):
     assert pm._is_guarded("git log; " + text)
 
 
+@pytest.mark.parametrize(
+    ("text", "tokens", "substitutions"),
+    [
+        ('echo "$$(a)"', ["echo", "$$(a)"], []),
+        ('echo "$${a}"', ["echo", "$${a}"], []),
+        ("echo $$(a)", ["echo", "$$", "(", "a", ")"], []),
+        ("echo $$'a' $$\"b\"", ["echo", "$$a", "$$b"], []),
+        ("echo $$`a`", ["echo", "$$`a`"], ["a"]),
+        # A process number, then a real substitution; two process numbers.
+        ("echo $$$(a)", ["echo", "$$$(a)"], ["a"]),
+        ('echo "$$$(a)"', ["echo", "$$$(a)"], ["a"]),
+        ('echo "$$$$(a)"', ["echo", "$$$$(a)"], []),
+        ('echo "\\$$(a)"', ["echo", "$$(a)"], ["a"]),
+        # An unquoted heredoc body is expanded too.
+        ("cat <<E\n$$(a) $$$(b)\nE", ["cat", "<<", "\n"], ["b"]),
+    ],
+)
+def test_the_scanner_reads_a_process_number_as_one_expansion(text, tokens, substitutions):
+    scanned = pm._scan(text)
+    assert [token.text for token in scanned.tokens] == tokens
+    assert [inner.source for inner in scanned.substitutions] == substitutions
+
+
+@pytest.mark.parametrize(
+    ("command", "guarded"),
+    [
+        ('echo "pid $$("\ngit push -f\necho ")"', True),
+        ('echo "pid $${"; gh pr merge 1; echo "}"', True),
+        ("cat <<E\n$$(\nE\ngit push -f\ncat <<E\n)\nE", True),
+        ('echo "$$$(git push -f)"', True),
+        ("echo $$(git push -f)", True),
+        ("echo $$'a'; git push -f", True),
+        ('echo "pid $$ (main)"', False),
+        ('echo "$$(git push -f)"', False),
+        ("echo $$", False),
+        ("kill -0 $$", False),
+    ],
+)
+def test_a_process_number_hides_no_command_from_the_guard(command, guarded):
+    assert pm._is_guarded(command) is guarded
+
+
 def test_deep_nesting_falls_back_to_the_git_word():
     command = "echo " + "$(" * 40 + "git log" + ")" * 40
     assert pm._is_guarded(command)

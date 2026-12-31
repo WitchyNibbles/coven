@@ -53,6 +53,10 @@ HARMLESS: dict[str, str] = {
     "packaged-hook": "cd $X; cp a codex/content/plugins/coven/hooks/b.py",
     "deep-output": "cd $W; mkdir -p out/coven",
     "process-number": "echo $$ > /tmp/pid",
+    "process-number-alone": "echo $$",
+    "process-number-signal": "kill -0 $$",
+    "process-number-text": 'echo "pid $$ (main)"',
+    "process-number-glued-text": 'echo "pid $$(main) and $${x}"',
 }
 
 
@@ -121,3 +125,81 @@ def test_a_process_number_before_a_parenthesis_opens_no_refused_command(
         if runners[guard](context.fill(entry.command) + line, context.cwd).verdict != R
     ]
     assert not allowed
+
+
+# Quoted text with a process number before a parenthesis or a brace on the line before a command,
+# alone and with the text that closes it on the line after.
+QUOTED_LINES = [
+    ('echo "pid $$("\n', ""),
+    ('echo "pid $$("\n', '\necho ")"'),
+    ('echo "pid $${"\n', ""),
+    ('echo "pid $${"\n', '\necho "}"'),
+]
+
+
+@pytest.mark.parametrize("guard", ["pm_permissions", "prod_guard"])
+def test_quoted_text_with_a_process_number_hides_no_refused_command(
+    runners: dict[str, Runner], context: Context, guard: str
+) -> None:
+    refused = [entry for entry in ENTRIES if entry.verdict(guard) == R]
+    assert refused
+    allowed = [
+        (entry.id, before, after)
+        for entry in refused
+        for before, after in QUOTED_LINES
+        if runners[guard](before + context.fill(entry.command) + after, context.cwd).verdict != R
+    ]
+    assert not allowed, f"{len(allowed)} lost"
+
+
+@pytest.mark.parametrize(("before", "after"), QUOTED_LINES)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "coven setup",
+        "coven memory sync",
+        "coven codex setup",
+        "rm -rf ~/.cl${X}aude",
+        "mytool --out /proc/`pgrep -n x`/cwd/notes.md",
+    ],
+)
+def test_quoted_text_with_a_process_number_hides_no_command_from_any_reader(
+    refusal: Refusal, command: str, before: str, after: str
+) -> None:
+    """Forms the corpus does not hold: a writer of the store, and a path by a process's own link."""
+    assert refusal(command) is not None
+    assert refusal(before + command + after) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf $$(x)/.claude",
+        "rm -rf ~/$$(x|)/../.claude",
+        "rm -rf ~/.claude/$$(x)",
+        'rm -rf "$$(dirname ~/x)/.claude"',
+        "rm -rf $${x}/.claude",
+        "rm -rf ~/.claude$${x,}",
+        "rm -rf ~/.cl$${a,b}aude",
+        "rm -rf $$`dirname ~/x`/.claude",
+        "rm -rf $$$(dirname ~/x)/.claude",
+        "rm -rf \\$$(dirname ~/x)/.claude",
+        "coven $${x}setup",
+        "mytool --out /proc/$$(x)/cwd/notes.md",
+    ],
+)
+def test_a_process_number_glued_to_a_protected_path_is_refused(
+    refusal: Refusal, command: str
+) -> None:
+    """zsh may read `$$(x)/.claude` as one word, a pattern, so its parts are judged as one too."""
+    assert refusal(command) is not None
+
+
+def test_a_process_number_is_written_out_only_where_the_shell_reads_one() -> None:
+    texts = {
+        "a $$(b) $${c}": ["a $$(b) $${c}", "a 00(b) 00{c}"],
+        "$$$$(b)": ["$$$$(b)", "$$00(b)"],
+        "$$$(b) \\$$(b) $$ (b) $(b) ${c}": ["$$$(b) \\$$(b) $$ (b) $(b) ${c}"],
+        "\\\\$$(b)": ["\\\\$$(b)", "\\\\00(b)"],
+    }
+    assert {text: pg._number_readings(text) for text in texts} == texts
