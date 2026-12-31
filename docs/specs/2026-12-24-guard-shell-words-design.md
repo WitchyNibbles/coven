@@ -5,26 +5,27 @@
 The production guard reads a command the way bash splits it. Claude Code's Bash tool may run zsh, and
 the two shells do not read every word alike. Four gaps, all found by judging texts:
 
-- A parenthesis glued to a word is a pattern in zsh (and in bash with `extglob`). The guard sees a
-  shorter word and a subshell, so a protected place spelled that way is not seen. This reaches every
-  protected place.
-- After a `cd` to a folder the text does not tell (`cd $X`, `cd -`), the rule for Claude Code's user
-  folder judges a relative path by its first folder only. The other protected places judge every
-  folder in it.
-- `cd` over a link and then `..`: the shell goes back by name, the guard by the real folder. Only the
-  user folder's rule misses a write that way.
-- The shared scanner reads a process number (`$$`) that stands right before a parenthesis as the start of
-  a substitution. A text with a live command can then count as one that only reads.
+- A pattern in parentheses inside a word: zsh (and bash with `extglob`) reads it as part of the word,
+  the guard as a shorter word and a subshell. A protected place named through such a word is not seen.
+  This concerns every protected place.
+- A relative path after a change of folder whose target the text does not tell: the rule for Claude
+  Code's user folder judges it by its first folder only. The other protected places judge every folder
+  in it.
+- A change of folder over a link and then back up: the shell goes back by name, the guard by the real
+  folder. Only the user folder's rule misses a write that way.
+- A process number right before a bracket or a quote: the shared scanner takes its second `$` for the
+  start of an expansion, so it reads the rest of the text wrongly.
 
 ## What changes
 
 Rules 1 to 4 hold in a role session only. Every rule only adds refusals.
 
 1. **A word that bash and zsh read differently, where a file is written, is refused.** Such a word:
-   - has an unquoted `(` that opens no command, no array and no function (`a(b)`, `a@(b)`, `a(N)`,
-     `rm (a|b)`), or a zsh number range (`a<1-9>`);
-   - or starts with `~name` for a name the machine does not know.
+   - has an unquoted parenthesis that opens no command, no array and no function, or a zsh number
+     range;
+   - or starts with a `~` and a name the machine does not know.
 
+   The rows are in `WORDS` and `WRITES` of tests/hooks/test_prod_guard_shell_words.py.
    "Where a file is written" means the target of a redirect, and an operand of a command that does more
    than read. The message names the word and says to write the path out. It comes after the rules of
    today, so a call that is refused now keeps its message.
@@ -36,14 +37,15 @@ Rules 1 to 4 hold in a role session only. Every rule only adds refusals.
    folder: `.claude`, or a glob that can stand for it, as any component of a written word.
 4. **`cd` over a link is read both ways**, by name and by the real folder, and a write is refused when
    either reading reaches a protected place.
-5. **The scanner reads no substitution after a process number.** It gives up on such a text, as it does on
-   `${ … }` and any other form it cannot read, and its callers already refuse or judge the raw text then.
-   The guard's own readers and the push check for project managers have readers of their own with the same
-   mistake: they read the two `$` as one expansion. In the push check it reached a push to a protected branch.
-   The push check also gives up on an operator that is cut over two lines, and finds a guarded word that is cut
-   over lines: in a text it gave up on and, in a text it follows, in what it searches without reading it as
-   commands (a script given as a word, arithmetic). The price, in both: a `g` at a line's end and an `h` on the
-   next line count as `gh`.
+5. **The scanner reads no expansion that starts in a process number.** It gives up on such a text, as
+   it does on `${ … }` and any other form it cannot read, and its callers already refuse or judge the raw
+   text then. The guard's own readers and the push check for project managers have readers of their own
+   with the same mistake, and get the same rule.
+   The push check also gives up on an operator that is cut over two lines and on the old forms of
+   arithmetic, and finds a guarded word that is cut over lines, both in a text it gave up on and in what it
+   searches without reading it as commands. The price, in both: a `g` at a line's end and an `h` on the
+   next line count as `gh`. The rows are in tests/hooks/test_shell_words.py and
+   tests/hooks/test_pm_permissions.py.
 
 The guard does not learn zsh's grammar. A group that could match a harmless name only is refused too: the
 way out is to write the path. When the guard cannot follow the quotes of a text at all, a glued `(` outside
@@ -55,8 +57,8 @@ text below in the known gaps.
 ## What stays as it is
 
 From real sessions (213,830 distinct commands, counted, none quoted here), a draft of rule 1 newly refuses
-fewer than 20. One is a real write (`rm -rf $S/t2/*(N)`); the rest are texts whose quotes the guard cannot
-follow. No real command uses `~name`. The harmless forms are in the test table, each with today's answer:
+fewer than 20. One is a real write (a removal by a zsh qualifier); the rest are texts whose quotes the
+guard cannot follow. No real command uses `~name`. The harmless forms are in the test table, each with today's answer:
 
 | Shape | Example |
 | --- | --- |
@@ -69,8 +71,8 @@ follow. No real command uses `~name`. The harmless forms are in the test table, 
 | a pattern a reader takes | `grep -E ^class.(A\|B) /tmp/a` |
 | a project folder that shares a name | `cd $X; sed -i s/a/b/ src/coven/cli.py`, `cd $W; tee tests/plugins/x.py` |
 
-These are refused from now on, on purpose: `rm -f /tmp/x-*(N)`, `rm -rf out/(a|b)`, `cp a.(js|ts) /tmp/x`,
-`rm -f /tmp/x-@(a|b).log`.
+A write to a word with a pattern in parentheses is refused from now on, on purpose, also where every
+name it can match is harmless: a removal by a zsh qualifier or by a choice of names, a copy of such a choice.
 
 ## Where the hunt ends
 

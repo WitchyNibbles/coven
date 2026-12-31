@@ -208,8 +208,8 @@ runs with.
   - a value glued to its short option when the value holds a glob;
   - a relative path, when the guard has the wrong folder for it: after a `cd` that may not run, may
     fail or leads elsewhere than its text says, after a subshell that had a `cd` of its own, or in a
-    program whose folder option the guard does not know (`systemd-run`, `unshare`, `nsenter`,
-    `aria2c`); this also holds for a folder above a protected one;
+    program whose folder option the guard does not know or does not follow (`systemd-run`, `unshare`,
+    `nsenter` and `aria2c` are some); this also holds for a folder above a protected one;
   - a word that bash and zsh read differently, where the guard does not see it as a written operand:
     when it arrives through a variable, a list, or a script handed on in another way;
   - some paths that hold an expansion, when the guard does not know the program or cannot follow the

@@ -8,7 +8,7 @@ when it stands further in after a `cd` the text does not tell, and when a `cd` g
 
 **Architecture:** the guard's reader of live code (`_LiveCode`) notes the words that differ; a new rule
 after the zone rule refuses one that a write names. The two `cd` rules are wider readings inside the zone
-rule. The shared scanner gives up on `$$(`.
+rule. The shared scanner gives up on a process number before a parenthesis.
 
 **Tech Stack:** Python 3 stdlib hooks, pytest, `.coven/check.py`.
 
@@ -42,7 +42,7 @@ rule. The shared scanner gives up on `$$(`.
 
 ---
 
-### Task 1: The harmless table, and the scanner gives up on `$$(`
+### Task 1: The harmless table, and the scanner gives up on a process number before a parenthesis
 
 **Files:** Create `tests/hooks/test_prod_guard_shell_words.py`. Modify `hooks/shell_words.py` (`_dollar`),
 `hooks/prod_guard.py` (`PLAIN_EXPANSION`), `tests/hooks/test_shell_words.py`; the two Codex copies.
@@ -101,39 +101,35 @@ HARMLESS = {
   Run: `python3 .coven/check.py fast tests/hooks/test_prod_guard_shell_words.py`. Expected: pass on the
   unchanged hooks. A row that fails there is refused today: take it out, and name it in the report.
   Commit `test(guard): pin harmless commands with parentheses`.
-- [ ] **Step 2: Failing tests for the scanner.** In `test_shell_words.py`:
-  `simple_commands(text, substitutions=s) is None` for `text` in `echo $$(ls)`, `echo "$$(ls)"`,
-  `echo a$$(ls)b` and `s` in `False, True`; `simple_commands("echo $$ $$x", substitutions=True)` is one
-  command of three words. `without_data`, `code_text` and `quoted_heredoc_spans` answer for
-  `git commit -m "$$(ls)"` as they do for `git commit -m "${x}"`.
-- [ ] **Step 3: `_dollar` raises `_GiveUp`** when the `$` at the position is followed by `$(`. In
-  `prod_guard.py`, `PLAIN_EXPANSION` reads `$$` as one expansion, so that `_LiveCode` sees the `(` after it
-  as a parenthesis.
+- [ ] **Step 2: Failing tests for the scanner.** In `test_shell_words.py`: `simple_commands` gives None,
+  with and without `substitutions=True`, for a process number glued to what would start a substitution, in
+  and out of double quotes and inside a word; process numbers alone stay plain words. `without_data`,
+  `code_text` and `quoted_heredoc_spans` answer for such a text as they do for one with a `${...}`.
+- [ ] **Step 3: `_dollar` raises `_GiveUp`** there. In `prod_guard.py`, `PLAIN_EXPANSION` reads a process
+  number as one expansion, so that `_LiveCode` sees what follows as it stands.
 - [ ] **Step 4: Nothing moves towards allow.** A parametrized test in the new file: for each hook that calls
   the scanner (`deny_secrets`, `pm_permissions`, `prod_guard`, `opencode_server_guard`), each corpus entry
-  that hook refuses is still refused with `; echo $$(true)` on a line of its own after it. Use
-  `corpus_harness` in process. A row where the plain twin `; echo ${x}` is allowed today is an old answer of
-  the guard, not this task's: list its ids in the test, with a comment, and in the report.
+  that hook refuses is still refused with such a line after it. Use `corpus_harness` in process. A row where
+  the plain twin, a line with a `${x}`, is allowed today is an old answer of the guard, not this task's: list
+  its ids in the test, with a comment, and in the report.
 - [ ] **Step 5: Check and commit** with the Codex copies:
   `python3 .coven/check.py fast tests/hooks/test_prod_guard_shell_words.py tests/hooks/test_shell_words.py tests/hooks/test_guard_corpus.py tests/codex/test_content.py`.
 
 - [ ] **Step 6: The two other readers with the same mistake.** `pm_permissions._dollar` and
-  `prod_guard._expansion_end` (through `_glued_expansions`) also take the second `$` of a process number as the
-  start of a substitution. Both read the two `$` as one expansion. Failing tests first: each row of the corpus
-  that `pm_permissions` or `prod_guard` refuses is still refused between a line of quoted text that holds a
-  process number before a parenthesis and a line of quoted text that closes it, and with the first line alone.
-  One test per hook that names each lost row. No verdict of the corpus moves. `opencode_server_guard` stays
-  as it is (no row is lost there); the Codex copies follow.
+  `prod_guard._expansion_end` (through `_glued_expansions`) read a process number as one expansion too.
+  Failing tests first: each row of the corpus that `pm_permissions` or `prod_guard` refuses is still refused
+  beside quoted text that holds a process number before a bracket. One test per hook that names each lost
+  row. No verdict of the corpus moves. `opencode_server_guard` stays as it is (no row is lost there); the
+  Codex copies follow.
 
-  Outside double quotes zsh takes the second `$` for a start and bash does not: there the answer is the one
-  that refuses, before `(`, `{`, `[` and a quote.
-- [ ] **Step 7: Two more forms in the push check.** `pm_permissions._Scanner._dollar` gives up (Unsupported)
-  on `$[`, the old arithmetic, in and out of double quotes, and on a `$` that a backslash and a line end cut
-  from the `(`, `{`, `[` or `$` after it. Failing tests first: each corpus row that `pm_permissions` refuses
-  is still refused beside each of the two forms. Harmless rows: `grep "a$[bc]" notes.txt`,
-  `echo "$[1+2]"`, and an ordinary command over two lines that expands a variable on the second.
-  It gives up on an operator cut over two lines too, and its search for a guarded word, in a text it gave up
-  on, finds one that is cut over lines.
+  Outside double quotes zsh and bash read a process number before a bracket or a quote apart: there the
+  answer is the one that refuses.
+- [ ] **Step 7: More forms in the push check.** `pm_permissions._Scanner._dollar` gives up (Unsupported) on
+  the old arithmetic and on an expansion whose start is cut over two lines, `_operator_at` on an operator that
+  is, and the search for a guarded word finds one that is cut over lines. Failing tests first: each corpus
+  row that `pm_permissions` refuses is still refused beside each form. Harmless rows: a pattern with a `$`
+  before a bracket, the old arithmetic alone, and an ordinary command over two lines that expands a variable
+  on the second. The rows are in tests/hooks/test_pm_permissions.py.
 
 ### Task 2: A word that differs is refused where a file is written
 
@@ -144,27 +140,13 @@ HARMLESS = {
 - Produces: `_unread_word_rule(call: Call, store: Path, role: str, _now: datetime) -> Refused | None`, last in
   `BASH_RULES`, with the rule name `unread-word`.
 
-- [ ] **Step 1: Failing tests.** Every pair of a write form and a word is refused, the word is in the
-  message, and so is `write the path out`:
-
-```python
-WRITES = {
-    "tee": "tee {w}", "redirect": "echo x > {w}", "append": "echo x >> {w}", "clobber": "echo x >| {w}",
-    "both": "ls &> {w}", "cp": "cp /tmp/a {w}", "rm": "rm -rf {w}", "mv": "mv /tmp/a {w}",
-    "sed": "sed -i s/a/b/ {w}", "sort": "sort -o {w} /tmp/a", "find": "find {w} -delete",
-    "unknown": "mytool --out {w}", "env": "env LC_ALL=C tee {w}", "assigned": "A=1 rm -rf {w}",
-    "after": "ls; cd /tmp && rm -rf {w}", "loop": "for f in a; do rm -rf {w}; done",
-    "subshell": "(rm -rf {w})", "substitution": "x=$(rm -rf {w})", "string": "bash -c 'rm -rf {w}'",
-    "heredoc": "bash <<'E'\nrm -rf {w}\nE", "unfollowed": "echo $'a'; rm -rf {w}",
-}
-WORDS = {
-    "group": "~/.clau(de)/skills/y", "choice": "~/(.claude|x)/skills/y", "lead": "(a|b)/x",
-    "qualifier": "~/.claude(N)", "at": "~/.clau@(de)", "store": "~/coven-mem(ory)/user/a.md",
-    "config": "~/.config/cov(en)/config.json", "codex": "~/.cod(ex)/config.toml",
-    "managed": "/etc/cod(ex)/requirements.toml", "numbers": "/tmp/a<1-9>/x", "tilde": "~nobody-here/x",
-    "harmless-too": "/tmp/x-*(N)",
-}
-```
+- [ ] **Step 1: Failing tests.** Every pair of a write form (`WRITES`) and a word (`WORDS`) is refused, the
+  word is in the message, and so is `write the path out`. The write forms: a redirect of each kind, the
+  programs that write, remove, copy or move, an unknown program, each behind a wrapper, an assignment, a
+  `cd`, in a loop, a subshell, a substitution, a shell's `-c` and a heredoc, and beside a text the guard
+  cannot follow. The words: a group and a qualifier at each place of a path, for every protected place and
+  for a harmless one, a number range and an unknown `~name`. The rows are in
+  tests/hooks/test_prod_guard_shell_words.py.
 
   Also: the same text with no role is allowed; a text the zone rule refuses today (`rm -rf ~/.claude a(b)`)
   keeps today's message; the Review Focus rows 1 to 4 (row 4 with a time limit of 1 s in process).
@@ -205,25 +187,22 @@ Codex copy, `tests/hooks/test_prod_guard_shell_words.py`.
 
 **Interfaces:** Consumes `HARMLESS`, `refusal`. Produces nothing for later tasks.
 
-- [ ] **Step 1: Failing tests for the unknown `cd`.** For each `cd` in `cd $X; `, `cd -; `, `cd "$(mktemp -d)"; `,
-  `pushd $X; ` and each write in `tee {p}`, `rm -rf {p}`, `cp /tmp/a {p}`, `echo x > {p}`, `mytool --out {p}`:
-  refused for `me/.claude/skills/y`, `a/b/.claude`, `./me/.claude/x`, `me/.clau*/x`, `me/.claude.json`,
-  `me/.claude/settings.json`, `me/coven-memory/user/a.md`, `me/.config/coven/config.json`,
-  `me/.codex/config.toml`. Allowed: the reading twin `cat me/.claude/skills/y`, `tee me/*/x`,
-  `tee me/.claude-notes/x`, `tee me/claude/x`, and the `HARMLESS` rows, with two new ones: `value-worktree`
-  (`cd $X; PY=/srv/app/.claude/worktrees/a/.venv/bin/python; $PY -m pytest`) and `value-variable`
-  (`cd $X; CLAUDE_CONFIG_DIR=$D/home/.claude python3 a.py`). Refused too: `dd if=/tmp/a of=me/.claude/skills/y`.
+- [ ] **Step 1: Failing tests for the unknown `cd`.** For each way to change to a folder the text does not
+  tell and each write form, a path that has a protected folder or file further in than its first folder is
+  refused: Claude Code's user folder (also by a glob), its settings, the store, coven's config, Codex's
+  settings. Allowed: the reading twins, folders whose names only resemble a protected one, and the
+  `HARMLESS` rows, with two new ones, `value-worktree` and `value-variable` (a path in an assignment). The
+  rows are in tests/hooks/test_prod_guard_shell_words.py.
 - [ ] **Step 2: `_may_hold_zone`** counts, for a zone with `writes_inside`, every component after the first
   that names one of the zone's roots by its last name (or a sibling of one of its files), by the matching
   the first one gets. A component with no literal character does not count. A word whose value (the word, or
   what stands after `name=` or `--name=`) starts with `/`, `~`, `$` or a backtick is no relative path: it is
   read as today, because other rules judge it by its own place.
-- [ ] **Step 3: Failing tests for the link.** The made-up home holds `work-link`, a link to a folder outside
-  it, and `/tmp`-side `hh`, a link to a folder in the home. Refused, for `tee`, `rm -rf`, `cp /tmp/a` and
-  `echo x >`: `cd ~/work-link/..; W .claude/skills/y`, `cd ~/work-link; cd ..; W .claude/skills/y`,
-  `cd ~/work-link && cd ../.claude; W skills/y`, `cd ~/work-link/..; W .claude/settings.json`, and the
-  real-folder twins `cd <hh>/..; W <home's name>/.claude/skills/y`. Allowed: `cd ~/work-link/..; tee notes.txt`,
-  `cd ~/work-link; cd ..; cat .claude/skills/y`, and Review Focus row 5.
+- [ ] **Step 3: Failing tests for the link.** The made-up home holds a link to a folder outside it, and a
+  folder outside holds a link to one in the home. Refused, for each write form: a `cd` over either link and
+  back up, in one step or in two, before a relative write that by name or by the real folder reaches a
+  protected place. Allowed: the same `cd` before a write to an ordinary file, before a read, and Review
+  Focus row 5. The rows are in tests/hooks/test_prod_guard_shell_words.py.
 - [ ] **Step 4: Two readings of the `cd`s.** Where `_changes_zone_holder` and `_writes_unpinned` follow the
   folder, they follow it a second time by name (`..` drops the last name, links are not followed), and
   judge each step from that folder too when it is another place than the first. An unknown folder is
@@ -238,8 +217,8 @@ Codex copy, `tests/hooks/test_prod_guard_shell_words.py`.
 - [ ] **Step 1: Corpus.** Tag `words` in `FLIPS`, with a line in the module docstring (and in
   `test_guard_corpus.py`'s, where it lists the tags). One row per class with its verdicts read from a run: a
   group in a written operand, one in a redirect's target, a qualifier, a number range, `~name`, a deep
-  `.claude` after an unknown `cd`, `cd` over a link and back, `$$(`. Harmless twins (`none`): the read of
-  each, `subshell-time`, `git-format`, `zsh-flags`, `source-folder`.
+  `.claude` after an unknown `cd`, `cd` over a link and back, a process number before a parenthesis.
+  Harmless twins (`none`): the read of each, `subshell-time`, `git-format`, `zsh-flags`, `source-folder`.
 - [ ] **Step 2: `docs/known-gaps.md`.** At the top of "Production guard", after its first paragraph:
 
   > A guard that reads text cannot hold every spelling of a shell. It is there for a project manager's
