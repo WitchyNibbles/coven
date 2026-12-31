@@ -3,7 +3,6 @@ in or beside a word, a process number, a `~name`. Every command is only a text t
 this process, on a made-up home: none is run."""
 
 import re
-import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -989,14 +988,18 @@ CROWDS = {
 }
 
 
+def assert_the_word_rule_answers_in_time(store: Path, command: str) -> None:
+    """The new rule alone: the time of the rules before it is not its own."""
+    call = pg._call(bash(command))
+    with cpu_clock() as clock:
+        pg._unread_word_rule(call, store, "pm", NOW)
+    assert clock.seconds < 1.0
+
+
 @pytest.mark.parametrize("before", ["ls ", "echo $'a'; "], ids=["followed", "unfollowed"])
 @pytest.mark.parametrize("crowd", CROWDS.values(), ids=CROWDS)
 def test_a_crowded_text_ends_in_an_answer_in_time(store: Path, crowd: str, before: str) -> None:
-    """The new rule alone: the time of the rules before it is not its own."""
-    call = pg._call(bash(before + crowd * (30_000 // len(crowd))))
-    started = time.process_time()
-    pg._unread_word_rule(call, store, "pm", NOW)
-    assert time.process_time() - started < 1.0
+    assert_the_word_rule_answers_in_time(store, before + crowd * (30_000 // len(crowd)))
 
 
 @pytest.mark.parametrize(
@@ -1005,10 +1008,7 @@ def test_a_crowded_text_ends_in_an_answer_in_time(store: Path, crowd: str, befor
     ids=["parentheses", "empty-lines", "timed"],
 )
 def test_thousands_of_the_same_end_in_an_answer_in_time(store: Path, command: str) -> None:
-    call = pg._call(bash(command))
-    started = time.process_time()
-    pg._unread_word_rule(call, store, "pm", NOW)
-    assert time.process_time() - started < 1.0
+    assert_the_word_rule_answers_in_time(store, command)
 
 
 # A `cd` to a folder the text does not tell. The guard follows no text with a backtick, so it takes

@@ -422,12 +422,15 @@ HIDES_READERS = (
 )
 OPTION_NAME = re.compile(r"(?<!\S)-[\w-]+")  # `pgrep -fc` runs no `fc`
 DEFINED_FUNCTION = re.compile(r"([\w.-]+)[ \t]*\([ \t]*\)|\bfunction[ \t]+([\w.-]+)")
+# The shells whose `-c` text and whose heredoc the guard reads, and such a shell's options up to `-c`.
+SHELL_NAMES = "(?:ba|da|z|k)?sh"
+SHELL_OPTIONS = r"(?:[ \t]+(?:-o[ \t]+\w+|--?[\w-]+))*[ \t]+-\w*c"
 # Commands that take as words, or run, what another one prints.
 TAKES_OUTPUT = re.compile(
     r"(?<![\w.-])(?:read|mapfile|readarray)(?![\w-])"
     r"|(?<!\|)\|(?!\|)&?[\s({]*(?:\$"
     r"|(?:(?:sudo|doas|env|command|exec|nice|nohup|setsid|stdbuf|time|timeout|busybox|toybox)\s"
-    r"[^|;&\n]*?)?(?:(?<![\w.-])(?:/\S*/)?(?:ba|da|z|k)?sh(?![\w.-])"
+    rf"[^|;&\n]*?)?(?:(?<![\w.-])(?:/\S*/)?{SHELL_NAMES}(?![\w.-])"
     r"|(?<![^\s|&({])(?:source|\.)\s|\$\{?SHELL\b))"
 )
 # What may stand before the program of a command, and `readlink` there with its operands. An operand
@@ -447,7 +450,7 @@ CASE_WORD = re.compile(r"(case|esac)(?![^\s;&|)])")
 SHELL_TEXT_OPTION = re.compile(
     BEFORE_PROGRAM + r"""(?:\w+=[^\s'"$`\\]*[ \t]+)*"""
     r"(?:(?:timeout|nice)(?:[ \t]+(?:-[\w=.-]+|\d[\w.]*))*[ \t]+)*"
-    r"(?:/(?:usr/)?bin/)?(?:ba|da|z|k)?sh(?:[ \t]+(?:-o[ \t]+\w+|--?[\w-]+))*[ \t]+-\w*c[ \t]+"
+    rf"(?:/(?:usr/)?bin/)?{SHELL_NAMES}{SHELL_OPTIONS}[ \t]+"
 )
 CODE_RUN = re.compile(r"[^\\'\"$`#<>();&|\n]+")
 QUOTED_RUN = re.compile(r"[^\\\"$`]+")
@@ -1013,8 +1016,6 @@ BEFORE_TEST_LINE = ("&&", "||", "[[", "!", "(")
 AFTER_TEST_LINE = ("&&", "||", "]]", ")")
 # The first words of a header that takes a pattern and writes no file: a loop's or a `case`'s.
 PATTERN_HEADS = frozenset({"for", "select", "case"})
-# What runs commands inside a word.
-RUN_IN_A_WORD = ("$(", "`", "<(", ">(")
 # A program after what `_wrapper_end` reads past as a plain assignment, and a word's plain characters.
 PROGRAM_WORD = re.compile(rf"\s*(?:{READ_ENVIRONMENT.pattern}[ \t]+)*(?P<name>[^\s;&|()<>]+)")
 WORD_RUN = re.compile(r"[^\s;&|()<>]+")
@@ -1023,11 +1024,8 @@ NOT_IN_A_NAME = re.compile(r"[^\w./]")
 WRITING_READERS = frozenset({"tee", "cp"})
 # A shell and its options up to the text of its `-c`, behind any wrapper; and, as a whole word, a
 # shell, and a pipe into one, for a heredoc's body.
-SHELL_NAMES = "(?:ba|da|z|k)?sh"
 FED_SHELLS = SHELL_STRING_RUNNERS | {"ksh"}
-BEFORE_SHELL_TEXT = re.compile(
-    rf"(?:^|[\s/;&|()`'\"\\]){SHELL_NAMES}['\"]?(?:[ \t]+(?:-o[ \t]+\w+|--?[\w-]+))*[ \t]+-\w*c[ \t]*\Z"
-)
+BEFORE_SHELL_TEXT = re.compile(rf"(?:^|[\s/;&|()`'\"\\]){SHELL_NAMES}['\"]?{SHELL_OPTIONS}[ \t]*\Z")
 BEFORE_SHELL_TEXT_LIMIT = 200  # characters looked at for one
 SHELL_WORD = re.compile(rf"(?<![^\s/;&|()`'\"\\]){SHELL_NAMES}(?![^\s;&|)`'\"])")
 # What may stand before a command's program, and the rest of such a word: an assignment, a redirect.
@@ -5566,7 +5564,8 @@ class _Apart(NamedTuple):
 
 @functools.lru_cache(maxsize=1024)
 def _unknown_home(name: str) -> bool:
-    """Whether `~name` is the home folder of nobody the machine knows."""
+    """Whether `~name` is the home folder of nobody the machine knows, kept for one call (`explain`
+    clears it)."""
     try:
         return os.path.expanduser(f"~{name}") == f"~{name}"
     except ValueError:  # a name no system call takes
@@ -5644,7 +5643,7 @@ class _TextMap:
 
     def exempts(self, start: int, end: int) -> bool:
         """Whether the test, arithmetic or loop header from `start` to `end` exempts its words."""
-        return self._followed or all(self.text.find(each, start, end) < 0 for each in RUN_IN_A_WORD)
+        return self._followed or RUNS_COMMAND.search(self.text, start, end) is None
 
     def arithmetic_end(self, at: int) -> int:
         """Where the `((...))` ends whose second parenthesis stands at `at`; 0 when it exempts
@@ -9113,8 +9112,11 @@ def _zone_rule(call: Call, store: Path, role: str, _now: datetime) -> Refused | 
 def _unread_word_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
     """A Bash command that writes a file by a word bash and zsh read differently: the guard cannot
     tell which file that is."""
+    command = _bash(call).command
+    if not MAY_READ_APART.search(command):
+        return None
     zone = _with_own(_claude_folder_zone(), call)
-    found = _unread_word(_bash(call).command, zone, call.cwd)
+    found = _unread_word(command, zone, call.cwd)
     if found is None:
         return None
     message = (
@@ -9341,6 +9343,7 @@ def explain(
     when `role` is None, and `message` is the refusal this session meets."""
     _real.cache_clear()
     _places_hit.cache_clear()
+    _unknown_home.cache_clear()
     call = _call(payload)
     reading = _read_store(call, store, now, use_approvals=use_approvals)
     rule = _restricted_refusal(call, store, ASSUMED_ROLE if role is None else role, now)
