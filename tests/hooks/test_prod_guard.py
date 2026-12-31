@@ -2715,11 +2715,11 @@ def test_a_read_in_a_commit_message_stays_data(run: Run, store: Path) -> None:
     assert run(bash(command), role="pm").returncode == 0
 
 
-# The 4,000 reads cost about 2.9 s of CPU on a developer machine, with the cycle collector paused
-# (`cpu_clock`, in the `timed` fixture). Read in quadratic time (the quote
-# mask made again for each read) they took 36 s. The limit leaves the linear read 5 times its cost
-# and the quadratic one fails it 2.4 times over.
-ROLE_RULE_CPU_SECONDS = 15.0
+# The 4,000 reads cost 3.2 to 4.4 s of CPU on a developer machine, with the cycle collector paused
+# (`cpu_clock`, in the `timed` fixture). Read in quadratic time (the quote mask made again for each
+# read) they take 63 s. The limit leaves the linear read 5 times its cost, since a CI runner
+# was seen to take 3 times as long, and the quadratic one fails it 2.8 times over.
+ROLE_RULE_CPU_SECONDS = 22.0
 
 
 def test_the_role_rule_reads_a_long_line_in_linear_time(store: Path, timed: TimedRun) -> None:
@@ -8198,12 +8198,13 @@ def test_a_line_of_shell_starters_is_decided_fast(store: Path, timed: TimedRun, 
     assert decision.cpu < SHELL_STARTERS_CPU_SECONDS
 
 
-# Each case's CPU limit. On a developer machine the first three cost at most 0.5 s and the blank
-# lines 2.7 s. With each newline walking back to the pipe it follows (quadratic) they took 29, 14,
-# 14 and 600 s (the lifted deadline). Each limit leaves the right read 7 times its cost or more and
-# fails the quadratic one about 3 times over or more.
-SHORT_LINES_CPU_SECONDS = 5.0
-BLANK_LINES_CPU_SECONDS = 20.0
+# Each case's CPU limit. On a developer machine the newlines cost 0.5 s, the two kinds of comment
+# 0.8 to 1.1 s and the blank lines 3.5 to 4.1 s. With each newline walking back to the pipe it
+# follows (quadratic) the comments take 45 s, and the blank lines took 600 s (the lifted deadline).
+# Each limit leaves the right read 7 times its cost or more, since a CI runner was seen to take 3
+# times as long, and fails the quadratic one over 5 times over.
+SHORT_LINES_CPU_SECONDS = 8.0
+BLANK_LINES_CPU_SECONDS = 30.0
 
 
 @pytest.mark.parametrize(
@@ -11160,23 +11161,34 @@ LONG_COMMANDS = {
         f"for v{at} in a b; do ls d/some-longer-name/$v{at}; done" for at in range(400)
     ),
     "clusters-in-subshells": "; ".join(
-        f"(cd d/some-longer-name/{at} && mytool -Iinc{at}codex/some-longer-name)"
-        for at in range(300)
+        f"(cd some-longer-name-{at} && mytool -Iinc{at}codex/some-longer-name)" for at in range(500)
     ),
 }
+# The CPU limit of a row, on a developer machine at least 5 times what the row costs: a CI runner
+# was seen to take 3 times as long. For most rows it is the hook's shipped DEADLINE, which the
+# fixtures lift. Two rows cost too much for that and have a limit of their own, over the DEADLINE:
+# there it only tells the right read from the slow one the row is there to catch.
+# - `lines` costs 5.3 to 6.8 s. When each separator looks over all the commands before it, half as
+#   many lines take 144 s.
+# - `clusters-in-subshells` costs 7.4 to 9.0 s. When the folder of every earlier `cd` is kept, it
+#   takes 109 s. Its folders are one name deep and its commands many, since the slow read grows
+#   with one power more of their number.
+SHIPPED_DEADLINE = 20.0
+LONG_COMMAND_CPU_SECONDS = {"lines": 35.0, "clusters-in-subshells": 48.0}
 
 
-@pytest.mark.parametrize("command", LONG_COMMANDS.values(), ids=list(LONG_COMMANDS))
+@pytest.mark.parametrize("name", LONG_COMMANDS)
 def test_a_long_refused_command_is_answered_inside_the_deadline(
-    store: Path, neutral: Path, timed: TimedRun, command: str
+    store: Path, neutral: Path, timed: TimedRun, name: str
 ) -> None:
+    command = LONG_COMMANDS[name]
     last = "; mytool --out /proc/self/cwd/.claude/notes.md"
 
     done = timed(bash(command + last, cwd=str(home())))
 
     assert len(command) > 20_000
     assert done.code == 2
-    assert done.cpu < 20  # the hook's shipped DEADLINE, which the fixtures lift
+    assert done.cpu < LONG_COMMAND_CPU_SECONDS.get(name, SHIPPED_DEADLINE)
 
 
 def test_writing_open_brackets_as_literal_changes_no_match() -> None:

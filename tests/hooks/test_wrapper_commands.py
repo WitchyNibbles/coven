@@ -1136,12 +1136,11 @@ def test_a_shell_nested_in_command_strings_reads_stdin_at_any_depth(depth: int) 
 # dearest is xargs-sudo). The reads these cases exist to catch are quadratic: a copy of the words
 # after each wrapper (what `Tail` avoids) costs about 24 s for sudo and env, 44 s for xargs-sudo and
 # 48 to 49 s for nice and xargs; a look over the commands before each one costs 20 to 23 s for
-# semicolons. The limit is near the geometric mean of the dearest right read and the cheapest slow
-# one (0.9 s and 20 s): it leaves the right read about 5 times its cost, and fails the slow ones
-# over 4 times over. The strings are as long as that spread needs: a slow read grows with the
-# square of the length and the right one with the length, so longer strings widen the spread and
-# shorter ones close it.
-STRING_CPU_SECONDS = 4.5
+# semicolons. The limit leaves the right read over 5 times its cost, since a CI runner was seen to
+# take 3 times as long, and fails the slow ones 4 times over. The strings are as long as that spread
+# needs: a slow read grows with the square of the length and the right one with the length, so
+# longer strings widen the spread and shorter ones close it.
+STRING_CPU_SECONDS = 5.0
 
 
 @pytest.mark.parametrize(
