@@ -3145,6 +3145,13 @@ def _real(zone: _Zone) -> _Real:
     )
 
 
+def _root_parts(zone: _Zone) -> list[tuple[str, ...]]:
+    """The components of the zone's roots, as written and as real paths: once each, since the two
+    are most often the same."""
+    written = [root.parts for root in zone.roots]
+    return list(dict.fromkeys(written + [Path(root).parts for root in _real(zone).roots]))
+
+
 def _walked_places(word: str, folder: str, zone: _Zone) -> frozenset[_Place]:
     """Where a word, read from `folder`, may lead (path_walk.places), `~` and variables expanded
     as `_resolve` expands them. Nothing for a word whose first component still has an expansion,
@@ -3164,19 +3171,20 @@ def _walks_by_alias(word: str, folder: str, zone: _Zone) -> bool:
     return any(place.by_process or place.in_proc for place in _walked_places(word, folder, zone))
 
 
-def _places_hit(places: Iterable[_Place], zone: _Zone, judged: str | None = None) -> bool:
+@functools.cache  # for one call, as `_real`: a word's places are judged again as a changed word
+def _places_hit(places: frozenset[_Place], zone: _Zone, judged: str | None = None) -> bool:
     """Whether a walked place is in the zone: one that still has a glob is matched as a glob, any
     other judged as a path (`_in_zone`). `judged` is a path the caller has judged already."""
     paths = {place.path for place in places} - {judged}
     if not paths:
         return False
-    roots = [root.parts for root in zone.roots] + [Path(root).parts for root in _real(zone).roots]
+    roots = _root_parts(zone)
     for path in filter(None, paths):
         if not GLOB_CHARS.intersection(path):
             if _in_zone(path, zone):
                 return True
             continue
-        parts = Path(path).parts  # a place is normal already
+        parts = (os.sep, *path[1:].split(os.sep))  # a place is absolute and normal already
         reaches = _parts_reach(parts, roots) or _parts_reach_sibling(parts, zone)
         if reaches and not _glob_in_own(path, os.sep, zone):
             return True
@@ -3282,9 +3290,17 @@ def _closed(pattern: str) -> str:
     return pattern
 
 
+@functools.lru_cache(maxsize=1024)  # one component is matched against thousands of names
+def _closed_readings(part: str) -> tuple[str, ...]:
+    return tuple(_closed(reading) for reading in _readings(part))
+
+
 def _matches(name: str, part: str) -> bool:
-    """Whether the glob component `part` matches `name` in one of its readings (`_readings`)."""
-    return any(fnmatch.fnmatchcase(name, _closed(reading)) for reading in _readings(part))
+    """Whether the glob component `part` matches `name` in one of its readings (`_readings`). One
+    with no glob character has only itself as a reading, and matches only that name."""
+    if GLOB_CHARS.isdisjoint(part):
+        return name == part
+    return any(fnmatch.fnmatchcase(name, reading) for reading in _closed_readings(part))
 
 
 def _glob_in_own(word: str, base: str, zone: _Zone) -> bool:
@@ -3415,10 +3431,11 @@ def _glob_reaches(word: str, cwd: str, roots: Sequence[tuple[str, ...]]) -> bool
 
 
 def _parts_reach(pattern: Sequence[str], roots: Iterable[tuple[str, ...]]) -> bool:
-    """`_glob_reaches` of a glob's components."""
+    """`_glob_reaches` of a glob's components, the last ones first: most paths differ from a root
+    there and share the start."""
     for root in roots:
         depth = min(len(pattern), len(root))
-        if all(_matches(root[i], pattern[i]) for i in range(depth)):
+        if all(_matches(root[i], pattern[i]) for i in reversed(range(depth))):
             return True
     return False
 
@@ -4915,7 +4932,7 @@ def _expanded_text_reaches(text: str, where: _Where, zone: _Zone, *, glob_text: 
     cwd, cwd_known = where.cwd, where.known
     if _names_token(text, zone.tokens) or _names_token(_unquoted(text), zone.tokens):
         return True
-    roots = [root.parts for root in zone.roots] + [Path(root).parts for root in _real(zone).roots]
+    roots = _root_parts(zone)
     words = _words_of(text)
     cwd_moves = (
         not cwd_known
@@ -8204,6 +8221,7 @@ def explain(
     unknown included, restricts it. `restricted` is the refusal a restricted session meets even
     when `role` is None, and `message` is the refusal this session meets."""
     _real.cache_clear()
+    _places_hit.cache_clear()
     call = _call(payload)
     reading = _read_store(call, store, now, use_approvals=use_approvals)
     rule = _restricted_refusal(call, store, ASSUMED_ROLE if role is None else role, now)

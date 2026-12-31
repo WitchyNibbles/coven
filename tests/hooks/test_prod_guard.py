@@ -11277,6 +11277,40 @@ def test_reading_a_negated_set_in_one_way_changes_no_match() -> None:
     assert differing == []
 
 
+def test_the_readings_of_a_pattern_are_worked_out_once_for_all_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pattern = "d[!a]7*"  # in no other test, so nothing is kept of it yet
+    worked_out: list[str] = []
+    readings = pg._readings
+    monkeypatch.setattr(pg, "_readings", lambda part: (worked_out.append(part), readings(part))[1])
+
+    found = [name for name in map("d{}".format, range(3_000)) if pg._matches(name, pattern)]
+
+    assert found[:2] == ["d17", "d27"]
+    assert worked_out == [pattern]
+
+
+def test_a_name_matches_a_component_as_fnmatch_reads_each_of_its_readings() -> None:
+    names = ("", "a", "aa", ".", "..", "a.", "$", "\\", "\\a", "!", "^", "-", "[", "]", "\n", "a\n")
+    patterns = (
+        "".join(chars)
+        for size in range(4)
+        for chars in itertools.product("[]!^-\\*?.$a\n", repeat=size)
+    )
+
+    differing = [
+        (name, pattern)
+        for pattern in patterns
+        for readings in [pg._readings(pattern)]
+        for name in names
+        if pg._matches(name, pattern)
+        != any(fnmatch.fnmatchcase(name, reading) for reading in readings)
+    ]
+
+    assert differing == []
+
+
 def test_a_missing_path_walk_module_blocks(run_hook: Run, store: Path, tmp_path: Path) -> None:
     lone = tmp_path / "lone"
     lone.mkdir()
@@ -11307,6 +11341,25 @@ def test_a_glob_over_thousands_of_folders_is_answered_quickly(
 
     assert done.code == (2 if to_home else 0)
     assert done.cpu < 2
+
+
+def test_a_folder_that_a_link_no_longer_names_is_free_at_the_next_call(
+    store: Path, neutral: Path
+) -> None:
+    link = home() / ".claude"
+    for name in ("first", "second"):
+        (neutral / name).mkdir()
+    (neutral / "alias").symlink_to(neutral / "first")
+    write = bash("rm -rf alias/*.md", cwd=str(neutral))
+
+    link.symlink_to(neutral / "first")
+    before = decide(write, store, "pm")
+    link.unlink()
+    link.symlink_to(neutral / "second")
+    after = decide(write, store, "pm")
+
+    assert before is not None
+    assert after is None
 
 
 # A process's folder written with an expansion that a split at braces and parentheses cuts apart.
