@@ -499,9 +499,11 @@ PYTHON = re.compile(r"python[\d.]*")
 LAUNCHER_COMMANDS = frozenset({"run", "exec", "tool", "develop", "x"})
 DIRECTORY_LAUNCHERS = frozenset({"direnv"})  # `direnv exec <dir> <program>`
 # A redirect, which may sit before a command's name (`>out claude`), and a bare redirect operator,
-# whose target is the next word (`> /dev/null claude`). `&>` reaches the head as `>`: `&` splits.
+# whose target is the next word (`> /dev/null claude`): `_due_after` and `_arguments` read it. It
+# matches malformed operators too, so that no program after one is missed; `_TextMap.program` has its
+# own, READ_PAST_OPERATOR. `&>` reaches the head as `>`: `&` splits.
 REDIRECT = re.compile(r"\d*(?:<|>|&>)")
-REDIRECT_OPERATOR = re.compile(r"\d*(?:[<>]{1,3}[&|]?|&>{1,2})")
+REDIRECT_OPERATOR = re.compile(r"\d*(?:<<-|[<>]{1,3}[&|]?|&>{1,2})")
 # A redirect's operator with the digits that belong to it (`0<`, not the 2 of `a2>`), in the parts
 # `_redirects_apart` writes it from. The `&` and `|` around it end no command.
 REDIRECT_PARTS = re.compile(r"((?<!\S)\d+)?(?:&(?=>))?([<>]+)[&|]?")
@@ -1030,7 +1032,7 @@ BEFORE_SHELL_TEXT_LIMIT = 200  # characters looked at for one
 SHELL_WORD = re.compile(rf"(?<![^\s/;&|()`'\"\\]){SHELL_NAMES}(?![^\s;&|)`'\"])")
 # What may stand before a command's program, and the rest of such a word: an assignment, a redirect.
 ASSIGNED = re.compile(r"[A-Za-z_]\w*(?:\[[^\]\s]*\])?\+?=")
-REDIRECT_OPERATOR = re.compile(r"\d*(?:<<[<-]?|<[>&]?|>[>&|]?|&>>?)[ \t]*")
+READ_PAST_OPERATOR = re.compile(r"\d*(?:<<[<-]?|<[>&]?|>[>&|]?|&>>?)[ \t]*")
 WORD_BLANKS = re.compile(r"(?:[ \t]|\\\n)*")
 REST_OF_WORD = re.compile(
     r"(?:'[^']*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`|\$\{[^}\n]{0,200}\}|\\.|[^\s;&|()<>'\"`\\])*",
@@ -5699,7 +5701,7 @@ class _TextMap:
             while True:
                 blanks = WORD_BLANKS.match(self.text, at)
                 at = blanks.end() if blanks else at
-                if redirect := REDIRECT_OPERATOR.match(self.text, at):
+                if redirect := READ_PAST_OPERATOR.match(self.text, at):
                     at = self._word_end(redirect.end())
                 elif ASSIGNED.match(self.text, at):
                     at = self._word_end(at)

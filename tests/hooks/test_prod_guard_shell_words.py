@@ -1451,3 +1451,23 @@ def test_a_text_with_many_cds_ends_in_an_answer_in_time(
     with cpu_clock() as clock:
         pg._zone_rule(call, store, "pm", NOW)
     assert clock.seconds < 20  # the hook's shipped DEADLINE
+
+
+# A redirect's operator alone before a program: the word after it is its file, and the program comes
+# next. The guard refuses the malformed ones too: it does not rely on a shell to do so.
+OPERATORS_BEFORE_A_PROGRAM = {
+    "heredoc-tabs": "<<-",
+    "write-and-read": "><",
+    "write-three": ">>>",
+    "read-and-write": "<<>",
+}
+
+
+@pytest.mark.parametrize("program", ["claude -p hi", "codex exec hi", "coven setup"])
+@pytest.mark.parametrize(
+    "operator", OPERATORS_BEFORE_A_PROGRAM.values(), ids=OPERATORS_BEFORE_A_PROGRAM
+)
+def test_a_redirect_hides_no_program_after_its_file(
+    refusal: Refusal, operator: str, program: str
+) -> None:
+    assert refusal(f"{operator} f {program}")
