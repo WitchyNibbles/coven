@@ -200,10 +200,14 @@ Codex copy, `tests/hooks/test_prod_guard_shell_words.py`.
   refused for `me/.claude/skills/y`, `a/b/.claude`, `./me/.claude/x`, `me/.clau*/x`, `me/.claude.json`,
   `me/.claude/settings.json`, `me/coven-memory/user/a.md`, `me/.config/coven/config.json`,
   `me/.codex/config.toml`. Allowed: the reading twin `cat me/.claude/skills/y`, `tee me/*/x`,
-  `tee me/.claude-notes/x`, `tee me/claude/x`, and the `HARMLESS` rows.
+  `tee me/.claude-notes/x`, `tee me/claude/x`, and the `HARMLESS` rows, with two new ones: `value-worktree`
+  (`cd $X; PY=/srv/app/.claude/worktrees/a/.venv/bin/python; $PY -m pytest`) and `value-variable`
+  (`cd $X; CLAUDE_CONFIG_DIR=$D/home/.claude python3 a.py`). Refused too: `dd if=/tmp/a of=me/.claude/skills/y`.
 - [ ] **Step 2: `_may_hold_zone`** counts, for a zone with `writes_inside`, every component after the first
   that names one of the zone's roots by its last name (or a sibling of one of its files), by the matching
-  the first one gets. A component with no literal character does not count.
+  the first one gets. A component with no literal character does not count. A word whose value (the word, or
+  what stands after `name=` or `--name=`) starts with `/`, `~`, `$` or a backtick is no relative path: it is
+  read as today, because other rules judge it by its own place.
 - [ ] **Step 3: Failing tests for the link.** The made-up home holds `work-link`, a link to a folder outside
   it, and `/tmp`-side `hh`, a link to a folder in the home. Refused, for `tee`, `rm -rf`, `cp /tmp/a` and
   `echo x >`: `cd ~/work-link/..; W .claude/skills/y`, `cd ~/work-link; cd ..; W .claude/skills/y`,
