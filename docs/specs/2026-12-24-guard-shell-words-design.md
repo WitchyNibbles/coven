@@ -18,7 +18,8 @@ the two shells do not read every word alike. Four gaps, all found by judging tex
 
 ## What changes
 
-Rules 1 to 4 hold in a role session only. Every rule only adds refusals.
+Rules 1 to 4 hold in a role session only. Every rule only adds refusals,
+with the one exception under "How it is checked".
 
 1. **A word that bash and zsh read differently, where a file is written, is refused.** Such a word:
    - has an unquoted parenthesis that opens no command, no array and no function, or a zsh number
@@ -89,7 +90,9 @@ OpenCode's guard and the Codex gate keep their listed gaps: they are not part of
 
 - Tests first: the harmless table, then each refused shape × write form × protected place, on made-up homes.
 - The verdict corpus gets one row per class and its harmless twins. No verdict moves towards allow, for
-  rule 5 in the four hooks that use the scanner.
+  rule 5 in the four hooks that use the scanner. One exception, in the push check: a text in double
+  quotes that only prints a process number and a parenthesis is no longer refused, as nothing in it
+  runs.
 - A comparison on 9,828 real commands, before and after, counts only. More than a handful of harmless ones
   newly refused by rule 3: the list goes to the GM before the work goes on.
 - The same rows on the released 0.4.0, for the report.

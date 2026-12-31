@@ -458,11 +458,14 @@ stay.
 - Slice 3b: the production guard and the OpenCode server guard read only a pipe as the feed of a
   compound command, and neither reads what a shell inside an output process substitution is fed.
   Slice 3a took on the pipe alone (rule 1); the other feeds need the one shell tree. The push check
-  for project managers does read them: a shell, `source`, `eval` or an unknown command that is
-  handed text by a here-string, a pipe, a coprocess, a file or a process substitution, itself or
-  through the group, loop or `exec` around it, is refused when that text, or the command for a pipe
-  or a file, names git, gh or a push. It does not follow the input of a function the command
-  defines, or of a shell inside another command's substitution.
+  for project managers reads more: a shell or `source` that is handed a process substitution, itself
+  or through the group or loop around it, is refused when the command names git, gh or a push. The
+  text of a here-string is judged as commands of its own. It does not follow every way a shell is
+  fed: a file that reaches it through what stands around it, the input of a function the command
+  defines, a shell inside another command's substitution, and a shell or a start-up file behind a
+  word the check does not know still pass. It also refuses some harmless lines: a loop that runs a
+  script on the files a git command lists, or a script that is given a git command's output as a
+  file. Run the git command in its own call, and name the files in the next.
 - Slice 3b: each guard still builds its own shell tree and its own Moves analysis (what a command
   writes, where it runs). The guards can still disagree on a command that none of the shared
   pieces covers.
