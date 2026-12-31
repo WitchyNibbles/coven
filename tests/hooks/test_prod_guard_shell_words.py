@@ -696,6 +696,8 @@ def test_a_write_right_behind_a_header_is_refused(
         "for f do touch /tmp/a(b); done",
         "for f { touch /tmp/a(b) }",
         "fordo cat /tmp/a(b)",
+        "time if [[ a ]] touch /tmp/a(b)",
+        "time -p for f do touch /tmp/a(b); done",
         "select f do touch /tmp/a(b); done",
         "case $x { (a) touch /tmp/a(b) ;; }",
     ],
@@ -727,6 +729,7 @@ def test_a_script_for_a_shell_right_behind_a_header_is_read(
         "sudo \"bash\" -c 'rm -rf /tmp/a(b)'",
         "\\bash -c 'rm -rf /tmp/a(b)'",
         "x=`bash <<'E'\nrm -rf /tmp/a(b)\nE\n`",
+        "for f (a b)bash -c 'rm -rf /tmp/a(b)'",
     ],
 )
 def test_the_text_of_a_shell_is_read_wherever_the_shell_stands(
@@ -739,7 +742,8 @@ def test_the_text_of_a_shell_is_read_wherever_the_shell_stands(
 @pytest.mark.parametrize(
     "command",
     [
-        *(f"{header} {{ ls; }}" for header in HEADERS.values() if "case" not in header),
+        # `i<(2+1)` may be a process: refused where the text is not followed
+        *(f"{h} {{ ls; }}" for h in HEADERS.values() if "case" not in h and "<(" not in h),
         "[[ a &&\n $b == (c|d) ||\n $e =~ ^(f)$\n]] && ls",
         "[[ $a == (b|c)\n && $d == (e|f) ]]; ls",
         "[[ $a == (b|c) ]]>/tmp/o",
@@ -750,6 +754,51 @@ def test_the_text_of_a_shell_is_read_wherever_the_shell_stands(
 )
 def test_a_header_alone_is_allowed(refusal: Refusal, command: str, opening: str) -> None:
     assert refusal(opening + command) is None
+
+
+# What runs commands inside a word, and what exempts its words: `{s}` is one of the first.
+SUBSTITUTIONS = {"dollar": "$({c})", "backticks": "`{c}`", "input": "<({c})", "output": ">({c})"}
+EXEMPT = {
+    "test": "[[ -n {s} ]]",
+    "test-second": "[[ a && $b == {s} ]] && ls",
+    "test-pattern": "[[ $a == (b|c) && -n {s} ]]",
+    "arithmetic": "(( {s} ))",
+    "arithmetic-value": "echo $(( {s} ))",
+    "arithmetic-group": "(( (1 + 2) * {s} ))",
+    "loop": "for f in {s}; do ls; done",
+    "loop-select": "select f in a {s}; do ls; done",
+    "loop-short": "for f ({s}) ls",
+    "loop-counted": "for ((i={s}; i<9; i++)); do ls; done",
+}
+
+
+@pytest.mark.parametrize("opening", ["", *OPENINGS.values()], ids=["followed", *OPENINGS])
+@pytest.mark.parametrize("substitution", SUBSTITUTIONS.values(), ids=SUBSTITUTIONS)
+@pytest.mark.parametrize("exempt", EXEMPT.values(), ids=EXEMPT)
+def test_a_command_inside_what_exempts_its_words_is_refused(
+    refusal: Refusal, exempt: str, substitution: str, opening: str
+) -> None:
+    run = substitution.replace("{c}", "touch /tmp/a(b)")
+    assert refusal(opening + exempt.replace("{s}", run)) is not None
+
+
+@pytest.mark.parametrize("opening", OPENINGS.values(), ids=OPENINGS)
+@pytest.mark.parametrize("substitution", SUBSTITUTIONS.values(), ids=SUBSTITUTIONS)
+@pytest.mark.parametrize(
+    "exempt",
+    [
+        "[[ {s} == (a|b) ]]",
+        "[[ $a == (a|b) && {s} ]]",
+        "(( {s} + 2 * (1 + 2) ))",
+        "for f in {s} *(N); do ls; done",
+        "for f in *(N) {s}; do ls; done",
+    ],
+)
+def test_what_holds_commands_exempts_nothing_in_a_text_that_is_not_followed(
+    refusal: Refusal, exempt: str, substitution: str, opening: str
+) -> None:
+    """Every reader of such a text has this one rule, so that no two of them differ."""
+    assert refusal(opening + exempt.replace("{s}", substitution.replace("{c}", "ls"))) is not None
 
 
 # Ordinary commands after a `$'...'`, which the guard does not follow: allowed as before.
@@ -797,6 +846,8 @@ STILL_ALLOWED = {
     "no-word-case": "case $x in (a|b) ls;; esac",
     "test": "[[ $x =~ ^(a|b)$ ]] && rm /tmp/x",
     "test-second": "[[ -n $x && $x =~ ^(a|b)$ ]] && rm /tmp/x",
+    "test-ends-a-string": "bash -c '[[ $1 =~ ^(a|b)$ ]]'",
+    "test-ends-backticks": "x=`[[ $1 =~ ^(a|b)$ ]]`",
     "arithmetic": "(( x = (1 + 2) * 3 )); rm /tmp/x",
     "arithmetic-value": "echo $((2 * (1 + 2))) > /tmp/x",
     "arithmetic-first": "echo $(( (1 + 2) * 2 )) > /tmp/x",
@@ -898,8 +949,13 @@ def test_a_crowded_text_ends_in_an_answer_in_time(store: Path, crowd: str, befor
     assert time.process_time() - started < 1.0
 
 
-def test_thousands_of_parentheses_end_in_an_answer_in_time(store: Path) -> None:
-    call = pg._call(bash("rm -f " + "(" * 4000 + ")" * 4000))
+@pytest.mark.parametrize(
+    "command",
+    ["rm -f " + "(" * 4000 + ")" * 4000, "\n" * 30_000 + "ls (x)", "time " * 6000 + "ls (x)"],
+    ids=["parentheses", "empty-lines", "timed"],
+)
+def test_thousands_of_the_same_end_in_an_answer_in_time(store: Path, command: str) -> None:
+    call = pg._call(bash(command))
     started = time.process_time()
     pg._unread_word_rule(call, store, "pm", NOW)
     assert time.process_time() - started < 1.0

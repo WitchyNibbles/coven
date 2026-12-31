@@ -970,6 +970,7 @@ MAY_READ_APART = re.compile(rf"\(|{NUMBER_RANGE.pattern}|{HOME_NAME.pattern}")
 BEFORE_SUBSHELL = re.compile(
     r"(?:\s|\\\n|(?:do|then|else|elif|if|while|until|!|\{|coproc|time(?:[ \t]+-p)?)(?=[\s\\(]))*"
 )
+TIME_WORD = re.compile(r"time[ \t]+(?:-p[ \t]+)?")
 NAMED_FUNCTION = re.compile(r"\s*function[ \t]+[^\s()]+\s*")
 EMPTY_GROUP = re.compile(r"\(\s*\)")
 ARRAY_NAME = re.compile(r"[A-Za-z_]\w*(?:\[.*\])?\+?=", re.DOTALL)
@@ -992,6 +993,8 @@ BEFORE_TEST_LINE = ("&&", "||", "[[", "!", "(")
 AFTER_TEST_LINE = ("&&", "||", "]]", ")")
 # The first words of a header that takes a pattern and writes no file: a loop's or a `case`'s.
 PATTERN_HEADS = frozenset({"for", "select", "case"})
+# What runs commands inside a word.
+RUN_IN_A_WORD = ("$(", "`", "<(", ">(")
 # A program after what `_wrapper_end` reads past as a plain assignment, and a word's plain characters.
 PROGRAM_WORD = re.compile(rf"\s*(?:{READ_ENVIRONMENT.pattern}[ \t]+)*(?P<name>[^\s;&|()<>]+)")
 WORD_RUN = re.compile(r"[^\s;&|()<>]+")
@@ -1003,10 +1006,10 @@ WRITING_READERS = frozenset({"tee", "cp"})
 SHELL_NAMES = "(?:ba|da|z|k)?sh"
 FED_SHELLS = SHELL_STRING_RUNNERS | {"ksh"}
 BEFORE_SHELL_TEXT = re.compile(
-    rf"(?:^|[\s/;&|(`'\"\\]){SHELL_NAMES}['\"]?(?:[ \t]+(?:-o[ \t]+\w+|--?[\w-]+))*[ \t]+-\w*c[ \t]*\Z"
+    rf"(?:^|[\s/;&|()`'\"\\]){SHELL_NAMES}['\"]?(?:[ \t]+(?:-o[ \t]+\w+|--?[\w-]+))*[ \t]+-\w*c[ \t]*\Z"
 )
 BEFORE_SHELL_TEXT_LIMIT = 200  # characters looked at for one
-SHELL_WORD = re.compile(rf"(?<![^\s/;&|(`'\"\\]){SHELL_NAMES}(?![^\s;&|)`'\"])")
+SHELL_WORD = re.compile(rf"(?<![^\s/;&|()`'\"\\]){SHELL_NAMES}(?![^\s;&|)`'\"])")
 # What may stand before a command's program, and the rest of such a word: an assignment, a redirect.
 ASSIGNED = re.compile(r"[A-Za-z_]\w*(?:\[[^\]\s]*\])?\+?=")
 REDIRECT_OPERATOR = re.compile(r"\d*(?:<<[<-]?|<[>&]?|>[>&|]?|&>>?)[ \t]*")
@@ -5448,10 +5451,12 @@ def _test_goes_on(text: str, line_end: int) -> bool:
 
 class _TextMap:
     """What `_Words` and the heredocs of one text look up in it, each found once: a long text may
-    ask thousands of times."""
+    ask thousands of times. In a text that is not `followed`, a test, arithmetic or a loop's words
+    exempt nothing when commands may run inside them."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, followed: bool = False) -> None:
         self.text = text
+        self._followed = followed
         self._test_stop = 0
         self._programs: dict[int, tuple[int, str]] = {}
 
@@ -5467,9 +5472,13 @@ class _TextMap:
                 found[opened.pop()] = each.start()
         return found
 
+    def exempts(self, start: int, end: int) -> bool:
+        """Whether the test, arithmetic or loop header from `start` to `end` exempts its words."""
+        return self._followed or all(self.text.find(each, start, end) < 0 for each in RUN_IN_A_WORD)
+
     def arithmetic_end(self, at: int) -> int:
-        """Where the `((...))` ends whose second parenthesis stands at `at`; 0 when these are two
-        subshells, or may be: a quote or a separator in them."""
+        """Where the `((...))` ends whose second parenthesis stands at `at`; 0 when it exempts
+        nothing, or these are two subshells, or may be: a quote or a separator in them."""
         close = self.closes.get(at, 0)
         if (
             at == 0
@@ -5479,15 +5488,16 @@ class _TextMap:
         ):
             return 0
         holds = any(self.text.find(char, at, close) >= 0 for char in "\"'`\\;\n")
-        return 0 if holds else close + 1
+        return 0 if holds or not self.exempts(at, close) else close + 1
 
     def test_end(self, at: int) -> int:
-        """Where the test at `at` ends in a text without quotes; `at` when nothing closes it."""
+        """Where the test at `at` ends in a text without quotes; `at` when nothing closes it or it
+        exempts nothing."""
         if at < self._test_stop:  # a test before it met no `]]` up to there
             return at
         for found in TEST_STOP.finditer(self.text, at + 2):
             if found[0] == "]]":
-                return found.end()
+                return found.end() if self.exempts(at, found.start()) else at
             if found[0] in ";&" or not _test_goes_on(self.text, found.start()):
                 self._test_stop = found.start()
                 return at
@@ -5574,8 +5584,9 @@ class _Words:
     the word start, also inside a subshell that `_Level.starts` does not follow, and the words that
     bash and zsh read differently (`apart`). A test and arithmetic hold none."""
 
-    def __init__(self, found: _TextMap, at: int) -> None:
+    def __init__(self, found: _TextMap, at: int, end: int) -> None:
         self._map = found
+        self._end = end  # of the text, wherever its quote or backtick closes it
         self._text = found.text
         self.apart: list[_Apart] = []
         self.command = self._word = at
@@ -5589,7 +5600,10 @@ class _Words:
         return bool(self._groups) and self._groups[-1] != HOLDS_COMMANDS
 
     def _program(self) -> int:
-        return _program_start(self._text, self.command)
+        program = _program_start(self._text, self.command)
+        while timed := TIME_WORD.match(self._text, program):
+            program = _program_start(self._text, timed.end())
+        return program
 
     def start(self, at: int) -> None:
         """A command starts at `at`."""
@@ -5624,7 +5638,8 @@ class _Words:
             return
         while self._in_test and (close := self._test_close(at, end)):
             at = close
-            self._held.clear()
+            if self._map.exempts(self.command, at):
+                self._held.clear()
             self.start(at)
             self.enter()
         if "~" in self._text[at:end]:
@@ -5639,7 +5654,8 @@ class _Words:
         """Where the test ends in the plain characters from `at` to `end`; 0 when it goes on."""
         start = self._text.find("]]", at, end)
         while start >= 0:
-            if self._starts_word(start, at) and TEST_CLOSE.match(self._text, start):
+            closes = start + 2 == self._end or TEST_CLOSE.match(self._text, start)
+            if closes and self._starts_word(start, at):
                 return start + 2
             start = self._text.find("]]", start + 1, end)
         return 0
@@ -5784,10 +5800,10 @@ class _LiveCode:
 
     On the way it notes the words that bash and zsh read differently (`apart`)."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, followed: bool = True) -> None:
         self._text = text
         self._starts: list[tuple[int, int]] = []  # each with where the text it stands in ends
-        self._map = _TextMap(text)
+        self._map = _TextMap(text, followed=followed)
         self._apart: list[_Apart] = []
         self._texts: list[str] = []
 
@@ -5825,7 +5841,7 @@ class _LiveCode:
         """Read code from `at` up to `end`, or to the `)` that `closes` a `$(`; gives where it ends.
         `within` is where its text ends when that is known only up to `end`."""
         start = at
-        level = _Level([at], _Words(self._map, at))
+        level = _Level([at], _Words(self._map, at, end))
         while at < end:
             self._command_start(at, end, level)
             char = self._text[at]
@@ -6187,6 +6203,8 @@ class _Unfollowed:
         self.texts: list[str] = []  # what a shell reads in it as a text of its own
         self._bodies: list[tuple[int, int]] = []  # unquoted: each searched on its own
         self._code = OPAQUE.sub(self._opaque, self._without_heredocs())
+        self._plain = _TextMap(self._code)
+        self._loop = -1, False  # the last loop asked for, and whether it exempts its words
 
     def _without_heredocs(self) -> str:
         """The text with its heredocs blanked, operator and body: a quote in one pairs with none
@@ -6236,7 +6254,8 @@ class _Unfollowed:
     def word(self) -> str | None:
         """The first word in it that bash and zsh may read differently, wherever it stands but in
         a test, arithmetic, or the header of a loop or a `case` (PATTERN_HEADS)."""
-        read = None if FULL_BRACES.search(self._code) else _LiveCode(self._code).apart()
+        braces = FULL_BRACES.search(self._code)
+        read = None if braces else _LiveCode(self._code, followed=False).apart()
         if read is None:
             found = [(0, self._code, _first_apart(self._code))]
         else:
@@ -6254,8 +6273,19 @@ class _Unfollowed:
 
     def _in_a_header(self, place: _Apart) -> bool:
         head = PROGRAM_WORD.match(self._code, _program_start(self._code, place.command))
-        written = _target_operator(self._code, place.command, place.word) == ">"
-        return not written and head is not None and head["name"] in PATTERN_HEADS
+        if head is None or head["name"] not in PATTERN_HEADS:
+            return False
+        if _target_operator(self._code, place.command, place.word) == ">":
+            return False
+        return head["name"] == "case" or self._loop_exempts(place)
+
+    def _loop_exempts(self, place: _Apart) -> bool:
+        """Whether the loop that `place` stands in the header of exempts its words, found once."""
+        if self._loop[0] != place.command:
+            ends = (self._code.find(each, place.end) for each in ";\n")
+            end = min((each for each in ends if each >= 0), default=len(self._code))
+            self._loop = place.command, self._plain.exempts(place.command, end)
+        return self._loop[1]
 
 
 def _first_apart(code: str) -> int | None:
