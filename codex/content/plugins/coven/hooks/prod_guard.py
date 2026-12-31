@@ -77,7 +77,11 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   other files (`_through_alias`); the variable of a `for` loop over literal words is written as
   each word in turn (`_literal_loops`). After a `cd` every word left is read from its folder
   (`_names_inside`), and a `cd` the scanner cannot follow is read from the text
-  (`_written_cds_clear`). `~/.claude.json`'s siblings (`.backup`) are in the folder's zone.
+  (`_written_cds_clear`). A `cd` over a link and back up with `..` is read both by the real folder
+  and by the names, as the shell goes (`_Folders`). After a `cd` to a folder the text does not tell
+  (`cd $X`, `cd -`), or by a word bash and zsh read differently (`cd a(b)`), a relative path counts
+  when any component of it may be the folder (`_may_hold_zone`). `~/.claude.json`'s siblings
+  (`.backup`) are in the folder's zone.
   `cd ~/.claude && ls skills` runs, `cd ~/.claude && rm -rf skills` does not. A restricted session may write in its own scratch folders there
   (`_with_own`): its job folder, the hook's own CLAUDE_JOB_DIR right under `jobs/`, and its session
   folder beside the payload's transcript, but not that one's `subagents/`, nor the folders
@@ -820,6 +824,8 @@ UNPINNED_EXPANSION = re.compile(r"\$|`|\{[^{}]*(?:,|\.\.)[^{}]*\}")
 EXPANSION_TEXT = re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$\w+|\$.|[{},]")
 # A written word's leading current folder, which the guard knows where the text's `cd`s go.
 CURRENT_FOLDER = re.compile(r"^(?:\$PWD|\$\{PWD\}|~\+)(?=/|$)")
+# A word, or the value after its `name=` or `--name=`, that does not start in the current folder.
+NOT_RELATIVE = re.compile(r"(?:(?:--)?[\w-]+=)?[/~$`]")
 # Folders whose paths stand for others (`/proc/self/cwd`, `/dev/fd/3`, `/dev/stdin`), and the
 # files of /dev a write may still go to: a stream or the terminal. The rest of /dev names no file
 # a write could reach the zone by: `/dev/shm` is a folder like /tmp, `/dev/tcp/HOST/PORT` a socket.
@@ -1568,6 +1574,18 @@ def _resolve(text: str, cwd: str) -> str | None:
     if "\0" in text:
         return None
     return os.path.realpath(os.path.join(cwd, os.path.expandvars(os.path.expanduser(text))))
+
+
+def _by_name(text: str, cwd: str) -> str | None:
+    """`text` as `_resolve` reads it, but for the links: a `..` drops the name before it, as in a
+    shell's `cd`."""
+    if "\0" in text:
+        return None
+    return os.path.normpath(os.path.join(cwd, os.path.expandvars(os.path.expanduser(text))))
+
+
+# How a path is read from a folder: `_resolve` or `_by_name`.
+type _Lead = Callable[[str, str], str | None]
 
 
 def _inside(path: str | None, root: str) -> bool:
@@ -4227,7 +4245,8 @@ class _Step(NamedTuple):
     themselves (`replaced`), the links it makes (`links`), all its words, and whether it moves the
     session to another folder (`folder` is where, None when that cannot be told). `bare` is
     whether its text held no quote or backslash, so that a word that reads as a redirect is one
-    (`'>x'` is a name)."""
+    (`'>x'` is a name). `unread` is whether `folder` may be another one than the shell's
+    (`_unread_cd`)."""
 
     targets: list[str]
     moves: bool = False
@@ -4236,9 +4255,10 @@ class _Step(NamedTuple):
     links: tuple[str, ...] = ()
     words: tuple[str, ...] = ()
     bare: bool = True
+    unread: bool = False
 
 
-def _step(words: Sequence[str], *, bare: bool = True) -> _Step:
+def _step(words: Sequence[str], *, bare: bool = True, cut: bool = False) -> _Step:
     targets = _redirect_targets(words)
     replaced: list[str] = []
     links: list[str] = []
@@ -4253,22 +4273,41 @@ def _step(words: Sequence[str], *, bare: bool = True) -> _Step:
     first = _basename(words[0]) if words else ""
     if first in CHANGE_DIR:
         operands = _cd_operands(found)
-        return found._replace(moves=True, folder=operands[0] if operands else "~")
+        return found._replace(
+            moves=True,
+            folder=operands[0] if operands else "~",
+            unread=cut or _unread_cd(words[1:]),
+        )
     # `popd`, or a `cd` further in (`(cd x; ...)`, `env -C`): the folder is not followed.
     return found._replace(moves=first == "popd" or bool(CHANGE_DIR.intersection(words)))
+
+
+def _unread_cd(words: Sequence[str]) -> bool:
+    """Whether bash and zsh read a word of a `cd` differently (`_unread_word`), by a number range or
+    a `~name` the machine does not know. One with a parenthesis is cut there (`_write_targets`)."""
+    homes = (HOME_NAME.match(word) for word in words)
+    return any(home and _unknown_home(home[1]) for home in homes) or any(
+        NUMBER_RANGE.search(word) for word in words
+    )
 
 
 def _write_targets(text: str) -> list[_Step]:
     """The simple commands of a text, in order, with what each changes or replaces: the operands
     of rm, mv, ln, chmod and the like, the destination of cp, install and rsync, the folder tar
-    and unzip unpack into, a redirect's file, and what tee writes. A copy's source is only read."""
-    return [
-        _step(
-            _split_env_strings(_unquoted(segment).split()),
-            bare=not QUOTE_MARKS.intersection(segment),
+    and unzip unpack into, a redirect's file, and what tee writes. A copy's source is only read.
+    One that a parenthesis or a backtick ends may go on after it (`cd a(b)/c`)."""
+    steps: list[_Step] = []
+    end = -1
+    for segment in COMMAND_SPLIT.split(text):
+        end += 1 + len(segment)
+        steps.append(
+            _step(
+                _split_env_strings(_unquoted(segment).split()),
+                bare=not QUOTE_MARKS.intersection(segment),
+                cut=text.startswith(("(", "`"), end),
+            )
         )
-        for segment in COMMAND_SPLIT.split(text)
-    ]
+    return steps
 
 
 def _is_root_or_parent(path: str, zone: _Zone) -> bool:
@@ -4300,14 +4339,22 @@ def _holder_names(zone: _Zone) -> set[str]:
 def _may_hold_zone(target: str, zone: _Zone) -> bool:
     """Whether a relative operand, after a `cd` to somewhere unknown, can be a folder that holds
     the zone: `.`, `..`, or a name or glob that can stand for one of its holders (`.claude`,
-    `.c*`, `.*`), not a bare `*`."""
+    `.c*`, `.*`), not a bare `*`. For a zone with `writes_inside` also one with a root's name
+    further in (`me/.claude/x`), but for a value that is not relative (NOT_RELATIVE:
+    `PY=/srv/app/.claude/x`), which is judged by its own place."""
     parts = [part for part in target.split("/") if part not in ("", ".", "..")]
-    if not parts:
+    if not parts or _may_be_one_of(_holder_names(zone), parts[0], zone):
         return True
-    names = _holder_names(zone)
-    if _has_no_literal(parts[0]):
+    if not zone.writes_inside or NOT_RELATIVE.match(target):
         return False
-    return _matches_any(names, parts[0]) or _names_sibling(parts[0], zone)
+    roots = {root.name for root in zone.roots}
+    return any(_may_be_one_of(roots, part, zone) for part in parts[1:])
+
+
+def _may_be_one_of(names: Iterable[str], part: str, zone: _Zone) -> bool:
+    """Whether a relative component, not a bare `*`, can be one of the names or a sibling of a zone
+    file (`_names_sibling`)."""
+    return not _has_no_literal(part) and (_matches_any(names, part) or _names_sibling(part, zone))
 
 
 def _names_sibling(part: str, zone: _Zone) -> bool:
@@ -4320,20 +4367,53 @@ def _names_sibling(part: str, zone: _Zone) -> bool:
     )
 
 
+class _Folders(NamedTuple):
+    """The folder a text's `cd`s lead to (None: unknown) in two readings: `real` follows each link,
+    `named` goes by the names, as a shell does (`cd link/..` is where the link is). `places` are the
+    folders to judge a command from: both, or one when they are one place. After a `cd` the guard
+    cannot read (`_Step.unread`) the second is unknown. An unknown `real` leaves both unknown."""
+
+    real: str | None
+    named: str | None
+    places: tuple[str | None, ...]
+
+    def after(
+        self, step: _Step, follow: Callable[[str | None, str | None, _Lead], str | None]
+    ) -> "_Folders":
+        """The folders after a `cd` step, by `_after_cd` or `_after_pinned_cd`."""
+        real = follow(self.real, step.folder, _resolve)
+        if real is None:
+            return UNKNOWN_FOLDERS
+        named = None if step.unread else follow(self.named, step.folder, _by_name)
+        # only a `..` parts the two, and `realpath` costs time with the depth of the folder
+        parts = len(self.places) > 1 or UP_PATH.search(step.folder or "") is not None
+        one_place = named is not None and (not parts or os.path.realpath(named) == real)
+        return _Folders(real, named, (real,) if one_place else (real, named))
+
+
+UNKNOWN_FOLDERS = _Folders(None, None, (None,))
+
+
+def _starting(cwd: str) -> _Folders:
+    return _Folders(cwd, cwd, (cwd,))
+
+
 def _changes_zone_holder(text: str, cwd: str, zone: _Zone) -> bool:
     """Whether something in the text changes or replaces a root of the zone or a folder holding
     one, or for a zone with `writes_inside` names a path inside it (`_names_inside`) or writes a
     word the guard cannot pin that may name it (`_writes_unpinned`). The folder a relative word
-    is read from follows the `cd`s of the text; after one that cannot be followed (`cd "$X"`,
-    `cd -`), a relative operand counts when it can name a holder. Where the walk of the `cd`s
-    ends elsewhere (`_walked_cd`), each step is judged from there too, and for a zone with
-    `writes_inside` a relative word written in a folder reached by a process's own link counts."""
-    current: str | None = cwd
+    is read from follows the `cd`s of the text in two readings (`_Folders`); after one that cannot
+    be followed (`cd "$X"`, `cd -`), a relative operand counts when it can name a holder. Where the
+    walk of the `cd`s ends elsewhere (`_walked_cd`), each step is judged from there too, and for a
+    zone with `writes_inside` a relative word written in a folder reached by a process's own link
+    counts."""
+    follow = _after_pinned_cd if zone.writes_inside else _after_cd
+    folders = _starting(cwd)
     walked = _Walked(cwd)
     for step in _write_targets(text):
-        if _step_reaches(step, current, zone):
+        if any(_step_reaches(step, folder, zone) for folder in folders.places):
             return True
-        elsewhere = zone.walks and walked != _Walked(current)
+        elsewhere = zone.walks and walked != _Walked(folders.real)
         if elsewhere and (
             _step_reaches(walked.step(step), walked.folder, zone)
             or _reaches_ahead(step, walked, zone)
@@ -4342,7 +4422,7 @@ def _changes_zone_holder(text: str, cwd: str, zone: _Zone) -> bool:
         if zone.writes_inside and walked.by_process and _writes_relative([step]):
             return True
         if step.moves:
-            current = (_after_pinned_cd if zone.writes_inside else _after_cd)(current, step.folder)
+            folders = folders.after(step, follow)
             walked = _walked_cd(walked, step.folder, zone)
     return zone.writes_inside and _writes_unpinned(text, cwd, zone)
 
@@ -4448,19 +4528,31 @@ def _writes_unpinned(text: str, cwd: str, zone: _Zone) -> bool:
 
 def _steps_write_unpinned(steps: Sequence[_Step], cwd: str, zone: _Zone) -> bool:
     """`_writes_unpinned` of the simple commands of a text, which starts in the folder `cwd`."""
-    current: str | None = cwd
+    folders = _starting(cwd)
     for index, step in enumerate(steps):
-        if any(_unpinned_word(word, current, zone) for word in _step_writes(step)):
+        if any(
+            _unpinned_word(word, current, zone)
+            for current in folders.places
+            for word in _step_writes(step)
+        ):
             return True
         if step.moves:
-            folder = _pinned(step.folder, current) if step.folder is not None else None
-            later = _writes_files(steps[index + 1 :])
-            if folder and not _followed(folder) and later and _may_name_zone(folder, current, zone):
+            if any(_unpinned_cd(step, current, zone) for current in folders.places) and (
+                _writes_files(steps[index + 1 :])
+            ):
                 return True
             if _swaps_folder(step) and _writes_relative(steps[index + 1 :]):
                 return True
-            current = _after_pinned_cd(current, step.folder)
+            folders = folders.after(step, _after_pinned_cd)
     return False
+
+
+def _unpinned_cd(step: _Step, current: str | None, zone: _Zone) -> bool:
+    """Whether a `cd` step goes to a folder the guard does not follow that may name the zone."""
+    if not step.folder:
+        return False
+    folder = _pinned(step.folder, current)
+    return not _followed(folder) and _may_name_zone(folder, current, zone)
 
 
 def _swaps_folder(step: _Step) -> bool:
@@ -4650,13 +4742,13 @@ def _followed(word: str) -> bool:
     return _brace_members(word) == [word]
 
 
-def _after_pinned_cd(current: str | None, folder: str | None) -> str | None:
+def _after_pinned_cd(current: str | None, folder: str | None, lead: _Lead = _resolve) -> str | None:
     """Where the session is after `cd folder` (`_after_cd`) with its leading current folder
     written out (`_pinned`); None when the guard does not follow the folder (`_followed`)."""
     if folder is None:
         return None
     pinned = _pinned(folder, current)
-    return _after_cd(current, pinned) if _followed(pinned) else None
+    return _after_cd(current, pinned, lead) if _followed(pinned) else None
 
 
 def _may_name_zone(word: str, current: str | None, zone: _Zone) -> bool:
@@ -4800,27 +4892,30 @@ def _clusters_reach(text: str, glob_text: str, cwd: str, zone: _Zone, *, known: 
     in. The name alone is no sign, since any letters may end in it; only where the folder cannot be
     told is the value judged as one glued to a single letter is. A search pattern or a message is
     no path (`_glued_text_spans`)."""
-    folders: list[str | None] = [cwd if known else None]
+    followed = _starting(cwd) if known else UNKNOWN_FOLDERS
+    folders = [*followed.places]
     judged = _blank(text, _glued_text_spans(text)).replace(LINE_CONTINUATION, "")
     passing = PASSING_CD.search(judged) is not None
     for segment, step in zip(COMMAND_SPLIT.split(judged), _write_targets(judged), strict=True):
         words = _words_of(segment)
         if names := _clustered_names(words, zone):
-            for folder in (*folders, *_folders_by_option(words, folders[-1])):
+            by_option = (_folders_by_option(words, folder) for folder in followed.places)
+            for folder in (*folders, *itertools.chain.from_iterable(by_option)):
                 if folder is None:
                     if _glued_names_zone(names, glob_text, cwd, zone, moved=True):
                         return True
                 elif any(_leads_in(name, folder, zone) for name in names):
                     return True
         if step.moves:
-            moved = _after_pinned_cd(folders[-1], step.folder)
+            followed = followed.after(step, _after_pinned_cd)
             # a folder off the way to the zone is dropped: the list stays short in a long text
             stays = [
                 folder
                 for folder in folders
-                if folder != moved and (folder is None or _is_root_or_parent(folder, zone))
+                if folder not in followed.places
+                and (folder is None or _is_root_or_parent(folder, zone))
             ]
-            folders = [*stays, moved] if passing else [moved]
+            folders = [*(stays if passing else ()), *followed.places]
     return False
 
 
@@ -4991,11 +5086,12 @@ def _fills_kept(path: str | None, zone: _Zone) -> bool:
     return any(path == own.folder and own.kept for own in zone.own)
 
 
-def _after_cd(current: str | None, folder: str | None) -> str | None:
-    """Where the session is after `cd folder`; None when that cannot be told."""
+def _after_cd(current: str | None, folder: str | None, lead: _Lead = _resolve) -> str | None:
+    """Where the session is after `cd folder`, a real path or one by `_by_name`; None when that
+    cannot be told."""
     if current is None or folder is None or folder == "-" or "$" in folder:
         return None
-    return None if GLOB_CHARS.intersection(folder) else _resolve(folder, current)
+    return None if GLOB_CHARS.intersection(folder) else lead(folder, current)
 
 
 def _changes_holder(target: str, current: str | None, zone: _Zone) -> bool:

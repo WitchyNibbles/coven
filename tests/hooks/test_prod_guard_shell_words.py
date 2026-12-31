@@ -7,9 +7,11 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import machine
 import pytest
 from corpus_harness import Context, Runner, pg
 from guard_corpus import ENTRIES, GUARDS, R
+from support import cpu_clock
 from test_prod_guard import NOW, bash, home
 
 type Refusal = Callable[[str], str | None]
@@ -59,6 +61,8 @@ HARMLESS: dict[str, str] = {
     "process-number-signal": "kill -0 $$",
     "process-number-text": 'echo "pid $$ (main)"',
     "process-number-glued-text": 'echo "pid $$(main) and $${x}"',
+    "value-worktree": "cd $X; PY=/srv/app/.claude/worktrees/a/.venv/bin/python; $PY -m pytest",
+    "value-variable": "cd $X; CLAUDE_CONFIG_DIR=$D/home/.claude python3 a.py",
 }
 
 
@@ -959,3 +963,217 @@ def test_thousands_of_the_same_end_in_an_answer_in_time(store: Path, command: st
     started = time.process_time()
     pg._unread_word_rule(call, store, "pm", NOW)
     assert time.process_time() - started < 1.0
+
+
+# A `cd` to a folder the text does not tell. The guard follows no text with a backtick, so it takes
+# a read in one for a write.
+FOLLOWED_CDS = {
+    "variable": "cd $X; ",
+    "last": "cd -; ",
+    "output": 'cd "$(mktemp -d)"; ',
+    "pushd": "pushd $X; ",
+}
+UNKNOWN_CDS = FOLLOWED_CDS | {"backticks": "cd `mktemp -d`; "}
+# The same by a word that bash and zsh read differently, or that the guard reads a part of only.
+UNREAD_CDS = {
+    "group": "cd a(b); ",
+    "choice": "cd (a|b)/x; ",
+    "qualifier": "cd /tmp/x(N); ",
+    "at": "cd /tmp/x@(a|b); ",
+    "option": "cd -P /tmp/x(N) && ",
+    "goes-on": "cd /tmp/a(b)/c; ",
+    "redirect": "cd /tmp/x(N) 2>/dev/null; ",
+    "numbers": "cd /tmp/a<1-9>; ",
+    "tilde": "cd ~nobody-here/x; ",
+    "tilde-alone": "cd ~nobody-here\n",
+    "pushd": "pushd /tmp/x(N); ",
+    "quoted": 'cd "/tmp/a (b)"; ',
+}
+WRITTEN = {
+    "tee": "tee {p}",
+    "rm": "rm -rf {p}",
+    "cp": "cp /tmp/a {p}",
+    "redirect": "echo x > {p}",
+    "unknown": "mytool --out {p}",
+    "unknown-glued": "mytool --out={p}",
+    "dd": "dd if=/tmp/a of={p}",
+}
+# Relative paths that name a protected place further in than their first folder.
+FURTHER_IN = {
+    "skills": "me/.claude/skills/y",
+    "folder": "a/b/.claude",
+    "dot": "./me/.claude/x",
+    "up": "me/../.claude/x",
+    "glob": "me/.clau*/x",
+    "file": "me/.claude.json",
+    "backup": "me/.claude.json.backup",
+    "settings": "me/.claude/settings.json",
+    "store": "me/coven-memory/user/a.md",
+    "config": "me/.config/coven/config.json",
+    "codex": "me/.codex/config.toml",
+}
+
+
+@pytest.mark.parametrize("path", FURTHER_IN.values(), ids=FURTHER_IN)
+@pytest.mark.parametrize("write", WRITTEN.values(), ids=WRITTEN)
+@pytest.mark.parametrize("move", UNKNOWN_CDS.values(), ids=UNKNOWN_CDS)
+def test_a_protected_name_anywhere_in_a_path_after_an_unknown_cd_is_refused(
+    refusal: Refusal, move: str, write: str, path: str
+) -> None:
+    assert refusal(move + write.replace("{p}", path)) is not None
+
+
+@pytest.mark.parametrize("path", [".claude/skills/y", "me/.claude/skills/y"])
+@pytest.mark.parametrize("write", WRITTEN.values(), ids=WRITTEN)
+@pytest.mark.parametrize("move", UNREAD_CDS.values(), ids=UNREAD_CDS)
+def test_a_cd_by_a_word_the_guard_cannot_read_goes_to_an_unknown_folder(
+    refusal: Refusal, move: str, write: str, path: str
+) -> None:
+    assert refusal(move + write.replace("{p}", path)) is not None
+
+
+@pytest.mark.parametrize("move", UNREAD_CDS.values(), ids=UNREAD_CDS)
+def test_a_cd_by_a_word_the_guard_cannot_read_leaves_other_files_alone(
+    refusal: Refusal, move: str
+) -> None:
+    assert refusal(move + "tee src/a.py me/.claude-notes/x") is None
+
+
+def test_the_part_of_a_cd_the_guard_can_read_still_counts(refusal: Refusal) -> None:
+    """The pattern alone would hide it: a bare `*` in an unknown folder names no protected place."""
+    assert refusal("cd ../..(N); rm -rf *") is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat me/.claude/skills/y",
+        "tee me/*/x",
+        "tee me/.claude-notes/x",
+        "tee me/claude/x",
+        "tee me/x.claude.json",
+    ],
+)
+@pytest.mark.parametrize("move", FOLLOWED_CDS.values(), ids=FOLLOWED_CDS)
+def test_a_path_with_no_protected_name_after_an_unknown_cd_is_allowed(
+    refusal: Refusal, monkeypatch: pytest.MonkeyPatch, move: str, command: str
+) -> None:
+    # from a folder it does not know, the guard lists where `me/*` leads from `/`
+    monkeypatch.setattr(machine, "ABSENT", machine.ABSENT | {"/me"})
+    assert refusal(move + command) is None
+
+
+@pytest.fixture
+def linked(tmp_path: Path, refusal: Refusal) -> Refusal:
+    """`refusal` with links: ~/work-link to a folder outside the home, `hh` beside the home to a
+    folder in it, and ~/app-link to a project outside it with folders of its own. `{hh}` in a
+    command is that link and `{home}` the home folder's name."""
+    outside = tmp_path / "outside"
+    (outside / "deep").mkdir(parents=True)
+    (outside / "app" / "src").mkdir(parents=True)
+    (home() / "work-link").symlink_to(outside / "deep")
+    (home() / "app-link").symlink_to(outside / "app")
+    beside = home().parent / "hh"
+    beside.symlink_to(home() / "work")
+
+    def ask(command: str) -> str | None:
+        return refusal(command.replace("{hh}", str(beside)).replace("{home}", home().name))
+
+    return ask
+
+
+LINK_WRITES = {name: WRITTEN[name] for name in ("tee", "rm", "cp", "redirect")}
+# The `cd`s, and the path written after them.
+OVER_A_LINK = {
+    "up-in-one": ("cd ~/work-link/..; ", ".claude/skills/y"),
+    "up-in-two": ("cd ~/work-link; cd ..; ", ".claude/skills/y"),
+    "up-and-in": ("cd ~/work-link && cd ../.claude; ", "skills/y"),
+    "up-settings": ("cd ~/work-link/..; ", ".claude/settings.json"),
+    "up-and-in-settings": ("cd ~/work-link; cd ../.claude; ", "settings.json"),
+    "up-and-in-codex": ("cd ~/work-link; cd ../.codex; ", "config.toml"),
+    "up-and-in-store": ("cd ~/work-link; cd ../coven-memory; ", "systems/a.md"),
+    "up-and-in-config": ("cd ~/work-link; cd ../.config; ", "coven/config.json"),
+    "up-backup": ("cd ~/work-link; cd ..; ", ".claude.json.backup"),
+    "up-current": ("cd ~/work-link; cd ..; ", "$PWD/.claude/x"),
+    "up-current-in-the-cd": ("cd ~/work-link; cd $PWD/..; ", ".claude/x"),
+    "up-expansion": ("cd ~/work-link; cd ..; ", ".cl${X}aude/x"),
+    "down-and-up": ("cd ~/app-link/src; cd ../..; ", ".claude/x"),
+    "pushd": ("pushd ~/work-link; pushd ..; ", ".claude/x"),
+    "subshell": ("(cd ~/work-link/.. && ", ".claude/x)"),
+    "into-the-home": ("cd {hh}/..; ", "{home}/.claude/skills/y"),
+    "into-the-home-in-two": ("cd {hh}; cd ..; ", "{home}/.claude/skills/y"),
+    "real-folder": ("cd {hh}/..; ", ".claude/skills/y"),
+    "real-folder-in-two": ("cd {hh}; cd ..; ", ".claude/skills/y"),
+    "real-folder-option": ("cd {hh}; cd -P ..; ", ".claude/skills/y"),
+}
+
+
+@pytest.mark.parametrize("write", LINK_WRITES.values(), ids=LINK_WRITES)
+@pytest.mark.parametrize(("move", "path"), OVER_A_LINK.values(), ids=OVER_A_LINK)
+def test_a_write_after_a_cd_over_a_link_and_back_is_refused(
+    linked: Refusal, move: str, path: str, write: str
+) -> None:
+    """The shell goes back by the name, a program by the real folder: each reading counts."""
+    assert linked(move + write.replace("{p}", path)) is not None
+
+
+@pytest.mark.parametrize("option", ["--out ", "--out=", "-o", "-sSLo"])
+def test_the_value_of_an_option_is_read_from_both_folders(linked: Refusal, option: str) -> None:
+    assert linked(f"cd ~/work-link; cd ..; mytool {option}.claude/skills/y") is not None
+    assert linked(f"cd {{hh}}; cd ..; mytool {option}.claude/skills/y") is not None
+    assert linked(f"cd ~/work-link; cd ..; mytool {option}src/y") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd ~/work-link/..; tee notes.txt",
+        "cd ~/work-link; cd ..; cat .claude/skills/y",
+        "cd ~/app-link/src; cd ..; tee src/a.py",
+        "cd ~/app-link/src && cd .. && rm -rf build && mytool --out out/a.txt",
+        "cd ~/app-link; cd ..; rm -rf app/build",
+        "cd ~/app-link/src/..; echo x > .claude/worktrees/notes.md",
+        "cd {hh}/app; cd ..; tee app/a.py",
+    ],
+)
+def test_a_project_behind_a_link_writes_its_own_files(linked: Refusal, command: str) -> None:
+    assert linked(command) is None
+
+
+def test_two_folders_are_followed_and_not_two_for_each_cd(
+    linked: Refusal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    judged_from: set[str | None] = set()
+    changes_holder = pg._changes_holder
+
+    def noted(target: str, current: str | None, zone: object) -> bool:
+        if target == "last.txt":
+            judged_from.add(current)
+        found: bool = changes_holder(target, current, zone)
+        return found
+
+    monkeypatch.setattr(pg, "_changes_holder", noted)
+
+    assert linked("cd ~/app-link/src; cd ../..; " * 20 + "tee last.txt") is None
+    assert len(judged_from) == 2
+
+
+# Many `cd`s in one text, each by a way of its own to a second folder.
+MANY_CDS = {
+    "back-over-a-link": "cd ~/app-link/src; cd ../..; rm -rf build; ",
+    "down-a-link-and-back": "cd ~/app-link; cd ..; ",
+    "deeper": "cd a/../b; ",
+    "unread": "cd a(b); rm -rf build; ",
+    "unknown": "cd $X; rm -rf me/build; ",
+}
+
+
+@pytest.mark.parametrize("move", MANY_CDS.values(), ids=MANY_CDS)
+def test_a_text_with_many_cds_ends_in_an_answer_in_time(
+    linked: Refusal, store: Path, move: str
+) -> None:
+    command = move * (6_000 // len(move)) + "tee notes.txt"
+    call = pg._call(bash(command, str(home() / "work" / "app")))
+    with cpu_clock() as clock:
+        pg._zone_rule(call, store, "pm", NOW)
+    assert clock.seconds < 20  # the hook's shipped DEADLINE
