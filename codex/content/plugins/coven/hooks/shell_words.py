@@ -416,6 +416,9 @@ class _Lexer:
         """A redirection and its target word (a heredoc's delimiter, for `<<`)."""
         start = self.pos - len(operator)
         self.pos = _skip_blanks(self.text, self.pos)
+        while self.text.startswith("\\\n", self.pos):  # the word stands on the next line
+            self._skip_continuation()
+            self.pos = _skip_blanks(self.text, self.pos)
         if self.pos >= len(self.text) or self.text[self.pos] in WORD_BREAKS | {"#"}:
             raise _GiveUp
         word = self._read_word()

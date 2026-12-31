@@ -997,6 +997,7 @@ WRITTEN = {
     "unknown": "mytool --out {p}",
     "unknown-glued": "mytool --out={p}",
     "dd": "dd if=/tmp/a of={p}",
+    "sed": "sed -i s/a/b/ {p}",
 }
 # Relative paths that name a protected place further in than their first folder.
 FURTHER_IN = {
@@ -1140,31 +1141,255 @@ def test_a_project_behind_a_link_writes_its_own_files(linked: Refusal, command: 
     assert linked(command) is None
 
 
-def test_two_folders_are_followed_and_not_two_for_each_cd(
-    linked: Refusal, monkeypatch: pytest.MonkeyPatch
+# A `cd` whose folder stands on the next line, and a path after it.
+CONTINUED_CDS = {
+    "folder": ("cd \\\n  ~/work && ", "../.claude/skills/y"),
+    "folder-at-the-margin": ("cd \\\n~/work && ", "../.claude/skills/y"),
+    "quoted": ('cd \\\n  "$HOME/work" && ', "../.claude/skills/y"),
+    "two-lines": ("cd \\\n  \\\n  ~/work && ", "../.claude/skills/y"),
+    "variable": ('cd \\\n  "$X" && ', "me/.claude/skills/y"),
+    "link": ("cd \\\n  ~/work-link && cd .. && ", ".claude/x"),
+    "option": ("cd -P \\\n  ~/work && ", "../.claude/skills/y"),
+    "no-more-options": ("cd -- \\\n  ~/work && ", "../.claude/skills/y"),
+    "pushd": ("pushd \\\n  ~/work && ", "../.claude/skills/y"),
+    "popd": ("popd \\\n  +1 && ", "me/.claude/skills/y"),
+}
+# The same with the rest of the folder there. The guard follows no text with a word cut so, and takes
+# a read in it for a write.
+CUT_CDS = {
+    "cut-folder": ("cd ~/\\\nwork && ", "../.claude/skills/y"),
+    "cut-name": ("cd ~/wo\\\nrk && ", "../.claude/skills/y"),
+    "cut-link": ("cd ~/work-link/\\\n.. && ", ".claude/x"),
+}
+
+
+@pytest.mark.parametrize("write", WRITTEN.values(), ids=WRITTEN)
+@pytest.mark.parametrize(
+    ("move", "path"), [*CONTINUED_CDS.values(), *CUT_CDS.values()], ids=[*CONTINUED_CDS, *CUT_CDS]
+)
+def test_a_cd_that_goes_on_in_the_next_line_is_followed(
+    linked: Refusal, move: str, path: str, write: str
 ) -> None:
-    judged_from: set[str | None] = set()
-    changes_holder = pg._changes_holder
-
-    def noted(target: str, current: str | None, zone: object) -> bool:
-        if target == "last.txt":
-            judged_from.add(current)
-        found: bool = changes_holder(target, current, zone)
-        return found
-
-    monkeypatch.setattr(pg, "_changes_holder", noted)
-
-    assert linked("cd ~/app-link/src; cd ../..; " * 20 + "tee last.txt") is None
-    assert len(judged_from) == 2
+    assert linked(move + write.replace("{p}", path)) is not None
 
 
-# Many `cd`s in one text, each by a way of its own to a second folder.
+@pytest.mark.parametrize(("move", "path"), CONTINUED_CDS.values(), ids=CONTINUED_CDS)
+def test_a_read_after_a_cd_that_goes_on_in_the_next_line_is_allowed(
+    linked: Refusal, move: str, path: str
+) -> None:
+    assert linked(f"{move}cat {path}") is None
+    assert linked(f"{move}cat {path} && tee src/a.py") is None
+
+
+@pytest.mark.parametrize(
+    "move",
+    [move for move, _ in (*CONTINUED_CDS.values(), *CUT_CDS.values())],
+    ids=[*CONTINUED_CDS, *CUT_CDS],
+)
+def test_a_cd_that_goes_on_in_the_next_line_leaves_other_files_alone(
+    linked: Refusal, move: str
+) -> None:
+    assert linked(move + "tee src/a.py me/.claude-notes/x") is None
+
+
+@pytest.mark.parametrize("end", [" \\\n  && ", " \\\n&& ", "\\\n  && ", " && \\\n  "])
+def test_a_cd_with_its_folder_before_the_line_end_is_still_followed(
+    linked: Refusal, end: str
+) -> None:
+    assert linked(f"cd ~/work/app{end}tee me/.claude/worktrees/a.py") is None
+    assert linked(f"cd ~/work{end}tee ../.claude/skills/y") is not None
+
+
+# One-line commands that are refused, to be cut at every place a shell joins two lines.
+ONE_LINE = {
+    "tee": "cd ~/work && tee ../.claude/skills/y",
+    "cp": "cd ~/work && cp /tmp/a ../.claude/skills/y",
+    "sed": "cd ~/work && sed -i s/a/b/ ../.claude/skills/y",
+    "out": "cd ~/work && mytool --out ../.claude/skills/y",
+    "redirect": "cd ~/work && echo x > ../.claude/skills/y",
+    "append": "echo x >> ~/.claude/x",
+    "errors": "ls 2> ~/.claude/x",
+    "over": "printf x >| ~/.claude/x",
+    "unknown": "cd $X && tee me/.claude/x",
+    "link": "cd ~/work-link && cd .. && tee .claude/x",
+    "wrapped": "command cd ~/work && tee ../.claude/skills/y",
+    "tar-member": "tar -C ~ -xf a.tar .claude",
+    "tar-folder": "tar -xf a.tar -C ~/.claude",
+    "home": "rm -rf ~",
+    "parent": "rm -rf ../..",
+    "move-home": "mv ~ /tmp/x",
+    "git": "git -C ~/.claude clean -fd",
+    "target": "cp -t ~/.claude/skills a b",
+    "settings": "echo x > ~/.claude/settings.json",
+    "store": "cd ~ && rm -rf coven-memory/systems",
+    "codex": "cp /tmp/a ~/.codex/config.toml",
+}
+
+
+def cut_in_two_lines(command: str) -> list[str]:
+    """The command cut by a backslash and a line's end at each blank, the next line indented or
+    not, and after each `/` inside a word."""
+    at_blanks = [
+        command[:at] + end + command[at + 1 :]
+        for at, char in enumerate(command)
+        if char == " "
+        for end in (" \\\n", " \\\n  ")
+    ]
+    in_words = [
+        command[: at + 1] + "\\\n" + command[at + 1 :]
+        for at in range(len(command) - 1)
+        if command[at] == "/" and command[at + 1] not in "/ "
+    ]
+    return at_blanks + in_words
+
+
+@pytest.mark.parametrize("command", ONE_LINE.values(), ids=ONE_LINE)
+def test_a_refused_command_is_refused_wherever_its_line_is_cut(
+    linked: Refusal, command: str
+) -> None:
+    assert linked(command) is not None
+    assert [cut for cut in cut_in_two_lines(command) if linked(cut) is None] == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x > \\\n  notes.txt",
+        "cat ~/.claude/x > \\\n  /tmp/notes.txt",
+        "cat < \\\n  ~/.claude/x",
+        "cat \\\n  ~/.claude/x \\\n  | head",
+        "rm -rf \\\n  build \\\n  dist",
+        "cd ~/.claude \\\n  && ls \\\n  skills",
+        # a shell joins no line there
+        "ls # to do: \\\n  ls ~/.claude",
+        "grep 'tee \\\n  ~/.claude/x' notes.md",
+        "cat <<'EOF'\nrm -rf \\\n  ~/.claude\nEOF",
+    ],
+)
+def test_a_harmless_command_in_two_lines_is_allowed(linked: Refusal, command: str) -> None:
+    assert linked(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls # to do: \\\ntee ~/.claude/x",
+        "ls # to do > \\\ntee ~/.claude/x",
+        "echo 'x > \\\n y'; tee ~/.claude/x",
+        "bash <<'EOF'\ntee \\\n  ~/.claude/x\nEOF",
+        "bash <<'EOF'\ntee ~/.claude/x\nEOF",
+    ],
+)
+def test_a_write_after_a_line_end_that_joins_no_line_is_refused(
+    linked: Refusal, command: str
+) -> None:
+    assert linked(command) is not None
+
+
+# A `cd` behind the word that runs the shell's own, for people whose `cd` is an alias.
+@pytest.mark.parametrize(
+    "own", ["command", "builtin", "command builtin", "command \\\n ", "command -p", "builtin --"]
+)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "{own} cd ~/.claude && tee skills/y",
+        "{own} cd ~/.claude && rm -rf skills",
+        "{own} pushd ~/.claude && tee skills/y",
+        "{own} cd ~/work && tee ../.claude/skills/y",
+        "{own} cd ~; cd .claude; tee skills/y",
+        "{own} cd ~/.claude; cd skills; rm -rf y",
+        "{own} cd $X && tee me/.claude/skills/y",
+        "{own} cd ~/work-link && {own} cd .. && tee .claude/x",
+        "cd ~; pushd /tmp; {own} popd; rm -rf .claude/skills",
+    ],
+)
+def test_the_shells_own_cd_is_followed(linked: Refusal, own: str, command: str) -> None:
+    assert linked(command.replace("{own}", own)) is not None
+
+
+@pytest.mark.parametrize("own", ["command", "builtin"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "{own} cd ~/work/app && tee src/a.py",
+        "{own} cd ~/work/app && rm -rf build && mytool --out out/a.txt",
+        "{own} cd ~/app-link; tee src/a.py",
+    ],
+)
+def test_the_shells_own_cd_to_an_ordinary_folder_is_allowed(
+    linked: Refusal, own: str, command: str
+) -> None:
+    assert linked(command.replace("{own}", own)) is None
+
+
+@pytest.mark.parametrize("read", ["ls skills", "cat skills/y"])
+def test_a_read_after_command_cd_is_allowed(linked: Refusal, read: str) -> None:
+    assert linked(f"command cd ~/.claude && {read}") is None
+
+
+WAY_OUT = "use a plain `cd /written/out/path`, or leave the `cd` out and write the whole path"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'cd "$(git rev-parse --show-toplevel)" && git add packages/a/.claude/skills/x/SKILL.md',
+        "cd $X && tee .claude/skills/y",
+        "cd $X && rm -rf ../..",
+        "popd; tee me/.claude/x",
+    ],
+)
+def test_a_refusal_from_an_unknown_folder_names_the_way_out(linked: Refusal, command: str) -> None:
+    refusal = linked(command) or ""
+    assert refusal.startswith("coven prod-guard: a 'pm' session cannot write to ")
+    assert WAY_OUT in refusal
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "tee ~/.claude/skills/y",
+        "cd ~/work && tee ../.claude/skills/y",
+        "cd $X && tee ~/.claude/skills/y",
+        "cd $X; tee me/.claude/x; rm -rf ~/.claude",
+        # refused by its name in every folder: a `cd` written out would not lift it
+        "cd $X; cp /tmp/a me/.codex/config.toml",
+    ],
+)
+def test_a_refusal_with_another_cause_names_no_way_out(linked: Refusal, command: str) -> None:
+    refusal = linked(command) or ""
+    assert "cannot write to" in refusal
+    assert WAY_OUT not in refusal
+
+
+def test_the_way_out_of_an_unknown_folder_is_allowed(linked: Refusal) -> None:
+    assert linked("cd /srv/app && git add packages/a/.claude/skills/x/SKILL.md") is None
+    assert linked("git add /srv/app/packages/a/.claude/skills/x/SKILL.md") is None
+
+
+@pytest.mark.usefixtures("linked")
+def test_two_folders_are_followed_and_not_two_for_each_cd(tmp_path: Path) -> None:
+    folders = pg._starting(str(home()))
+    for step in pg._write_targets("cd ~/app-link/src\ncd ../..\n" * 20 + "cd deep"):
+        if step.moves:
+            folders = folders.after(step, pg._after_cd)
+            assert len(folders.places) <= 2
+    assert folders.places == (str(tmp_path / "outside" / "deep"), str(home() / "deep"))
+
+
+# Many `cd`s in one text, each by a way of its own to a second folder, and many lines that go on.
 MANY_CDS = {
     "back-over-a-link": "cd ~/app-link/src; cd ../..; rm -rf build; ",
     "down-a-link-and-back": "cd ~/app-link; cd ..; ",
     "deeper": "cd a/../b; ",
     "unread": "cd a(b); rm -rf build; ",
     "unknown": "cd $X; rm -rf me/build; ",
+    "own": "command cd a/../b; ",
+    "lines": "rm -rf \\\n  build; ",
+    "lines-of-one-command": "a/b.txt \\\n  ",
+    "lines-deeper": "cd \\\n  a/../b; ",
+    "lines-redirect": "echo x > \\\n  a; ",
 }
 
 

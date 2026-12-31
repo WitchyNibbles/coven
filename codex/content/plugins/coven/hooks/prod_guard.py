@@ -81,7 +81,8 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   and by the names, as the shell goes (`_Folders`). After a `cd` to a folder the text does not tell
   (`cd $X`, `cd -`), or by a word bash and zsh read differently (`cd a(b)`), a relative path counts
   when any component of it may be the folder (`_may_hold_zone`). `~/.claude.json`'s siblings
-  (`.backup`) are in the folder's zone.
+  (`.backup`) are in the folder's zone. A text with a line that goes on in the next (`\\` at its
+  end) is judged as written and with those lines joined.
   `cd ~/.claude && ls skills` runs, `cd ~/.claude && rm -rf skills` does not. A restricted session may write in its own scratch folders there
   (`_with_own`): its job folder, the hook's own CLAUDE_JOB_DIR right under `jobs/`, and its session
   folder beside the payload's transcript, but not that one's `subagents/`, nor the folders
@@ -235,6 +236,11 @@ UNFOLLOWED_CD_HINT = (
     "After a `cd` the guard cannot follow (`cd $VAR`), a relative glob such as `*.json`,"
     " given to a program that is not a reader, may match a name in the zone: use"
     " `cd /literal/path` or an absolute glob."
+)
+# Added to a zone refusal that only a relative path in an unknown folder caused (`_may_hold_zone`).
+UNKNOWN_FOLDER_HINT = (
+    "The guard cannot tell the folder of a relative path here: use a plain `cd /written/out/path`,"
+    " or leave the `cd` out and write the whole path"
 )
 # Added to a zone refusal that only the walk of a path caused (`_walked_places`).
 WALKED_HINT = (
@@ -504,6 +510,9 @@ REDIRECT_FILE = re.compile(
     r"""(?<=[<>])([&|]?[ \t]*)(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\;&|<>()`])+"""
 )
 CHANGE_DIR = frozenset({"cd", "pushd"})
+# The words that run a shell's own command, whatever an alias or a function of its name does,
+# with the options that change nothing about it (`command -v cd` runs no `cd`).
+OWN_COMMAND = frozenset({"command", "builtin", "-p", "--"})
 # A `cd` or `pushd` word of a text, quotes and all, bounded as SHELL_SPLIT bounds a word ...
 CD_WORD = re.compile(r"(?<![^\s;&|<>()`'\"=,{}])(?:cd|pushd)(?![^\s;&|<>()`'\"=,{}])")
 # ... and the one operand it may have for `_written_cds_clear`: a literal path from `/` or `~/`
@@ -2959,6 +2968,9 @@ class _Zone(NamedTuple):
     # Whether a word that goes by a process's own link counts wherever it leads (`_counts_links`);
     # off for the look at a whole text, its readers' operands included (`_reaches_unread`).
     links: bool = True
+    # Whether a relative path in an unknown folder counts when it can name the zone
+    # (`_may_hold_zone`); off for a second look that tells whether only that caused a refusal.
+    unknown_folders: bool = True
 
 
 def _store_zone(store: Path) -> _Zone:
@@ -4259,6 +4271,8 @@ class _Step(NamedTuple):
 
 
 def _step(words: Sequence[str], *, bare: bool = True, cut: bool = False) -> _Step:
+    own = _runs_own_cd(words)
+    words = words[own:]
     targets = _redirect_targets(words)
     replaced: list[str] = []
     links: list[str] = []
@@ -4276,10 +4290,17 @@ def _step(words: Sequence[str], *, bare: bool = True, cut: bool = False) -> _Ste
         return found._replace(
             moves=True,
             folder=operands[0] if operands else "~",
-            unread=cut or _unread_cd(words[1:]),
+            unread=cut or own > 0 or _unread_cd(words[1:]),
         )
     # `popd`, or a `cd` further in (`(cd x; ...)`, `env -C`): the folder is not followed.
     return found._replace(moves=first == "popd" or bool(CHANGE_DIR.intersection(words)))
+
+
+def _runs_own_cd(words: Sequence[str]) -> int:
+    """How many words of OWN_COMMAND stand before a `cd`, `pushd` or `popd`: `command cd x` is a
+    `cd`. 0 when none does."""
+    at = next((at for at, word in enumerate(words) if word not in OWN_COMMAND), 0)
+    return at if at and words[at] in {*CHANGE_DIR, "popd"} else 0
 
 
 def _unread_cd(words: Sequence[str]) -> bool:
@@ -4342,6 +4363,8 @@ def _may_hold_zone(target: str, zone: _Zone) -> bool:
     `.c*`, `.*`), not a bare `*`. For a zone with `writes_inside` also one with a root's name
     further in (`me/.claude/x`), but for a value that is not relative (NOT_RELATIVE:
     `PY=/srv/app/.claude/x`), which is judged by its own place."""
+    if not zone.unknown_folders:
+        return False
     parts = [part for part in target.split("/") if part not in ("", ".", "..")]
     if not parts or _may_be_one_of(_holder_names(zone), parts[0], zone):
         return True
@@ -7484,8 +7507,9 @@ def _binds_or_moves(each: _SimpleCommand) -> bool:
     Reading what such a command names does not make the rest of the text free of it: a name bound
     there is used later, and a `cd` moves where the relative words point."""
     words = _proper_words(each.words)
+    words = words[_runs_own_cd([word.value or "" for word in words]) :]
     return not words or (
-        words[0].value in {*CHANGE_DIR, "for", "read"}
+        words[0].value in {*CHANGE_DIR, "popd", "for", "read"}
         or (words[0].value in VARIABLE_PRINTERS and bool(_printed_names(words[1:])))
         or all(BINDING.match(word.raw) for word in words)
     )
@@ -8193,10 +8217,17 @@ def _bash_touches(call: Call, zone: _Zone, *, follow_cds: bool = False) -> bool:
         texts = (
             (_blank(code, blanked), _blank(glob_code, blanked)) if blanked else (code, glob_code)
         )
-        variants = _loop_variants(bash.command, *texts) if zone.writes_inside else []
+        variants = (_loop_variants(bash.command, *texts) if zone.writes_inside else []) or [texts]
+        # as the shell joins a line that a backslash ends to the next: besides the text as written,
+        # since it joins none in a comment, in single quotes or in a quoted heredoc
+        joined = [
+            (text.replace(LINE_CONTINUATION, ""), globbing.replace(LINE_CONTINUATION, ""))
+            for text, globbing in variants
+            if LINE_CONTINUATION in text
+        ]
         return any(
             _text_reaches(text, where, judged, glob_text=globbing)
-            for text, globbing in variants or [texts]
+            for text, globbing in (*variants, *joined)
         )
 
     return _reaches_unread(bash.command, zone, reaches)
@@ -8377,10 +8408,15 @@ def _tool_writes(call: Call, zone: _Zone) -> bool:
 
 
 def _zone_refusal(
-    zone: _Zone, role: str, *, unfollowed_cd: bool = False, by_walk: bool = False
+    zone: _Zone,
+    role: str,
+    *,
+    unfollowed_cd: bool = False,
+    unknown_folder: bool = False,
+    by_walk: bool = False,
 ) -> Refused:
-    """The refusal of a zone, with a hint when only a `cd` the guard cannot follow caused it, or
-    only the walk of a path."""
+    """The refusal of a zone, with a hint when only a `cd` the guard cannot follow caused it (by a
+    glob or by a path after it), or only the walk of a path."""
     reach = (
         "nor reach it through MCP tools; in Bash it may only read it (cat, ls, grep, find) and run"
         " its scripts"
@@ -8394,6 +8430,8 @@ def _zone_refusal(
     )
     if unfollowed_cd:
         message += ". " + UNFOLLOWED_CD_HINT
+    if unknown_folder:
+        message += ". " + UNKNOWN_FOLDER_HINT
     if by_walk:
         message += ". " + WALKED_HINT
     return Refused(message, zone.name)
@@ -9050,7 +9088,10 @@ def _zone_rule(call: Call, store: Path, role: str, _now: datetime) -> Refused | 
     # with the walk only when it takes the walk to refuse, so another refusal keeps its message.
     asked = zone._replace(walks=by_walk)
     unfollowed = zone.shell_reads and not _bash_touches(written, asked, follow_cds=True)
-    return _zone_refusal(zone, role, unfollowed_cd=unfollowed, by_walk=by_walk)
+    unknown = not _bash_touches(written, asked._replace(unknown_folders=False))
+    return _zone_refusal(
+        zone, role, unfollowed_cd=unfollowed, unknown_folder=unknown, by_walk=by_walk
+    )
 
 
 def _unread_word_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:

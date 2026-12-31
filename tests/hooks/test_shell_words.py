@@ -1020,6 +1020,42 @@ def test_simple_commands_sort_the_redirections_a_command_has():
     assert command.heredocs == []
 
 
+@pytest.mark.parametrize("operator", [">", ">>", ">|", "2>", "&>"])
+@pytest.mark.parametrize("end", [" \\\n", " \\\n  ", " \\\n \\\n\t"])
+def test_simple_commands_read_the_file_of_a_redirection_on_the_next_line(operator, end):
+    (command,) = module.simple_commands(f"echo x {operator}{end}~/a")
+    assert [word.raw for word in command.words] == ["echo", "x"]
+    assert command.writes
+
+
+def test_simple_commands_read_an_input_file_and_a_heredoc_on_the_next_line():
+    (command, *_) = module.simple_commands("cat < \\\n  ~/a")
+    assert ([word.raw for word in command.words], command.writes) == (["cat"], False)
+    (command, *_) = module.simple_commands("cat << \\\n  'EOF' > \\\n  b\nx > \\\ny\nEOF\n")
+    assert ([word.raw for word in command.words], command.writes) == (["cat"], True)
+
+
+def test_simple_commands_join_no_line_in_quotes_a_quoted_heredoc_or_a_comment():
+    (command,) = module.simple_commands("echo '> \\\n a'")
+    assert ([word.value for word in command.words], command.writes) == (["echo", "> \\\n a"], False)
+    (command, *_) = module.simple_commands("cat <<'EOF'\n> \\\n a\nEOF\n")
+    assert ([word.raw for word in command.words], command.writes) == (["cat"], False)
+    commands = module.simple_commands("ls # x > \\\nrm a")
+    assert [[word.raw for word in each.words] for each in commands if each.words] == [
+        ["ls"],
+        ["rm", "a"],
+    ]
+
+
+@pytest.mark.parametrize(
+    "command", ["echo x >\\\na", "echo x > \\\n", "echo x > \\\n; ls", "echo x > \\\n#a"]
+)
+def test_simple_commands_give_up_on_a_line_end_glued_to_a_redirection_or_with_no_file_after(
+    command,
+):
+    assert module.simple_commands(command) is None
+
+
 def test_simple_commands_read_a_plain_substitution_only_when_asked():
     command = "for f in $(ls -t '*.x' | head -3); do cat \"$f\"; done"
     assert module.simple_commands(command) is None
