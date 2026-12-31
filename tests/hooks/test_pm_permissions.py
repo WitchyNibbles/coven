@@ -3974,6 +3974,26 @@ def test_a_guarded_word_cut_over_two_lines_is_found_in_words(repo, command):
     assert_guarded(command, repo)
 
 
+@pytest.mark.parametrize(
+    ("command", "guarded"),
+    [
+        ("sh <<E\ngi\\\\t push -f\nE", True),
+        ('sh <<E\necho \\\\"; git push -f #"\nE', True),
+        ('sh <<E\necho "\\$(git push -f)"\nE', True),
+        # Two levels: the outer heredoc takes one, the inner one the other.
+        ("sh <<E\nsh <<F\ngi\\\\\\\\t push -f\nF\nE", True),
+        # A quoted delimiter takes none, so the shell reads the word `gi\t`.
+        ("sh <<'E'\ngi\\\\t push -f\nE", False),
+        ("sh <<E\nprintf 'a\\\\n' | sed 's/\\\\./-/'\nE", False),
+        ("sh <<E\ngit status; printf 'a\\\\n'\nE", False),
+        ("cat <<E\ngi\\\\t push and git push \\\\\nE", False),
+        ("python3 - <<E\nprint('git push\\\\n')\nE", False),
+    ],
+)
+def test_a_script_for_a_shell_is_read_as_that_shell_gets_it(command, guarded):
+    assert pm._is_guarded(command) is guarded
+
+
 def test_a_long_text_of_cut_lines_is_answered_well_inside_the_deadline():
     # 0.1 s for the three when it was written, on a developer machine.
     with cpu_clock() as clock:

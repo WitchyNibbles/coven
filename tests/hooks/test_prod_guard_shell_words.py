@@ -368,6 +368,38 @@ def test_a_guarded_word_cut_over_two_lines_is_found_in_text_that_is_not_followed
     assert not allowed, f"{len(allowed)} lost: {allowed}"
 
 
+# An unquoted heredoc that a shell reads: the outer shell takes one level of backslashes from the body.
+FED_TO_A_SHELL = {
+    "shell": "sh <<EOT\nCMD\nEOT",
+    "strip-tabs": "bash -s <<-EOT\n\tCMD\nEOT",
+    "group": "{ sh; } <<EOT\nCMD\nEOT",
+    "compound": "if true; then sh; fi <<EOT\nCMD\nEOT",
+    "in-a-quoted-heredoc": "sh <<'OUT'\nsh <<EOT\nCMD\nEOT\nOUT",
+}
+
+
+@pytest.mark.parametrize(
+    "split", ["\\\\\n", "\\\\\\\n", "\\\\"], ids=["two-and-a-cut", "three-and-a-cut", "two"]
+)
+def test_a_guarded_word_split_by_backslashes_in_a_script_for_a_shell_is_found(
+    runners: dict[str, Runner], context: Context, split: str
+) -> None:
+    guard = "pm_permissions"
+    refused = [entry for entry in ENTRIES if entry.verdict(guard) == R]
+    assert refused
+    allowed = []
+    for entry in refused:
+        command = GUARDED_WORD.sub(
+            lambda word: split.join(word.groups()), context.fill(entry.command)
+        )
+        allowed += [
+            (name, entry.id)
+            for name, form in FED_TO_A_SHELL.items()
+            if runners[guard](form.replace("CMD", command), context.cwd).verdict != R
+        ]
+    assert not allowed, f"{len(allowed)} lost: {allowed}"
+
+
 def test_a_process_number_is_written_out_only_where_the_shell_reads_one() -> None:
     texts = {
         "a $$(b) $${c}": ["a $$(b) $${c}", "a 00(b) 00{c}"],

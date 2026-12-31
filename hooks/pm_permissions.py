@@ -558,6 +558,7 @@ PAREN = re.compile(r"[()]")
 # What a backslash escapes inside double quotes, inside backticks and in an unquoted heredoc body.
 DOUBLE_QUOTE_ESCAPES = frozenset('$`"\\\n')
 BACKTICK_ESCAPES = frozenset("$`\\")
+BODY_ESCAPE = re.compile(r"\\([\\$`])")
 # How deep substitutions, `${...}` and heredocs fed to a shell may nest before the guard gives up
 # on the reading and looks for a git or gh word instead.
 MAX_NESTING = 8
@@ -2936,6 +2937,13 @@ def _expands_into_commands(heredoc: Heredoc) -> bool:
     return expands and _mentions_a_guarded_word(heredoc.body)
 
 
+def _script_readings(heredoc: Heredoc) -> set[str]:
+    """A body as a shell that reads it may get it: as written and, for an unquoted delimiter, with the
+    level of backslashes removed that the outer shell takes. Both count, so this only adds refusals."""
+    body = heredoc.body
+    return {body} if heredoc.quoted else {body, BODY_ESCAPE.sub(r"\1", body)}
+
+
 def _command_runs_its_input(command: SimpleCommand, source: str, depth: int) -> bool:
     receiver = _receiver(command.words)
     runs = _reads_commands(command.words, receiver)
@@ -2952,7 +2960,9 @@ def _command_runs_its_input(command: SimpleCommand, source: str, depth: int) -> 
     if receiver == "make":
         return runs and any(_mentions_a_guarded_word(heredoc.body) for heredoc in command.heredocs)
     return (runs or receiver == NO_COMMAND) and any(
-        _text_is_guarded(heredoc.body, depth + 1) for heredoc in command.heredocs
+        _text_is_guarded(script, depth + 1)
+        for heredoc in command.heredocs
+        for script in _script_readings(heredoc)
     )
 
 
