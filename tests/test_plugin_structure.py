@@ -193,6 +193,20 @@ def test_every_hook_has_an_explicit_timeout() -> None:
     }
 
 
+def test_a_guard_hook_that_fails_blocks_the_call() -> None:
+    """Claude Code lets a call through when its hook runs out of time or cannot start, unless the
+    entry says otherwise. A session start guards nothing: a failure there must not stop it."""
+    on_failure = {
+        event: [hook.get("onFailure") for group in groups for hook in group["hooks"]]
+        for event, groups in load(HOOKS_JSON)["hooks"].items()
+    }
+    assert on_failure == {
+        "PreToolUse": ["block", "block", "block"],
+        "PermissionRequest": ["block"],
+        "SessionStart": [None, None],
+    }
+
+
 def run_wired(
     event: str, payload: dict[str, object], *, index: int = 0, **env: str
 ) -> subprocess.CompletedProcess[str]:
