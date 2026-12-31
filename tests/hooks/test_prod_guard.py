@@ -11156,25 +11156,19 @@ LONG_COMMANDS = {
     "negated-brackets": "readlink /proc/123/cwd; echo " + "[!" * 15_000,
     "bracket-pairs": "readlink /proc/123/cwd; echo " + "[]" * 15_000,
     "brackets-in-a-written-path": "readlink /proc/123/cwd; rm -rf ~/" + "[" * 30_000,
-    "lines": "readlink /proc/123/cwd" + "\n" * 30_000 + "pwd",
+    "lines": "readlink /proc/123/cwd" + "\n" * 15_000 + "pwd",
     "for-loops": "; ".join(
         f"for v{at} in a b; do ls d/some-longer-name/$v{at}; done" for at in range(400)
     ),
     "clusters-in-subshells": "; ".join(
-        f"(cd some-longer-name-{at} && mytool -Iinc{at}codex/some-longer-name)" for at in range(500)
+        f"(cd some-longer-name-{at} && mytool -Iinc{at}codex/some-longer-name)" for at in range(270)
     ),
 }
-# The CPU limit of a row, on a developer machine at least 5 times what the row costs: a CI runner
-# was seen to take 3 times as long. For most rows it is the hook's shipped DEADLINE, which the
-# fixtures lift. Two rows cost too much for that and have a limit of their own, over the DEADLINE:
-# there it only tells the right read from the slow one the row is there to catch.
-# - `lines` costs 5.3 to 6.8 s. When each separator looks over all the commands before it, half as
-#   many lines take 144 s.
-# - `clusters-in-subshells` costs 7.4 to 9.0 s. When the folder of every earlier `cd` is kept, it
-#   takes 109 s. Its folders are one name deep and its commands many, since the slow read grows
-#   with one power more of their number.
-SHIPPED_DEADLINE = 20.0
-LONG_COMMAND_CPU_SECONDS = {"lines": 35.0, "clusters-in-subshells": 48.0}
+# Each row is only so long that the DEADLINE is at least 5 times what it costs on a developer
+# machine, since a CI runner was seen to take 3 times as long. `lines` costs 3.0 to 3.2 s, and 150 s
+# when each separator looks over all the commands before it. `clusters-in-subshells` costs 2.8 to
+# 3.1 s; the slow read of its folders has a test of its own, right below.
+LEAST_LENGTH = {"lines": 15_000, "clusters-in-subshells": 18_000}  # 20,000 for the others
 
 
 @pytest.mark.parametrize("name", LONG_COMMANDS)
@@ -11186,9 +11180,31 @@ def test_a_long_refused_command_is_answered_inside_the_deadline(
 
     done = timed(bash(command + last, cwd=str(home())))
 
-    assert len(command) > 20_000
+    assert len(command) > LEAST_LENGTH.get(name, 20_000)
     assert done.code == 2
-    assert done.cpu < LONG_COMMAND_CPU_SECONDS.get(name, SHIPPED_DEADLINE)
+    assert done.cpu < 20  # the hook's shipped DEADLINE, which the fixtures lift
+
+
+def test_the_folder_of_every_earlier_cd_is_not_kept(
+    store: Path, neutral: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    judged_from: set[str] = set()
+    leads_in = pg._leads_in
+
+    def noted(word: str, folder: str, zone: object) -> bool:
+        if word == ".codex/last":
+            judged_from.add(folder)
+        found: bool = leads_in(word, folder, zone)
+        return found
+
+    monkeypatch.setattr(pg, "_leads_in", noted)
+    folders = "; ".join(f"(cd d{at} && pwd)" for at in range(30))
+
+    refusal = decide(bash(f"{folders}; mytool -Iinc.codex/last", cwd=str(home())), store, "pm")
+
+    assert refusal is None
+    # where the text starts, which is on the way to a zone, and where its last `cd` leads
+    assert judged_from == {str(home()), str(home().joinpath(*(f"d{at}" for at in range(30))))}
 
 
 def test_writing_open_brackets_as_literal_changes_no_match() -> None:
