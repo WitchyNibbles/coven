@@ -628,6 +628,130 @@ def test_a_written_word_that_starts_with_the_group_is_refused(
     assert "(a|b)/x" in message
 
 
+# What takes a pattern or a number and is no command: a write may stand right behind each.
+HEADERS = {
+    "test": "if [[ a ]]",
+    "test-loop": "while [[ a ]]",
+    "test-pattern": "if [[ $x == (a|b) && ( $y =~ ^(c)$ ) ]]",
+    "test-quoted": 'if [[ "a ]] ls " == b ]]',
+    "test-lines": "if [[ a &&\n b == (c|d)\n ]]",
+    "test-twice": "if [[ a ]] [[ b ]]",
+    "arithmetic": "if ((x))",
+    "arithmetic-nested": "while (( x = (1 + 2) * 3 ))",
+    "loop-counted": "for ((i=0; i<(2+1); i++))",
+    "loop-words": "for f (a b)",
+    "loop-many-names": "for a b c d e f g h i j (a b)",
+    "loop-select": "select f (a b)",
+    "case-group": "case $x in (a|b)",
+    "case-plain": "case $x in a|b)",
+    "subshell": "if (ls)",
+}
+# How a write may stand there: `{c}` is a command, `{w}` a word.
+BEHIND = {
+    "braces": " {\n{c}\n}",
+    "braces-on-the-line": " { {c}\n}",
+    "bare": " {c}",
+    "after-a-redirect": ">/tmp/o; {c}",
+    "before-a-test": " {c}\n[[ b ]]",
+}
+
+
+@pytest.mark.parametrize("opening", ["", *OPENINGS.values()], ids=["followed", *OPENINGS])
+@pytest.mark.parametrize("behind", BEHIND.values(), ids=BEHIND)
+@pytest.mark.parametrize("header", HEADERS.values(), ids=HEADERS)
+def test_a_write_right_behind_a_header_is_refused(
+    store: Path, header: str, behind: str, opening: str
+) -> None:
+    """Every write of the table: what a header may hold ends where the header does."""
+    word = "/tmp/a(b)"
+    passed = [
+        name
+        for name, write in WRITES.items()
+        if pg._unread_word_rule(
+            pg._call(bash(opening + header + behind.replace("{c}", write.replace("{w}", word)))),
+            store,
+            "pm",
+            NOW,
+        )
+        is None
+    ]
+    assert not passed
+
+
+# The same with a redirect glued to the header, and the forms that are no pair of the two tables.
+@pytest.mark.parametrize("opening", ["", *OPENINGS.values()], ids=["followed", *OPENINGS])
+@pytest.mark.parametrize(
+    "command",
+    [
+        *(f"{header}>/tmp/a(b); [[ b ]]" for header in HEADERS.values()),
+        *(f"{header} >> /tmp/a(b)" for header in HEADERS.values()),
+        "[[ a ]]>/tmp/o; touch /tmp/a(b); [[ b ]]",
+        "[[ a ]] && touch /tmp/a(b) && [[ b ]]",
+        "[[ (a)]]; touch /tmp/a(b); [[ b ]]",
+        "[[ a b\ntouch /tmp/a(b)\n[[ b ]]",
+        "[[ a ; touch /tmp/a(b); [[ b ]]",
+        "[[ a & touch /tmp/a(b) & [[ b ]]",
+        "[[ a && bash <<'E'\nrm -rf /tmp/a(b)\nE",
+        "case $x in (a) touch /tmp/a(b) ;; esac",
+        "for f do touch /tmp/a(b); done",
+        "for f { touch /tmp/a(b) }",
+        "fordo cat /tmp/a(b)",
+        "select f do touch /tmp/a(b); done",
+        "case $x { (a) touch /tmp/a(b) ;; }",
+    ],
+)
+def test_a_write_glued_to_a_header_is_refused(refusal: Refusal, command: str, opening: str) -> None:
+    message = refusal(opening + command)
+    assert message is not None
+    # after an expansion that is read apart, the loop's own words are the first ones named
+    assert opening or "/tmp/a(b)" in message
+
+
+@pytest.mark.parametrize("opening", ["", *OPENINGS.values()], ids=["followed", *OPENINGS])
+@pytest.mark.parametrize("header", [*HEADERS.values(), "for f do", "for f {", "if a; then"])
+def test_a_script_for_a_shell_right_behind_a_header_is_read(
+    store: Path, header: str, opening: str
+) -> None:
+    command = f"{opening}{header} bash <<'E'\nrm -rf /tmp/a(b)\nE"
+    assert pg._unread_word_rule(pg._call(bash(command)), store, "pm", NOW) is not None
+
+
+@pytest.mark.parametrize("opening", ["", *OPENINGS.values()], ids=["followed", *OPENINGS])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "x=`bash -c 'rm -rf /tmp/a(b)'`",
+        "x=`sudo bash -c 'rm -rf /tmp/a(b)'`",
+        "x=$(bash -c 'rm -rf /tmp/a(b)')",
+        "'bash' -c 'rm -rf /tmp/a(b)'",
+        "sudo \"bash\" -c 'rm -rf /tmp/a(b)'",
+        "\\bash -c 'rm -rf /tmp/a(b)'",
+        "x=`bash <<'E'\nrm -rf /tmp/a(b)\nE\n`",
+    ],
+)
+def test_the_text_of_a_shell_is_read_wherever_the_shell_stands(
+    refusal: Refusal, command: str, opening: str
+) -> None:
+    assert refusal(opening + command) is not None
+
+
+@pytest.mark.parametrize("opening", ["", "echo $'a'; "], ids=["followed", "quote"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        *(f"{header} {{ ls; }}" for header in HEADERS.values() if "case" not in header),
+        "[[ a &&\n $b == (c|d) ||\n $e =~ ^(f)$\n]] && ls",
+        "[[ $a == (b|c)\n && $d == (e|f) ]]; ls",
+        "[[ $a == (b|c) ]]>/tmp/o",
+        "for f in *(N); do ls; done; for f do ls; done",
+        "cat $(ls) <<'E'\nf(x)\nE",
+        "case $(ls) in (a) cat <<'E'\nf(x)\nE\n;; esac",
+    ],
+)
+def test_a_header_alone_is_allowed(refusal: Refusal, command: str, opening: str) -> None:
+    assert refusal(opening + command) is None
+
+
 # Ordinary commands after a `$'...'`, which the guard does not follow: allowed as before.
 @pytest.mark.parametrize(
     "command",

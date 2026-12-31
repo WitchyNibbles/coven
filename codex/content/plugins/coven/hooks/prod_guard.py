@@ -976,13 +976,22 @@ ARRAY_NAME = re.compile(r"[A-Za-z_]\w*(?:\[.*\])?\+?=", re.DOTALL)
 ARRAY_COMMAND = re.compile(
     r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=|(?:declare|export|float|integer|local|private|readonly|typeset)\s"
 )
-# The start of a short loop up to its words, `for x (a b) ls`, and the end of a `case` header.
-SHORT_LOOP = re.compile(r"(?:for|select)(?:[ \t]+(?!in\b)\w+){0,8}[ \t]*")
-CASE_HEADER_END = re.compile(r"\sin\s*\Z")
-TEST_OPEN = re.compile(r"\[\[(?=\s)")
-TEST_CLOSE = re.compile(r"(?<=\s)\]\](?![^\s;&|)])")
-# The first words of what takes a pattern and writes no file: a loop's or a `case`'s header, a test.
-PATTERN_HEADS = frozenset({"for", "select", "case", "[["})
+# The start of a short loop up to its words, `for x (a b) ls`, or to its body, `for x do ls; done`,
+# and the end of a `case` header.
+SHORT_LOOP = re.compile(r"(?:for|select)\b(?:[ \t]+(?!(?:in|do)\b)\w+)*[ \t]*")
+LOOP_BODY = re.compile(r"(?<=[ \t])(?:do|\{)(?=[\s\\(])")
+CASE_HEADER_END = re.compile(r"(?:\sin|(?<!\sin)\s\{)\s*\Z")
+# A test's `[[` and `]]`, the latter where a word starts; what may stand before a `(` in one that
+# is no pattern; and what lets a test go on over a line end, before it and after it.
+TEST_OPEN = re.compile(r"\[\[(?=[\s\\(])")
+TEST_CLOSE = re.compile(r"\]\](?=[\s;&|()<>]|\\\n|\Z)")
+BEFORE_TEST_GROUP = re.compile(r"(?:(?<!\S)(?:\[\[|!)|&&|\|\|)\s*\Z")
+LONE_AND = re.compile(r"(?<!&)&(?!&)")
+TEST_STOP = re.compile(rf"[;\n]|{LONE_AND.pattern}|(?<=[\s)]){TEST_CLOSE.pattern}")
+BEFORE_TEST_LINE = ("&&", "||", "[[", "!", "(")
+AFTER_TEST_LINE = ("&&", "||", "]]", ")")
+# The first words of a header that takes a pattern and writes no file: a loop's or a `case`'s.
+PATTERN_HEADS = frozenset({"for", "select", "case"})
 # A program after what `_wrapper_end` reads past as a plain assignment, and a word's plain characters.
 PROGRAM_WORD = re.compile(rf"\s*(?:{READ_ENVIRONMENT.pattern}[ \t]+)*(?P<name>[^\s;&|()<>]+)")
 WORD_RUN = re.compile(r"[^\s;&|()<>]+")
@@ -994,10 +1003,10 @@ WRITING_READERS = frozenset({"tee", "cp"})
 SHELL_NAMES = "(?:ba|da|z|k)?sh"
 FED_SHELLS = SHELL_STRING_RUNNERS | {"ksh"}
 BEFORE_SHELL_TEXT = re.compile(
-    rf"(?:^|[\s/;&|(]){SHELL_NAMES}(?:[ \t]+(?:-o[ \t]+\w+|--?[\w-]+))*[ \t]+-\w*c[ \t]*\Z"
+    rf"(?:^|[\s/;&|(`'\"\\]){SHELL_NAMES}['\"]?(?:[ \t]+(?:-o[ \t]+\w+|--?[\w-]+))*[ \t]+-\w*c[ \t]*\Z"
 )
 BEFORE_SHELL_TEXT_LIMIT = 200  # characters looked at for one
-SHELL_WORD = re.compile(rf"(?<![^\s/;&|('\"\\]){SHELL_NAMES}(?![^\s;&|)'\"])")
+SHELL_WORD = re.compile(rf"(?<![^\s/;&|(`'\"\\]){SHELL_NAMES}(?![^\s;&|)`'\"])")
 # What may stand before a command's program, and the rest of such a word: an assignment, a redirect.
 ASSIGNED = re.compile(r"[A-Za-z_]\w*(?:\[[^\]\s]*\])?\+?=")
 REDIRECT_OPERATOR = re.compile(r"\d*(?:<<[<-]?|<[>&]?|>[>&|]?|&>>?)[ \t]*")
@@ -1011,6 +1020,8 @@ COMMAND_END = re.compile(r"[;&|\n]")
 # Where a command may start in a line whose quoted strings and innermost parentheses are taken out.
 COMMAND_CUT = re.compile(r"(?<![<>])[;&|(](?!>)")
 INNER_PARENTHESES = re.compile(r"\([^()]*\)")
+# What a command may stand right behind in one: a group, a test, a loop's `do` or a `{`.
+HEADER_CLOSE = re.compile(r"\)|(?<!\S)(?:\]\]|do|\{)(?=\s)")
 # A shell that runs a script file: what a heredoc gives it is that script's input, no commands.
 RUNS_SCRIPT = re.compile(
     rf"(?:[\w.~/-]*/)?{SHELL_NAMES}(?:[ \t]+-[eux]+)*[ \t]+(?!/dev/|/proc/)(?=[^\s;&|()<>]*[./])[\w.~/$]"
@@ -1032,6 +1043,7 @@ OPAQUE = re.compile(
     r"\$'(?:[^'\\]|\\.)*'|'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.|(?<![^\s;&|(])#[^\n]*", re.DOTALL
 )
 GROUP = re.compile(r"\((?!\s*\))")
+GROUP_OR_TEST = re.compile(rf"{GROUP.pattern}|{TEST_OPEN.pattern}")
 # A `${...}` that `_LiveCode` reads past and that may hold such a word: commands for the newer shells
 # (`${ ls; }`), or a value with one in it. The flags of a `${(f)x}` are none.
 FULL_BRACES = re.compile(r"\$\{(?:[\s|]|[^(}{][^}{]*[(<~])")
@@ -5427,13 +5439,20 @@ def _before_shell_text(text: str, start: int, at: int) -> bool:
     return before.rstrip(BLANKS).endswith("c") and bool(BEFORE_SHELL_TEXT.search(before))
 
 
+def _test_goes_on(text: str, line_end: int) -> bool:
+    """Whether a test may go on over the line end at `line_end`."""
+    before = text[max(line_end - SHOWN_WORD, 0) : line_end].rstrip()
+    after = text[line_end : line_end + SHOWN_WORD].lstrip()
+    return before.endswith(BEFORE_TEST_LINE) or after.startswith(AFTER_TEST_LINE)
+
+
 class _TextMap:
     """What `_Words` and the heredocs of one text look up in it, each found once: a long text may
     ask thousands of times."""
 
     def __init__(self, text: str) -> None:
         self.text = text
-        self._test_end = -1
+        self._test_stop = 0
         self._programs: dict[int, tuple[int, str]] = {}
 
     @functools.cached_property
@@ -5463,11 +5482,17 @@ class _TextMap:
         return 0 if holds else close + 1
 
     def test_end(self, at: int) -> int:
-        """Where the `[[` at `at` is closed at the latest; `at` when it is not."""
-        if self._test_end < at:
-            found = TEST_CLOSE.search(self.text, at)
-            self._test_end = found.end() if found else len(self.text) + 1
-        return self._test_end if self._test_end <= len(self.text) else at
+        """Where the test at `at` ends in a text without quotes; `at` when nothing closes it."""
+        if at < self._test_stop:  # a test before it met no `]]` up to there
+            return at
+        for found in TEST_STOP.finditer(self.text, at + 2):
+            if found[0] == "]]":
+                return found.end()
+            if found[0] in ";&" or not _test_goes_on(self.text, found.start()):
+                self._test_stop = found.start()
+                return at
+        self._test_stop = len(self.text)
+        return at
 
     @functools.cached_property
     def _shells(self) -> list[int]:
@@ -5478,7 +5503,7 @@ class _TextMap:
         return [found.start() for found in PIPE.finditer(self.text) if self._pipes_to_shell(found)]
 
     def _pipes_to_shell(self, pipe: re.Match[str]) -> bool:
-        at, name = self._program(pipe.end())
+        at, name = self.program(pipe.end())
         carries = name in SHELL_CARRIERS - ARGUMENT_CARRIERS
         return name in FED_SHELLS or (
             carries and _any_between(self._shells, at, self._command_end(at, len(self.text)))
@@ -5488,7 +5513,7 @@ class _TextMap:
         found = COMMAND_END.search(self.text, at, line_end)
         return found.start() if found else line_end
 
-    def _program(self, command: int) -> tuple[int, str]:
+    def program(self, command: int) -> tuple[int, str]:
         """Where the program of the command at `command` stands and its name, without its quotes
         and its folder: after the assignments and redirects a shell reads before one."""
         if command not in self._programs:
@@ -5519,14 +5544,14 @@ class _TextMap:
         """Whether one of FED_SHELLS reads the body of the heredoc that `opener` starts in the
         command at `command`: the command is one, runs one or is a compound with one in it, or its
         output goes into one on the line."""
-        at, name = self._program(command)
+        at, name = self.program(command)
         if name in FED_SHELLS:
             known = opener[0] if at < opener[0] else line_end
             return RUNS_SCRIPT.match(self.text, at, known) is None
         end = self._command_end(opener[1], line_end)
         if name in SHELL_CARRIERS and _any_between(self._shells, command, end):
             return True
-        if (not name or name in COMPOUND_CLOSERS) and _any_between(self._shells, 0, opener[0]):
+        if name in {"", "[[", *COMPOUND_CLOSERS} and _any_between(self._shells, 0, opener[0]):
             return True
         copies = name in BODY_COPIERS or not _reads_body_as_text(name)
         return copies and _any_between(self._piped_shells, opener[1], line_end)
@@ -5539,8 +5564,9 @@ def _any_between(places: Sequence[int], start: int, end: int) -> bool:
 
 
 # What an open parenthesis holds for `_Words`, when it is no noted group (the group's place in the
-# list): commands, nothing (`f()`), or what is read past, an array or a group in another.
-HOLDS_COMMANDS, HOLDS_NOTHING, READ_PAST = -1, -2, -3
+# list): commands, nothing (`f()`), what is read past (an array, a group in another), or a part of a
+# test, `[[ (a) ]]`.
+HOLDS_COMMANDS, HOLDS_NOTHING, READ_PAST, HOLDS_TEST = -1, -2, -3, -4
 
 
 class _Words:
@@ -5555,7 +5581,9 @@ class _Words:
         self.command = self._word = at
         self._groups: list[int] = []
         self._function = -1  # where the `()` after a function's name ends
-        self._read_past = 0  # where a test or arithmetic ends
+        self._held: list[_Apart] = []  # the words of a test, noted when nothing closes it
+        self._in_test = False  # between the `[[` that is the command and its `]]`
+        self._loop_words = -1  # where the words of the short loop that is the command may start
 
     def _in_word(self) -> bool:
         return bool(self._groups) and self._groups[-1] != HOLDS_COMMANDS
@@ -5565,27 +5593,62 @@ class _Words:
 
     def start(self, at: int) -> None:
         """A command starts at `at`."""
+        self.finish()
         self.command = self._word = at
+        self._in_test, self._loop_words = False, -1
+
+    def finish(self) -> None:
+        """Note the words of a test that nothing closed."""
+        self.apart += self._held
+        self._held.clear()
+
+    def _note(self, word: _Apart) -> None:
+        (self._held if self._in_test else self.apart).append(word)
 
     def enter(self) -> None:
-        """Take note of the test that the command may be."""
-        if opened := TEST_OPEN.match(self._text, self._program()):
-            self._read_past = max(self._read_past, self._map.test_end(opened.start()))
+        """Take note of the test or the short loop that the command may be. A loop's body starts a
+        command of its own."""
+        program = self._program()
+        while loop := SHORT_LOOP.match(self._text, program):
+            body = LOOP_BODY.match(self._text, loop.end())
+            if body is None:
+                self._loop_words = loop.end()
+                return
+            self.start(body.end())
+            program = self._program()
+        self._in_test = TEST_OPEN.match(self._text, program) is not None
 
     def run(self, at: int, end: int) -> None:
         """Read past plain characters: blanks end a word, and a `~name` may start one."""
         if self._in_word():
             return
+        while self._in_test and (close := self._test_close(at, end)):
+            at = close
+            self._held.clear()
+            self.start(at)
+            self.enter()
         if "~" in self._text[at:end]:
             self._names(at, end)
         self._word = max(self._word, *(self._text.rfind(blank, at, end) + 1 for blank in BLANKS))
 
+    def _starts_word(self, at: int, run: int) -> bool:
+        """Whether a word starts at `at`, in the plain characters from `run` on."""
+        return self._text[at - 1] in BLANKS if at > run else at == self._word
+
+    def _test_close(self, at: int, end: int) -> int:
+        """Where the test ends in the plain characters from `at` to `end`; 0 when it goes on."""
+        start = self._text.find("]]", at, end)
+        while start >= 0:
+            if self._starts_word(start, at) and TEST_CLOSE.match(self._text, start):
+                return start + 2
+            start = self._text.find("]]", start + 1, end)
+        return 0
+
     def _names(self, at: int, end: int) -> None:
         for found in HOME_NAME.finditer(self._text, at, end):
             start = found.start()
-            starts_word = self._text[start - 1] in BLANKS if start > at else start == self._word
-            if starts_word and start >= self._read_past and _unknown_home(found[1]):
-                self.apart.append(_Apart(start, start, start, self.command))
+            if self._starts_word(start, at) and _unknown_home(found[1]):
+                self._note(_Apart(start, start, start, self.command))
 
     def continued(self, at: int) -> None:
         """A line continued between two words does not start the next one."""
@@ -5597,10 +5660,20 @@ class _Words:
         command."""
         if self._in_word():
             return
-        if at > 0 and self._text[at] in "&|" and self._text[at - 1] in "<>":
+        char = self._text[at]
+        if self._in_test and self._joins_test(at):
+            self._word = at + 1
+        elif at > 0 and char in "&|" and self._text[at - 1] in "<>":
             self._word = at + 1
         elif not self._text.startswith("&>", at):
             self.start(at + 1)
+
+    def _joins_test(self, at: int) -> bool:
+        """Whether the character at `at` is of a `&&` or `||`, or a line end that a test may hold."""
+        char = self._text[at]
+        if char == "\n":
+            return _test_goes_on(self._text, at)
+        return char in "&|" and char in (self._text[at - 1], self._text[at + 1 : at + 2])
 
     def redirect(self, after: int) -> None:
         """A redirect's target may start at `after`."""
@@ -5615,8 +5688,8 @@ class _Words:
 
     def numbers(self, at: int, end: int) -> None:
         """Note the number range at `at`."""
-        if not self._in_word() and at >= self._read_past:
-            self.apart.append(_Apart(at, end, self._word, self.command))
+        if not self._in_word():
+            self._note(_Apart(at, end, self._word, self.command))
 
     def parenthesis(self, at: int) -> None:
         if self._text[at] == ")":
@@ -5626,10 +5699,11 @@ class _Words:
 
     def _opened(self, at: int) -> int:
         """What the `(` at `at` opens."""
-        if self._in_word() or at < self._read_past:
-            return READ_PAST
-        if arithmetic := self._map.arithmetic_end(at):
-            self._read_past = arithmetic
+        if self._in_test and not self._in_word():
+            self._note(_Apart(at, at, self._word, self.command))
+            before = self._text[max(at - SHOWN_WORD, 0) : at]
+            return HOLDS_TEST if BEFORE_TEST_GROUP.search(before) else READ_PAST
+        if self._in_word() or self._map.arithmetic_end(at):
             return READ_PAST
         if self._opens_commands(at):
             self.start(at + 1)
@@ -5670,6 +5744,8 @@ class _Words:
             starts = held == HOLDS_COMMANDS
         if starts:
             self.start(after)
+        elif held == HOLDS_TEST:
+            self._word = after
 
     def _ends_header(self, at: int) -> bool:
         """Whether the group at `at` is a `case`'s first pattern or the words of a short loop."""
@@ -5678,7 +5754,7 @@ class _Words:
             return (
                 CASE_HEADER_END.search(self._text[max(program, at - SHOWN_WORD) : at]) is not None
             )
-        return SHORT_LOOP.fullmatch(self._text, program, at) is not None
+        return at == self._loop_words
 
 
 class _UnreadError(Exception):
@@ -5772,6 +5848,7 @@ class _LiveCode:
         if at > end or (closes and at == end) or (open_yet and within <= end):
             raise _UnreadError
         self._starts += [(start, max(at, within)) for start in level.starts]
+        level.words.finish()
         self._apart += [each._replace(text=(start, at)) for each in level.words.apart]
         return at
 
@@ -6095,6 +6172,11 @@ def _written_apart(text: str, places: Sequence[_Apart], zone: _Zone, cwd: str) -
     return None
 
 
+def _hidden(found: re.Match[str]) -> str:
+    """Letters in the place of what was found."""
+    return "Q" * len(found[0])
+
+
 class _Unfollowed:
     """A text `_LiveCode` does not follow, with what the guard can still tell is no code taken out:
     quoted heredoc bodies, quoted strings, escaped characters and comments."""
@@ -6116,19 +6198,27 @@ class _Unfollowed:
                 continue
             opener = found.start(), found.end("end") + (found[2] in {"'", '"'})
             spans += [opener, (start, end)]
-            if self._map.feeds_shell(self._command(opener[0]), opener, start - 1):
+            commands = self._commands(opener[0])
+            if any(self._map.feeds_shell(each, opener, start - 1) for each in commands):
                 self.texts.append(_unescaped(self._text[start:end], IN_BODY))
             elif not found[2]:
                 self._bodies.append((start, end))
         return _blank(self._text, spans)
 
-    def _command(self, opened: int) -> int:
-        """Where the command of the heredoc that is opened at `opened` starts on its line."""
+    def _commands(self, opened: int) -> Iterator[int]:
+        """Where the command of the heredoc that is opened at `opened` may start on its line: at the
+        last separator, or behind a header after it (`for f (a b) bash`) when a shell stands there."""
         line = self._text.rfind("\n", 0, opened) + 1
-        code = self._text[line:opened]
-        for hidden in (OPAQUE, INNER_PARENTHESES):
-            code = hidden.sub(lambda found: "Q" * len(found[0]), code)
-        return line + max((found.end() for found in COMMAND_CUT.finditer(code)), default=0)
+        code = OPAQUE.sub(_hidden, self._text[line:opened])
+        cuts = COMMAND_CUT.finditer(INNER_PARENTHESES.sub(_hidden, code))
+        command = max((found.end() for found in cuts), default=0)
+        yield line + command
+        program, _ = self._map.program(line + command)
+        for found in HEADER_CLOSE.finditer(code, command):
+            if line + found.end() > program:
+                program, name = self._map.program(line + found.end())
+                if name in FED_SHELLS | SHELL_CARRIERS:
+                    yield line + found.end()
 
     def _opaque(self, found: re.Match[str]) -> str:
         """What stands for a quoted string, an escaped character or a comment."""
@@ -6187,15 +6277,19 @@ class _PlainCode:
         self._map = _TextMap(code)
         self._cuts = [found.end() for found in re.finditer(r"[;&|()\n]", code)]
         self._backticks = [found.start() for found in re.finditer("`", code)]
+        self._found = -1, -1  # the last command asked for, and its program
 
     def groups(self) -> Iterator[int]:
         """Each `(` that is a part of a word: one that opens no command, array or arithmetic."""
         read_past = 0
-        for found in GROUP.finditer(self._code):
+        for found in GROUP_OR_TEST.finditer(self._code):
             at = found.start()
             if at < read_past:
                 continue
-            if arithmetic := self._map.arithmetic_end(at):
+            if found[0] == "[[":
+                if at == self._program(max(self._command(at), read_past)):
+                    read_past = self._map.test_end(at)
+            elif arithmetic := self._map.arithmetic_end(at):
                 read_past = arithmetic
             elif not self._opens(at):
                 yield at
@@ -6236,6 +6330,12 @@ class _PlainCode:
         found = bisect.bisect_right(self._cuts, at)
         return self._cuts[found - 1] if found else 0
 
+    def _program(self, command: int) -> int:
+        """Where the program of the command at `command` starts, looked for once."""
+        if self._found[0] != command:
+            self._found = command, _program_start(self._code, command)
+        return self._found[1]
+
     def _glued_opens(self, at: int, last: str) -> bool:
         """`$(ls)`, the flags of a `${(f)x}` and an array's `a=(x)`, but no `{(a),b}` or
         `of=(a)`."""
@@ -6255,11 +6355,11 @@ class _PlainCode:
         if BEFORE_SUBSHELL.fullmatch(self._code, command, at):
             return True
         head = PROGRAM_WORD.match(self._code, _program_start(self._code, command), at)
-        if head is None or head["name"] not in {"case", "for", "[["}:
+        if head is None or head["name"] not in {"case", "for"}:
             return False
         if head["name"] == "for":
             return self._code.startswith("((", at)
-        return head["name"] == "[[" or CASE_HEADER_END.search(self._code, command, at) is not None
+        return CASE_HEADER_END.search(self._code, command, at) is not None
 
 
 def _unread_word(text: str, zone: _Zone, cwd: str, depth: int = 0) -> _UnreadWord | None:
