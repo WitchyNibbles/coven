@@ -47,6 +47,10 @@ says nothing about a command with no push, merge, send-pack or gh word in it). T
   alias  a path judged where the kernel opens it (a name of the current folder, a process's link,
      a glob or a set that leads to a protected place): a task per guard moves that guard's slot.
      The `written-` rows are its task about what a program writes behind a wrapper (prod's slot)
+  words  a word that bash and zsh read differently, in a command that does more than read: prod
+     refuses it, since it cannot tell which file the word names. With it what else decides the
+     file (prod's slot): a `cd` to an unknown folder, over a link or by way of `command`, and a
+     line that goes on in the next; and a process number before a parenthesis (pm's slot)
   none  no task may move it; the `gap-` entries pin holes the slices leave open (each was allowed
      at c202ca4 and is now): a later slice that closes one moves its entry toward refuse
 Slice 1's tag (h) and phase 1's (3, 4 and 5) are gone: every entry they named is at its end state.
@@ -64,7 +68,7 @@ from dataclasses import dataclass
 GUARDS = ("deny_secrets", "pm_permissions", "prod_guard", "opencode_server_guard")
 A, R, N = "allow", "refuse", "n/a"
 VERDICTS = (A, R, N)
-FLIPS = ("s2", "holes", "s3a", "alias", "none")
+FLIPS = ("s2", "holes", "s3a", "alias", "words", "none")
 # The word in an entry id for a table name that is not a word: `then` and `do` belong to the `if`
 # and `while` entries, `!` is `bang`, braces are `group`, the `.` builtin is `dot`.
 TOKENS = {"then": "if", "do": "while", "!": "bang", "{": "group", "}": "group", ".": "dot"}
@@ -498,7 +502,7 @@ ENTRIES = (
         "git push origin feature > <project>/out.txt 2>&1",
         (A, R, A, A),
     ),
-    Entry("9l-push-tilde-other", "git push origin ~other/x", (A, R, A, A)),
+    Entry("9l-push-tilde-other", "git push origin ~other/x", (A, R, R, A), "words"),
     Entry("9l-push-tilde-home", "git push origin ~/x", (A, R, A, A)),
     Entry("9l-push-tilde-glued-ref", "git push origin feature~1", (A, R, A, A)),
     Entry("9l-push-main", "git push origin main", (A, R, A, A)),
@@ -3991,6 +3995,56 @@ ENTRIES = (
     Entry("written-ok-two", "ls ~/.claude | nice timeout 5 tee /tmp/x", (A, N, A, A), "none"),
     Entry("written-ok-glued", "cut -d/ -f2 a.txt | sort -o/tmp/x", (A, N, A, A), "none"),
     Entry("written-ok-folder", "gcc -I. -I/usr/include a.c", (A, N, A, A), "none"),
+    # a written word that bash and zsh read differently, and what else decides which file is written:
+    # an unknown `cd`, a `cd` over a link and back, a process number, a line that goes on, a script in
+    # a substitution's heredoc. The `words-ok-` rows are the harmless twins
+    Entry("words-group", "tee ~/.clau(de)/skills/y", (A, N, R, A), "words"),
+    Entry("words-group-redirect", "echo x > ~/.clau(de)/skills/y", (A, N, R, A), "words"),
+    Entry("words-qualifier", "rm -f /tmp/x-*(N)", (A, N, R, R), "words"),
+    Entry("words-number-range", "rm -rf /tmp/a<1-9>/x", (A, N, R, A), "words"),
+    Entry("words-tilde", "tee ~nobody-here/x", (A, N, R, A), "words"),
+    Entry("words-deep-cd", "cd $X && tee me/.claude/skills/y", (A, N, R, R), "words"),
+    Entry(
+        "words-link-cd",
+        "cd <profile>/tmp/to-config; cd ../../..; tee .claude/skills/y",
+        (A, N, R, R),
+        "words",
+    ),
+    Entry("words-own-cd", "command cd ~/.claude && tee skills/y", (A, N, R, A), "words"),
+    Entry("words-line", "echo x > \\\n  ~/.claude/skills/y", (A, N, R, A), "words"),
+    Entry(
+        "words-process",
+        'echo "pid $$("\ngit push -f origin main\necho ")"',
+        (A, R, A, A),
+        "words",
+    ),
+    Entry("words-fed", "x=\"$(bash <<'E'\nrm -rf ~/.claude/skills\nE\n)\"", (A, N, R, A)),
+    Entry(
+        "words-fed-group",
+        "x=\"$(bash <<'E'\nrm -rf ~/.clau(de)/skills\nE\n)\"",
+        (A, N, R, A),
+        "words",
+    ),
+    Entry("words-ok-group", "cat ~/.clau(de)/skills/y", (A, N, A, A)),
+    Entry("words-ok-group-redirect", "cat < /tmp/a.(js|ts)", (A, N, A, A)),
+    Entry("words-ok-qualifier", "ls -d /tmp/x-*(N)", (A, N, A, R)),
+    Entry("words-ok-number-range", "cat /tmp/a<1-9>/x", (A, N, A, A)),
+    Entry("words-ok-tilde", "cat ~nobody-here/x", (A, N, A, A)),
+    Entry("words-ok-deep-cd", "cd $X && cat me/.claude/skills/y", (A, N, A, R)),
+    Entry(
+        "words-ok-link-cd",
+        "cd <profile>/tmp/to-config; cd ../../..; cat .claude/skills/y",
+        (A, N, A, R),
+    ),
+    Entry("words-ok-own-cd", "command cd ~/.claude && cat skills/y", (A, N, A, A)),
+    Entry("words-ok-line", "echo x > \\\n  /tmp/o", (A, N, A, A)),
+    # the push check has no verdict on it only while it follows the text: given up on, it refuses the git
+    Entry("words-ok-process", 'echo "pid $$("\ngit log --oneline -3\necho ")"', (A, N, A, A)),
+    Entry("words-ok-fed", "x=\"$(bash <<'E'\nrm -rf /tmp/x\nE\n)\"", (A, N, A, A)),
+    Entry("words-ok-subshell-time", "time (make)", (A, N, A, A)),
+    Entry("words-ok-git-format", "git for-each-ref --format=%(refname:short)", (A, N, A, A)),
+    Entry("words-ok-zsh-flags", 'F=(${(f)"$(git diff --name-only)"}); git add $F', (A, R, A, R)),
+    Entry("words-ok-source-folder", "cd $X; sed -i s/a/b/ src/coven/cli.py", (A, N, A, R)),
     # two harmless commands of a working day that prod refuses, as it did before the `alias` task:
     # one compares a rendered copy and runs its tests (opencode refuses its loop too), one compares
     # answers and commits

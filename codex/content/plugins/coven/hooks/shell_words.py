@@ -416,6 +416,9 @@ class _Lexer:
         """A redirection and its target word (a heredoc's delimiter, for `<<`)."""
         start = self.pos - len(operator)
         self.pos = _skip_blanks(self.text, self.pos)
+        while self.text.startswith("\\\n", self.pos):  # the word stands on the next line
+            self._skip_continuation()
+            self.pos = _skip_blanks(self.text, self.pos)
         if self.pos >= len(self.text) or self.text[self.pos] in WORD_BREAKS | {"#"}:
             raise _GiveUp
         word = self._read_word()
@@ -529,6 +532,10 @@ class _Lexer:
             self.pos += 1
 
     def _dollar(self, word: _WordBuilder, *, in_double_quotes: bool) -> None:
+        if self.text.startswith("$(", self.pos + 1):
+            raise _GiveUp  # `$$` is the process number: the parenthesis opens no `$(...)`
+        if not in_double_quotes and self.text.startswith("$[", self.pos + 1):
+            raise _GiveUp  # bash reads `$$` and a pattern there, zsh a `$[...]`
         following = self.text[self.pos + 1 : self.pos + 2]
         if following == "(" and self.substitutions and self._plain_substitution(word):
             return

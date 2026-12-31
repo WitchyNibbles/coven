@@ -1020,6 +1020,42 @@ def test_simple_commands_sort_the_redirections_a_command_has():
     assert command.heredocs == []
 
 
+@pytest.mark.parametrize("operator", [">", ">>", ">|", "2>", "&>"])
+@pytest.mark.parametrize("end", [" \\\n", " \\\n  ", " \\\n \\\n\t"])
+def test_simple_commands_read_the_file_of_a_redirection_on_the_next_line(operator, end):
+    (command,) = module.simple_commands(f"echo x {operator}{end}~/a")
+    assert [word.raw for word in command.words] == ["echo", "x"]
+    assert command.writes
+
+
+def test_simple_commands_read_an_input_file_and_a_heredoc_on_the_next_line():
+    (command, *_) = module.simple_commands("cat < \\\n  ~/a")
+    assert ([word.raw for word in command.words], command.writes) == (["cat"], False)
+    (command, *_) = module.simple_commands("cat << \\\n  'EOF' > \\\n  b\nx > \\\ny\nEOF\n")
+    assert ([word.raw for word in command.words], command.writes) == (["cat"], True)
+
+
+def test_simple_commands_join_no_line_in_quotes_a_quoted_heredoc_or_a_comment():
+    (command,) = module.simple_commands("echo '> \\\n a'")
+    assert ([word.value for word in command.words], command.writes) == (["echo", "> \\\n a"], False)
+    (command, *_) = module.simple_commands("cat <<'EOF'\n> \\\n a\nEOF\n")
+    assert ([word.raw for word in command.words], command.writes) == (["cat"], False)
+    commands = module.simple_commands("ls # x > \\\nrm a")
+    assert [[word.raw for word in each.words] for each in commands if each.words] == [
+        ["ls"],
+        ["rm", "a"],
+    ]
+
+
+@pytest.mark.parametrize(
+    "command", ["echo x >\\\na", "echo x > \\\n", "echo x > \\\n; ls", "echo x > \\\n#a"]
+)
+def test_simple_commands_give_up_on_a_line_end_glued_to_a_redirection_or_with_no_file_after(
+    command,
+):
+    assert module.simple_commands(command) is None
+
+
 def test_simple_commands_read_a_plain_substitution_only_when_asked():
     command = "for f in $(ls -t '*.x' | head -3); do cat \"$f\"; done"
     assert module.simple_commands(command) is None
@@ -1117,6 +1153,51 @@ def test_bind_names_reads_each_word_of_a_name_as_its_path():
 )
 def test_simple_commands_give_up_on_any_other_substitution_even_when_asked(command):
     assert module.simple_commands(command, substitutions=True) is None
+
+
+CAT_FORM = "(cat <<'E'\nbody\nE\n)"
+
+
+@pytest.mark.parametrize("substitutions", [False, True])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo $$(ls)",
+        'echo "$$(ls)"',
+        "echo a$$(ls)b",
+        "echo $x$$(ls)",
+        "$$(ls)",
+        "echo > $$(ls)",
+        # Outside quotes bash and zsh read these apart.
+        "echo $${x}",
+        "echo $$'x'",
+        'echo $$"x"',
+        "echo $$[1]",
+        "echo $$$$[1]",
+        f'echo "$${CAT_FORM}"',
+    ],
+)
+def test_simple_commands_give_up_on_a_process_number_before_a_parenthesis(
+    command: str, substitutions: bool
+) -> None:
+    """The two `$` are one expansion, so the parenthesis opens no `$(...)`."""
+    assert module.simple_commands(command, substitutions=substitutions) is None
+
+
+def test_simple_commands_read_a_process_number_anywhere_else() -> None:
+    (command,) = module.simple_commands("echo $$ $$x", substitutions=True)
+    assert [word.raw for word in command.words] == ["echo", "$$", "$$x"]
+    assert [word.value for word in command.words] == ["echo", None, None]
+
+
+@pytest.mark.parametrize("text", ["$$(ls)", f"$${CAT_FORM}"], ids=["plain", "cat"])
+def test_a_process_number_before_a_parenthesis_makes_no_text_data(text: str) -> None:
+    """Each reader answers as it does for `${x}`, which the scanner does not follow either."""
+    command, twin = f'git commit -m "{text}"', 'git commit -m "${x}"'
+    assert without_data(twin) == code_text(twin) == twin
+    assert without_data(command) == code_text(command) == command
+    assert module.quoted_heredoc_spans(twin) is None
+    assert module.quoted_heredoc_spans(command) is None
 
 
 def test_simple_commands_mark_each_command_a_pipe_joins_to_the_one_before():

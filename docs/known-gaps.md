@@ -121,6 +121,8 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
   that runs inside the Codex home (a git worktree kept there included), and a command that only
   lists, removes or mentions a login file (`find ~/.codex -name auth.json`, `ls` or `rm` of it,
   `echo .credentials.json >> .gitignore`).
+- deny-secrets and OpenCode's server guard miss some reads and writes behind some forms of quoting or
+  a process number.
 - For `.env` files and `.ssh`, a link is followed for the file tools only. These get through: a Bash
   command that reaches a secret file by a link, a relative read when the call's folder is already
   inside `.ssh`, and a search of a folder that has such a link further down.
@@ -140,6 +142,13 @@ The production guard (`hooks/prod_guard.py`, entered through `hooks/prod_guard_g
 best effort against a PM that follows its role. Its rules are public. Its boundary is the committed
 store and the approvals in it.
 
+A guard that reads text cannot hold every spelling of a shell. It is there for a project manager's
+mistakes: a path written the usual way, or in a way that could come up in normal work. Another way to
+spell a path is a known gap as a class, and gets a fix only when an agent could write it by chance or as
+normal work, or when it reaches a push to a protected branch or an approval. What holds against a session
+that means to get through is branch protection, the committed approvals and the rights of the account it
+runs with.
+
 - The hook is registered with a PreToolUse `*` matcher that covers every tool, MCP tools and a
   subagent's calls included. That was checked from the docs, not live: no session refused a call
   through it in the build. Check one refused call and one approved call after you turn the guard
@@ -149,6 +158,7 @@ store and the approvals in it.
     or interpreter code (`python3 -c`, `perl -e`) with a literal path to a folder that holds a
     guarded zone (`~`, `~/.config`, `~/.claude`, the store's parents); for Claude Code's user
     folder, a written word with such an expansion fails closed when it may lead there (see below);
+  - a session start, a coven change or another guarded command behind some assignments;
   - a script written in one call and run in a later one;
   - plugins loaded with `--plugin-dir`;
   - `git clean` or `git mv` in `~`, when `~` is a git repo;
@@ -197,10 +207,14 @@ store and the approvals in it.
     a path of the memory store, coven's config, the settings or plugins: those zones read the word
     as it is written there;
   - a value glued to its short option when the value holds a glob;
-  - a relative name glued behind several option letters, when the guard has the wrong folder for it:
-    after a `cd` that may not run or may fail, after a subshell that had a `cd` of its own, or in a
-    program whose folder option the guard does not know (`systemd-run`, `unshare`, `nsenter`,
-    `aria2c`);
+  - a relative path, when the guard has the wrong folder for it: after a `cd` that may not run, may
+    fail or leads elsewhere than its text says, after a subshell that had a `cd` of its own, or in a
+    program whose folder option the guard does not know or does not follow (`systemd-run`, `unshare`,
+    `nsenter` and `aria2c` are some); this also holds for a folder above a protected one;
+  - a word that bash and zsh read differently, where the guard does not see it as a written operand:
+    when it arrives through a variable, a list, or a script handed on in another way;
+  - some paths that hold an expansion, when the guard does not know the program or cannot follow the
+    text around them;
   - a path by a process's own link that a reader prints into a program that takes file names from
     its input (`tar`, `cpio`, `rsync`): the guard knows only `xargs` and `parallel` as such;
   - another command on the same line that puts a program where `claude` is found on `PATH`
@@ -240,6 +254,11 @@ store and the approvals in it.
   `${CODEX_HOME:-...}` (`cat "${CODEX_HOME:-$HOME/.codex}/config.toml"`, also `ls` and `grep`), as
   through `${CLAUDE_CONFIG_DIR:-...}`; so is a write of any other file there
   (`${CODEX_HOME:-$HOME/.codex}/notes.md`).
+- Harmless lines refused because bash and zsh read a word differently: a name with a pattern in
+  parentheses, a number range or an unknown `~name` where a file is written, also when it could match
+  only harmless files: write the path out. So is a line whose quotes the guard cannot follow that
+  holds such a word, or a `(` glued to a word: write the path out, or write the script with the Write
+  tool and run it in its own Bash call.
 - Harmless lines refused because of where a path may lead:
   - the most common one: inline Python that names a process's folder, or a script or a test with such
     a name that a heredoc writes and the same call runs. Write the script with the Write tool and run
@@ -350,7 +369,10 @@ store and the approvals in it.
   folder.
 - After a `cd` the guard cannot follow (`cd "$X"`, `cd -`), a write to a relative path that may
   name the folder is refused, a repo's own `.claude/worktrees/` included (`cd "$X" && git
-  worktree remove .claude/worktrees/x`): use the absolute path.
+  worktree remove .claude/worktrees/x`): use the absolute path. So is an ordinary command that only
+  names a `.claude` folder further in: git, gh, a test run, a formatter, a commit message. Use a `cd`
+  to a written-out path, or none. After `command cd` the same holds for any folder: use a plain `cd`.
+  The forms of git and gh that only read are to be let through by a later change.
 - A write through a glob that starts with `*` (`rm ~/*.bak`) counts as one that may match
   `~/.claude.json`'s backups, though bash skips dot files there.
 - Also a false positive, kept on purpose: glob-like text in a heredoc body (markdown `**x**`, a
@@ -433,11 +455,17 @@ stay.
   - The OpenCode server guard refuses a body piped into `parallel` given only input sources
     (`echo 'opencode db' | parallel ::: ls`), where the `:::` arguments, not the piped text, are
     the commands parallel runs. A false refusal, never an allow.
-- Slice 3b: a compound command or a shell fed by a redirect or a process substitution, not by a
-  pipe, is not read as fed: `if true; then sh; fi <<< 'claude -p hi'`,
-  `{ true; sh; } < <(echo 'claude -p hi')`, `echo 'claude -p hi' > >({ true; sh; })` and
-  `echo 'opencode db' > >(sh)` are allowed. Slice 3a reads only a pipe as a feed (rule 1); the
-  other feeds need the one shell tree.
+- Slice 3b: the production guard and the OpenCode server guard read only a pipe as the feed of a
+  compound command, and neither reads what a shell inside an output process substitution is fed.
+  Slice 3a took on the pipe alone (rule 1); the other feeds need the one shell tree. The push check
+  for project managers reads more: a shell or `source` that is handed a process substitution, itself
+  or through the group or loop around it, is refused when what stands in that substitution names git,
+  gh or a push. The text of a here-string is judged as commands of its own. It does not follow every way a shell is
+  fed: a file that reaches it through what stands around it, the input of a function the command
+  defines, a shell inside another command's substitution, and a shell or a start-up file behind a
+  word the check does not know still pass. It also refuses some harmless lines: a loop that runs a
+  script on the files a git command lists, or a script that is given a git command's output as a
+  file. Run the git command in its own call, and name the files in the next.
 - Slice 3b: each guard still builds its own shell tree and its own Moves analysis (what a command
   writes, where it runs). The guards can still disagree on a command that none of the shared
   pieces covers.
@@ -844,7 +872,8 @@ What `coven opencode` does not do, or does not know. The install steps are in
   through: one glued to a short option; one with a space in it, quoted or escaped; one read after a
   `cd` over a link and then up; one read after a `cd` into a folder with brackets or parentheses in
   its name, or that goes through a folder with parentheses; a glob that climbs by matching `..`; and
-  a last name made of a bracket set and `*`, when it matches a link to a closed place.
+  a last name made of a bracket set and `*`, when it matches a link to a closed place. It also
+  misses some redirects in a command of several lines.
 - The server guard refuses any path that goes by a process's own link, a harmless read included
   (`ls -l /proc/123/cwd`, `readlink`, the Read tool). Write the folder's own path.
 - Approvals and the guard-on flow are not on OpenCode; they are planned for M3. Until then the

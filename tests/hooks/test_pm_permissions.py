@@ -3749,6 +3749,32 @@ def test_the_guard_reads_a_command_as_the_scanner_splits_it(command, guarded):
         "echo a\0b",
         "echo \"${a:-'b'}\"",
         "cat <<",
+        # A process number that bash and zsh read apart, or one split over two lines.
+        "echo $$(a)",
+        "echo $${a}",
+        "echo $$'a'",
+        'echo $$"a"',
+        "echo $$[1]",
+        "echo $$$$(a)",
+        "echo $$\\\n(a)",
+        "echo $\\\n$(a)",
+        'echo "$\\\n$(a)"',
+        # The old arithmetic, and a `$` cut from what it starts by a backslash and a line end.
+        "echo $[1]",
+        'echo "$[1]"',
+        'echo "${a:-$[1]}"',
+        "cat <<E\n$[1]\nE",
+        "echo $\\\n(a)",
+        "echo $\\\n{a}",
+        "echo $\\\n[1]",
+        "echo $\\\n'a'",
+        'echo $\\\n"a"',
+        'echo "$\\\n(a)"',
+        'echo "$\\\n{a}"',
+        'echo "$\\\n[1]"',
+        'echo "$\\\n\\\n(a)"',
+        "echo $(\\\n(1))",
+        'echo "$(\\\n\\\n(1))"',
     ],
 )
 def test_the_scanner_gives_up_on_what_it_cannot_follow(text):
@@ -3758,6 +3784,230 @@ def test_the_scanner_gives_up_on_what_it_cannot_follow(text):
     # harmless git command before it no longer reads as harmless.
     assert not pm._is_guarded(text)
     assert pm._is_guarded("git log; " + text)
+
+
+@pytest.mark.parametrize(
+    ("text", "tokens", "substitutions"),
+    [
+        ('echo "$$(a)"', ["echo", "$$(a)"], []),
+        ('echo "$${a}"', ["echo", "$${a}"], []),
+        ("echo $$ /tmp/x.$$ $$a", ["echo", "$$", "/tmp/x.$$", "$$a"], []),
+        ("echo $$`a`", ["echo", "$$`a`"], ["a"]),
+        # A process number, then a real substitution; two process numbers.
+        ("echo $$$(a)", ["echo", "$$$(a)"], ["a"]),
+        ('echo "$$$(a)"', ["echo", "$$$(a)"], ["a"]),
+        ('echo "$$$$(a)"', ["echo", "$$$$(a)"], []),
+        ('echo "\\$$(a)"', ["echo", "$$(a)"], ["a"]),
+        # An unquoted heredoc body is expanded too.
+        ("cat <<E\n$$(a) $$$(b)\nE", ["cat", "<<", "\n"], ["b"]),
+    ],
+)
+def test_the_scanner_reads_a_process_number_as_one_expansion(text, tokens, substitutions):
+    scanned = pm._scan(text)
+    assert [token.text for token in scanned.tokens] == tokens
+    assert [inner.source for inner in scanned.substitutions] == substitutions
+
+
+@pytest.mark.parametrize(
+    ("command", "guarded"),
+    [
+        ('echo "pid $$("\ngit push -f\necho ")"', True),
+        ('echo "pid $${"; gh pr merge 1; echo "}"', True),
+        ("cat <<E\n$$(\nE\ngit push -f\ncat <<E\n)\nE", True),
+        ('echo "$$$(git push -f)"', True),
+        ("echo $$(git push -f)", True),
+        ("echo $$'a'; git push -f", True),
+        # bash and zsh read these apart, so the git word decides, as in any text not followed.
+        ("echo $$'\\''; git push -f #'", True),
+        ("echo $$'\\'; git push -f; echo \"'\" #\"", True),
+        ("echo $${x: #}; git push -f", True),
+        ("echo $${x; git push -f; echo }", True),
+        ("echo $$[ #]; git push -f", True),
+        ('echo $$"a"; git push -f', True),
+        ("echo $$'a'; ls", False),
+        ("tar -cf /tmp/x.$$ a; git log", False),
+        ('echo "pid $$ (main)"', False),
+        ('echo "$$(git push -f)"', False),
+        ("echo $$", False),
+        ("kill -0 $$", False),
+    ],
+)
+def test_a_process_number_hides_no_command_from_the_guard(command, guarded):
+    assert pm._is_guarded(command) is guarded
+
+
+@pytest.mark.parametrize(
+    ("command", "guarded"),
+    [
+        ('echo "$\\\n(git push -f)"', True),
+        ("echo $[ #]; git push -f", True),
+        # An unquoted heredoc body is joined before it is read, so the cut hides nothing there.
+        ("cat <<E\n$\\\n(git push -f)\nE", True),
+        ("cat <<E\n$\\\n(git log)\nE", False),
+        # With no git or gh word there is nothing to refuse.
+        ('grep "a$[bc]" notes.txt', False),
+        ('echo "$[1+2]"', False),
+        ("echo $[1+2]", False),
+        ('echo "$\\\n(ls)"', False),
+        # The price: a harmless git command beside a form that is not followed.
+        ("git status; echo $[1+2]", True),
+        ('git log --grep "a$[bc]"', True),
+        # The shell expands nothing here, or the scanner follows it.
+        ("git log --grep 'a$[bc]'", False),
+        ('git log --grep "a\\$[bc]"', False),
+        ("git commit -F - <<'E'\na$[bc]\nE", False),
+        ('git log --grep "a$\\\n"', False),
+        ("git log --grep a$\\\n  notes.txt", False),
+        ('git add notes.txt \\\n  "$X" ${Y[1]}', False),
+        ("git log \\\n$BRANCH", False),
+        ('git diff "$X" \\\n$(ls)', False),
+    ],
+)
+def test_an_expansion_that_is_not_followed_leaves_the_answer_to_the_git_word(command, guarded):
+    assert pm._is_guarded(command) is guarded
+
+
+CUT = "\\\n"  # a backslash and a line end: the shell joins the two lines before it reads a word
+
+
+@pytest.mark.parametrize("command", ["git push origin main && true", "gh pr merge 5"])
+@pytest.mark.parametrize("quoted_heredoc", [False, True])
+def test_a_command_cut_at_any_position_is_refused_both_ways(repo, command, quoted_heredoc):
+    # Behind the heredoc only the joined text shows the command.
+    before, after = (f"cat <{CUT}<E\n'\nE\n", "\n#'") if quoted_heredoc else ("", "")
+    lost = []
+    for position in range(1, len(command)):
+        text = before + command[:position] + CUT + command[position:] + after
+        if guard(request(text, repo))[0] != 2:
+            lost.append(("guard", position, text))
+        if verdict(text, repo)["behavior"] != "deny":
+            lost.append(("permission", position, text))
+    assert not lost
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"git log --oneline {CUT}  --stat {CUT}  -n 5",
+        f"git log --oneline {CUT}  | grep -v push {CUT}  | head -5",
+        f'git commit -m "fix: read a {CUT}push as one"',
+        f"git commit -m 'fix: read a {CUT}push as one'",
+        f"# git {CUT}git log",
+        # An escaped backslash joins nothing, nor does one before a carriage return.
+        "gi\\\\\nt push",
+        "gi\\\r\nt push",
+    ],
+)
+def test_a_harmless_command_over_several_lines_stays_unguarded(repo, command):
+    assert_unguarded(command, repo)
+
+
+CUT_OPERATORS = "<< <<- <<< >> <& >& <> >| &> &>> && || |& ;; ;& ;;& <( >( ((".split()
+
+
+@pytest.mark.parametrize("operator", CUT_OPERATORS)
+def test_the_scanner_gives_up_on_an_operator_cut_over_two_lines(operator):
+    for position in range(1, len(operator)):
+        for cut in (CUT, CUT * 2):
+            text = f"a {operator[:position]}{cut}{operator[position:]} b"
+            with pytest.raises(pm.Unsupported, match="cut over two lines"):
+                pm._scan(text)
+            # With a harmless git command in it the text is refused: the price of giving up.
+            assert pm._is_guarded(f"git status; {text}")
+            assert not pm._is_guarded(text)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"git status &&{CUT}ls",
+        f"git log ||{CUT} ls",
+        f"git log |{CUT} head -5",
+        f"git status;{CUT}ls",
+        f"ls &{CUT}git status",
+        f"git log >{CUT}/tmp/o",
+        f"git log >>{CUT} /tmp/o",
+        f"git log <{CUT}/dev/null 2>&{CUT}1",
+        f"({CUT}git status{CUT})",
+        f"( {CUT}(git status) )",
+        f"diff <({CUT}git log) {CUT}<(git status)",
+        f"cat <<{CUT}E\ngit push\nE",
+        f"x=$({CUT}git log) y=$({CUT} (git log))",
+        f"git log --grep 'a <{CUT}< b' --author \"a &{CUT}& b\"",
+        f"cat <<'E'\ngit push <{CUT}<F\nE",
+        f"git status &{CUT} & ls",
+    ],
+)
+def test_a_line_end_after_a_whole_operator_stays_unguarded(repo, command):
+    assert_unguarded(command, repo)
+
+
+def test_a_command_with_each_word_cut_behind_a_cut_operator_is_refused(repo):
+    # The text is not followed, and the words it is searched for are cut too.
+    for words in (f"gi{CUT}t pu{CUT}sh -f", f"g{CUT}h api x"):
+        assert_guarded(f"cat <{CUT}<E\n'\nE\n{words}\n#'", repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Words the guard searches for a guarded word: a command string, a makefile, an unknown name.
+        f"bash -c 'gi{CUT}t pu{CUT}sh -f'",
+        f"bash -c 'gi{CUT}t pu{CUT}ll'",
+        f"bash -c 'echo a\\\\\ng{CUT}h api x'",
+        f'bash -c "gi\\{CUT}t pu\\{CUT}sh -f"',
+        f"make -f - <<'E'\na:\n\tgi{CUT}t pu{CUT}sh -f\nE",
+        f"$X 'g{CUT}h' pr",
+        f"echo $((`gi{CUT}t pu{CUT}sh -f`))",
+        # Found as written, not joined: the word starts right after the line end.
+        f"echo $'a'; echo a{CUT}git push -f",
+        f"echo $'a'; # a{CUT}g{CUT}h api x",
+        # The backticks, or the double quotes, take one backslash and leave the cut to the inner shell.
+        f"echo $'a' `gi\\{CUT}t pu\\{CUT}sh -f`",
+        f"echo $'a' `g\\\\{CUT}h api x`",
+        f'bash -c "gi\\{CUT}t pu\\{CUT}ll"',
+        # `<<-` takes the tabs that start a line, and then the inner shell joins the lines.
+        f"echo $'a'; sh <<-'E'\n\tgi{CUT}\tt pu{CUT}\tsh -f\n\tE",
+    ],
+)
+def test_a_guarded_word_cut_over_two_lines_is_found_in_words(repo, command):
+    assert_guarded(command, repo)
+
+
+@pytest.mark.parametrize(
+    ("command", "guarded"),
+    [
+        ("sh <<E\ngi\\\\t push -f\nE", True),
+        ('sh <<E\necho \\\\"; git push -f #"\nE', True),
+        ('sh <<E\necho "\\$(git push -f)"\nE', True),
+        # Two levels: the outer heredoc takes one, the inner one the other.
+        ("sh <<E\nsh <<F\ngi\\\\\\\\t push -f\nF\nE", True),
+        # A quoted delimiter takes none, so the shell reads the word `gi\t`.
+        ("sh <<'E'\ngi\\\\t push -f\nE", False),
+        ("sh <<E\nprintf 'a\\\\n' | sed 's/\\\\./-/'\nE", False),
+        ("sh <<E\ngit status; printf 'a\\\\n'\nE", False),
+        ("cat <<E\ngi\\\\t push and git push \\\\\nE", False),
+        ("python3 - <<E\nprint('git push\\\\n')\nE", False),
+    ],
+)
+def test_a_script_for_a_shell_is_read_as_that_shell_gets_it(command, guarded):
+    assert pm._is_guarded(command) is guarded
+
+
+def test_a_long_text_of_cut_lines_is_answered_well_inside_the_deadline():
+    # 0.1 s for the three when it was written, on a developer machine.
+    with cpu_clock() as clock:
+        assert not pm._is_guarded(f"a{CUT}" * 10_000)
+        assert not pm._is_guarded(f"ls {CUT}" * 6_000)
+        assert not pm._is_guarded(f"ls &{CUT}& " * 4_000 + "ls")
+        for text in (
+            f"g{CUT}" * 10_000,
+            f"pus{CUT}" * 6_000,
+            "g" + CUT * 15_000,
+            "g\\\n\t" * 7_500,
+        ):
+            assert not pm._is_guarded(f"$[ {text}")
+    assert clock.seconds < SHIPPED_DEADLINE / 5
 
 
 def test_deep_nesting_falls_back_to_the_git_word():
@@ -4558,6 +4808,101 @@ def test_make_with_a_harmless_makefile_stays_unguarded(repo, command):
 )
 def test_a_shell_given_a_stdin_path_is_guarded(repo, command):
     assert_guarded(command, repo)
+
+
+# What a shell is handed in a file the text makes: `{p}` prints a push in one of the ways of PRINTED.
+PRINTED = {
+    "echo": "echo 'git push origin main'",
+    "heredoc": "cat <<'E'\ngit push origin main\nE\n",
+    "parenthesis": "echo ')'; echo 'git push -f'",
+    "variable": "echo 'git $x origin main'",
+    "two-lines": "cat <<'E'\ngi\\\nt push -f\nE\n",
+}
+HANDED = {
+    "dot": ". <({p})",
+    "source": "source <({p})",
+    "shell": "bash <({p})",
+    "shell-path": "/bin/zsh <({p})",
+    "command": "command . <({p})",
+    "builtin": "builtin source <({p})",
+    "assignment": "A=1 . <({p})",
+    "env": "env A=1 bash <({p})",
+    "exec-wrapper": "stdbuf -oL bash <({p})",
+    "condition": "if . <({p}); then ls; fi",
+    "after-words": "bash -x a.sh <({p})",
+    "in-an-assignment": "BASH_ENV=<({p}) bash a.sh",
+    "in-a-substitution": "x=$(. <({p}))",
+    "from-a-file": "xargs -a <({p}) -I{} bash -c {}",
+    "zsh": ". =({p})",
+    "zsh-shell": "env zsh =({p})",
+    "zsh-glued": "BASH_ENV==({p}) bash a.sh",
+    "shell-input": "bash < <({p})",
+    "group-input": "{ bash; } < <({p})",
+    "subshell-input": "(bash) < <({p})",
+    "if-input": "if true; then sh; fi < <({p})",
+    "loop-input": 'while read l; do eval "$l"; done < <({p})',
+    "loop-names-it": "while read l; do $l; done < <({p})",
+    "loop-zsh": 'while read l; do eval "$l"; done < =({p})',
+    "loop-over": "for f in <({p}); do . $f; done",
+    "exec-input": "exec < <({p}); bash",
+    "exec-descriptor": "exec 3< <({p}); . /dev/fd/3",
+    "output": "{p} > >(bash)",
+    "output-tee": "{p} | tee >(bash)",
+    "output-group": "{p} > >({ true; sh; })",
+    "output-nested": "{p} > >(cat | tee >(bash))",
+    "output-descriptor": "exec 3> >(bash); {p} >&3",
+    "coproc": "coproc bash; {p} >&${COPROC[1]}",
+    "coproc-group": "coproc NAME { bash; }; {p} >&${NAME[1]}",
+}
+
+
+# A heredoc's end takes a line of its own, so it stands only where the file ends.
+HANDED_PUSHES = {
+    f"{handed}-{printed}": form.replace("{p}", push)
+    for handed, form in HANDED.items()
+    for printed, push in PRINTED.items()
+    if "({p})" in form or "\n" not in push
+}
+
+
+@pytest.mark.parametrize("command", HANDED_PUSHES.values(), ids=HANDED_PUSHES)
+def test_a_push_handed_to_a_shell_is_guarded(repo, command):
+    assert_guarded(command, repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "source <(kubectl completion zsh)",
+        "source =(kubectl completion zsh)",
+        "source =(kubectl completion zsh); git status",
+        "source <(kubectl completion zsh) && git log -1",
+        ". <(cat <<'E'\necho hi\nE\n)",
+        "bash <(curl -s https://example.com/install.sh)",
+        "diff <(git show a) <(git show b)",
+        "diff =(git show a) =(git show b)",
+        "bash -c 'diff <(git show a) <(git show b)'",
+        "cat <(echo 'git push origin main')",
+        "grep -c push < <(git log)",
+        "while read f; do ls $f; done < <(git ls-files)",
+        "while read f; do ls $f; done < <(git ls-files); bash a.sh <(ls)",
+        "exec 3< <(git ls-files); read -u3 f",
+        "{ bash a.sh; } < <(ls)",
+        "git log | tee >(grep -c push) > /dev/null",
+        "ls | tee >(bash a.sh)",
+        "a=(git log); bash a.sh",
+        "coproc bash; echo ls >&${COPROC[1]}",
+    ],
+)
+def test_a_file_the_text_makes_is_not_guarded_without_a_shell_and_a_guarded_word(repo, command):
+    assert_unguarded(command, repo)
+
+
+def test_a_shell_handed_many_files_is_read_quickly():
+    with cpu_clock() as clock:
+        assert not pm._is_guarded("bash " + "<(ls) " * 4_000)
+        assert not pm._is_guarded("a=(ls) " * 4_000 + "; bash =(ls)")
+    assert clock.seconds < SHIPPED_DEADLINE / 5
 
 
 @pytest.mark.parametrize("path", ["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"])
@@ -6813,6 +7158,24 @@ def test_the_guard_blocks_a_push_from_a_folder_that_depends_on_the_process(two_s
     code, out, err = guard(request("cd /proc/self/cwd/nested && git push", two_starts))
     assert (code, out) == (2, "")
     assert OWN_PATH in err
+
+
+def test_nested_scripts_are_answered_well_inside_the_deadline():
+    # 20 s before each reading's answer was kept, 0.7 s since: one level more took twice the time.
+    script = "echo " + "\\" * 512 + "a\n" + "a;b c\n" * 4900
+    for level in range(pm.MAX_NESTING):
+        script = f"sh <<E{level}\n{script}E{level}\n"
+    with cpu_clock() as clock:
+        assert not pm._is_guarded(script)
+    assert clock.seconds < SHIPPED_DEADLINE / 2
+
+
+def test_each_reading_of_a_nested_script_counts():
+    """A backslash less at each level: the push is a command only at the last one."""
+    script = "echo \\\\\\$(git push origin main)\n"
+    for level in range(3):
+        assert pm._is_guarded(f"sh <<E\n{script}E\n"), level
+        script = f"sh <<E{level}\n{script}E{level}\n"
 
 
 @pytest.mark.parametrize("separator", [" && ", "; "])

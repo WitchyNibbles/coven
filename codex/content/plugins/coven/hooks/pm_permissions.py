@@ -243,7 +243,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from pathlib import Path
 from types import ModuleType
@@ -347,11 +347,26 @@ HOLDS_GH_PR = re.compile(r"\bgh\s+pr\s+(?:create|view|checks)\b")
 HOLDS_GH_RUN = re.compile(r"\bgh\s+run\b")
 # A git merge (not merge-base, merge-tree or mergetool), for the refusal that names the two forms.
 HOLDS_MERGE = re.compile(r"\bgit\s[^;&|\n]*?(?<![\w/-])merge(?![\w/-])")
+
+
+def _over_lines(word: str) -> str:
+    """A pattern for `word` with line ends allowed between its letters, each with the tabs that `<<-`
+    takes from the next line. A shell joins the lines that a backslash cuts, and QUOTE_CHARS leaves
+    only the line end of such a cut, whatever the number of its backslashes."""
+    return r"(?:\n\t*)*".join(word)
+
+
 # What the PreToolUse guard looks for in the words of a command it cannot unwrap: a push, merge or
 # send-pack word, or a gh word.
-HOLDS_GUARDED = re.compile(r"\b(?:push|merge|send-pack)\b|(?<![\w.-])gh(?![\w.-])")
+HOLDS_GUARDED = re.compile(
+    rf"\b(?:{'|'.join(map(_over_lines, ('push', 'merge', 'send-pack')))})\b"
+    rf"|(?<![\w.-]){_over_lines('gh')}(?![\w.-])"
+)
 # A git or gh word, for a command the guard cannot read.
-HOLDS_GIT_OR_GH = re.compile(r"(?<![\w.-])(?:git|gh)(?![\w.-])")
+HOLDS_GIT_OR_GH = re.compile(rf"(?<![\w.-])(?:{_over_lines('git')}|{_over_lines('gh')})(?![\w.-])")
+# The letters of git and of pull, in any word: only then is a text read for a git pull.
+HOLDS_GIT_LETTERS = re.compile(_over_lines("git"))
+HOLDS_PULL_LETTERS = re.compile(_over_lines("pull"))
 # The git subcommands the guard runs decide() for, and the characters that make a word something
 # the shell expands into an unknown one (a subcommand, or a command name). `[` and `[[` are tests.
 GUARDED_SUBCOMMANDS = frozenset({"push", "merge", "pull", "send-pack"})
@@ -373,6 +388,9 @@ COMPOUND_ENDS = frozenset({"}", "done", "fi", "esac"})
 # compound command), or unknown (a name that expands, or a wrapper the guard cannot unwrap).
 NO_COMMAND = ""
 UNKNOWN_COMMAND = "$"
+# The receivers that may hold a file for the commands after them: a lone `exec` or an assignment (no
+# command of their own), and a loop over it.
+FILE_HOLDERS = frozenset({NO_COMMAND, "for", "select"})
 # Commands that run the rest of their words as a command (or that make does): the names are
 # wrapper_commands.WRAPPERS, without the words a shell puts before a command (SHELL_PREFIXES).
 WRAPPERS: frozenset[str] = wrapper_commands.WRAPPERS - wrapper_commands.SHELL_KEYWORDS
@@ -516,6 +534,10 @@ SCAN_OPERATORS = (
     frozenset({"&&", "||", "|&", ";;", ";&", ">>", "<<", ">&", "<&", "&>", ">|", "<>"}),
     frozenset(OPERATOR_CHARS),
 )
+# Cut lines and the character after them. The shell joins the lines first, so an operator before the
+# cut that makes one of LONGER_OPERATORS with that character is not whole.
+AFTER_CUT_LINES = re.compile(r"(?:\\\n)+(.)")
+LONGER_OPERATORS = SCAN_OPERATORS[0] | SCAN_OPERATORS[1] | {"<(", ">(", "(("}
 REDIRECTS = frozenset({">", ">>", "<", "<<", "<<-", "<<<", ">&", "<&", "&>", "&>>", ">|", "<>"})
 HEREDOCS = frozenset({"<<", "<<-"})
 # They feed a command's stdin from a file or a descriptor. A here-string is read as a heredoc.
@@ -528,11 +550,18 @@ PLAIN_RUN = re.compile(r"[^ \t\n'\"\\$`;&|()<>\0]+")
 DOUBLE_QUOTED_RUN = re.compile(r"[^\"\\$`\0]+")
 PARAMETER_RUN = re.compile(r"[^}\\'\"$`\0]+")
 BACKTICK_RUN = re.compile(r"[^`\\]+")
+# A `$` the scanner does not follow. Anywhere: the old arithmetic `$[..]`, and a `$` that a backslash
+# and a line end cut from what it starts, or a `$((` cut in its middle: the shell joins them first.
+UNFOLLOWED_DOLLAR = re.compile(r"\$(?:\[|(?:\\\n)+[$({\[]|\((?:\\\n)+\()")
+# Outside double quotes also `$'..'` and `$".."`, cut or not, and a process number that bash and zsh
+# read apart: zsh starts an expansion or a `$'..'` at its second `$`.
+UNFOLLOWED_BARE_DOLLAR = re.compile(r"\$(?:(?:\\\n)*['\"]|\$(?:\\\n)*[({\['\"])")
 BODY_RUN = re.compile(r"[^\\$`]+")
 PAREN = re.compile(r"[()]")
 # What a backslash escapes inside double quotes, inside backticks and in an unquoted heredoc body.
 DOUBLE_QUOTE_ESCAPES = frozenset('$`"\\\n')
 BACKTICK_ESCAPES = frozenset("$`\\")
+BODY_ESCAPE = re.compile(r"\\([\\$`])")
 # How deep substitutions, `${...}` and heredocs fed to a shell may nest before the guard gives up
 # on the reading and looks for a git or gh word instead.
 MAX_NESTING = 8
@@ -2105,6 +2134,7 @@ class Token:
     heredoc: Heredoc | None = None
     quoted: bool = False  # any part of the word was quoted
     offset: int = 0  # start of a separator in Scanned.source, to recheck the original command
+    files: tuple[int, ...] = ()  # where in Scanned.source the inside of each `<(` or `=(` starts
 
     def is_reserved(self, words: Collection[str]) -> bool:
         """Whether the token is an unquoted word among `words`."""
@@ -2114,19 +2144,25 @@ class Token:
 @dataclass(frozen=True)
 class Scanned:
     """A command as the guard reads it: its text, its tokens, the scanned text of every command
-    and process substitution in it (in a heredoc body too), and the text of each `$((...))`."""
+    and process substitution in it (in a heredoc body too), the text of each `$((...))`, and
+    whether it is the inside of a `>(`, which reads what a command around it writes."""
 
     source: str
     tokens: list[Token]
     substitutions: list["Scanned"]
     arithmetic: list[str]
+    reads_output: bool = False
 
 
 def _operator_at(text: str, pos: int) -> str:
-    """The longest shell operator at `pos`, where an operator character is."""
+    """The longest shell operator at `pos`, where an operator character is. Unsupported when the
+    operator goes on after a cut (`<`, a backslash and a line end, `<`)."""
     for size, operators in zip((3, 2, 1), SCAN_OPERATORS, strict=True):
         candidate = text[pos : pos + size]
         if candidate in operators:
+            cut = AFTER_CUT_LINES.match(text, pos + size)
+            if cut and candidate + cut[1] in LONGER_OPERATORS:
+                raise Unsupported("an operator is cut over two lines")
             return candidate
     raise Unsupported(f"no operator at {pos}")
 
@@ -2150,6 +2186,7 @@ class _Scanner:
         self.parens = 0
         self.cases = 0  # `case` commands open: a `)` in one ends a pattern, not the `$(`
         self.braces = 0  # `${` open inside the one being read
+        self.files: list[int] = []  # Token.files of the word being read
 
     def scan(self, closing: bool = False) -> Scanned:
         """The tokens to the end of the text or, when `closing`, to the `)` that closes the `$(`,
@@ -2280,11 +2317,15 @@ class _Scanner:
 
     def _word(self) -> None:
         starts_a_command = self._at_command_start()
+        self.files = []
         text, quoted = self._read_word()
         at = self.text[self.pos : self.pos + 1]
+        if at == "(" and (text == "=" or text.endswith("==")):  # zsh's `=(`; `a=(` is an array
+            self.files.append(self.pos + 1 - self.start)
         descriptor = not quoted and at in ("<", ">") and DESCRIPTOR.fullmatch(text)
         if not (descriptor and not self._at_process_substitution()):
-            self.tokens.append(Token(TokenKind.WORD, text, quoted=quoted))
+            word = Token(TokenKind.WORD, text, quoted=quoted, files=tuple(self.files))
+            self.tokens.append(word)
         if starts_a_command and not quoted:
             if text == "case":
                 self.cases += 1
@@ -2338,6 +2379,8 @@ class _Scanner:
                 parts.append(self._quoted(char))
                 quoted = True
             elif char in "$`" or self._at_process_substitution():
+                if char == "<":
+                    self.files.append(self.pos + 2 - self.start)
                 parts.append(self._expansion(char, in_double=False))
             elif char == "\0":
                 raise Unsupported("the command holds a NUL")
@@ -2392,16 +2435,26 @@ class _Scanner:
         return self._substitution(self.pos + 2)  # `<(` or `>(`
 
     def _dollar(self, in_double: bool) -> str:
-        """`$(...)`, `$((...))`, `${...}` or a plain `$`, read from the `$`."""
+        """`$$`, `$(...)`, `$((...))`, `${...}` or a plain `$`, read from the `$`. `$$` is the
+        process number, so in double quotes its second `$` starts nothing: the `(` in `"$$("` is a
+        plain character. Unsupported for the forms of UNFOLLOWED_DOLLAR and, outside double quotes,
+        of UNFOLLOWED_BARE_DOLLAR: the shell ends a word elsewhere than this scanner would."""
+        unfollowed = UNFOLLOWED_DOLLAR.match(self.text, self.pos)
+        if unfollowed or (not in_double and UNFOLLOWED_BARE_DOLLAR.match(self.text, self.pos)):
+            raise Unsupported(
+                "the command uses $'..' or $\"..\" quoting, $[..], a $$ before a bracket or quote,"
+                " or a $ cut from the rest by a line end"
+            )
         follower = self.text[self.pos + 1 : self.pos + 2]
+        if follower == "$":
+            self.pos += 2
+            return "$$"
         if self.text.startswith("$((", self.pos):
             return self._arithmetic()
         if follower == "(":
             return self._substitution(self.pos + 2)
         if follower == "{":
             return self._parameter(in_double)
-        if follower and follower in "'\"" and not in_double:
-            raise Unsupported("the command uses $'..' or $\"..\" quoting")
         self.pos += 1
         return "$"
 
@@ -2409,7 +2462,8 @@ class _Scanner:
         """A `$(`, `<(` or `>(` substitution: its inside is scanned as commands."""
         start = self.pos
         scanner = _Scanner(self.text, self.depth + 1, inner)
-        self.substitutions.append(scanner.scan(closing=True))
+        scanned = scanner.scan(closing=True)
+        self.substitutions.append(replace(scanned, reads_output=self.text[start] == ">"))
         self.pos = scanner.pos
         return self.text[start : self.pos]
 
@@ -2483,8 +2537,9 @@ class _Scanner:
 
 def _scan(text: str, depth: int = 0) -> Scanned:
     """A command as bash splits it (see `_Scanner`): Unsupported for what the guard cannot follow
-    (an unclosed quote, substitution or `${`, a heredoc with no end, `$'..'` or `$".."`, a
-    backslash at the very end, a NUL, nesting past MAX_NESTING)."""
+    (an unclosed quote, substitution or `${`, a heredoc with no end, a `$` form such as `$'..'` or
+    `$[..]`, an operator cut over two lines, a backslash at the very end, a NUL, nesting past
+    MAX_NESTING)."""
     return _Scanner(text, depth).scan()
 
 
@@ -2492,12 +2547,15 @@ def _scan(text: str, depth: int = 0) -> Scanned:
 class SimpleCommand:
     """One command of a scanned list: its words (no redirect or target), the heredocs fed to it (a
     here-string is one, its word the body), whether a pipe feeds it (or the group or compound
-    command it is in), and whether an input redirect does."""
+    command it is in), whether an input redirect does, and the files the text makes for it
+    (Token.files): as a word or its input, and as the input of a group it is in."""
 
     words: list[str] = field(default_factory=list)
     heredocs: list[Heredoc] = field(default_factory=list)
     piped: bool = False
     fed: bool = False
+    files: list[int] = field(default_factory=list)
+    group_files: list[int] = field(default_factory=list)
 
 
 class _Position(Enum):
@@ -2560,7 +2618,9 @@ class _CommandList:
     def __init__(self) -> None:
         self.start = _CommandStart()  # the first words of the last command
         self.commands = [SimpleCommand()]
-        self.groups: list[tuple[str, bool]] = []  # each open group's opener, and if a pipe feeds it
+        # Each open group's opener, whether a pipe feeds it, and the index of its first command.
+        self.groups: list[tuple[str, bool, int]] = []
+        self.closed: int | None = None  # the first command of the group the last command closes
         self.target: str | None = None  # the redirect whose target the next word is
 
     def read(self, tokens: Sequence[Token]) -> list[SimpleCommand]:
@@ -2571,14 +2631,19 @@ class _CommandList:
                 self._redirect(token)
             else:
                 self._separator(token.text)
-        return [command for command in self.commands if command.words or command.heredocs]
+        return [each for each in self.commands if each.words or each.heredocs or each.files]
 
     def _in_a_piped_group(self) -> bool:
-        return any(piped for _, piped in self.groups)
+        return any(piped for _, piped, _ in self.groups)
 
     def _word(self, word: Token) -> None:
         current = self.commands[-1]
         target, self.target = self.target, None
+        if target in INPUT_REDIRECTS and word.files and self.closed is not None:
+            for reader in self.commands[self.closed :]:
+                reader.group_files.extend(word.files)
+        elif target is None or target in INPUT_REDIRECTS:
+            current.files.extend(word.files)
         if target == "<<<":
             # The outer shell expands it as an unquoted body (its substitutions are read already).
             current.heredocs.append(Heredoc("", quoted=False, strip_tabs=False, body=word.text))
@@ -2592,13 +2657,12 @@ class _CommandList:
         ends only the open group it matches: otherwise every group stays open, and a pipe into
         one still feeds the commands after it."""
         if word.is_reserved(GROUP_OPENERS) and self.start.opens():
-            self.groups.append((word.text, current.piped))
-        elif word.is_reserved(GROUP_CLOSERS) and self._closes(word.text):
-            self.groups.pop()
+            self.groups.append((word.text, current.piped, len(self.commands) - 1))
+        elif word.is_reserved(GROUP_CLOSERS) and self.start.prefixes_only:
+            self.closed = self.groups.pop()[2] if self._closes(word.text) else 0
 
     def _closes(self, closer: str) -> bool:
-        matches = bool(self.groups) and self.groups[-1][0] in GROUP_CLOSERS[closer]
-        return self.start.prefixes_only and matches
+        return bool(self.groups) and self.groups[-1][0] in GROUP_CLOSERS[closer]
 
     def _redirect(self, token: Token) -> None:
         current = self.commands[-1]
@@ -2612,10 +2676,12 @@ class _CommandList:
         # An operator where a target belongs is a syntax error: read on, past the redirect.
         self.target = None
         current = self.commands[-1]
+        self.closed = None
         if text == "(":
-            self.groups.append((text, current.piped or self._in_a_piped_group()))
+            piped = current.piped or self._in_a_piped_group()
+            self.groups.append((text, piped, len(self.commands) - 1))
         elif text == ")" and self.groups and self.groups[-1][0] == "(":
-            self.groups.pop()  # in a case, a `)` ends a pattern
+            self.closed = self.groups.pop()[2]  # in a case, a `)` ends a pattern
         if current.words or current.heredocs or current.fed:
             piped = text in PIPES or self._in_a_piped_group()
             self.commands.append(SimpleCommand(piped=piped))
@@ -2707,7 +2773,7 @@ def _pull_in_words(words: Sequence[str]) -> bool:
 def _mentions_pull(text: str, depth: int = 0) -> bool:
     """Read command strings too. A bare pull could be docker's, or the branch in `git log pull`."""
     plain = QUOTE_CHARS.sub("", text)
-    if "pull" not in plain or "git" not in plain:
+    if not (HOLDS_PULL_LETTERS.search(plain) and HOLDS_GIT_LETTERS.search(plain)):
         return False
     try:
         scanned = _scan(text, depth)
@@ -2732,7 +2798,7 @@ def _holds_a_guarded_word(command: Sequence[str]) -> bool:
 
 def _mentions_a_guarded_word(text: str) -> bool:
     """Whether text the guard cannot read as commands holds a git, gh, push, merge or send-pack
-    word, once its quotes and backslashes are removed (`g''it`, `\\git`)."""
+    word, once its quotes and backslashes are removed (`g''it`, `\\git`), also over lines."""
     plain = QUOTE_CHARS.sub("", text)
     return bool(HOLDS_GIT_OR_GH.search(plain) or HOLDS_GUARDED.search(plain))
 
@@ -2896,11 +2962,61 @@ def _expands_into_commands(heredoc: Heredoc) -> bool:
     return expands and _mentions_a_guarded_word(heredoc.body)
 
 
+def _script_readings(heredoc: Heredoc) -> set[str]:
+    """A body as a shell that reads it may get it: as written and, for an unquoted delimiter, with the
+    level of backslashes removed that the outer shell takes. Both count, so this only adds refusals."""
+    body = heredoc.body
+    return {body} if heredoc.quoted else {body, BODY_ESCAPE.sub(r"\1", body)}
+
+
+def _made_file_is_guarded(files: Iterable[int], source: str, depth: int) -> bool:
+    """Whether what stands inside one of `files` (Token.files) holds a guarded word: what it prints is
+    text the guard cannot see. One whose end is not found is read to the end of `source`."""
+    for start in files:
+        try:
+            inside = _Scanner(source, depth + 1, start).scan(closing=True).source
+        except Unsupported:
+            inside = source[start:]
+        if _mentions_a_guarded_word(inside):
+            return True
+    return False
+
+
+def _takes_commands(scanned: Scanned) -> bool:
+    """Whether a command in the text, or in a substitution in it, may run what it reads."""
+    commands = _simple_commands(scanned.tokens)
+    return any(_reads_commands(each.words, _receiver(each.words)) for each in commands) or any(
+        _takes_commands(inner) for inner in scanned.substitutions
+    )
+
+
+def _hands_on_a_push(scanned: Scanned, commands: Sequence[SimpleCommand], depth: int) -> bool:
+    """Whether a shell, `source`, `eval` or an unknown command may read text with a guarded word from
+    another command: inside a `>(...)`, or in a file the text makes and that a lone `exec`, a
+    variable or a loop's list holds for the commands after it."""
+    outputs = [inner for inner in scanned.substitutions if inner.reads_output]
+    if any(map(_takes_commands, outputs)) and _mentions_a_guarded_word(scanned.source):
+        return True
+    held = False
+    for command in commands:
+        receiver = _receiver(command.words)
+        if held and _reads_commands(command.words, receiver):
+            return True
+        held = held or (
+            receiver in FILE_HOLDERS and _made_file_is_guarded(command.files, scanned.source, depth)
+        )
+    return False
+
+
 def _command_runs_its_input(command: SimpleCommand, source: str, depth: int) -> bool:
     receiver = _receiver(command.words)
     runs = _reads_commands(command.words, receiver)
-    # A pipe or a file gives text the guard cannot see: the line's own words must not mention git.
-    if runs and (command.piped or command.fed) and _mentions_a_guarded_word(source):
+    # A pipe or a file gives text the guard cannot see: the line's own words must not mention git. A
+    # coprocess always reads a pipe.
+    fed = command.piped or command.fed or "coproc" in command.words
+    if runs and fed and _mentions_a_guarded_word(source):
+        return True
+    if runs and _made_file_is_guarded([*command.files, *command.group_files], source, depth):
         return True
     # A script given in the words (`bash -c 'git $(cat)'`) reads a heredoc as data for it.
     if runs and command.heredocs and _mentions_a_guarded_word(" ".join(command.words)):
@@ -2912,7 +3028,9 @@ def _command_runs_its_input(command: SimpleCommand, source: str, depth: int) -> 
     if receiver == "make":
         return runs and any(_mentions_a_guarded_word(heredoc.body) for heredoc in command.heredocs)
     return (runs or receiver == NO_COMMAND) and any(
-        _text_is_guarded(heredoc.body, depth + 1) for heredoc in command.heredocs
+        _text_is_guarded(script, depth + 1)
+        for heredoc in command.heredocs
+        for script in _script_readings(heredoc)
     )
 
 
@@ -2921,8 +3039,10 @@ def _runs_its_input(scanned: Scanned, commands: Sequence[SimpleCommand], depth: 
     here-string fed to a shell, `source`, `eval`, a compound command or an unknown command (its
     body is checked as commands, and its words must not mention git or a push), or a shell or an
     unknown command fed by a pipe (in its pipeline or group) or an input redirect, in a text that
-    mentions git, gh or a push."""
-    return any(_command_runs_its_input(command, scanned.source, depth) for command in commands)
+    mentions git, gh or a push, or given a file the text makes with such a word."""
+    if any(_command_runs_its_input(command, scanned.source, depth) for command in commands):
+        return True
+    return _hands_on_a_push(scanned, commands, depth)
 
 
 def _scanned_is_guarded(scanned: Scanned, depth: int) -> bool:
@@ -2936,7 +3056,11 @@ def _scanned_is_guarded(scanned: Scanned, depth: int) -> bool:
     return _runs_its_input(scanned, commands, depth)
 
 
+@functools.cache
 def _text_is_guarded(text: str, depth: int) -> bool:
+    """Whether a text at a depth holds a guarded command. The answers are kept for one call
+    (`_is_guarded`): each level of nested heredocs reads its body in two ways, which mostly give the
+    texts another reading gave."""
     try:
         scanned = _scan(text, depth)
     except Unsupported:
@@ -2950,6 +3074,7 @@ def _is_guarded(command: str) -> bool:
     it, or in a heredoc fed to a shell (see `_runs_its_input`); a `$((...))` with a git or gh
     word; or text the scanner cannot follow that holds a git or gh word. A word in a message, a
     pattern, a file name, a quoted string or a heredoc fed to cat is not one."""
+    _text_is_guarded.cache_clear()
     return _text_is_guarded(command, 0)
 
 
