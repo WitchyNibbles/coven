@@ -3759,6 +3759,20 @@ def test_the_guard_reads_a_command_as_the_scanner_splits_it(command, guarded):
         "echo $$\\\n(a)",
         "echo $\\\n$(a)",
         'echo "$\\\n$(a)"',
+        # The old arithmetic, and a `$` cut from what it starts by a backslash and a line end.
+        "echo $[1]",
+        'echo "$[1]"',
+        'echo "${a:-$[1]}"',
+        "cat <<E\n$[1]\nE",
+        "echo $\\\n(a)",
+        "echo $\\\n{a}",
+        "echo $\\\n[1]",
+        "echo $\\\n'a'",
+        'echo $\\\n"a"',
+        'echo "$\\\n(a)"',
+        'echo "$\\\n{a}"',
+        'echo "$\\\n[1]"',
+        'echo "$\\\n\\\n(a)"',
     ],
 )
 def test_the_scanner_gives_up_on_what_it_cannot_follow(text):
@@ -3817,6 +3831,37 @@ def test_the_scanner_reads_a_process_number_as_one_expansion(text, tokens, subst
     ],
 )
 def test_a_process_number_hides_no_command_from_the_guard(command, guarded):
+    assert pm._is_guarded(command) is guarded
+
+
+@pytest.mark.parametrize(
+    ("command", "guarded"),
+    [
+        ('echo "$\\\n(git push -f)"', True),
+        ("echo $[ #]; git push -f", True),
+        # An unquoted heredoc body is joined before it is read, so the cut hides nothing there.
+        ("cat <<E\n$\\\n(git push -f)\nE", True),
+        ("cat <<E\n$\\\n(git log)\nE", False),
+        # With no git or gh word there is nothing to refuse.
+        ('grep "a$[bc]" notes.txt', False),
+        ('echo "$[1+2]"', False),
+        ("echo $[1+2]", False),
+        ('echo "$\\\n(ls)"', False),
+        # The price: a harmless git command beside a form that is not followed.
+        ("git status; echo $[1+2]", True),
+        ('git log --grep "a$[bc]"', True),
+        # The shell expands nothing here, or the scanner follows it.
+        ("git log --grep 'a$[bc]'", False),
+        ('git log --grep "a\\$[bc]"', False),
+        ("git commit -F - <<'E'\na$[bc]\nE", False),
+        ('git log --grep "a$\\\n"', False),
+        ("git log --grep a$\\\n  notes.txt", False),
+        ('git add notes.txt \\\n  "$X" ${Y[1]}', False),
+        ("git log \\\n$BRANCH", False),
+        ('git diff "$X" \\\n$(ls)', False),
+    ],
+)
+def test_an_expansion_that_is_not_followed_leaves_the_answer_to_the_git_word(command, guarded):
     assert pm._is_guarded(command) is guarded
 
 

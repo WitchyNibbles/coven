@@ -265,6 +265,47 @@ def test_each_protected_command_is_refused_on_its_own(
     ]
 
 
+# The old arithmetic, `$[..]`: up to its `]` the shell reads quotes and a `#` another way than in a
+# word. CMD stands where a reader that takes the `$` for a plain one sees a comment or quoted text.
+OLD_ARITHMETIC = {
+    "comment": "echo $[ #]; CMD",
+    "quote": "echo $[ ' ]; CMD #'",
+    "in-a-word": "echo a$[ #]; CMD",
+    "after-a-process-number": "echo $$$[ #]; CMD",
+    "in-quotes": 'echo "$[ " ]"; CMD #"',
+    "in-an-expansion": 'echo "${x:-$[ " ]}"; CMD #"',
+}
+# A `$` cut by a backslash and a line end from what it starts: the shell joins the lines first.
+CUT_EXPANSION = {
+    "parenthesis-in-quotes": 'echo "$\\\n(CMD)"',
+    "parenthesis-in-quotes-two-cuts": 'echo "$\\\n\\\n(CMD)"',
+    "parenthesis-after-a-process-number": 'echo "$$$\\\n(CMD)"',
+    "brace": "echo $\\\n{x: #}; CMD",
+    "brace-in-quotes": 'echo "$\\\n{x: " }"; CMD #"',
+    "bracket": "echo $\\\n[ #]; CMD",
+    "bracket-in-quotes": 'echo "$\\\n[ " ]"; CMD #"',
+    "quote": "echo $\\\n'\\''; CMD #'",
+    "quote-two-cuts": "echo $\\\n\\\n'\\''; CMD #'",
+}
+
+
+@pytest.mark.parametrize("forms", [OLD_ARITHMETIC, CUT_EXPANSION], ids=["arithmetic", "cut"])
+def test_an_expansion_the_push_check_cannot_follow_hides_no_refused_command(
+    runners: dict[str, Runner], context: Context, forms: dict[str, str]
+) -> None:
+    guard = "pm_permissions"
+    refused = [entry for entry in ENTRIES if entry.verdict(guard) == R]
+    assert refused
+    allowed = [
+        (name, entry.id)
+        for name, form in forms.items()
+        for entry in refused
+        if runners[guard](form.replace("CMD", context.fill(entry.command)), context.cwd).verdict
+        != R
+    ]
+    assert not allowed, f"{len(allowed)} lost: {allowed}"
+
+
 def test_a_process_number_is_written_out_only_where_the_shell_reads_one() -> None:
     texts = {
         "a $$(b) $${c}": ["a $$(b) $${c}", "a 00(b) 00{c}"],
