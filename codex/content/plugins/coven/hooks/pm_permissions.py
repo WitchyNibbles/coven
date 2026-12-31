@@ -2731,10 +2731,15 @@ def _pull_in_words(words: Sequence[str]) -> bool:
     )
 
 
+def _unquoted_readings(text: str) -> tuple[str, str]:
+    """A text to search for a word, with its quotes and backslashes removed: as written, and with
+    the lines joined that a backslash cuts, as a shell joins them unless they are quoted."""
+    return QUOTE_CHARS.sub("", text), QUOTE_CHARS.sub("", CUT_LINE.sub(r"\1", text))
+
+
 def _mentions_pull(text: str, depth: int = 0) -> bool:
     """Read command strings too. A bare pull could be docker's, or the branch in `git log pull`."""
-    plain = QUOTE_CHARS.sub("", text)
-    if "pull" not in plain or "git" not in plain:
+    if not any("pull" in plain and "git" in plain for plain in _unquoted_readings(text)):
         return False
     try:
         scanned = _scan(text, depth)
@@ -2754,14 +2759,16 @@ def _mentions_pull(text: str, depth: int = 0) -> bool:
 def _holds_a_guarded_word(command: Sequence[str]) -> bool:
     # The quotes inside a word (`bash -c "git pu''sh"`) are the inner shell's to resolve.
     text = " ".join(command)
-    return bool(HOLDS_GUARDED.search(QUOTE_CHARS.sub("", text))) or _mentions_pull(text)
+    return any(map(HOLDS_GUARDED.search, _unquoted_readings(text))) or _mentions_pull(text)
 
 
 def _mentions_a_guarded_word(text: str) -> bool:
     """Whether text the guard cannot read as commands holds a git, gh, push, merge or send-pack
-    word, once its quotes and backslashes are removed (`g''it`, `\\git`)."""
-    plain = QUOTE_CHARS.sub("", text)
-    return bool(HOLDS_GIT_OR_GH.search(plain) or HOLDS_GUARDED.search(plain))
+    word, once its quotes and backslashes are removed (`g''it`, `\\git`) or its cut lines joined."""
+    return any(
+        HOLDS_GIT_OR_GH.search(plain) or HOLDS_GUARDED.search(plain)
+        for plain in _unquoted_readings(text)
+    )
 
 
 def _find_actions(words: Sequence[str]) -> list[list[str]]:
@@ -2976,14 +2983,8 @@ def _is_guarded(command: str) -> bool:
     send-pack or gh command (see `_segment_is_guarded`), in the command, in any substitution in
     it, or in a heredoc fed to a shell (see `_runs_its_input`); a `$((...))` with a git or gh
     word; or text the scanner cannot follow that holds a git or gh word. A word in a message, a
-    pattern, a file name, a quoted string or a heredoc fed to cat is not one.
-
-    The shell joins cut lines before it reads a word, but not in single quotes, a comment or a quoted
-    heredoc, so the text counts as written and joined: in text the scanner cannot follow, a git word
-    cut in two shows only when joined. The permission path needs no second reading: FORBIDDEN refuses
-    every backslash."""
-    joined = CUT_LINE.sub(r"\1", command)
-    return _text_is_guarded(command, 0) or (joined != command and _text_is_guarded(joined, 0))
+    pattern, a file name, a quoted string or a heredoc fed to cat is not one."""
+    return _text_is_guarded(command, 0)
 
 
 @dataclass(frozen=True)

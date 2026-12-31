@@ -3945,6 +3945,25 @@ def test_a_command_with_each_word_cut_behind_a_cut_operator_is_refused(repo):
         assert_guarded(f"cat <{CUT}<E\n'\nE\n{words}\n#'", repo)
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Words the guard searches for a guarded word: a command string, a makefile, an unknown name.
+        f"bash -c 'gi{CUT}t pu{CUT}sh -f'",
+        f"bash -c 'gi{CUT}t pu{CUT}ll'",
+        f"bash -c 'echo a\\\\\ng{CUT}h api x'",
+        f'bash -c "gi\\{CUT}t pu\\{CUT}sh -f"',
+        f"make -f - <<'E'\na:\n\tgi{CUT}t pu{CUT}sh -f\nE",
+        f"$X 'g{CUT}h' pr",
+        f"echo $((`gi{CUT}t pu{CUT}sh -f`))",
+        # Found as written, not joined: the word starts right after the line end.
+        f"echo $'a'; echo a{CUT}git push -f",
+    ],
+)
+def test_a_guarded_word_cut_over_two_lines_is_found_in_words(repo, command):
+    assert_guarded(command, repo)
+
+
 def test_a_long_text_of_cut_lines_is_answered_well_inside_the_deadline():
     # 0.1 s for the three when it was written, on a developer machine.
     with cpu_clock() as clock:

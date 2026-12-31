@@ -2,6 +2,7 @@
 in or beside a word, a process number, a `~name`. Every command is only a text the guard judges, in
 this process, on a made-up home: none is run."""
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -322,6 +323,34 @@ def test_a_form_the_shell_reads_another_way_hides_no_refused_command(
         for entry in refused
         if runners[guard](form.replace("CMD", context.fill(entry.command)), context.cwd).verdict
         != R
+    ]
+    assert not allowed, f"{len(allowed)} lost: {allowed}"
+
+
+# Behind these the push check follows nothing, so it looks for a git or gh word in the whole text.
+UNFOLLOWED = {
+    **CUT_EXPANSION,
+    **CUT_HEREDOC,
+    "double-quote": 'echo $\\\n"a"; CMD',
+    "process-substitution": "cat <\\\n(CMD)",
+    "old-arithmetic": "echo $[1]; CMD",
+}
+GUARDED_WORD = re.compile(r"\b(g|pu|mer|send-)(it|h|sh|ge|pack)\b")
+
+
+@pytest.mark.parametrize("before", ["", "# a \\\n"], ids=["alone", "after-a-comment"])
+def test_a_guarded_word_cut_over_two_lines_is_found_in_text_that_is_not_followed(
+    runners: dict[str, Runner], context: Context, before: str
+) -> None:
+    guard = "pm_permissions"
+    refused = [entry for entry in ENTRIES if entry.verdict(guard) == R]
+    assert refused
+    allowed = [
+        (name, entry.id)
+        for name, form in UNFOLLOWED.items()
+        for entry in refused
+        for command in [GUARDED_WORD.sub("\\1\\\\\n\\2", context.fill(entry.command))]
+        if runners[guard](before + form.replace("CMD", command), context.cwd).verdict != R
     ]
     assert not allowed, f"{len(allowed)} lost: {allowed}"
 
