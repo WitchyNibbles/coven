@@ -72,6 +72,7 @@ NEAR_GLOBS: Mapping[str, str] = {
     "any-dot-folder": f"cd {TREE} && cat .*/s*.json",
     "holder-in-braces": f"cd {TREE} && ls .claude/{{s*,x}}",
     "a-glob-word-with-a-brace": f"cd {TREE} && cat .{{claude,x}}/s*.json",
+    "a-brace-beside-a-glob": f"cd {TREE} && cat {{a,b}}.py s*",
     "config-holder": "cd ~/proj && ls .config/c*",
     "settings-by-name": f"cd {TREE} && cat settings.json",
     "local-settings-by-name": f"cd {TREE} && cat settings.local.json s*",
@@ -110,6 +111,7 @@ NO_SURE_READS: Mapping[str, str] = {
     "tees-a-projects-settings": f"cd {TREE} && cat s*/a | tee ~/other/.claude/settings.json",
     "copies-to-a-projects-config": f"cd {TREE} && cp s*/a ~/other/.config/coven/b",
     "copies-into-a-folder": f"cd {TREE} && cp s*/a /tmp/b",
+    "uniq-beside-a-glob": f"cd {TREE} && cat s* | uniq -c",
     "copies-in-a-shell-text": f"cd {TREE} && ls s* && sh -c 'cp a /tmp/b'",
     "sed-unset-variable": f"cd {TREE} && sed -n 1p $CM/x s*",
     "sort-unset-variable": f"cd {TREE} && sort $CM s*",
@@ -172,7 +174,7 @@ def test_a_call_asks_once_whether_its_text_only_reads(
         asked.clear()
         assert decide(bash(text, cwd=str(home() / "proj")), store, "pm") is None
         assert asked == [text]
-    for text in (WRITES_BY_A_GLOB["beside-a-test-run"], STORE_WRITES["sort-output"]):
+    for text in (WRITES_BY_A_GLOB["sort-output"], STORE_WRITES["sort-output"]):
         asked.clear()
         assert decide(bash(text, cwd=str(home() / "proj")), store, "pm") is not None
         assert asked.count(text) == 1
@@ -202,11 +204,9 @@ PLAIN_READS: Mapping[str, str] = {
     "sort": f"cat {STORE}/user/a.md | sort -u",
     "no-errors": f"cat {STORE}/user/a.md 2>/dev/null",
     "errors-with-the-output": f"cat {STORE}/user/a.md 2>&1 | head",
-    "loop-of-heads": f'for f in {STORE}/user/*.md; do head -3 "$f"; done',
-    "loop-of-words": f"for d in user systems; do ls {STORE}/$d; done",
+    "from-a-plain-file": f"cat < {STORE}/user/a.md",
     "cd-then-glob": f"cd {STORE} && cat user/*.md",
     "cd-above-then-glob": "cd ~ && ls c*",
-    "variable-set-first": f"D={STORE}; ls $D/user && cat $D/user/a.md",
     "dollar-in-a-pattern": f"grep -n 'retry$' {STORE}/user/a.md",
 }
 
@@ -245,6 +245,10 @@ STORE_WRITES: Mapping[str, str] = {
     "find-prints-to-a-file": f"find {STORE} -fprint {STORE}/list",
     "xargs-removes": f"ls {STORE}/user/* | xargs rm",
     "rg-pre": f"rg --pre ./x retry {STORE}",
+    "rg-in-packed-files": f"rg -nz retry {STORE}",
+    "rg-in-packed-files-long": f"rg --search-zip retry {STORE}",
+    "diff-in-pages": f"diff -ul {STORE}/user/a.md {STORE}/user/b.md",
+    "diff-in-pages-long": f"diff --paginate {STORE}/user/a.md {STORE}/user/b.md",
     "rg-pre-in-braces": f"rg {{--pre,./x}} retry {STORE}",
     "git-status": f"git -C {STORE} status",
     "git-after-cd": f"cd {STORE} && git log --oneline",
@@ -263,7 +267,7 @@ STORE_WRITES: Mapping[str, str] = {
     "a-function-by-a-readers-name": f"cat() {{ rm $1; }}; cat {STORE}/user/a.md",
 }
 
-# Reads that the text alone does not settle: a word it does not set, or a file named like the place.
+# Reads that the text alone does not settle: one with a variable, or a file named like the place.
 STORE_NO_SURE_READS: Mapping[str, str] = {
     "words-from-read": f"read -r p < /tmp/list; cat {STORE}/$p",
     "words-from-a-read-loop": f"while read -r p; do cat {STORE}/$p; done < /tmp/list",
@@ -284,13 +288,8 @@ STORE_NO_SURE_READS: Mapping[str, str] = {
     "loop-over-a-variable": f"for f in $X; do cat {STORE}/$f; done",
     "loop-variable-after-the-loop": f"for f in a b; do ls {STORE}; done; cat {STORE}/$f",
     "loop-over-an-option": f"for f in --pre=./x a; do rg $f retry {STORE}; done",
-    "loop-word-with-a-blank": f"for f in 'a b' c; do ls {STORE}/$f; done",
-    "quoted-loop-word-with-a-blank": f"for f in 'a b' c; do ls \"{STORE}/$f\"; done",
-    "loop-word-with-a-brace": f'for f in {STORE}/{{a,b}}; do cat "$f"; done',
-    "loop-glob-without-quotes": f"for f in {STORE}/user/*; do cat $f; done",
-    "loop-glob-once-without-quotes": f'for f in {STORE}/user/*; do cat "$f"; ls $f; done',
-    "loop-glob-that-may-be-an-option": f'for f in *; do cat "$f" {STORE}/a; done',
-    "set-to-a-value-with-another-character": f"D=/x@y; cat $D {STORE}/a.md",
+    "a-variable-in-a-read": f"D={STORE}; cat $D/user/a.md",
+    "a-loop-over-store-files": f'for f in {STORE}/user/*; do cat "$f"; done',
     "two-loops-of-one-name": f"for f in a b; do ls {STORE}/$f; done; for f in $X; do ls $f; done",
     "shell-text": f"sh -c 'cat {STORE}/$X'",
     "shell-text-behind-a-wrapper": f"timeout 5 bash -c 'cat {STORE}/$X'",

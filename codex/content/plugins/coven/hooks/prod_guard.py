@@ -34,10 +34,10 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   `find` in its holding folder, by its plain name. For coven's config and the settings files a glob
   after a `cd` does not count in a text that only reads and cannot lead there (`_globs_apart`:
   `cd ~/proj && grep -rn x src/coven/**/*.py`). The store and the plugins folder may be read by a
-  text that runs only PLAIN_READERS, opens no file for writing but `/dev/null` and sets each word
-  its commands get (`_reads_plainly`: `cat`, `rg`, `ls`, a loop of `head`; not `cp`, `tee` or
-  `uniq`). A glob character in quotes or after a backslash
-  is literal (`ls '.*'`, `grep -E "[0-9]*"`), but only on a line of plain data commands
+  text that runs only PLAIN_READERS, opens no file for writing but `/dev/null` and holds no variable
+  (`_reads_plainly`: `cat`, `rg`, `ls`; not `cp`, `tee` or `uniq`).
+  A glob character in quotes or after a backslash is literal (`ls '.*'`, `grep -E "[0-9]*"`), but
+  only on a line of plain data commands
   (GLOB_LITERAL_COMMANDS, `find` without actions, a `sed` whose script, read command by command in
   each way a sed may, runs and writes nothing) with no unquoted `$`; a heredoc body copied by `cat`
   or read by python or node (by name or from /usr/bin or /bin) with no glob call is read only for
@@ -1033,13 +1033,22 @@ COMMAND_OPENERS = frozenset(
     {"if", "then", "elif", "else", "do", "while", "until", "!", "{", "time"}
 )
 COMPOUND_CLOSERS = frozenset({"done", "fi", "}", "esac"})
-# The programs a text may run to read a zone with `plain_reads` (`_reads_plainly`). None takes an
-# output file as an operand or makes a path, as `uniq`, `tee` and `cp` do; what `sort`, `sed`, `find`,
-# `rg` and `printf` can do by an option is judged with their words (`_acting_reader_reads`).
+# The programs of a text that only reads, for the zones that ask `_only_reads_apart`. None takes an
+# output file as an operand, makes a path or sets a variable. What `sort`, `sed`, `find` and `rg` can
+# do by an option is judged with their words (`_acting_reader_reads`), but for the options here, which
+# start a program: `rg -z` and `diff -l`.
 PLAIN_READERS = frozenset(
-    {*READ_COMMANDS, *CHANGE_DIR, "find", "sed", "rg", "jq", "sort", "cut", "tr", "column"}
-    | {*("echo", "printf", "true", "false", "pwd", "sleep", ":", "break", "continue", "exit")}
+    {
+        *("cat", "head", "tail", "wc", "ls", "stat", "grep", "egrep", "fgrep", "rg", "find", "sed"),
+        *("sort", "diff", "cmp", "jq", "cut", "tr", "column", "nl", "tac", "du", "realpath"),
+        *("readlink", "basename", "dirname", "md5sum", "sha1sum", "sha256sum"),
+        *("echo", "true", "pwd", "cd"),
+    }
 )
+STARTS_PROGRAM = {
+    "rg": re.compile(r"-[^-]*z|--search-zip"),
+    "diff": re.compile(r"-[^-]*l|--p"),  # `--paginate`, and what it may be cut to
+}
 # Words that bash and zsh read differently (`_unread_word_rule`): a parenthesis that opens no command,
 # array or function, zsh's number range `<1-9>`, and a `~name` for a name the machine does not know.
 NUMBER_RANGE = re.compile(r"<\d*-\d*>")
@@ -1209,11 +1218,6 @@ LOOP_NAME = re.compile(r"[a-z][a-z0-9_]*")
 WHOLE_NAME = re.compile(r"(?<![\w-])\w+")
 SHELL_SET_NAMES = frozenset({"reply", "match", "mbegin", "mend", "status", "pipestatus", "argv"})
 LOOP_VALUE = re.compile(r"[\w./@+:,%=-]+")
-# A word that the shell leaves as it is, or makes one path of, and that is no option; and one that may
-# also hold a glob, whose file names are one word each only where the variable is in double quotes.
-PLAIN_WORD = re.compile(r"[A-Za-z0-9._/~][A-Za-z0-9._/~-]*")
-PLAIN_GLOB = re.compile(r"[A-Za-z0-9._/~][A-Za-z0-9._/~*?\[\]-]*")
-DOUBLE_QUOTED = re.compile(r"\"[^\"'\\`]*\"")
 LOOP_OPENERS = frozenset({LOOP, "while", "until", "select"})
 LOOP_END = "done"
 # A lone `[` (test's other name: never a glob, no `]` in its word), which the scanner gives up on
@@ -8731,15 +8735,11 @@ def _globs_apart(command: str, cwd: str, zone: _Zone) -> bool:
     """Whether a text, for a zone with `globs_apart`, only reads (`_only_reads_apart`) and no glob of
     it can lead to the zone: each `cd` goes to a literal folder clear of it (`_cds_clear`)
     and not named like one that holds it, wherever that folder is, no other word can name such a
-    folder (`.claude`, `.c*`) or names a file of the zone, and none holds an expansion, whose value
-    the text does not tell. A bare `*` matches no name that starts with a dot."""
+    folder (`.claude`, `.c*`) or names a file of the zone, and none holds a brace, which may make
+    such a name. A bare `*` matches no name that starts with a dot."""
     commands = _scanned_commands(command) if GLOB_CHARS.intersection(command) else None
-    if commands is None:
+    if commands is None or "{" in command:
         return False
-    if any(word.value is None and _holds_expansion(word.raw) for c in commands for word in c.words):
-        return False
-    if any("{" in word.raw and GLOB_CHARS & set(word.raw) for c in commands for word in c.words):
-        return False  # the braces may make the name of a folder that holds the zone
     lines = [_proper_words(each.words) for each in commands]
     moves = [line for line in lines if line and line[0].value in CHANGE_DIR]
     if len(moves) != sum(word in CHANGE_DIR for word in _words_of(command)):
@@ -8767,43 +8767,13 @@ def _globs_apart(command: str, cwd: str, zone: _Zone) -> bool:
 
 
 def _reads_plainly(command: str, cwd: str) -> bool:
-    """Whether a text, for a zone with `plain_reads`, only reads (`_only_reads_apart`), opens no file
-    for writing but `/dev/null`, runs nothing but PLAIN_READERS, and gives them no word that it does
-    not hold or set itself (`_known_names`). A redirect with no command is no read."""
-    commands = _scanned_commands(command) or []
-    known = _known_names(command, commands)
+    """Whether a text, for a zone with `plain_reads`, only reads (`_only_reads_apart`) and opens no
+    file for writing but `/dev/null`."""
     discard = _shell_words().DISCARD
-    for each in commands:
-        words = _unwrapped(_proper_words(each.words))
-        if not words or any(path != discard for path in each.write_paths):
-            return False
-        bare = words[0].value in {*PLAIN_READERS, *COMPOUND_CLOSERS, LOOP}  # by no path: `./cat`
-        if not bare and not all(BINDING.match(word.raw) for word in words):
-            return False
-        for word in each.words:
-            if word.value is None and _holds_expansion(known.sub("", word.raw)):
-                return False
+    commands = _scanned_commands(command) or ()
+    if any(path != discard for each in commands for path in each.write_paths):
+        return False
     return _only_reads_apart(command, cwd)
-
-
-def _known_names(command: str, commands: Sequence[_SimpleCommand]) -> re.Pattern[str]:
-    """What matches the `$NAME` of each name that surely holds one word of the text at a time, and no
-    option: one it binds to a PLAIN_WORD path before all else (`_bound_folders`) and nowhere else
-    (`_references`), or the variable of a loop (`_loops`) over PLAIN_WORD words, or over PLAIN_GLOB
-    words where every word that holds the variable is in double quotes from end to end."""
-    bound = [
-        name
-        for name, word in _bound_folders(command, commands).items()
-        if _references(name, command) and PLAIN_WORD.fullmatch(word.raw.partition("=")[2])
-    ]
-    looped = []
-    for name, values in _loops(command).items():
-        users = [word.raw for each in commands for word in each.words if f"${name}" in word.raw]
-        quoted = all(map(DOUBLE_QUOTED.fullmatch, users))
-        if all((PLAIN_GLOB if quoted else PLAIN_WORD).fullmatch(word.raw) for word in values):
-            looped.append(name)
-    names = "|".join((*bound, *looped)) or "(?!)"  # no name: matches nothing
-    return re.compile(rf"\$(?:{names})(?![\w\[:])")
 
 
 def _both_places(path: str, cwd: str) -> list[str]:
@@ -8814,10 +8784,25 @@ def _both_places(path: str, cwd: str) -> list[str]:
 @functools.cache
 def _only_reads_apart(command: str, cwd: str) -> bool:
     """`_only_reads_text` for the zones that do not ask it for themselves, asked once for a call: of
-    one zone that holds the user folder, coven's config and the settings files. A text does more than
-    read when it writes a file the guard does not know or one named like one of these places,
-    wherever it is; when it runs `cp`, whose words need not name the files it makes; and when it
-    hands a shell its code."""
+    one zone that holds the user folder, coven's config and the settings files. Every command is one
+    of PLAIN_READERS by its plain name (no wrapper, assignment or loop) that starts no program, and
+    every word stands in the text as it is run: no `$` outside single quotes, no backtick. It writes
+    no file the guard does not know or that is named like one of these places, wherever it is."""
+    commands = _scanned_commands(command)
+    if commands is None or "`" in command:
+        return False
+    if "$" in _blank(command, [(word.start, word.end) for c in commands for word in c.words]):
+        return False  # in a redirect or a heredoc
+    for each in commands:
+        name = (each.words[0].value or "") if each.words else ""
+        if name not in PLAIN_READERS or any(_live_dollars(word.raw) for word in each.words):
+            return False
+        starts = STARTS_PROGRAM.get(name)
+        if starts is not None and (
+            _expands_to_option(each.words[1:])
+            or any(starts.match(_unquoted(word.raw)) for word in each.words[1:])
+        ):
+            return False
     user, config, settings = _claude_folder_zone(), _config_zone(), _settings_zone()
     zone = user._replace(
         roots=(*user.roots, *config.roots, *settings.roots), suffixes=settings.suffixes
@@ -8825,16 +8810,12 @@ def _only_reads_apart(command: str, cwd: str) -> bool:
     if not _only_reads_text(command, zone, cwd):
         return False
     tokens = config.tokens | settings.tokens
-    for each in _scanned_commands(command) or ():
-        words = _unwrapped(_proper_words(each.words))
-        if words and _basename(words[0].value or "") in {"cp", *SHELL_STRING_RUNNERS}:
-            return False
-        for file in (*each.write_paths, *_files_by_argument(each, words)):
-            if file is None or any(
-                _names_token(place, tokens) for place in (file, *_both_places(file, cwd))
-            ):
-                return False
-    return True
+    return not any(
+        file is None
+        or any(_names_token(place, tokens) for place in (file, *_both_places(file, cwd)))
+        for each in commands
+        for file in each.write_paths
+    )
 
 
 def _runs_code(each: _SimpleCommand, zone: _Zone) -> bool:
@@ -9012,22 +8993,13 @@ def _loop_variants(command: str, code: str, glob_code: str) -> list[tuple[str, s
 
 @functools.lru_cache(maxsize=1)  # a call's text is looked at more than once
 def _literal_loops(command: str) -> Mapping[str, Sequence[str]]:
-    """The variables of a Bash text's loops (`_loops`) whose every value the guard can write in, with
-    those words: each one is literal (LOOP_VALUE)."""
-    values = {
-        name: [_loop_value(word) for word in words] for name, words in _loops(command).items()
-    }
-    literal = {name: [v for v in each if v is not None] for name, each in values.items()}
-    return {name: each for name, each in literal.items() if len(each) == len(values[name])}
-
-
-def _loops(command: str) -> Mapping[str, Sequence[_ShellWord]]:
-    """The variables of a Bash text's `for NAME in WORDS` loops that hold one of WORDS wherever the
-    text reads them, with those words: NAME is a LOOP_NAME the text names in no other word and sets
-    no other way (`NAME=`, LOOP_SETTERS), and every mention of it is a plain `$NAME` the shell
-    expands inside the loop's body (`_mentions_in_body`). None in a text with a heredoc, whose
-    quoting `_live_dollars` does not read, or one that may change how a value splits
-    (`_changes_word_splitting`). The scanner reads no `${...}`; a LONE_BRACKET is read as `\\[`."""
+    """The variables of a Bash text's `for NAME in WORDS` loops whose every value the guard can
+    write in, with those words: each word is literal (LOOP_VALUE), NAME is a LOOP_NAME the text
+    names in no other word and sets no other way (`NAME=`, LOOP_SETTERS), and every mention of it
+    is a plain `$NAME` the shell expands inside the loop's body (`_mentions_in_body`). None in a
+    text with a heredoc, whose quoting `_live_dollars` does not read, or one that may change how a
+    value splits (`_changes_word_splitting`). The scanner reads no `${...}`; a LONE_BRACKET is
+    read as `\\[`."""
     command = LONE_BRACKET.sub(r"\\[", command)
     commands = _shell_words().simple_commands(command)
     if (
@@ -9038,18 +9010,20 @@ def _loops(command: str) -> Mapping[str, Sequence[_ShellWord]]:
     ):
         return {}
     named = Counter(word.value for each in commands for word in each.words)
-    loops: dict[str, Sequence[_ShellWord]] = {}
+    loops: dict[str, list[str]] = {}
     for at, each in enumerate(commands):
         words = each.words
         if len(words) < 4 or words[0].value != LOOP or words[2].value != "in":
             continue
         name, end = words[1].raw, _loop_end(commands, at)
-        if end is None or named[name] != 1:
+        values = [_loop_value(word) for word in words[3:]]
+        literal = [value for value in values if value is not None]
+        if len(literal) < len(values) or end is None or named[name] != 1:
             continue
         if _loop_name_kept(command, name) and _mentions_in_body(
             command, name, (words[-1].end, end)
         ):
-            loops[name] = words[3:]
+            loops[name] = literal
     return loops
 
 

@@ -1862,20 +1862,6 @@ PLAIN_READS_AND_TWINS: dict[str, tuple[str, tuple[str, ...]]] = {
         "cd ~/coven-memory && ls 2>/dev/null",
         ("cd ~/coven-memory && ls 2>errors", "cd ~/coven-memory && ls 2>/dev/null | tee a"),
     ),
-    "loop-over-plugins": (
-        'for f in ~/.claude/plugins/*; do cat "$f"; done',
-        (
-            'for f in ~/.claude/plugins/*; do cat "$f" > "$f"; done',
-            'for f in ~/.claude/plugins/*; do sed -i 1d "$f"; done',
-        ),
-    ),
-    "loop-over-the-store": (
-        'for f in ~/coven-memory/systems/*; do cat "$f"; done',
-        (
-            'for f in ~/coven-memory/systems/*; do cat "$f" > "$f"; done',
-            'for f in ~/coven-memory/systems/*; do sed -i 1d "$f"; done',
-        ),
-    ),
     "sed-prints-a-plugin-file": (
         "sed -e p ~/.claude/plugins/cache/x/hooks/hooks.json",
         (
@@ -7292,6 +7278,8 @@ def folder_reads(user: Path, folder: Path) -> dict[str, Payload]:
         "cat ~/.claude/settings.json",
         "jq . ~/.claude/settings.json",
         "cd ~/.config/coven && ls 2>&1",
+        'for f in ~/.claude/plugins/*; do cat "$f"; done',
+        'for f in ~/coven-memory/systems/*; do cat "$f"; done',
     ],
 )
 def test_the_other_zones_take_no_reader_of_the_user_folders_zone(
