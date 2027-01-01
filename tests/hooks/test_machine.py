@@ -82,10 +82,30 @@ def test_a_folder_next_to_the_way_to_the_scratch_folder_is_not_there(tmp_path: P
         os.scandir(tmp_path.parent / "another" / "folder")
 
 
-@pytest.mark.parametrize("folder", ["/usr/lib", "/usr/lib/a", "/proc/self/fd", "/opt"])
+@pytest.mark.parametrize(
+    "folder", ["/usr/lib", "/usr/lib/a", "/proc/self/fd", "/opt", "/home/somebody/work"]
+)
 def test_a_folder_below_one_that_holds_something_must_be_written_down(folder: str) -> None:
     with pytest.raises(pytest.fail.Exception, match=folder):
         os.scandir(folder)
+
+
+@pytest.mark.parametrize(
+    ("folder", "absent"),
+    [
+        ("/home/user/scratch/run-0/another", True),
+        ("/home/user/scratch/run-0/another/folder", True),
+        ("/tmp/a", True),
+        ("/home/user/scratch/another", False),
+        ("/home/user/work", False),
+        ("/home/somebody/work", False),
+        ("/home/somebody", False),
+        ("/opt", False),
+    ],
+)
+def test_a_scratch_folder_below_home_hides_no_unknown_folder(folder: str, absent: bool) -> None:
+    scratch = "/home/user/scratch/run-0/test_x0"
+    assert machine._is_below_an_empty_folder(folder, scratch) is absent
 
 
 def test_an_unknown_folder_fails_the_test_with_an_error_no_hook_swallows() -> None:

@@ -8,7 +8,7 @@ with, for the calls made in the test's own process:
 - a folder in the test's `tmp_path`, in this checkout or in Python's own folders is listed for real;
 - a folder of `FOLDERS` has the listing written there, and one of `ABSENT` is not there. Nor is a
   folder with a pattern in its path (`/tmp/.*`), which a walk asks for by the pattern's own text,
-  nor one below a folder that the table has empty (`/tmp/x`);
+  nor one below a folder that the table has empty (`/tmp/x`) or next to `tmp_path`;
 - a folder above `tmp_path` also holds the way down to it, and nothing else that is not in the table;
 - any other folder fails the test. Add it to the table, or use a scratch folder.
 
@@ -137,11 +137,14 @@ def _fixed_listing(folder: str, scratch: str) -> Listing | None:
 
 
 def _is_below_an_empty_folder(folder: str, scratch: str) -> bool:
-    """Whether the nearest folder above with a fixed listing holds nothing, or only the way to
-    `scratch`. One with names in the table does not answer: the table may just lack this name."""
+    """Whether the nearest folder above that is known to hold all its names is empty: one of the
+    table, or the one `scratch` is in, which holds only `scratch`. A folder further up the way to
+    `scratch` does not answer: where that way goes depends on the machine's TMPDIR."""
     for above in map(str, Path(folder).parents):
-        if _fixed_listing(above, scratch) is not None:
-            return not FOLDERS.get(above)
+        if above in FOLDERS:
+            return not FOLDERS[above]
+        if above == os.path.dirname(scratch):
+            return True
     return False
 
 
