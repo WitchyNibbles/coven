@@ -72,6 +72,19 @@ CI workflow: `.github/workflows/coven-check.yml` is one job that runs `check.py 
 On a push that merges a pull request and leaves exactly the files its run already tested, the job
 skips the check, ends green and names that run. In any doubt the check runs.
 
+When the Python tests make that job too slow, the repo can spread them over several jobs. Set a
+whole number from 2 to 16 in the top `pyproject.toml`, then run `coven project --force` (after the
+user agrees to replace the workflow):
+
+```toml
+[tool.coven]
+check-parts = 4
+```
+
+Each job `part` then runs its share of the tests, and the job `check` joins them and runs the rest
+of the full check. That workflow also uses `actions/upload-artifact` and
+`actions/download-artifact`, both pinned by commit. Without the setting nothing changes.
+
 ## 3. Fix-up
 
 Run `python3 .coven/check.py full`. Its last line is the receipt, starting with `CHECK `. Without
@@ -144,5 +157,6 @@ changed in coven, for every repo.
 Commit `.coven/`, the workflow and the wiring, then re-run
 `python3 .coven/check.py full --base "$(git merge-base HEAD <default branch>)"`. The task is done
 only when that final receipt says `exit=0`, `dirty=no` and `runner=uv`. Show the user the receipt
-line. If the repo is on GitHub, suggest making the `coven-check` job a required check in the
-branch protection settings; that is a setting only the user applies.
+line. If the repo is on GitHub, suggest making the job `check` of the `coven-check` workflow a
+required check in the branch protection settings (only that one, also when the tests run in parts);
+that is a setting only the user applies.
