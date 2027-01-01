@@ -1,6 +1,8 @@
 import copy
+import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -63,6 +65,70 @@ def test_setup_writes_owned_files(bare_repo: Path):
     for rel in PYTHON_FILES:
         assert (bare_repo / rel).read_bytes() == (REPO / SOURCES[rel]).read_bytes()
     assert not (bare_repo / ".coven/tsconfig.base.json").exists()
+
+
+# The workflow of a repo without `check-parts`. A new hash here changes the CI of every such repo.
+ONE_JOB_SHA256 = "ab9e3efc617a2bb5feb1751000a8d8c5abd9619423a6962b0665e16bf929d230"
+
+
+def set_parts(repo: Path, parts: object) -> None:
+    (repo / "pyproject.toml").write_text(
+        f"{BARE}\n[tool.coven]\ncheck-parts = {json.dumps(parts)}\n"
+    )
+
+
+def test_without_the_setting_the_workflow_is_the_one_job_it_was(bare_repo: Path):
+    setup(bare_repo)
+    installed = (bare_repo / WORKFLOW).read_bytes()
+    assert hashlib.sha256(installed).hexdigest() == ONE_JOB_SHA256
+
+
+def test_a_typescript_repo_gets_the_workflow_of_one_job(git_repo: Path):
+    ts_app(git_repo)
+    setup(git_repo)
+    assert hashlib.sha256((git_repo / WORKFLOW).read_bytes()).hexdigest() == ONE_JOB_SHA256
+
+
+@pytest.mark.parametrize(
+    ("parts", "listed"),
+    [(2, "1, 2"), (3, "1, 2, 3"), (16, ", ".join(str(n) for n in range(1, 17)))],
+)
+def test_the_setting_fills_in_the_parts(bare_repo: Path, parts: int, listed: str):
+    set_parts(bare_repo, parts)
+    setup(bare_repo)
+    text = (bare_repo / WORKFLOW).read_text()
+    assert f"        part: [{listed}]\n" in text
+    assert f'check.py part "$PART/{parts}" ' in text
+    assert f'check.py full --base "$BASE" --parts {parts} ' in text
+    assert not re.search(r"@[A-Z_]+@", text)
+    assert drift(bare_repo) == []
+
+
+def test_drift_reports_a_workflow_of_another_number_of_parts(bare_repo: Path):
+    set_parts(bare_repo, 3)
+    setup(bare_repo)
+    set_parts(bare_repo, 4)
+    assert drift(bare_repo) == [f"{WORKFLOW}: differs from coven's standard (re-run coven project)"]
+
+
+def test_a_new_number_of_parts_replaces_the_workflow_only_with_force(bare_repo: Path):
+    setup(bare_repo)
+    set_parts(bare_repo, 3)
+    with pytest.raises(ProjectError, match=re.escape("+        part: [1, 2, 3]")):
+        setup(bare_repo)
+    assert setup(bare_repo, force=True).written == (WORKFLOW,)
+    assert drift(bare_repo) == []
+
+
+@pytest.mark.parametrize("parts", [-1, 0, 1, 17, "4", True, 4.0, [4]])
+def test_a_number_of_parts_that_cannot_be_is_refused_by_name(bare_repo: Path, parts: object):
+    set_parts(bare_repo, parts)
+    said = re.escape("[tool.coven] check-parts must be a whole number from 2 to 16")
+    with pytest.raises(ProjectError, match=said):
+        setup(bare_repo, force=True)
+    with pytest.raises(ProjectError, match=said):
+        drift(bare_repo)
+    assert not (bare_repo / ".coven").exists()
 
 
 def test_setup_lists_wiring(bare_repo: Path):

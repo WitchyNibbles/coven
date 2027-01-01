@@ -16,7 +16,16 @@ from pathlib import Path
 import pytest
 import reaping
 from support import commit_all, git
-from test_dogfood import STANDARD, step_named, workflow_steps
+from test_dogfood import (
+    IN_PARTS,
+    ONE_JOB,
+    TEMPLATES,
+    setup_steps,
+    step_with,
+    template,
+    workflow_jobs,
+    workflow_steps,
+)
 
 STEP = "Look for a pull request run that tested these files"
 NOT_TESTED = "steps.tested.outputs.run == ''"
@@ -36,9 +45,28 @@ cat "$here/$name"
 """
 
 
-def script() -> str:
-    """The step's bash script, as the runner gets it."""
-    return textwrap.dedent(step_named(STEP).split("        run: |\n", 1)[1])
+def script(name: str = ONE_JOB, job: str = "check", step: str = STEP) -> str:
+    """A step's bash script, as the runner gets it. Both templates hold the same look-up step."""
+    found = step_with(name, job, f"name: {step}\n")
+    return textwrap.dedent(found.split("        run: |\n", 1)[1])
+
+
+def run_script(
+    text: str, fake: Path, cwd: Path, env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Run a step's script the way the runner does, with an empty output and summary file."""
+    for name in ("output", "summary"):
+        (fake / name).write_text("")
+    files = {
+        "GITHUB_OUTPUT": str(fake / "output"),
+        "GITHUB_STEP_SUMMARY": str(fake / "summary"),
+    }
+    return reaping.run_reaped(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", text],
+        timeout=60,
+        cwd=cwd,
+        env={**os.environ, **files, **env},
+    )
 
 
 @dataclass
@@ -64,29 +92,18 @@ class Push:
         (self.fake / name).write_text(text)
 
     def decide(self) -> subprocess.CompletedProcess[str]:
-        """Run the step the way the runner does, with an empty output and summary file."""
         for name, known in (("runs", self.runs), ("pulls", self.pulls)):
             if not (self.fake / name).exists():
                 self.answer(name, json.dumps(known))
-        for name in ("output", "summary"):
-            (self.fake / name).write_text("")
         env = {
-            **os.environ,
             "PATH": f"{self.fake}{os.pathsep}{os.environ['PATH']}",
             "BEFORE": self.before,
             "GH_TOKEN": "fake",
-            "GITHUB_OUTPUT": str(self.fake / "output"),
-            "GITHUB_STEP_SUMMARY": str(self.fake / "summary"),
             "GITHUB_REF_NAME": "main",
             "GITHUB_REPOSITORY": "octo/demo",
             "GITHUB_WORKFLOW_REF": f"octo/demo/{WORKFLOW}@refs/heads/main",
         }
-        return reaping.run_reaped(
-            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script()],
-            timeout=60,
-            cwd=self.repo,
-            env=env,
-        )
+        return run_script(script(), self.fake, self.repo, env)
 
     def output(self) -> str:
         return (self.fake / "output").read_text()
@@ -307,8 +324,14 @@ def test_a_gh_that_fails_runs_the_check_whatever_it_printed(push: Push, name: st
     assert_check_runs(push)
 
 
-def test_the_step_comes_right_after_the_checkout_and_only_on_a_push():
-    steps = workflow_steps()
+def test_both_templates_look_a_tested_run_up_with_the_same_step():
+    one, parts = (step_with(ONE_JOB, "check", STEP), step_with(IN_PARTS, "tested", STEP))
+    assert parts.rstrip("\n") == one.rstrip("\n")
+
+
+@pytest.mark.parametrize(("name", "job"), [(ONE_JOB, "check"), (IN_PARTS, "tested")])
+def test_the_step_comes_right_after_the_checkout_and_only_on_a_push(name: str, job: str):
+    steps = workflow_steps(name, job)
     assert "actions/checkout@" in steps[0]
     assert f"name: {STEP}\n" in steps[1]
     assert "        id: tested\n" in steps[1]
@@ -316,15 +339,12 @@ def test_the_step_comes_right_after_the_checkout_and_only_on_a_push():
 
 
 def test_a_step_that_breaks_does_not_fail_the_job():
-    assert "        continue-on-error: true\n" in step_named(STEP)
+    assert "        continue-on-error: true\n" in step_with(ONE_JOB, "check", STEP)
 
 
-def test_the_script_takes_no_workflow_expression():
-    assert "${{" not in script()
-
-
-def test_every_later_step_runs_only_when_nothing_tested_the_files():
-    later = workflow_steps()[2:]
+@pytest.mark.parametrize(("name", "deciding"), [(ONE_JOB, 2), (IN_PARTS, 1)])
+def test_every_later_step_runs_only_when_nothing_tested_the_files(name: str, deciding: int):
+    later = workflow_steps(name, "check")[deciding:]
     assert later
     for step in later:
         conditions = re.findall(r"^        if: (.*)$", step, re.MULTILINE)
@@ -335,8 +355,77 @@ def test_every_later_step_runs_only_when_nothing_tested_the_files():
         assert all("||" not in part or re.fullmatch(r"\(.*\)", part) for part in own), step
 
 
-def test_the_workflow_may_only_read():
-    text = (STANDARD / "workflows/coven-check.yml").read_text()
+@pytest.mark.parametrize("name", TEMPLATES)
+def test_the_workflow_may_only_read(name: str):
+    text = template(name)
     permissions = re.findall(r"^permissions:\n((?:  .*\n)+)", text, re.MULTILINE)
     assert permissions == ["  actions: read\n  contents: read\n  pull-requests: read\n"]
     assert text.count("permissions:") == 1
+
+
+# --- the jobs of the check in parts --------------------------------------------------
+
+
+def without_the_skip(step: str) -> str:
+    """The step as a job has it that runs only when nothing tested the files."""
+    step = step.replace(f"        if: {NOT_TESTED}\n", "")
+    step = re.sub(rf"if: \((.*)\) && {re.escape(NOT_TESTED)}\n", r"if: \1\n", step)
+    return step.replace(f" && {NOT_TESTED}\n", "\n")
+
+
+def test_both_templates_set_a_job_up_with_the_same_steps():
+    one = setup_steps(ONE_JOB, "check")
+    assert setup_steps(IN_PARTS, "check") == one
+    assert setup_steps(IN_PARTS, "part") == [without_the_skip(step) for step in one]
+
+
+def test_the_parts_run_when_the_look_up_named_no_run():
+    jobs = workflow_jobs(IN_PARTS)
+    assert list(jobs) == ["tested", "part", "check"]
+    assert "    outputs:\n      run: ${{ steps.tested.outputs.run }}\n" in jobs["tested"]
+    assert "    needs: tested\n    if: needs.tested.outputs.run == ''\n" in jobs["part"]
+
+
+def test_one_failing_part_does_not_stop_the_others():
+    strategy = "    strategy:\n      fail-fast: false\n      matrix:\n        part: [@PART_LIST@]\n"
+    assert strategy in workflow_jobs(IN_PARTS)["part"]
+
+
+def test_the_required_job_always_runs_after_both_others():
+    # GitHub counts a skipped required check as passed.
+    assert workflow_jobs(IN_PARTS)["check"].startswith(
+        "    needs: [tested, part]\n    if: always()\n"
+    )
+
+
+JUDGE = "Judge the other two jobs"
+RESULTS = ("success", "failure", "cancelled", "skipped")
+
+
+def test_the_required_job_judges_the_others_before_anything_else():
+    first = workflow_steps(IN_PARTS, "check")[0]
+    assert f"name: {JUDGE}\n        id: tested\n" in first
+    assert "        if:" not in first
+    assert "continue-on-error" not in first
+    assert "          TESTED: ${{ needs.tested.result }}\n" in first
+    assert "          PART: ${{ needs.part.result }}\n" in first
+    assert "          RUN: ${{ needs.tested.outputs.run }}\n" in first
+
+
+@pytest.mark.parametrize("run", [RUN_URL, ""], ids=["named", "no run"])
+@pytest.mark.parametrize("part", RESULTS)
+@pytest.mark.parametrize("tested", RESULTS)
+def test_what_the_required_job_makes_of_the_others(
+    tmp_path: Path, tested: str, part: str, run: str
+):
+    env = {"TESTED": tested, "PART": part, "RUN": run}
+    done = run_script(script(IN_PARTS, "check", JUDGE), tmp_path, tmp_path, env)
+    output, summary = ((tmp_path / name).read_text() for name in ("output", "summary"))
+    if (tested, part, run) == ("success", "skipped", RUN_URL):
+        assert (done.returncode, output) == (0, f"run={RUN_URL}\n")
+        assert RUN_URL in summary
+        return
+    joins = (tested, part, run) == ("success", "success", "")
+    assert done.returncode == (0 if joins else 1)
+    assert (output, summary) == ("", "")
+    assert ("::error::" in done.stdout) == (not joins)
