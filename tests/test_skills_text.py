@@ -3,6 +3,7 @@
 import contextlib
 import io
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -2392,3 +2393,68 @@ def test_the_parent_of_head_is_seen_as_an_offered_base_and_not_in_a_warning() ->
     assert HEAD_PARENT_AS_A_BASE.search("BASE_SHA=$(git rev-parse HEAD~1)  # or: merge base")
     assert HEAD_PARENT_AS_A_BASE.search("git diff HEAD^..HEAD")
     assert not HEAD_PARENT_AS_A_BASE.search("never `HEAD~1`, which drops commits")
+
+
+# --- what the role agents are told: waiting, report length, when to stop -------------------------
+
+
+def role_text(runtime: str, role: str) -> str:
+    """The flat text a role agent gets in `runtime`."""
+    if runtime == "codex":
+        path = REPO / "codex" / "content" / "agents" / f"coven-{role}.toml"
+        agent = tomllib.loads(path.read_text(encoding="utf-8"))
+        return " ".join(str(agent["developer_instructions"]).split())
+    folder = REPO / "agents" if runtime == "claude" else CONTENT / "agents"
+    return flat(folder / f"{role}.md")
+
+
+RUNTIMES = pytest.mark.parametrize("runtime", ["claude", "opencode", "codex"])
+REVIEWERS = pytest.mark.parametrize("role", ["reviewer", "final-reviewer"])
+
+
+@RUNTIMES
+@pytest.mark.parametrize("role", ["implementer", "reviewer", "final-reviewer"])
+def test_a_role_that_runs_tests_never_waits_in_a_sleep_loop(runtime: str, role: str) -> None:
+    # Not every runtime announces the end of a background run, so the text says "where".
+    assert (
+        "in another repo, use its helper when it has one. Run tests in the foreground with a"
+        " timeout or, where your tools notify you when a background run ends, wait for that"
+        " notification. Never wait in a `sleep` loop. Split a run that takes longer than one call"
+        " may last by test file where that is possible. A background run has ended before you"
+        " report."
+    ) in role_text(runtime, role)
+
+
+@RUNTIMES
+@REVIEWERS
+def test_a_review_has_at_most_40_lines_and_still_every_finding(runtime: str, role: str) -> None:
+    assert (
+        "- At most 40 lines. The limit never drops a finding: when the findings alone need more,"
+        " every finding stays, shorter, and the rest is cut first (strengths, what was fine)."
+        " Required receipts and verdicts, what you did not check and every list the prompt asks"
+        " for stay."
+    ) in role_text(runtime, role).split(" Report: ")[1]
+
+
+@RUNTIMES
+def test_an_exploration_has_at_most_40_lines_and_still_every_answer(runtime: str) -> None:
+    assert (
+        "Your report has at most 40 lines. The limit never drops a fact the caller asked for or a"
+        ' "not found": when those alone need more, every one stays, shorter and with its path and'
+        " line, and the rest is cut first."
+    ) in role_text(runtime, "explorer")
+
+
+@RUNTIMES
+def test_the_implementer_role_names_its_three_reasons_to_stop(runtime: str) -> None:
+    assert (
+        "If the plan is wrong or blocked, stop and report why instead of improvising. Three things"
+        " stop you, now and while you work:"
+        " - The plan contradicts the code or itself, so that following it would build the wrong"
+        " thing."
+        " - The next step is hard to undo: it deletes data, touches production or sends something"
+        " outside this machine."
+        " - The plan leaves open a choice about permissions, security or secrets."
+        " For anything else that is unclear, choose the most sensible option and keep going. List"
+        " in your report every choice the plan left open, one line each with the reason."
+    ) in role_text(runtime, "implementer")
