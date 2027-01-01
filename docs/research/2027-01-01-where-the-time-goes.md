@@ -3,11 +3,9 @@
 2027-01-01, coven 0.5.1. `bench/usage_report.py` now has a section "Time". It says where the elapsed
 time of the sessions goes, so that a later change can be compared with the same report.
 
-## Real figures
+This document holds no real figures. Run the report on your own history to see yours.
 
-REAL FIGURES: to be added by the project manager
-
-## Repeat it
+## Run it
 
 ```bash
 python3 bench/usage_report.py --since 2026-12-01 --until 2026-12-31 --no-amounts
@@ -50,6 +48,8 @@ Unknown is never guessed into another kind. It holds:
   text does not say how long each part took; a quick look such as `tail` or `grep` next to the wait
   does not count as something else
 - a command that names a wait or a check and whose quotes never end
+- a command of more than 10,000 characters, which is not read because a very long one could take a
+  minute or more; it also counts as a possible edit
 - the time before a message after an interruption or a line that cannot be read, or before a message
   that Claude Code wrote itself
 
@@ -62,12 +62,33 @@ An incomplete session stays in the count of attempted sessions. It is one whose 
 result, or whose file has a line that cannot be read. The report also gives the number of days with
 no record. It does not see the sessions of Codex and OpenCode.
 
-## Polling and the older waiting figure
+## What counts as polling
 
-The report also has an older block on waiting, and it did not change. The two figures can differ. The
-older one takes the whole time of every command whose text names a wait, also when the command does
-other work or only names the wait in a quoted text. Polling takes only commands that do nothing but
-wait. It also leaves out the seconds in which something more useful ran side by side.
+Every part of the command has to be a wait or a quick look at what is there. A question to another
+program, such as `gh` or `curl`, counts as part of the wait only in the condition of a loop or an
+`if`:
+
+| Command | Kind |
+| --- | --- |
+| `gh pr checks 4 --watch` | polling |
+| `until gh pr checks 4; do sleep 9; done` | polling |
+| `sleep 60; tail -5 /tmp/log` | polling |
+| `sleep 60; gh pr checks 4` | unknown |
+| `while true; do gh pr checks 4; sleep 9; done` | unknown |
+| `for i in 1 2 3; do gh pr checks 4 && break; sleep 9; done` | unknown |
+
+So polling is a lower bound, and part of unknown is really waiting. Keep that in mind when you
+compare two windows: a change of habit from `sleep 60; gh pr checks 4` to `gh pr checks 4 --watch`
+looks like more polling, although the sessions may wait as long as before.
+
+The report also has an older block on waiting, which did not change. Either figure can be the larger
+one:
+
+- The older one takes the whole time of a command whose text names a wait in a form it knows, also
+  when the command does other work or only names the wait in a quoted text. It drops a wait of more
+  than two hours, and it misses forms such as `sleep $DELAY`.
+- Polling knows that form, but it takes only commands that do nothing but wait. It leaves out the
+  seconds in which something more useful ran side by side.
 
 ## Limits
 
