@@ -6,7 +6,9 @@ on:
   pull_request:
 
 permissions:
+  actions: read
   contents: read
+  pull-requests: read
 
 jobs:
   check:
@@ -17,18 +19,73 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      # A merge that leaves exactly the files its pull request's run tested is not tested again.
+      # Every later step runs unless this one names that run, so an error or a doubt means: check.
+      - name: Look for a pull request run that tested these files
+        id: tested
+        if: github.event_name == 'push'
+        continue-on-error: true
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          check_all() {
+            echo "Running the full check: $1."
+            exit 0
+          }
+          commits=$(git rev-list --parents --max-count=1 HEAD) || check_all "git cannot read HEAD"
+          read -r _ main head more <<< "$commits"
+          [[ -n $head && -z $more && $main == "$BEFORE" ]] ||
+            check_all "the push is not one merge on top of what the branch held before"
+          git merge-base --is-ancestor "$main" "$head" ||
+            check_all "the branch had moved since the pull request"
+          tree=$(git rev-parse "HEAD^{tree}") && [[ $(git rev-parse "$head^{tree}") == "$tree" ]] ||
+            check_all "the merge changed the files of the pull request"
+
+          workflow=${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY/"}
+          workflow=${workflow%%@*}
+          runs=$(timeout 60 gh api "repos/$GITHUB_REPOSITORY/actions/workflows/${workflow##*/}/runs?event=pull_request&head_sha=$head&per_page=100") ||
+            check_all "GitHub did not list the runs"
+          # Newest by number and by start: an older run that was started again counts as well.
+          run=$(jq -r --arg head "$head" --arg path "$workflow" --arg branch "$GITHUB_REF_NAME" '
+            .total_count as $total | .workflow_runs
+            | select(length > 0 and length == $total)
+            | select(all(.[];
+                .event == "pull_request" and .head_sha == $head and .path == $path
+                and .run_number != null and .run_started_at != null
+                and all(.pull_requests[]?; .base.ref == $branch)))
+            | max_by(.run_number) as $last
+            | select($last.conclusion == "success"
+                and max_by(.run_started_at).conclusion == "success")
+            | $last.html_url' <<< "$runs") || check_all "the list of runs is not as expected"
+          [[ $run =~ ^https://[^[:space:]]+$ ]] ||
+            check_all "no pull request run that passed is the newest one for $head"
+
+          pulls=$(timeout 60 gh api "repos/$GITHUB_REPOSITORY/commits/$head/pulls?per_page=100") ||
+            check_all "GitHub did not list the pull requests"
+          merged=$(jq -r --arg head "$head" --arg branch "$GITHUB_REF_NAME" '
+            any(.[]; .merged_at != null and .base.ref == $branch and .head.sha == $head)
+            ' <<< "$pulls") || check_all "the list of pull requests is not as expected"
+          [[ $merged == true ]] || check_all "$head is not a pull request merged into this branch"
+
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "Not checked again: $run tested the same files." | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        if: steps.tested.outputs.run == ''
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: hashFiles('**/package.json') != '' || hashFiles('**/.claude-plugin/plugin.json') != ''
+        if: (hashFiles('**/package.json') != '' || hashFiles('**/.claude-plugin/plugin.json') != '') && steps.tested.outputs.run == ''
         with:
           node-version-file: ${{ hashFiles('.nvmrc') != '' && '.nvmrc' || '' }}
           node-version: ${{ hashFiles('.nvmrc') == '' && 'lts/*' || '' }}
       - name: Install Claude Code
-        if: hashFiles('**/.claude-plugin/plugin.json') != ''
+        if: hashFiles('**/.claude-plugin/plugin.json') != '' && steps.tested.outputs.run == ''
         run: npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
       - name: Install locked dependencies
+        if: steps.tested.outputs.run == ''
         run: python3 .coven/check.py install
       - name: Run the full check
+        if: steps.tested.outputs.run == ''
         env:
           BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
           COVEN_CHECK_STAGE_TIMEOUT: ${{ vars.COVEN_CHECK_STAGE_TIMEOUT }}
