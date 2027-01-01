@@ -3,6 +3,10 @@ other work; whether it may change a file; and the folder it goes to.
 
 A command that waits and also does something else is UNCLEAR: the text does not say how long each
 part took. A way to run tests that is not known here counts as WORK.
+
+It does not load `simple_commands()` of `hooks/shell_words.py`: that one is tuned for the guard,
+which gives up on a line it cannot follow and then checks all of it, while a count has to read
+the loops and wrapped commands of everyday work.
 """
 
 import re
@@ -36,11 +40,17 @@ class _Starter:
     arguments: int = 0  # what it takes for itself before the program
 
 
+# Some patterns here take time that grows with the square of the text. A longer one is not read.
+LONGEST_READ = 10_000
 # A command that names none of these neither runs tests nor waits; only the others are split.
 HINT = re.compile(
     r"test|check\.py|jest|\b(?:tox|nox|sleep|until)\b|--watch\b|\btail\s[^|;&\n]*-(?:\w*[fF]|-follow)"
 )
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^\s*\2\s*$", re.DOTALL | re.MULTILINE)
+# Quoted text and escaped marks come first, so a `#` in them starts no comment.
+QUOTED_OR_COMMENT = re.compile(
+    r"""('[^']*+'|"(?:\\.|[^"\\])*+"|\\.)|(?<![^\s;&|()])#[^\n]*""", re.DOTALL
+)
 # A line that goes on, a sum, and an output sent to another one: no command starts there.
 NO_COMMAND = re.compile(r"\\\n|\$\(\([^()]*\)\)|\d*>&\s*[\d-]+|&>>?")
 SUBSTITUTION = re.compile(r"\$\((.+)\)", re.DOTALL)
@@ -113,6 +123,8 @@ GOES_TO = re.compile(r"""\s*cd\s+["']?([/~][^\s"';&|$`()]*)["']?[ \t]*(?:&&|;|\n
 
 
 def what_it_does(text: str) -> Does:
+    if len(text) > LONGEST_READ:
+        return Does.UNCLEAR
     if not HINT.search(text):
         return Does.WORK
     try:
@@ -127,7 +139,7 @@ def what_it_does(text: str) -> Does:
 
 
 def may_write(text: str) -> bool:
-    return WRITES.search(text) is not None
+    return len(text) > LONGEST_READ or WRITES.search(text) is not None
 
 
 def new_folder(text: str) -> str | None:
@@ -141,9 +153,11 @@ def new_folder(text: str) -> str | None:
 
 def _commands(text: str) -> Iterator[_Command]:
     """The simple commands of a shell text, those of a `bash -c` and a `$(...)` too, but not the
-    lines of a here-document. Other quoted text stays one word. ValueError: a quote never ends."""
+    lines of a here-document or a comment. Other quoted text stays one word. ValueError: a quote
+    never ends."""
     condition = ""
-    for words in _split(NO_COMMAND.sub(" ", HEREDOC.sub(r" \3\n", text))):
+    code = QUOTED_OR_COMMENT.sub(r"\1", HEREDOC.sub(r" \3\n", text))
+    for words in _split(NO_COMMAND.sub(" ", code)):
         rest = list(words)
         while rest and (rest[0] in SHELL_WORDS or ASSIGNMENT.match(rest[0])):
             word = rest.pop(0)
@@ -263,7 +277,8 @@ def _waits(command: _Command) -> bool:
         return False
     name, arguments = _name(command.words[0]), command.words[1:]
     follows = name == "tail" and any(FOLLOW.fullmatch(word) for word in arguments)
-    return name == "sleep" or follows or "--watch" in arguments
+    watches = name not in TRIVIAL and "--watch" in arguments  # `grep -- --watch` looks for it
+    return name == "sleep" or follows or watches
 
 
 def _is_trivial(command: _Command) -> bool:

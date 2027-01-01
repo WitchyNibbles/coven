@@ -251,6 +251,12 @@ def test_other_ways_to_start_tests_are_checks(
         'while [ "$(gh run view 5 --json status | jq -r .status)" != completed ]; do sleep 9; done',
         "for i in $(seq 1 30); do if grep -q ok /tmp/log; then break; fi; sleep 2; done",
         "bash -c 'sleep 5; echo x'",
+        "until gh pr checks 4; do sleep 9; done",
+        "gh pr checks 4 --watch",
+        "# wait for the build\nsleep 60",
+        "# don't hurry\nsleep 60",
+        "sleep 60  # it's slow; make build would not help",
+        "sleep 60;# don't\necho x#y '#' \"a # b\"",
     ],
 )
 def test_a_command_that_only_waits_is_polling(
@@ -273,6 +279,15 @@ def test_a_command_that_only_waits_is_polling(
         "npm run build; sleep 2",
         "sleep 5; echo 'a quote that never ends",
         "sleep 1; pytest",
+        "sleep 60; gh pr checks 4",
+        "while true; do gh pr checks 4; sleep 9; done",
+        "for i in 1 2 3; do gh pr checks 4 && break; sleep 9; done",
+        # These marks start no comment, so the work after them is seen.
+        "sleep 5; echo a#b; make build",
+        "sleep 5; echo '# x'; make build",
+        'sleep 5; echo "a # b"; make build',
+        "sleep 5; echo \\# x; make build",
+        "sleep 5; echo $#; make build",
     ],
 )
 def test_a_command_that_waits_and_works_is_unknown(
@@ -288,12 +303,28 @@ def test_a_command_that_waits_and_works_is_unknown(
         "grep -rn 'sleep 5' src",
         'git commit -m "wait until we do it; sleep 5"',
         "make build 2>&1 | tail -5",
+        "grep -rn -- --watch src",
+        "echo --watch",
+        "make build  # then sleep 5",
     ],
 )
 def test_a_command_that_only_names_a_wait_is_work(
     usage_time: ModuleType, tmp_path: Path, command: str
 ) -> None:
     assert kinds_of(usage_time, tmp_path, one_call(bash("t", command), 7)) == {"work": 7}
+
+
+@pytest.mark.parametrize("command", ["sleep 5", "pytest", "ls"])
+def test_a_command_too_long_to_read_is_unknown(
+    usage_time: ModuleType, tmp_path: Path, command: str
+) -> None:
+    longest = command.ljust(importlib.import_module("usage_commands").LONGEST_READ)
+
+    short = kinds_of(usage_time, tmp_path, one_call(bash("t", longest), 7))
+    long = kinds_of(usage_time, tmp_path, one_call(bash("t", longest + " "), 7))
+
+    assert "unknown" not in short
+    assert long == {"unknown": 7}
 
 
 def test_a_wait_too_long_to_be_one_is_unknown(usage_time: ModuleType, tmp_path: Path) -> None:
@@ -590,6 +621,7 @@ def test_the_same_check_with_no_edit_between_is_repeated(
         bash("b", "cd /other"),
         bash("b", "cd .. && ls"),
         bash("b", "(cd /other; ls)"),
+        bash("b", "ls" + " " * 200_000),  # too long to read
         # A tool that is not known to only read may have edited.
         tool_use("b", "mcp__serena__replace_content", path="a.py"),
         tool_use("b", "a-tool-of-tomorrow"),
