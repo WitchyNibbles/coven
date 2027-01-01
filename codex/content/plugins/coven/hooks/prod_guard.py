@@ -82,9 +82,10 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   (`_written_cds_clear`). A `cd` over a link and back up with `..` is read both by the real folder
   and by the names, as the shell goes (`_Folders`). After a `cd` to a folder the text does not tell
   (`cd $X`, `cd -`), or by a word bash and zsh read differently (`cd a(b)`), a relative path counts
-  when any component of it may be the folder (`_may_hold_zone`). `~/.claude.json`'s siblings
-  (`.backup`) are in the folder's zone. A text with a line that goes on in the next (`\\` at its
-  end) is judged as written and with those lines joined.
+  when any component of it may be the folder (`_may_hold_zone`), and a written one also by its name
+  (`_writes_plain_name`). `~/.claude.json`'s siblings (`.backup`) are in the folder's zone. A
+  text with a line that goes on in the next (`\\` at its end) is judged as written and with those
+  lines joined.
   `cd ~/.claude && ls skills` runs, `cd ~/.claude && rm -rf skills` does not. A restricted session may write in its own scratch folders there
   (`_with_own`): its job folder, the hook's own CLAUDE_JOB_DIR right under `jobs/`, and its session
   folder beside the payload's transcript, but not that one's `subagents/`, nor the folders
@@ -242,10 +243,11 @@ UNFOLLOWED_CD_HINT = (
     " given to a program that is not a reader, may match a name in the zone: use"
     " `cd /literal/path` or an absolute glob."
 )
-# Added to a zone refusal that only a relative path in an unknown folder caused (`_may_hold_zone`).
+# Added to a zone refusal that only a relative path in an unknown folder caused (`_may_hold_zone`,
+# `_writes_plain_name`).
 UNKNOWN_FOLDER_HINT = (
-    "The guard cannot tell the folder of a relative path here: use a plain `cd /written/out/path`,"
-    " or leave the `cd` out and write the whole path"
+    "The guard cannot tell the folder of a relative path here: put a plain `cd /written/out/path` and"
+    " the command in one call with no other `cd`, or leave the `cd` out and write the whole path"
 )
 # Added to a zone refusal that only the walk of a path caused (`_walked_places`).
 WALKED_HINT = (
@@ -768,6 +770,8 @@ SED_FLAG_LETTERS = frozenset("nErsuzb")
 SED_LONG_FLAGS = frozenset(
     {"quiet", "silent", "regexp-extended", "separate", "unbuffered", "null-data", "binary"}
 )
+# The start of the option by which it changes its files.
+SED_IN_PLACE = re.compile(rf"-[{''.join(sorted(SED_FLAG_LETTERS))}]*i|--i")
 # GNU sed commands, by what follows their letter. `e`, `w`, `W` (run a command, write a file),
 # `v` and any other letter are none of these: the script counts as one that may run.
 SED_BARE_COMMANDS = frozenset("=dDgGhHnNpPxzF}")
@@ -889,6 +893,8 @@ UNPINNED_EXPANSION = re.compile(r"\$|`|\{[^{}]*(?:,|\.\.)[^{}]*\}")
 EXPANSION_TEXT = re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$\w+|\$.|[{},]")
 # A written word's leading current folder, which the guard knows where the text's `cd`s go.
 CURRENT_FOLDER = re.compile(r"^(?:\$PWD|\$\{PWD\}|~\+)(?=/|$)")
+# What may stand before a name that is still the same file.
+CURRENT_DOTS = re.compile(r"^(?:\./+)+")
 # A word, or the value after its `name=` or `--name=`, that does not start in the current folder.
 NOT_RELATIVE = re.compile(r"(?:(?:--)?[\w-]+=)?[/~$`]")
 # Folders whose paths stand for others (`/proc/self/cwd`, `/dev/fd/3`, `/dev/stdin`), and the
@@ -901,6 +907,8 @@ DEV_WRITABLE = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"}
 # A word of a text that holds a brace expansion (`{a,b}`, `{1..3}`, nested too; `_brace_members`),
 # matched only from its start: a long word is scanned once.
 BRACE_WORD = re.compile(r"(?<![^\s;&|()<>`])[^\s;&|()<>`]*\{[^\s;&|()<>`]*")
+# A text with none of these holds no expansion to glue.
+GLUABLE = frozenset("$`{")
 # What `_glued_expansions` keeps in an expansion's word: blanks, separators, parentheses, braces
 # and backticks, as private-use characters.
 GLUED = str.maketrans({char: chr(0xE000 + at) for at, char in enumerate(" \t\n;&|(){}`<>")})
@@ -3179,8 +3187,11 @@ class _Zone(NamedTuple):
     # off for the look at a whole text, its readers' operands included (`_reaches_unread`).
     links: bool = True
     # Whether a relative path in an unknown folder counts when it can name the zone
-    # (`_may_hold_zone`); off for a second look that tells whether only that caused a refusal.
+    # (`_may_hold_zone`, `_writes_plain_name`); off for a second look that tells whether only that
+    # caused a refusal.
     unknown_folders: bool = True
+    # The file names that `_writes_plain_name` looks for.
+    plain_names: frozenset[str] = frozenset()
 
 
 def _store_zone(store: Path) -> _Zone:
@@ -3203,6 +3214,7 @@ def _config_zone() -> _Zone:
         CONFIG_ENTRIES,
         (folder.parent.name,),
         globs_apart=True,
+        plain_names=frozenset({config_file().name}),
     )
 
 
@@ -3231,6 +3243,7 @@ def _settings_zone() -> _Zone:
         (CLAUDE_FOLDER, *(folder.name for folder in folders)),
         tuple((CLAUDE_FOLDER, name) for name in SETTINGS_FILES),
         globs_apart=True,
+        plain_names=frozenset(SETTINGS_FILES),
     )
 
 
@@ -4656,16 +4669,19 @@ def _changes_zone_holder(text: str, cwd: str, zone: _Zone) -> bool:
     one, or for a zone with `writes_inside` names a path inside it (`_names_inside`) or writes a
     word the guard cannot pin that may name it (`_writes_unpinned`). The folder a relative word
     is read from follows the `cd`s of the text in two readings (`_Folders`); after one that cannot
-    be followed (`cd "$X"`, `cd -`), a relative operand counts when it can name a holder. Where the
-    walk of the `cd`s ends elsewhere (`_walked_cd`), each step is judged from there too, and for a
-    zone with `writes_inside` a relative word written in a folder reached by a process's own link
-    counts. The text is read cut at the braces of a `${...}`, whose value may be empty or run a
-    command, and with each in its word."""
+    be followed (`cd "$X"`, `cd -`), a relative operand counts when it can name a holder, or by its
+    name (`_writes_plain_name`, `_text_writes_plain_name`). Where the walk of the `cd`s ends
+    elsewhere (`_walked_cd`), each step is judged from there too, and for a zone with
+    `writes_inside` a relative word written in a folder reached by a process's own link counts. The
+    text is read cut at the braces of a `${...}`, whose value may be empty or run a command, and
+    with each in its word (`_text_readings`)."""
     if _steps_change_holder(_write_targets(text), cwd, zone):
         return True
-    glued = _glued_expansions(text, variables=True) if "${" in text else text
-    if glued != text and _steps_change_holder(
-        [_restored(step) for step in _write_targets(glued)], cwd, zone
+    if _text_writes_plain_name(text, cwd, zone):
+        return True
+    if any(
+        _steps_change_holder([_restored(step) for step in _write_targets(reading)], cwd, zone)
+        for reading in _text_readings(text)
     ):
         return True
     return zone.writes_inside and _writes_unpinned(text, cwd, zone)
@@ -4697,6 +4713,8 @@ def _step_reaches(step: _Step, current: str | None, zone: _Zone) -> bool:
     """`_changes_zone_holder` of one simple command that runs in the folder `current`."""
     if any(_changes_holder(target, current, zone) for target in step.targets):
         return True
+    if current is None and _writes_plain_name(step, zone):
+        return True
     if zone.own and _changes_own(step, current, zone):
         return True
     if not zone.writes_inside:
@@ -4706,6 +4724,37 @@ def _step_reaches(step: _Step, current: str | None, zone: _Zone) -> bool:
     if current and _creates_climbing(step, current, zone):
         return True
     return any(_through_alias(word, current, zone) for word in _step_writes(step))
+
+
+def _writes_plain_name(step: _Step, zone: _Zone) -> bool:
+    """Whether a step in a folder the text does not tell writes one of the zone's `plain_names`."""
+    if not zone.plain_names or not zone.unknown_folders:
+        return False
+    written = (*step.targets, *_edited_in_place(step.words))
+    return any(CURRENT_DOTS.sub("", word) in zone.plain_names for word in written)
+
+
+def _text_writes_plain_name(text: str, cwd: str, zone: _Zone) -> bool:
+    """Whether a step of the text, its `cd`s followed from `cwd`, writes one of the zone's
+    `plain_names` (`_writes_plain_name`). Quotes are not read here, so no other word may count."""
+    if not zone.plain_names or ">" not in text:
+        return False
+    folders = _starting(cwd)
+    for step in _write_targets(_redirects_apart(text)):
+        if None in folders.places and _writes_plain_name(step, zone):
+            return True
+        if step.moves:
+            folders = folders.after(step, _after_cd)
+    return False
+
+
+def _edited_in_place(words: Sequence[str]) -> list[str]:
+    """The operands of a `sed` that changes its files, its script among them."""
+    at = next((at for at in _runnable(words) if _basename(words[at]) == "sed"), None)
+    if at is None:
+        return []
+    args = words[at + 1 :]
+    return _operands(args) if any(SED_IN_PLACE.match(word) for word in args) else []
 
 
 class _Walked(NamedTuple):
@@ -4918,18 +4967,27 @@ def _glued_expansions(text: str, *, variables: bool = False) -> str:
     COMMAND_SPLIT and a split at blanks keep each in its word (`"$(dirname ~/x)/.claude"`). With
     `variables`, the `${...}` alone."""
     found: list[str] = []
+    closers = {} if variables else _brace_closers(text)
     index = 0
     while index < len(text):
         skipped = variables and not text.startswith("${", index)
-        end = index if skipped else _expansion_end(text, index)
+        end = index if skipped else _expansion_end(text, index, closers)
         found.append(text[index:end].translate(GLUED) if end > index else text[index])
         index = max(end, index + 1)
     return "".join(found)
 
 
-def _expansion_end(text: str, index: int) -> int:
+def _text_readings(text: str) -> list[str]:
+    """The readings of `text` by `_glued_expansions` that differ from it, each once."""
+    if not GLUABLE.intersection(text):
+        return []
+    readings = [_glued_expansions(text, variables=True)] if "${" in text else []
+    return [glued for glued in dict.fromkeys((*readings, _glued_expansions(text))) if glued != text]
+
+
+def _expansion_end(text: str, index: int, closers: Mapping[int, int]) -> int:
     """Where an expansion of `_glued_expansions` that starts at `index` ends; `index` when none
-    starts there."""
+    starts there. `closers` is `_brace_closers` of the text."""
     pairs = {"$(": ("(", ")"), "${": ("{", "}")}
     opener = text[index : index + 2]
     if opener in pairs:
@@ -4943,16 +5001,25 @@ def _expansion_end(text: str, index: int) -> int:
     if text[index] == "`":
         close_at = text.find("`", index + 1)
         return len(text) if close_at < 0 else close_at + 1
-    if text[index] != "{":
+    if index not in closers:
         return index
-    group = text[index : _closing_brace(text, index) + 1]
+    group = text[index : closers[index] + 1]
     return index + len(group) if "," in group or ".." in group else index
 
 
-def _closing_brace(word: str, start: int) -> int:
-    """shell_words.closing_brace: where the brace that closes the `{` at `start` stands."""
-    result: int = _shell_words().closing_brace(word, start)
-    return result
+def _brace_closers(text: str) -> dict[int, int]:
+    """Where the brace that closes each `{` of `text` stands, nested braces counted, as
+    shell_words.closing_brace tells it of one: none for a brace that a blank comes before."""
+    closers: dict[int, int] = {}
+    opened: list[int] = []
+    for at, char in enumerate(text):
+        if char.isspace():
+            opened.clear()
+        elif char == "{":
+            opened.append(at)
+        elif char == "}" and opened:
+            closers[opened.pop()] = at
+    return closers
 
 
 def _brace_members(word: str) -> list[str] | None:

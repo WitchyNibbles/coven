@@ -103,7 +103,9 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
   - a quote in `git branch` or `gh run list`, and in any command that changes something, but for the
     title of `gh pr create`. A quoted `--format` and any `--jq` may hold only what the hook has on its
     list;
-  - a pipe from git or gh into anything but `head` and `tail`: read the output and search there.
+  - a pipe from git or gh into anything but `head` and `tail`: read the output and search there;
+  - a command that runs tests and only has the word push in the name of one, when it also has a
+    redirect or a quote. Give the test file without a name filter.
 
   The guards are best effort against an agent that follows its role.
   GitHub branch protection on the default branch (and any release branch) is the real wall: turn
@@ -243,6 +245,7 @@ runs with.
     (`C=~; cp /tmp/x $C/.claude/skills/y $Z`): the last operand is taken as the target;
   - some writes into Claude Code's user folder by a program that mostly reads, or by way of a folder
     that the same text copied;
+  - some writes in a folder that the text does not tell;
   - an assistant's program that a shell is handed as text, in some spellings of its path, and some
     operands on a line whose brackets do not match.
 - A guard hook that runs past its time limit or cannot start (its files are gone, say) blocks the call
@@ -251,6 +254,7 @@ runs with.
   again first. An older version ignores that setting: there a hook that runs out of time lets the call
   through, and so does a missing `fail-closed.sh` where `sh` is bash (it exits 127; dash exits 2,
   which blocks).
+- A very long command text can take the production guard until its time limit, and is then refused.
 - False positives, which fail closed (the call is refused, and the PM asks the GM):
   `cd ~/.config/git && ls co*`, a Bash `cat` of a repo's `.claude/settings.json` (use the Read
   tool), a symlink in `~/projects` that points at `~`, a read of `~/.claude/plugins/` by a command

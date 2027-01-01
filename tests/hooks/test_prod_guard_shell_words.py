@@ -60,6 +60,9 @@ HARMLESS: dict[str, str] = {
     "process-number-signal": "kill -0 $$",
     "process-number-text": 'echo "pid $$ (main)"',
     "process-number-glued-text": 'echo "pid $$(main) and $${x}"',
+    "quoted-pattern": "sed 's/<b>/ /' a.html",
+    "quoted-pattern-after-cd": "cd /srv/app && sed -E 's/.*=>/ /' a.txt | sort",
+    "quoted-text-after-cd": 'cd $X; echo "one </p>/ two"',
     "value-worktree": "cd $X; PY=/srv/app/.claude/worktrees/a/.venv/bin/python; $PY -m pytest",
     "value-variable": "cd $X; CLAUDE_CONFIG_DIR=$D/home/.claude python3 a.py",
 }
@@ -1374,7 +1377,10 @@ def test_a_read_after_command_cd_is_allowed(linked: Refusal, read: str) -> None:
     assert linked(f"command cd ~/.claude && {read}") is None
 
 
-WAY_OUT = "use a plain `cd /written/out/path`, or leave the `cd` out and write the whole path"
+WAY_OUT = (
+    "put a plain `cd /written/out/path` and the command in one call with no other `cd`, or leave the"
+    " `cd` out and write the whole path"
+)
 
 
 @pytest.mark.parametrize(
@@ -1414,6 +1420,171 @@ def test_the_way_out_of_an_unknown_folder_is_allowed(linked: Refusal) -> None:
     assert linked("git add /srv/app/packages/a/.claude/skills/x/SKILL.md") is None
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x>~/.claude/settings.json",
+        "echo x>|~/.config/coven/config.json",
+        "echo x>{home}/.claude/settings.local.json",
+        "echo x>&{home}/.config/coven/config.json",
+        "cd ~/.claude && echo x>settings.json",
+        "cd ~/.config/coven && echo x>|config.json",
+    ],
+)
+def test_a_write_to_a_written_out_path_is_refused(refusal: Refusal, command: str) -> None:
+    assert refusal(command.replace("{home}", str(home()))) is not None
+
+
+# Commands that change their last operand.
+OPERAND_COMMANDS = {
+    f"{command}-{number}": f"{command} {first} {{p}}"
+    for command in ("rm -rf", "cp -r", "mv")
+    for number, first in enumerate(('"$(x)"', "$(x y z)", "`x`", '"`x y z`"'), 1)
+}
+
+
+@pytest.mark.parametrize("path", ["~", "$HOME", "~/.claude", "~/.codex", "~/.config", "/etc", ".."])
+@pytest.mark.parametrize("command", OPERAND_COMMANDS.values(), ids=OPERAND_COMMANDS)
+def test_a_protected_operand_is_refused(store: Path, command: str, path: str) -> None:
+    payload = bash(command.replace("{p}", path), str(home() / "work"))
+    assert pg.explain(payload, store, "pm", NOW, use_approvals=False).message is not None
+
+
+@pytest.mark.parametrize("path", ["/tmp/b", "~/work/b", "b/c", "."])
+@pytest.mark.parametrize("command", OPERAND_COMMANDS.values(), ids=OPERAND_COMMANDS)
+def test_a_harmless_operand_is_allowed(refusal: Refusal, command: str, path: str) -> None:
+    assert refusal(command.replace("{p}", path)) is None
+
+
+@pytest.mark.parametrize("zone", ["store", "config", "settings", "plugins", "folder"])
+def test_every_zone_reads_every_operand(store: Path, zone: str) -> None:
+    """Each zone alone: in a whole call the first that refuses hides the others."""
+    zones = {
+        "store": pg._store_zone(store),
+        "config": pg._config_zone(),
+        "settings": pg._settings_zone(),
+        "plugins": pg._plugins_zone(),
+        "folder": pg._claude_folder_zone(),
+    }
+    call = pg._call(bash('rm -rf "$(x)" ~', str(home())))
+    assert pg._bash_touches(call, zones[zone])
+
+
+# Relative names and the commands that write them.
+PLAIN_NAMES = ("settings.json", "settings.local.json", "config.json")
+PLAIN_SPELLINGS = {
+    "1": "{n}",
+    "2": "./{n}",
+    "3": "././{n}",
+    "4": "'{n}'",
+    "5": '"./{n}"',
+}
+PLAIN_WRITES = {
+    "redirect-1": "echo x > {p}",
+    "redirect-2": "echo x >>{p}",
+    "redirect-3": "echo x>{p}",
+    "redirect-4": "echo x>>{p}",
+    "redirect-5": "echo x>|{p}",
+    "redirect-6": "echo x >| {p}",
+    "redirect-7": "echo x>&{p}",
+    "redirect-8": "echo x >& {p}",
+    "redirect-9": "echo 'x y'2>{p}",
+    "cp": "cp /tmp/a {p}",
+    "mv-to": "mv /tmp/a {p}",
+    "mv-away": "mv {p} /tmp/a",
+    "rm": "rm -f {p}",
+    "tee": "tee {p}",
+    "sed-1": "sed -i s/a/b/ {p}",
+    "sed-2": "sed -i.bak -e s/a/b/ {p}",
+    "sed-3": "sed -Ei s/a/b/ {p}",
+    "sed-4": "sed --in-place=.bak s/a/b/ {p}",
+    "sed-5": "sudo sed s/a/b/ {p} -i",
+    "ln": "ln -s /tmp/a {p}",
+    "sed-6": 'sed -i "s/a/$(x y)/" {p}',
+    "sed-7": "sed -i s/a/b/ `x y` {p}",
+    "mv-2": 'mv "$(x y)" {p}',
+    "mv-3": "mv `x y` {p}",
+    "cp-2": 'cp -f "$(x y)" {p}',
+    "cp-3": "cp -f `x y` {p}",
+    "ln-2": 'ln -s "$(x y)" {p}',
+    "ln-3": "ln -s `x y` {p}",
+}
+
+
+@pytest.mark.parametrize("name", PLAIN_NAMES)
+@pytest.mark.parametrize("write", PLAIN_WRITES.values(), ids=PLAIN_WRITES)
+@pytest.mark.parametrize("move", UNKNOWN_CDS.values(), ids=UNKNOWN_CDS)
+def test_a_relative_name_written_in_an_unknown_folder_is_refused_with_the_way_out(
+    refusal: Refusal, move: str, write: str, name: str
+) -> None:
+    assert WAY_OUT in (refusal(move + write.replace("{p}", name)) or "")
+
+
+@pytest.mark.parametrize("name", PLAIN_NAMES)
+@pytest.mark.parametrize("spelling", PLAIN_SPELLINGS.values(), ids=PLAIN_SPELLINGS)
+@pytest.mark.parametrize("write", PLAIN_WRITES.values(), ids=PLAIN_WRITES)
+def test_a_relative_name_counts_in_each_spelling(
+    refusal: Refusal, write: str, spelling: str, name: str
+) -> None:
+    path = spelling.replace("{n}", name)
+    assert WAY_OUT in (refusal("cd $X && " + write.replace("{p}", path)) or "")
+
+
+@pytest.mark.parametrize("name", PLAIN_NAMES)
+@pytest.mark.parametrize("write", PLAIN_WRITES.values(), ids=PLAIN_WRITES)
+def test_both_ways_out_of_an_unknown_folder_are_allowed_for_a_relative_name(
+    refusal: Refusal, write: str, name: str
+) -> None:
+    assert refusal("cd /srv/app && " + write.replace("{p}", name)) is None
+    assert refusal(write.replace("{p}", f"/srv/app/{name}")) is None
+
+
+def test_a_written_out_cd_helps_when_it_is_the_only_one(refusal: Refusal) -> None:
+    command = "cd /srv/app && tee config.json"
+    assert refusal(command) is None
+    assert WAY_OUT in (refusal(f"cd $X; {command}") or "")
+
+
+@pytest.mark.parametrize("name", PLAIN_NAMES)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat {n}",
+        "cat ./{n} > /tmp/o",
+        "sed -n 1p {n}",
+        "sed s/i/j/ {n}",
+        "cp {n} /tmp/a",
+        "jq .a {n} | tee /tmp/o",
+        "tee src/{n}",
+        "sed -i s/a/b/ src/{n}",
+        "tee my-{n}",
+        "tee {n}.txt",
+    ],
+)
+@pytest.mark.parametrize("move", FOLLOWED_CDS.values(), ids=FOLLOWED_CDS)
+def test_a_read_or_another_path_in_an_unknown_folder_is_allowed(
+    refusal: Refusal, move: str, command: str, name: str
+) -> None:
+    assert refusal(move + command.replace("{n}", name)) is None
+
+
+@pytest.mark.parametrize("name", ["config.toml", "hooks.json", "owned.json", "package.json"])
+@pytest.mark.parametrize("write", PLAIN_WRITES.values(), ids=PLAIN_WRITES)
+def test_another_name_written_in_an_unknown_folder_is_allowed(
+    refusal: Refusal, write: str, name: str
+) -> None:
+    assert refusal("cd $X && " + write.replace("{p}", name)) is None
+
+
+@pytest.mark.parametrize("name", PLAIN_NAMES)
+@pytest.mark.parametrize("write", PLAIN_WRITES.values(), ids=PLAIN_WRITES)
+def test_a_session_with_no_role_writes_a_relative_name_in_an_unknown_folder(
+    store: Path, write: str, name: str
+) -> None:
+    payload = bash("cd $X && " + write.replace("{p}", name), str(home()))
+    assert pg.explain(payload, store, None, NOW, use_approvals=False).message is None
+
+
 @pytest.mark.usefixtures("linked")
 def test_two_folders_are_followed_and_not_two_for_each_cd(tmp_path: Path) -> None:
     folders = pg._starting(str(home()))
@@ -1451,6 +1622,15 @@ def test_a_text_with_many_cds_ends_in_an_answer_in_time(
     with cpu_clock() as clock:
         pg._zone_rule(call, store, "pm", NOW)
     assert clock.seconds < 20  # the hook's shipped DEADLINE
+
+
+# The limit fails a reader that goes over the word again for each of its characters.
+@pytest.mark.parametrize("program", ["ls", "touch"])
+def test_a_long_word_is_read_once(store: Path, program: str) -> None:
+    call = pg._call(bash(f"{program} " + "{" * 10_000, str(home())))
+    with cpu_clock() as clock:
+        pg._zone_rule(call, store, "pm", NOW)
+    assert clock.seconds < 4
 
 
 # A redirect's operator alone before a program: the word after it is its file, and the program comes
