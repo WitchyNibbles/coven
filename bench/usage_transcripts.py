@@ -55,11 +55,10 @@ TEXT_FIELDS = {
 }
 RECOMMENDED = "recom"
 MANAGER_COMMAND = "coven pm "
-# What a failed result starts with when a hook refused the call: Claude Code's words, or coven's own
-# for a refused permission.
-REFUSAL = re.compile(
-    r"\s*(?:PreToolUse:\S+ hook error\b|Hook PreToolUse:\S+ denied\b|coven [a-z-]+: )"
-)
+# What a failed result starts with when a hook refused the call: the words in Claude Code's hooks
+# reference, or the prefix of coven's own hooks. A refusal in other words is not seen, so the count
+# is a lower bound.
+REFUSAL = re.compile(r"\s*(?:PreToolUse:\S+ hook error\b|coven [a-z-]+: )")
 INTERRUPTED = "[Request interrupted by user"
 # The model of a message that Claude Code wrote itself (an API error, a resumed session).
 ENGINE_MODEL = "<synthetic>"

@@ -221,7 +221,6 @@ def test_a_wait_too_long_to_be_one_is_unknown(usage_time: ModuleType, tmp_path: 
     "text",
     [
         HOOK_REFUSAL,
-        "Hook PreToolUse:Bash denied this tool",
         "coven pm-permissions: send the step to the GM",
         [{"type": "text", "text": HOOK_REFUSAL}],
     ],
@@ -240,6 +239,10 @@ def test_refused_calls_are_counted(usage_time: ModuleType, tmp_path: Path, text:
     [
         pytest.param({"is_error": True, "content": "Exit code 1"}, id="a-plain-failure"),
         pytest.param({"content": HOOK_REFUSAL}, id="a-result-that-quotes-a-refusal"),
+        # No source confirms this wording, so it is not counted: the count is a lower bound.
+        pytest.param(
+            {"is_error": True, "content": "Hook PreToolUse:Bash denied this tool"}, id="unconfirmed"
+        ),
         pytest.param(
             {"is_error": True, "content": f"Exit code 1\n{HOOK_REFUSAL}"}, id="a-log-in-a-failure"
         ),
