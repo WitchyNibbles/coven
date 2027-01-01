@@ -31,7 +31,7 @@ Each second between the first and the last record of a session is in exactly one
 | polling | inside a command that only waits, such as `sleep` or `--watch` |
 | person | inside a question dialog that the user answered |
 | refused | inside a call that a hook refused |
-| between turns | from the end of a turn to the prompt or message that starts the next one |
+| between turns | from the end of a turn to the prompt that starts the next one |
 | unknown | everything else |
 
 Calls can run side by side in one session. A second then goes to the first open kind in this order:
@@ -40,18 +40,26 @@ nothing useful ran next to it. The kinds of a session add up to its time. In the
 column "checks" includes "repeated", so do not add both.
 
 Between turns is the time in which a session has nothing to do. A subagent waits until its parent
-writes again. A manager waits for an answer, a background task or the user. An idle session costs no
-tokens, so this row is not a loss by itself.
+writes again. A manager waits for an answer, a background task or the user. The row also holds the
+time in which a session was closed, when it was resumed later in the same file.
 
-A turn has ended when its last message makes no call and every call of the turn has its result. When
-the next turn starts without a prompt, the last message must also say that it ended the turn. If the
-transcript does not show the end clearly, the time stays unknown.
+An idle session costs no tokens, so this row is not a loss by itself. But after a long pause the
+prompt cache may have expired, and then the next turn costs more.
+
+A turn has ended when its last message makes no call and every call of the turn has its result. The
+message may also give a reason for its stop. If that reason is not the end of the turn, the time
+stays unknown. A message with no reason is accepted before a prompt, unless it holds only thinking.
+
+Some turns start without a prompt. Then the last message must say that it ended the turn, and the
+row stops at the first record after it. The rest is unknown, because the model was already writing
+for a part of it. With no record in between, all of the time is unknown.
 
 Unknown is never guessed into another kind. The report splits it by reason into unclear commands,
 waits over two hours, calls with no result, and other. It holds:
 
 - a call with no result, and a dialog with no answer
 - the time from the end of the last turn to the last record of the file
+- the time from a local slash command to the next prompt, because the model did not answer it
 - a wait of more than two hours, because the machine probably slept
 - a command that waits and also does something else, such as `make build && sleep 2`, because its
   text does not say how long each part took; a quick look such as `tail` or `grep` next to the wait
