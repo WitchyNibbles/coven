@@ -8,8 +8,8 @@ When the scanner cannot follow the command it returns it unchanged: the hook the
 `code_text(command)` is the wider form for prod-guard's target and store checks. When every simple
 command on the line is inert (runs nothing it is given), it blanks: the messages of
 `git commit|tag|notes` and `gh pr|issue|release create|edit|comment|view` (file flags such as
-`--body-file` stay), the patterns of `grep`, `rg` and `ag`, comments, and every heredoc body and
-every echo/printf word of known value without a `$`. Bodies and echo or printf text stay when the
+`--body-file` stay), the patterns of `grep`, `rg`, `ag` and `pgrep`, comments, and every heredoc
+body and every echo/printf word of known value without a `$`. Bodies and echo or printf text stay when the
 line has a pipe. Bodies, echo or printf text and messages all stay when the line writes a file
 other than `/dev/null` (a redirection, tee's file, `sort -o`, git `--output`) and either has git on
 it or writes a target that something may run later without being told its name. Compared in any
@@ -57,6 +57,7 @@ Inert, by first word (any other first word, an assignment, `if`, a wrapper or `$
 
     cat tee echo grep ls mkdir   always
     cd pwd wc head tail          always
+    pgrep ps                     on a line that writes no file other than `/dev/null`
     printf  no `-v NAME` (it may set PATH), also glued (`-vNAME`); no `%n` conversion in a word
             (zsh stores a count in the variable NAME of the next word: `%5n`, `%*n`, `%ln`, or
             the letter spelled by an escape; `%%` is a plain percent); no word of unknown value
@@ -1582,7 +1583,14 @@ COMMAND_OPTIONS: dict[str, tuple[tuple[str, int], ...]] = {
     "ag": (("pager", 2),),
     "sort": (("compress-program", 2),),
 }
-CODE_SEARCH_LETTERS = {**SEARCH_LETTERS, "ag": frozenset("acfFHhilLnQsStuUvwz0")}
+# They read the process list and print it. Inert only on a line that writes no file: the file may be
+# the program that the name then runs.
+PROCESS_LISTS = frozenset({"pgrep", "ps"})
+CODE_SEARCH_LETTERS = {
+    **SEARCH_LETTERS,
+    "ag": frozenset("acfFHhilLnQsStuUvwz0"),
+    "pgrep": frozenset("AacfhiLlnoVvwx"),  # from `pgrep --help` (procps-ng 4.0.4)
+}
 CODE_GIT_MESSAGE_COMMANDS = frozenset({"commit", "tag", "notes"})
 CODE_GIT_SUBCOMMANDS = frozenset({"commit", "log", "diff", "status", "show", "add", "notes"})
 CODE_GH_ACTIONS = frozenset({"create", "edit", "comment", "view"})
@@ -1634,13 +1642,16 @@ def _prints_only(value: str | None) -> bool:
     )
 
 
-def _is_inert(words: Sequence[Word]) -> bool:
-    """Whether a simple command runs nothing it is given (the table in the module docstring)."""
+def _is_inert(words: Sequence[Word], *, writes: bool) -> bool:
+    """Whether a simple command runs nothing it is given (the table in the module docstring), on a
+    line that `writes` a file or not."""
     name = words[0].value
     if name == "printf":
         return all(_prints_only(word.value) for word in words[1:])
     if name in ALWAYS_INERT:
         return True
+    if name in PROCESS_LISTS:
+        return not writes
     if name is not None and name in COMMAND_OPTIONS:
         return not any(_runs_a_command(word.value, COMMAND_OPTIONS[name]) for word in words[1:])
     if name == "git":
@@ -1727,7 +1738,8 @@ def code_text(command: str, lone: Sequence[str] = (), lone_data: Sequence[str] =
     commands, piped = scanned.commands, scanned.piped
     if PAREN in scanned.lexed.tokens:
         lone, lone_data = (), ()
-    if any(c.writes for c in commands):
+    writes = any(c.writes for c in commands)
+    if writes:
         lone_data = ()
     spans = list(scanned.lexed.comment_spans)
     simple: list[Command] = []
@@ -1736,12 +1748,10 @@ def code_text(command: str, lone: Sequence[str] = (), lone_data: Sequence[str] =
             spans.append((c.words[0].start, c.words[-1].end))
         elif c.words:
             simple.append(c)
-    if not all(_is_inert(c.words) for c in simple):
+    if not all(_is_inert(c.words, writes=writes) for c in simple):
         return command
     has_git = any(c.words[0].value == "git" for c in simple)
-    rewrites = any(c.writes_run_later for c in commands) or (
-        has_git and any(c.writes for c in commands)
-    )
+    rewrites = any(c.writes_run_later for c in commands) or (has_git and writes)
     for c in simple:
         spans += _code_data(c, keep_messages=rewrites, keep_text=piped or rewrites)
     blanked = _blanked(command, spans)

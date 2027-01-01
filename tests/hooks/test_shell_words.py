@@ -266,6 +266,12 @@ def spaced(command, *data):
         ("git commit -m 'psql -h orders-db' 2>/dev/null", ["'psql -h orders-db'"]),
         # `-C <dir>` names no output, even when the dir may expand
         ("git -C ~/r commit -m 'psql -h orders-db'", ["'psql -h orders-db'"]),
+        # the process list: read and printed, never run
+        ("pgrep -af orders-db | head", ["orders-db"]),
+        ('pgrep -f "orders-db x"', ['"orders-db x"']),
+        ("pgrep -fc -- orders-db 2>/dev/null", ["orders-db"]),
+        ("ps aux | grep orders-db | head", ["orders-db"]),
+        ("ps -ef | grep orders-db | grep -v less", ["orders-db", "less"]),
     ],
 )
 def test_code_text_blanks_data_on_inert_lines(command, data):
@@ -303,6 +309,35 @@ def test_code_text_blanks_data_on_inert_lines(command, data):
         # printf -v may set PATH, so a later cat may be a program that runs its input
         "printf -v PATH /tmp/x; cat <<'EOF'\npsql -h orders-db\nEOF",
         "printf -vPATH /tmp/x; cat <<'EOF'\npsql -h orders-db\nEOF",
+        # an option with a value ends the walk, and a word that may be an option keeps the pattern
+        "pgrep -u me orders-db",
+        "pgrep orders-db -a",
+        # a search of the process list beside a command that runs something
+        "pgrep -af orders-db; orders-db x",
+        "pgrep -af orders-db && orders-db x",
+        "pgrep -af orders-db\norders-db x",
+        "pgrep -af $(orders-db x)",
+        "pgrep -af orders-db | xargs orders-db",
+        "pgrep -af orders-db | sh",
+        "kill $(pgrep -f orders-db)",
+        "pkill -f orders-db",
+        "killall orders-db",
+        "watch pgrep orders-db",
+        "ps aux | grep orders-db | xargs kill",
+        # the name of the search may be another program
+        'pgrep() { "$@"; }; pgrep orders-db x',
+        'function pgrep { "$@"; }; pgrep orders-db x',
+        "alias pgrep=env; pgrep orders-db x",
+        "ps() { orders-db x; }; ps aux | grep orders-db",
+        "alias ps=orders-db; ps aux | grep orders-db",
+        "PATH=/tmp/x pgrep orders-db",
+        "PATH=/tmp/x; pgrep orders-db",
+        # a line that writes a file: it may be that program, or hold what is run later
+        "pgrep -af orders-db > x.sh; sh x.sh",
+        "pgrep -af orders-db > x.sh",
+        "cat a > /home/user/bin/pgrep; pgrep orders-db",
+        "cat a | tee /home/user/bin/pgrep; pgrep orders-db",
+        "cat a > /home/user/bin/ps; ps aux | grep orders-db",
     ],
 )
 def test_code_text_leaves_other_lines_whole(command):
