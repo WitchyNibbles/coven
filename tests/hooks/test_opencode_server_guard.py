@@ -1585,6 +1585,7 @@ COVEN_ANCESTOR_WRITERS_REFUSED = [
     "setfacl -R -m u:x:rwx <projects>",
     "git -C <projects> clean -fdx",
     "find <projects> -delete",
+    "find <projects> -rm",
     "find <projects> -name x -fprint <project>/out",
     "git -C <projects> branch -D x",
     "echo x <projects>",
@@ -1614,6 +1615,21 @@ def test_a_folder_above_the_coven_root_is_open_to_the_read_only_allowlist(
     world: World, command: str
 ) -> None:
     assert world.call("Bash", "command", command) is None
+
+
+def test_every_list_of_finds_acting_words_knows_the_same_words() -> None:
+    """The words by which `find` deletes, writes or runs something: an action that one list knows is
+    known to all three, one of which matches by prefix. FIND_ACTIONS of this guard and of
+    pm_permissions are no such lists: they hold only the actions that are followed by a command."""
+    prod_guard = load_module(HOOKS / "prod_guard.py", "coven_prod_guard_lists")
+    prefixes = prod_guard.FIND_ACTION_PREFIXES
+    words = {*prefixes, *prod_guard.FIND_ACTIONS, *guard.FIND_WRITING_ACTIONS}
+    unknown = {
+        "prod_guard.FIND_ACTION_PREFIXES": {w for w in words if not w.startswith(prefixes)},
+        "prod_guard.FIND_ACTIONS": words - prod_guard.FIND_ACTIONS,
+        "opencode_server_guard.FIND_WRITING_ACTIONS": words - guard.FIND_WRITING_ACTIONS,
+    }
+    assert unknown == dict.fromkeys(unknown, set())
 
 
 def test_a_working_folder_above_the_coven_root_follows_the_same_rule(world: World) -> None:

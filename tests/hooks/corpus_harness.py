@@ -18,6 +18,7 @@ import test_opencode_server_guard as opencode_tests
 import test_pm_permissions as pm_tests
 import test_prod_guard as prod_tests
 from guard_corpus import Entry
+from refusal_kinds import OPENCODE_LIMIT, assert_one_kind
 from support import load_module
 
 world = opencode_tests.world
@@ -42,6 +43,8 @@ PREFIXES = {
     "prod_guard": PROD_PREFIX,
     "opencode_server_guard": OPENCODE_PREFIX,
 }
+# The guards whose every refusal says whether it is about the action or about the form.
+KINDS_TOLD = ("pm_permissions", "prod_guard")
 # A hook that refuses because it broke, not because of what the command says.
 BROKEN = ("internal error", "could not parse hook input", "hook files are damaged")
 
@@ -83,6 +86,10 @@ def result_of(guard: str, code: int, text: str) -> Result:
         raise AssertionError(f"{guard} exited {code}: {text!r}")
     if code == 2 and (not text.startswith(PREFIXES[guard]) or any(b in text for b in BROKEN)):
         raise AssertionError(f"{guard} refused for another reason than the command: {text!r}")
+    if code == 2 and guard in KINDS_TOLD:
+        assert_one_kind(text)
+        # The production guard reaches OpenCode through a plugin that cuts a longer refusal.
+        assert guard != "prod_guard" or len(text) < OPENCODE_LIMIT, text
     return Result("refuse" if code == 2 else "allow", text.strip())
 
 

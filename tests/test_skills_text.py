@@ -1964,7 +1964,7 @@ def test_the_pm_reads_ci_and_the_gm_re_runs_a_failed_check_once(harness: str) ->
         "--branch <name>",
         "--limit <N>",
         "--json <fields>",
-        "run on its own each part that the message says needs no approval or may run on its own",
+        "run on its own each part that the message says may run on its own",
         "Ask the GM to re-run",
     ):
         assert form in pm
@@ -2023,22 +2023,26 @@ NO_RUN = {
     "opencode": "You never run a production step yourself",
 }
 ACTION_REFUSAL = (
-    "Refused calls. The hook's message tells which of two kinds a refusal is. In doubt, it is the"
-    " first. - About the action: what the command would do is what is refused. That is a production"
-    " target, a secret, an approval, a write to a protected place, a session start, a merge, a"
-    " force push, or a push to a protected branch or another repo. The command is not retried or"
+    "Refused calls. The hook's message ends with the kind of the refusal, one of two. In doubt, or"
+    ' with no such sentence, it is the first. - About the action, "This is about the action: do not'
+    ' reword or reroute it; send it to the GM.": what the command would do is what is refused. That'
+    " is a production target, a secret, an approval, a write to a protected place, a session start,"
+    " a merge, a force push, or a push to a protected branch or another repo. The command is not"
+    " retried or"
     " rephrased, and not wrapped, moved to a script or done with another tool. Send it to the GM"
     " with the refusal's text: as the `QUESTION` or `PROD-STEP` the message asks for, else as"
     " `BLOCKED`."
 )
 FORM_REFUSAL = (
-    "- About the form: the message itself shows a way to the same effect, even when it also says to"
-    " ask the GM. Take that way, once, with nothing added: run on its own each part that the"
-    " message says needs no approval or may run on its own, use the approved form it shows, write"
-    " out the host, or read a protected place with {read}. When the command neither reads nor"
-    " writes the protected place and only its text looks like it, write the script with {write} and"
-    " run it in its own {call}, or write out the folder of the `cd`. A part that the message"
-    " refuses, and a second refusal, are the first kind."
+    '- About the form, "This is about the form: take the way this message shows, once.": the'
+    " message itself shows a way to the same effect, even when it also says to ask the GM. Take that"
+    " way, once, with nothing added: run on its own each part that the message says may run on its"
+    " own, use the approved form it shows, or write out the host. A part that the message refuses,"
+    " and a second"
+    " refusal, are the first kind. A refusal for a protected place is the first kind too, and"
+    " leaves open only what its last sentence names: read the place with {read}, or, when the"
+    " command neither reads nor writes the place and only its text looks like it, write the script"
+    " with {write} and run it in its own {call}, or write out the folder of the `cd`."
 )
 ROLE_AGENTS_REFUSAL = (
     "Your role agents follow the same rule: put the doubt rule and both kinds in every prompt, a"

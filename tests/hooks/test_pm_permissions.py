@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from isolation import require_scratch_home
 from path_spellings import spellings
+from refusal_kinds import ACTION, FORM, assert_a_kind_is_printed, assert_one_kind
 from support import cpu_clock, load_module
 
 SCRIPT = Path(__file__).resolve().parents[2] / "hooks" / "pm_permissions.py"
@@ -108,6 +109,9 @@ def ask(payload, role="pm", argv=()):
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         code = pm.main(list(argv), stdin, {ROLE: role})
+    if '"deny"' in out.getvalue():
+        answer = json.loads(out.getvalue().splitlines()[0])["hookSpecificOutput"]["decision"]
+        assert_one_kind(answer["message"])
     return code, out.getvalue()
 
 
@@ -875,7 +879,7 @@ def test_a_bad_payload_in_a_pm_session_is_refused(payload, why):
     assert decision["behavior"] == "deny"
     assert decision["message"].startswith(f"{PREFIX} could not check this request (")
     assert why in decision["message"]
-    assert decision["message"].endswith("; refused. Send the step to the GM as a QUESTION.")
+    assert decision["message"].endswith(f"; refused. Send the step as a QUESTION. {ACTION}")
 
 
 def test_an_internal_error_in_a_pm_session_is_refused(repo, monkeypatch):
@@ -1069,6 +1073,58 @@ PLUMBING_APPROVED = [
     "(cd {repo} && git log --oneline | tail -n 2)",
     "git push origin feature 2>&1 && git log --oneline -1 2>&1",
     "git log | tail -n 0",
+    # one of each after a command that only reads
+    "git log | head -n 5 | tail -n 3",
+    "git log | tail -n 5 | head -n 3",
+    "git log --oneline 2>&1 | head -50 | tail",
+    "git branch -a | tail -20 | head -5",
+    "cd {repo} && git --no-pager log --oneline -3 | head -n 2 | tail -n 1",
+    "git push origin feature && git log --oneline | head -n 5 | tail -n 3",
+    "(git log; git status) | head -n 5 | tail -n 3",
+    "( (git log) ; git status) | tail | head",
+    "(cd {repo} && git log) | head -n 5 | tail -n 3",
+    "git push origin feature; (git log; git status) | head -n 5 | tail -n 3",
+    "(git push origin feature; git log) | tail -n 3",
+]
+# Both after a read, with more than one of each or more than the one count.
+TRIMMED_TWICE_REFUSED = [
+    "git log | head -n 5 | head -n 3",
+    "git log | tail -n 5 | tail -n 3",
+    "git log | head -n 5 | tail -n 3 | head -n 1",
+    "git log | tail -n 5 | head -n 3 | tail -n 1",
+    "git log | head -n 5 | tail -n 3 file",
+    "git log | head -n 5 file | tail -n 3",
+    "git log | head -n 5 | tail -f",
+    "git log | tail -f | head -n 5",
+    "git log | head -n 5 | tail -n 3 | sh",
+    "git log | tail -n 5 | head -n 3 | sh",
+    "git log | head -n 5 | tail -n 3 | tee f",
+    "git log | tail -n 5 | head -n 3 | tee f",
+    "git log | head -n 5 | sh | tail -n 3",
+    "git log | head -n '5' | tail -n 3",
+    "git log | head -n 5 | tail -n '3'",
+    "git log | head -n 5 | tail -n 3 > f",
+    "git log | head -n 5 2>&1 | tail -n 3",
+    "git log | head -n 5 && tail -n 3",
+    "git log | head -n 5; tail -n 3",
+    "git log | head -n 5 | (tail -n 3)",
+    "git log | head -n 5 | tail -n 3 && git push origin feature",
+    "echo hi | head -n 5 | tail -n 3",
+    "head -n 5 | tail -n 3",
+    # only after a command that reads
+    "git push origin feature | head -n 5 | tail -n 3",
+    "git fetch origin | head -n 5 | tail -n 3",
+    "git merge --no-edit origin/main | head -n 5 | tail -n 3",
+    "gh pr create --fill | head -n 5 | tail -n 3",
+    # every command of a group
+    "(git push origin feature; git log) | head | tail",
+    "(git push origin feature && git log) | tail -n 5 | head -n 3",
+    "(git log; git push origin feature; git status) | head | tail",
+    "( (git push origin feature) ; git log) | head | tail",
+    "( (git push origin feature; git log) ) | head | tail",
+    "(git fetch origin; (git log)) | head | tail",
+    "(git push origin feature; git log | head) | tail",
+    "(git push origin feature; git log) ) | head | tail",
 ]
 
 
@@ -1085,6 +1141,20 @@ def test_a_read_only_git_command_is_approved(repo, command):
 @pytest.mark.parametrize("command", PLUMBING_APPROVED)
 def test_2_to_1_and_a_final_tail_or_head_pipe_are_approved(repo, command):
     assert verdict(fill(command, repo), repo) == {"behavior": "allow"}
+
+
+@pytest.mark.parametrize("command", TRIMMED_TWICE_REFUSED)
+def test_head_and_tail_together_are_one_of_each_and_only_after_a_read(repo, command):
+    assert_refused(fill(command, repo), repo)
+
+
+@pytest.mark.parametrize(
+    "command", ["gh pr view 12", "gh pr checks 12", "gh run view 123 --log", "gh run list"]
+)
+def test_a_gh_command_that_reads_goes_through_head_and_tail(github_repo, command):
+    for trims in ("head -n 50 | tail -n 5", "tail -50 | head"):
+        assert_allowed(f"{command} 2>&1 | {trims}", github_repo)
+        assert_refused(f"{command} | {trims} | sh", github_repo)
 
 
 def snapshot(repo):
@@ -1260,7 +1330,6 @@ READ_ONLY_REFUSED = [
     "git log | git status",
     "git log | tail -n 5 | sh",
     "git log | tail -n 5 | tail -n 3",
-    "git log | head -n 5 | tail -n 3",
     "git log | tail -n 5 && git push origin feature",
     "git log | tail -n 5; git push origin feature",
     "git log | tail -f",
@@ -1968,6 +2037,8 @@ def guard(payload, role="pm"):
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = pm.main(GUARD_ARGV, stdin, {ROLE: role})
+    if code == 2:
+        assert_a_kind_is_printed(err.getvalue())
     return code, out.getvalue(), err.getvalue()
 
 
@@ -2229,6 +2300,11 @@ MIXED_LINES = {
     "git merge --abort; git status",
     "git status; git merge --no-edit origin/main",
     "git merge --no-edit origin/main | tail -n 5",
+    "git log | head -n 5 | tail -n 3 && git push origin feature",
+    "git push origin feature | head -n 5 | tail -n 3",
+    "git fetch origin | head -n 5 | tail -n 3",
+    "git merge --no-edit origin/main | head -n 5 | tail -n 3",
+    "gh pr create --fill | head -n 5 | tail -n 3",
 }
 
 
@@ -2236,7 +2312,7 @@ def assert_refused(command, repo):
     message = denied(fill(command, repo), repo)
     if command in MIXED_LINES:
         assert message.startswith(f"{PREFIX} Nothing on this line ran."), command
-        assert "need no approval from this guard" in message
+        assert "This hook does not judge `" in message
     else:
         assert message.startswith(f"{PREFIX} {DENIED}"), command
     return message
@@ -6636,16 +6712,26 @@ def test_a_mixed_line_sends_only_the_refused_command_to_the_gm(repo):
     message = denied(line, repo)
     assert guard(request(line, repo)) == (2, "", message + "\n")
     assert message.startswith(f"{PREFIX} Nothing on this line ran.")
-    assert "need no approval from this guard" in message
+    assert "This hook does not judge `" in message
     assert "git worktree add -b x ../wt main" in message
     assert "which python3" in message
     assert "head -3" in message
-    assert "run each on its own" in message
+    assert "You may run" not in message
     assert "Refused `gh auth status 2>&1`" in message
     assert "gh auth status is not approved automatically" in message
-    assert "Do not try another form" in message
-    assert "send it to the GM" in message
+    assert message.endswith(f"It is a QUESTION or a PROD-STEP. {ACTION}")
     assert DENIED not in message
+    assert FORM not in message
+
+
+def test_a_mixed_line_says_the_kind_of_each_part_it_refuses(repo):
+    message = denied("gh auth status; which x; git push origin main; git push origin feature", repo)
+    first, second = message.split(" Refused ")[1:]
+    assert "gh auth status" in first
+    assert first.endswith(ACTION)
+    assert "pushing to main" in second
+    assert second.count(ACTION) == 1
+    assert "You may run `git push origin feature` on its own" in message
 
 
 def test_a_mixed_line_rechecks_the_push_in_the_right_directory(repo, tmp_path):
@@ -6664,7 +6750,7 @@ def test_a_mixed_line_keeps_a_relative_cd_with_the_commands_after_it(repo):
     message = denied("cd sub && git add a && git push origin feature", repo)
     assert "`cd sub && git add a`" in message
     assert "You may run `cd sub && git push origin feature` on its own" in message
-    assert "Do not try another form" not in message
+    assert message.endswith(FORM)
 
 
 def test_a_mixed_line_keeps_quotes_and_redirects_when_checking_a_push(repo):
@@ -7227,3 +7313,390 @@ def test_a_line_of_many_folders_is_answered_well_inside_the_deadline(linked, sep
     with cpu_clock() as clock:
         assert_allowed(line, linked)
     assert clock.seconds < SHIPPED_DEADLINE / 2
+
+
+# --- quoted arguments of read-only git, gh pr view, gh pr checks and gh run view -------------------
+# Nothing here runs git or gh on a row: each is a text for the hook, and the repository is a local one.
+
+QUOTED_GIT = [
+    "git log --format='%h %s' -3",
+    'git log --format="%h %an %ar %ad %s%n%b" -3',
+    "git log --pretty='format:%H (%an, %ar) %s'",
+    "git log --pretty=tformat:'%h %d'",
+    "git log --pretty='fuller'",
+    'git log --grep="a b" main',
+    "git log --grep='a; b && c | d > e (f) # g'",
+    'git log --grep="it\'s"',
+    "git log --grep='say \"a b\"'",
+    "git log --since='2 weeks ago' --author=\"A B\"",
+    "git log --gr'ep=a b'",
+    "git log --grep=a' 'b",
+    "git log -S'a b' -- 'docs/a b.md'",
+    "git log -G'a.*[bc]{2}'",
+    "git log --grep='2>&1' 2>&1",
+    "git diff HEAD -- '*.py' ':(exclude)docs'",
+    "git show 'HEAD~1:docs/a b.md'",
+    "git show 'HEAD^{commit}' --stat",
+    "git rev-parse '@{upstream}'",
+    "git ls-files -- 'src/**/*.py'",
+    "git cat-file -p 'HEAD:a b'",
+    "cd {repo} && git -C {repo} --no-pager log --grep='a b' 2>&1 | head -5",
+    "git status --short && git log --grep='a b' && git push origin feature",
+]
+
+QUOTED_GH = [
+    "gh pr view 12 --json title --jq '.title'",
+    "gh pr view 12 --json title --jq=.title'|length'",
+    'gh pr view 12 --json title -q ".title"',
+    "gh pr view 12 --json files --jq='.files[].path'",
+    "gh pr view 12 --json 'title,state' --repo 'Owner/Name'",
+    "gh pr view 'feature' --comments",
+    'gh pr view 12 --json state --jq \'{"state": .state, "n": (.files | length)}\'',
+    "gh pr checks 12 --json name,state --jq '.[] | [.name, .state] | join(\" - \")'",
+    "gh pr checks 12 --json name --jq '.[0:3] | map(.name)' 2>&1 | tail -n 5",
+    "gh run view '123' --json 'status,conclusion'",
+    'gh run view 123 --job "456" --log | tail -n 5',
+]
+
+
+@pytest.mark.parametrize("command", [*QUOTED_GIT, *QUOTED_GH])
+def test_a_quoted_argument_of_a_reading_command_is_approved(github_repo, command):
+    assert_allowed(command, github_repo)
+    assert guard(request(fill(command, github_repo), github_repo)) == (0, "", "")
+
+
+def segment_words(command):
+    """The words the hook judges, for each segment."""
+    return [pm._with_quotes(segment).words for segment in pm._segments(pm._tokens(command))]
+
+
+@pytest.mark.parametrize(
+    "command", [row for row in [*QUOTED_GIT, *QUOTED_GH] if "&&" not in row and "2>&1" not in row]
+)
+def test_the_hook_judges_the_very_words_a_shell_makes_of_the_quotes(command):
+    """A reading of the same text by another splitter: quotes gone, nothing split inside them."""
+    line = command.rpartition(" | tail")[0] or command
+    assert segment_words(line) == [shlex.split(line)]
+
+
+def valued_options():
+    """(subcommand, option) for every `--name=value` of the read-only lists."""
+    for subcommand, allowed in pm.READ_ONLY_OPTIONS.items():
+        for name in re.findall(r"([\\a-z-]+)=\.\*", allowed.pattern):
+            yield subcommand, name.replace("\\", "")
+
+
+VALUED_OPTIONS = sorted(valued_options())
+
+
+def test_the_valued_options_are_all_found():
+    names = {name for _, name in VALUED_OPTIONS}
+    assert {"--grep", "--format", "--with-tree", "--porcelain", "--merge-base", "--short"} <= names
+    assert len(VALUED_OPTIONS) > 100
+
+
+@pytest.mark.parametrize(("subcommand", "option"), VALUED_OPTIONS)
+def test_a_quoted_value_with_a_blank_stays_the_value_of_its_option(repo, subcommand, option):
+    value = "%h --output=x /y" if option in ("--format", "--pretty") else "a --output=x /y"
+    for word in (f"{option}='{value}'", f'{option}="{value}"', f"'{option}={value}'"):
+        command = f"git {subcommand} {word} HEAD"
+        assert segment_words(command) == [["git", subcommand, f"{option}={value}", "HEAD"]]
+        assert_allowed(command, repo)
+        twin = f"git {subcommand} {word} '--output=x y'"
+        assert "option --output=x y is not approved" in assert_refused(twin, repo)
+
+
+NO_QUOTE_HERE = "a quote is not allowed in an automatically approved command"
+IN_A_QUOTE = "is not allowed in a quoted word"
+PLACEHOLDER = "placeholder"
+FILTER = "--jq filter"
+GH_WORD = "gh pr takes a quote only"
+
+QUOTED_REFUSED = [
+    # an option stays an option when its quotes are gone
+    ("git log '--output=x'", "option --output=x"),
+    ("git log --out'put'=x", "option --output=x"),
+    ('git diff "--out=x y"', "option --out=x y"),
+    ('git log --grep="a b" "--output=x"', "option --output=x"),
+    ("git log -'-output=x'", "option --output=x"),
+    ("git log \"-\"-output='x'", "option --output=x"),
+    ("git diff '-O./run'", "option -O./run"),
+    ("git diff '--ext-diff'", "option --ext-diff"),
+    ("git show --ext'-diff' HEAD", "option --ext-diff"),
+    ("git show '--textconv' HEAD", "option --textconv"),
+    ("git cat-file '--textconv' HEAD", "option --textconv"),
+    ("git log '--show-signature'", "option --show-signature"),
+    ("git log --grep 'a b'", "option --grep "),
+    ("git diff '--no-index' a b", "option --no-index"),
+    ("git log '-' '--stdin'", "option --stdin"),
+    ("git rev-parse '--git-path' x", "option --git-path"),
+    ("git status '--frob=a b'", "option --frob=a b"),
+    # a format that runs or reads something, or that the hook does not know
+    ("git log --format='%G?'", PLACEHOLDER),
+    ("git log --format='%h %GS'", PLACEHOLDER),
+    ("git log --form'at=%h %G'K", PLACEHOLDER),
+    ("git log --format='%h %(describe)'", PLACEHOLDER),
+    ("git log --format='%(trailers:key=a)'", PLACEHOLDER),
+    ("git log --pretty='format:%h %+GS'", PLACEHOLDER),
+    ("git log --pretty='format:%h %x1b'", PLACEHOLDER),
+    ("git log --pretty='format:%h %N'", PLACEHOLDER),
+    ("git log --pretty='format:%<(9)%h'", PLACEHOLDER),
+    ("git log --pretty='format:%h %'", PLACEHOLDER),
+    ("git log --pretty='format:%aZ'", PLACEHOLDER),
+    ("git show --pretty='mine' HEAD", PLACEHOLDER),
+    # a quote in a name, before the subcommand or in a command that is not on the list
+    ("'git' log", NO_QUOTE_HERE),
+    ("gi't' log", NO_QUOTE_HERE),
+    ("git 'log'", NO_QUOTE_HERE),
+    ("git lo'g' -3", NO_QUOTE_HERE),
+    ("git -C '{repo}' log", NO_QUOTE_HERE),
+    ("git '-c' a.b=c log", NO_QUOTE_HERE),
+    ("git -C log 'log'", NO_QUOTE_HERE),
+    ("git -C log -C '{repo}' log", NO_QUOTE_HERE),
+    ("git '--no-pager' log --grep='a b'", NO_QUOTE_HERE),
+    ("cd '{repo}' && git log", NO_QUOTE_HERE),
+    ("git push origin 'feature'", NO_QUOTE_HERE),
+    ("git push 'origin' feature", NO_QUOTE_HERE),
+    ("git fetch origin 'main'", NO_QUOTE_HERE),
+    ("git merge --no-edit 'origin/main'", NO_QUOTE_HERE),
+    ("git branch --contains 'HEAD'", NO_QUOTE_HERE),
+    ("git branch '-a'", NO_QUOTE_HERE),
+    ("git commit -m 'a b'", NO_QUOTE_HERE),
+    ("git log --grep='a b' && git push origin 'feature'", NO_QUOTE_HERE),
+    ("git log | tail -n '5'", NO_QUOTE_HERE),
+    ("git log | head '-5'", NO_QUOTE_HERE),
+    ("A='b c' git log", NO_QUOTE_HERE),
+    ("echo 'a b'", NO_QUOTE_HERE),
+    # what the quotes may not hold
+    ('git log --grep="a $x"', f"'$' {IN_A_QUOTE}"),
+    ("git log --grep='a $x'", f"'$' {IN_A_QUOTE}"),
+    ('git log --grep="$(id)"', f"'$' {IN_A_QUOTE}"),
+    ('git log --grep="a `id`"', f"'`' {IN_A_QUOTE}"),
+    ('git log --grep="a\\"b"', f"'\\\\' {IN_A_QUOTE}"),
+    ("git log --grep='a\\'", f"'\\\\' {IN_A_QUOTE}"),
+    ("git log --grep='a\nb'", f"'\\n' {IN_A_QUOTE}"),
+    ("git log --grep='a\tb'", f"'\\t' {IN_A_QUOTE}"),
+    ("git log --grep='a\x1bb'", f"'\\x1b' {IN_A_QUOTE}"),
+    ('git log --grep="a!b"', f"'!' {IN_A_QUOTE}"),
+    ("git log --grep='caf\u00e9'", IN_A_QUOTE),
+    ("git log --grep=''", "empty"),
+    ("git log --grep=x ''", "empty"),
+    # quotes that do not close, or that one shell joins another way
+    ("git log --grep='a b", '"\'" is not allowed'),
+    ('git log --grep="a b', "'\"' is not allowed"),
+    ('git log --grep=\'a "b" c', '"\'" is not allowed'),
+    ("git log --grep='a''b'", "is not allowed"),
+    # what stands outside the quotes is read as before
+    ("git log --grep='a b'*", "'*' is not allowed"),
+    ("git log --grep='a b'{c,d}", "'{' is not allowed"),
+    ("git log --grep='a b'?", "'?' is not allowed"),
+    ("git log --grep='a b'[c]", "'[' is not allowed"),
+    ("git log --grep='a b'$x", "'$' is not allowed"),
+    ("git log --grep='a b'\\ c", "'\\\\' is not allowed"),
+    ("git log --grep='a b' # c", "'#' is not allowed"),
+    ("git log --grep=$'a b'", "'$' is not allowed"),
+    ("git log ~/'a b'", "outside the quotes"),
+    ("git log ='ls'", "outside the quotes"),
+    ("git log a^'b'", "outside the quotes"),
+    ("git log --grep='a b'>out", "'>' is not allowed"),
+    ("git log --grep='a b' > out", "'>' is not allowed"),
+    ("git log --grep='a b' < in", "'<' is not allowed"),
+    ("git log --grep='a b'2>&1", "'>' is not allowed"),
+    ("git log --grep='a b'; rm x", "the command runs rm"),
+    ("git log --grep='a b';rm x", "the command runs rm"),
+    ("git log --grep='a b' && rm x", "the command runs rm"),
+    ("git log --grep='a b' & rm x", "operator &"),
+    ("git log --grep='a b'\nrm x", "'\\n' is not allowed"),
+    ("git log --grep='a b' | sh", "a pipe into sh"),
+    ("git log --grep='a b'|tee x", "a pipe into tee"),
+    # the hook's own marks
+    ("git log --grep='a\x02b'", "'\\x02' is not allowed"),
+    ("git log \ue061", "is not allowed"),
+    ("git log --grep='\ue061'", "is not allowed"),
+    # a title option inside another quoted word
+    ("git log --grep=\"a -t 'b' c\"", "is not allowed"),
+    ('git log --grep="gh pr create -t " ;rm x;" "', "is not allowed"),
+    # gh pr view and checks
+    ("gh pr view 12 '--web'", GH_WORD),
+    ("gh pr checks 12 --we'b'", GH_WORD),
+    ("gh pr view 12 '-w'", GH_WORD),
+    ("gh pr view 12 '--repo' other/repo", GH_WORD),
+    ("gh pr view 12 '--repo=other/repo'", GH_WORD),
+    ("gh pr view 12 --repo 'other/repo'", "another repository"),
+    ("gh pr view 12 --json title --template '{{.title}}'", GH_WORD),
+    ("gh pr view 12 --json title --template='{{.title}}'", GH_WORD),
+    ("gh pr view 12 --json title --template 'a'", GH_WORD),
+    ("gh pr view 12 --json title -T 'a'", GH_WORD),
+    ("gh pr view 12 '--jq=.title'x --web", "opens a browser"),
+    ("gh pr view 12 --json title '--jq' .title", GH_WORD),
+    ("gh pr view 12 --json title -q'.title'", GH_WORD),
+    ("gh pr view 12 --json title -cq 'env'", GH_WORD),
+    ("gh pr view 'a b'", GH_WORD),
+    ("gh pr view -- 'a'", GH_WORD),
+    ("gh pr view 12 --title 'x'", "--title"),
+    ("gh pr 'view' 12", NO_QUOTE_HERE),
+    ("gh 'pr' view 12", NO_QUOTE_HERE),
+    ("'gh' pr view 12", NO_QUOTE_HERE),
+    ("gh pr merge 12 --subject 'a b'", NO_QUOTE_HERE),
+    ("gh pr create --fill --base 'main'", NO_QUOTE_HERE),
+    ("gh pr list --jq '.[]'", NO_QUOTE_HERE),
+    ("gh api 'repos/Owner/Name/pulls/12'", NO_QUOTE_HERE),
+    ("gh api -X PATCH repos/Owner/Name/pulls/12 -F 'body=@body.md'", NO_QUOTE_HERE),
+    # a filter that prints or reads more than the pull request
+    ("gh pr view 12 --json title --jq 'env'", FILTER),
+    ("gh pr view 12 --json title --jq '.title, env.HOME'", FILTER),
+    ("gh pr view 12 --json title --jq='ENV'", FILTER),
+    ("gh pr view 12 --json title --jq 'e'nv", FILTER),
+    ("gh pr view 12 --json title -q '.eNvironment'", FILTER),
+    ("gh pr checks 12 --json name --jq '$ENV'", IN_A_QUOTE),
+    ("gh pr view 12 --json title --jq 'input_filename'", FILTER),
+    ("gh pr view 12 --json title --jq '.[input_filename:3]'", FILTER),
+    ("gh pr view 12 --json title --jq '{input: .title}'", FILTER),
+    ("gh pr view 12 --json title --jq '\"a\" | input'", FILTER),
+    ("gh pr view 12 --json title --jq 'debug'", FILTER),
+    ("gh pr view 12 --json title --jq 'halt'", FILTER),
+    ("gh pr view 12 --json title --jq 'import \"a\" as b'", FILTER),
+    ("gh pr view 12 --json title --jq 'selectx(.a)'", FILTER),
+    ("gh pr view 12 --json title --jq '.title = 1'", FILTER),
+    ("gh pr view 12 --json title --jq '.a | @sh'", FILTER),
+    ("gh pr view 12 --json title --jq '\"a'", FILTER),
+    ("gh pr view 12 --json title --jq '-1'", FILTER),
+    # gh run
+    ("gh run view 123 '--web'", "option --web"),
+    ("gh run view 123 --jq '.status'", "option --jq"),
+    ("gh run view '123 456'", "one run id"),
+    ("gh run view 123 --json 'a b'", "not a plain value"),
+    ("gh run view 123 --repo 'other/repo'", "another repository"),
+    ("gh run 'view' 123", NO_QUOTE_HERE),
+    ("gh run 'rerun' 123", NO_QUOTE_HERE),
+    ("gh run rerun '123'", NO_QUOTE_HERE),
+]
+
+
+@pytest.mark.parametrize(("command", "reason"), QUOTED_REFUSED)
+def test_a_quoted_word_that_does_more_is_refused(github_repo, command, reason):
+    assert reason in denied(fill(command, github_repo), github_repo)
+
+
+# Each way to give gh a filter.
+FILTER_SPELLINGS = [
+    *("--jq {f}", "--jq={f}", "-q {f}", "-q{f}", "-q={f}", "-cq {f}", "-cq{f}", "-cq={f}"),
+    *("--jq .title --jq {f}", "--jq {f} --jq .title", "-q .title --jq={f}", "--jq .title -q{f}"),
+]
+# The filters refused in quotes that can also stand without them.
+PLAIN_TEXT = re.compile(r"[\w.,:@=/-]+")
+REFUSED_FILTERS = sorted(
+    {
+        shlex.split(command)[-1].removeprefix("--jq=")
+        for command, reason in QUOTED_REFUSED
+        if reason == FILTER
+    }
+)
+PLAIN_REFUSED_FILTERS = [text for text in REFUSED_FILTERS if PLAIN_TEXT.fullmatch(text)]
+
+
+def test_there_are_refused_filters_to_write_without_quotes():
+    assert len(PLAIN_REFUSED_FILTERS) >= 7
+
+
+@pytest.mark.parametrize("command", ["view", "checks"])
+@pytest.mark.parametrize("spelling", FILTER_SPELLINGS)
+def test_a_filter_meets_the_same_list_with_quotes_and_without(repo, command, spelling):
+    line = f"gh pr {command} 12 --json title {spelling}"
+    for text in PLAIN_REFUSED_FILTERS:
+        message = assert_refused(line.replace("{f}", text), repo)
+        assert f"{FILTER} {text!r}" in message
+    for text in (".title", ".files", ".title,.state", ".author.login", "length"):
+        assert_allowed(line.replace("{f}", text), repo)
+
+
+JQ_FUNCTIONS = (
+    *("add", "all", "and", "any", "contains", "empty", "endswith", "first", "join", "keys"),
+    *("last", "length", "map", "not", "or", "reverse", "select", "sort", "sort_by"),
+    *("startswith", "tostring", "type", "unique"),
+)
+# Two kinds of piece that start or end alike: read in more than one way, 40 of them never end.
+REPEATED_IN_A_FILTER = [
+    *(f".{name}" for name in JQ_FUNCTIONS),
+    *("..", "..add", ". add", ".5", ".a5", "5.", "12", "  ", ". ", "sort_by ", '"a"', "-1", ".[0]"),
+]
+REPEATED_IN_A_FORMAT = ["%h", "%an", "%cn", "a", " ", "format:", "%h format:", "full"]
+
+
+@pytest.mark.parametrize("piece", REPEATED_IN_A_FILTER)
+def test_a_long_filter_with_a_wrong_end_is_refused_for_its_end(repo, piece):
+    """The reason is the filter's, not the deadline: each piece can be read in one way only."""
+    message = denied(f"gh pr view 12 --json title --jq '(.a){piece * 40}@'", repo)
+    assert FILTER in message
+    assert pm.TOO_SLOW not in message
+
+
+@pytest.mark.parametrize("piece", REPEATED_IN_A_FORMAT)
+def test_a_long_format_with_a_wrong_end_is_refused_for_its_end(repo, piece):
+    message = denied(f"git log --format='{piece * 40}%G'", repo)
+    assert PLACEHOLDER in message
+    assert pm.TOO_SLOW not in message
+
+
+@pytest.mark.parametrize("name", JQ_FUNCTIONS)
+def test_a_field_named_like_a_function_and_the_function_are_approved(repo, name):
+    assert_allowed(f"gh pr view 12 --json title --jq '.{name}.{name} | {name}'", repo)
+
+
+def test_there_are_more_refused_quotes_than_approved_ones():
+    assert len(QUOTED_REFUSED) > 2 * len([*QUOTED_GIT, *QUOTED_GH])
+
+
+@pytest.mark.parametrize(
+    "option", ["--output=x", "--ext-diff", "--textconv", "--show-signature", "--exec=x"]
+)
+def test_an_option_cut_by_quotes_anywhere_is_refused(repo, option):
+    """A pair of quotes around each part of the word: the word is the same one."""
+    for start in range(len(option)):
+        for end in range(start + 1, len(option) + 1):
+            word = f"{option[:start]}'{option[start:end]}'{option[end:]}"
+            message = assert_refused(f"git log {word}", repo)
+            assert f"option {option} is not approved automatically" in message
+
+
+def test_the_module_text_describes_the_quoted_arguments():
+    text = " ".join(pm.__doc__.split())
+    assert "a quoted argument of a read-only git command" in text
+    assert "`gh run list` takes no quote" in text
+
+
+# Harmless, and refused all the same by the guard: the command, and a part of its reason.
+HARMLESS_BUT_GUARDED = {
+    "shell-script-on-each-listed-file": (
+        "git ls-files '*.sh' | while read f; do sh tools/lint.sh \"$f\"; done",
+        "'$' is not allowed",
+    ),
+    "shell-script-on-the-output-of-git": (
+        "sh tools/count.sh <(git log --oneline)",
+        "'<' is not allowed",
+    ),
+    "job-log-into-a-quoted-grep": (
+        "gh run view 123 --log --job 456 | grep 'error'",
+        "This hook does not judge `grep 'error'`",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'for f in $(git ls-files "*.sh"); do sh tools/lint.sh "$f"; done',
+        "python3 tools/count.py <(git log --oneline)",
+    ],
+)
+def test_a_script_on_what_git_prints_passes_the_guard(github_repo, command):
+    assert guard(request(command, github_repo)) == (0, "", "")
+
+
+@pytest.mark.parametrize("name", HARMLESS_BUT_GUARDED)
+def test_a_harmless_text_is_still_refused_by_the_guard(github_repo, name):
+    """A row that passes one day is good news, not a hole."""
+    command, reason = HARMLESS_BUT_GUARDED[name]
+    code, _, refusal = guard(request(command, github_repo))
+    assert code == 2
+    assert reason in refusal

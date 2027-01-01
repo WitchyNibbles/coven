@@ -16,26 +16,41 @@ This hook answers instead:
   `gh pr view` and `gh pr checks`, the PATCH of a pull request body with `gh api`, and `gh run view`
   and `gh run list`; it refuses everything else, with a message that sends the step to the GM (the user's main session).
 
-Claude Code ignores exit 2 on this event and lets any other failure through to the prompt, so the
-only way to fail closed is a deny decision on stdout: a bad payload, an internal error and a check
-running past DEADLINE all print one.
+Claude Code ignores exit 2 on this event, and fail-closed.sh, which starts the hook, turns every
+other failure into exit 2: a hook that crashes leaves the prompt open, and the PM waits on it. So
+the only way to fail closed is a deny decision on stdout: a bad payload, an internal error and a
+check running past DEADLINE all print one.
 
 A command is approved only when the whole text is understood. Any of the characters in FORBIDDEN
 (control characters but tab, Unicode spaces, quotes, `$`, backticks, redirects, globs, comments,
 braces, backslash) refuses it, and so does a word with a `~` other than `~` or `~/...` (bash
 expands `~-`, `~+`, `~N`). The one redirect accepted is the word `2>&1` (stderr into stdout, set
 off by spaces or tabs) as the last word of a git or gh segment; the one pipe accepted is the last
-segment, `tail` or `head` with no option, `-n <N>` or `-<N>`, fed by a git or gh segment. The rest
-is tokenised like a shell would, split on `&&`, `||`, `;`, `|` and parentheses, and every segment
-must be `cd` with one directory, `gh pr create|view|checks ...` or `gh run view|list ...` (options
-as below), the one `gh api` call below, or
-`git [-C dir] [--no-pager] <push|fetch|merge|read-only command> ...`.
+segment, `tail` or `head` with no option, `-n <N>` or `-<N>`, fed by a git or gh segment; after a
+command that only reads, or a group of them in parentheses, the last two may be one of each. The
+rest is tokenised like a shell would, split on `&&`, `||`, `;`, `|` and parentheses, and every
+segment must be `cd` with one directory,
+`gh pr create|view|checks ...` or `gh run view|list ...` (options as below), the one `gh api` call
+below, or `git [-C dir] [--no-pager] <push|fetch|merge|read-only command> ...`.
 
-Quotes are refused everywhere but one place: the tokenizer cannot tell a quoted word from an
-injection, so `gh pr create --body "..."` is denied, and the message tells the PM to write the body
-to a file and pass `--body-file <path>` (words with no quote, `$` or other metacharacter are
-fine: `--title Add_login`, `--fill`). The one quoted thing approved is the whole value of the title
-option of `gh pr create` (`--title "..."`, `--title '...'`, `--title="..."`, `-t "..."`). Before
+Quotes are refused everywhere but in two places. The first is a quoted argument of a read-only git
+command (not `git branch`), of `gh pr view`, `gh pr checks` or `gh run view`: a word in one pair of
+quotes, or with a quoted part. The quotes may hold ASCII letters, digits, spaces and
+`-_.,:;()/#?*&|<>[]{}+=@%^~'"` (never `$`, a backtick, a backslash, `!` or a control character), and
+next to them in the word stand only letters, digits and `_.,:/@%+=-`. The hook hides the quoted text
+from its split, so nothing in it is an operator or a blank, and then puts the word together exactly
+as a shell does: `'--output=x'` and `--out'put'=x` meet the option lists as `--output=x`, and a
+blank or a dash in a quoted value stays in the value. A quoted `--format` or `--pretty` may hold
+only the placeholders of QUOTED_FORMAT, a `--jq` filter, quoted or not (`gh pr view|checks`),
+only fields, strings and the functions of JQ_FILTER, with no `env` in it (jq prints the
+environment), and every other quoted word of those two is a plain name. A quote in a command name, a
+subcommand or anything before it, a push, a fetch, a merge, a branch or `gh api` is refused, and
+`gh run list` takes no quote either.
+
+The second is a title. `gh pr create --body "..."` is denied, and the message tells the PM to write
+the body to a file and pass `--body-file <path>` (words with no quote, `$` or other metacharacter
+are fine: `--title Add_login`, `--fill`). The one quoted thing approved there is the whole value of
+the title option of `gh pr create` (`--title "..."`, `--title '...'`, `--title="..."`, `-t "..."`). Before
 anything else reads the text, each such value is checked (ASCII letters, digits, spaces and
 `-_.,:;()/#?!*&|<>[]{}+=@%^~` and the quote it is not wrapped in, so `"Don't"` and `'Say "hi"'`:
 no `$`, backtick, backslash, control character or non-ASCII character, and not empty) and swapped for the control character TITLE_WORD, which the
@@ -233,6 +248,7 @@ follows its role: GitHub branch protection on the default branch is the real wal
 import contextlib
 import functools
 import importlib
+import itertools
 import json
 import logging
 import os
@@ -247,7 +263,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from pathlib import Path
 from types import ModuleType
-from typing import NoReturn, TextIO
+from typing import NamedTuple, NoReturn, TextIO
 
 # `-I` leaves this folder off sys.path, so put it there for hook_support, the one module found so.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -261,6 +277,11 @@ try:
     # An older wrapper_commands without the shared assignment test is damaged: refuse, as for a
     # missing file, rather than approve a command the env-assignment rule cannot read.
     ASSIGNMENT: re.Pattern[str] = wrapper_commands.ASSIGNMENT
+    # The last sentence of a refusal, and the causes that make it one about the form.
+    ABOUT_THE_ACTION: str = hook_support.ABOUT_THE_ACTION
+    UNREAD: str = hook_support.UNREAD
+    FOLDER: str = hook_support.FOLDER
+    MIXED: str = hook_support.MIXED
     SUPPORT_ERROR: str | None = None
 except Exception as exc:
     logging.exception("coven pm-permissions: hook_support or wrapper_commands cannot be loaded")
@@ -287,6 +308,9 @@ except Exception as exc:
         READER_SYNTAX={},
     )
     ASSIGNMENT = wrapper_commands.ASSIGNMENT
+    # Said by _refuse_damaged, with no hook_support to read it from.
+    ABOUT_THE_ACTION = "This is about the action: do not reword or reroute it; send it to the GM."
+    UNREAD = FOLDER = MIXED = ""
     SUPPORT_ERROR = type(exc).__name__
 
 HOOK = "pm-permissions"
@@ -320,19 +344,22 @@ GH_HINT = (
     " 2>&1 and a final | tail or | head are accepted). A quote is approved only around the whole"
     " value of --title (or -t) of gh pr create, which must be a double- or single-quoted --title of"
     " ASCII letters, digits, spaces and plain punctuation, with no `$`, backtick, backslash or the"
-    " quote it is wrapped in. Put the body in a file and pass --body-file <path>, a relative path"
+    " quote it is wrapped in; gh pr view and gh pr checks also take a quoted --jq filter, as in --jq"
+    " '.title'. Put the body in a file and pass --body-file <path>, a relative path"
     " inside the worktree or an absolute path to a file you own (one link, not writable by others)"
     " under /tmp or $TMPDIR. --repo (or -R) is approved only for the repository of this"
     " directory's origin remote."
 )
 UNCHECKED = (
-    f"{PREFIX} could not check this request ({{why}}); refused. Send the step to the GM as a"
-    " QUESTION."
+    f"{PREFIX} could not check this request ({{why}}); refused. Send the step as a QUESTION."
+    f" {ABOUT_THE_ACTION}"
 )
 DAMAGED = (
     f"{PREFIX} could not check this request (coven's hook files are damaged: {{error}}); refused."
-    " Reinstall the coven plugin, and send the step to the GM as a QUESTION."
+    f" Reinstall the coven plugin, and send the step as a QUESTION. {ABOUT_THE_ACTION}"
 )
+# How many commands of each kind the refusal of a mixed line names; more are not judged.
+MOST_NAMED = 3
 FORCE_REASON = "a force push (--force, --force-with-lease, -f or a +refspec)"
 TOO_SLOW = "the check took too long"
 
@@ -347,6 +374,18 @@ HOLDS_GH_PR = re.compile(r"\bgh\s+pr\s+(?:create|view|checks)\b")
 HOLDS_GH_RUN = re.compile(r"\bgh\s+run\b")
 # A git merge (not merge-base, merge-tree or mergetool), for the refusal that names the two forms.
 HOLDS_MERGE = re.compile(r"\bgit\s[^;&|\n]*?(?<![\w/-])merge(?![\w/-])")
+# For the kind of a refusal (`_plain_segments`): a parameter with nothing but its name, what it is read
+# as (a push of the current branch, and no folder but the one before), the quoted parts of a text,
+# and what makes other words, or none, of the rest: a brace, a glob, a comment.
+PLAIN_PARAMETER = re.compile(r"\$(?:\w+|\{\w+\})")
+STAND_IN, FOLDER_STAND_IN = "HEAD", "."
+QUOTED_TEXT = re.compile(r"""\\.|'[^']*'|"(?:[^"\\]|\\.)*\"""", re.DOTALL)
+REMADE_TEXT = re.compile(r"[{*?\[]|(?<![^\s;&|()<>])#")
+# Where a redirect of a command that is refused for its form may go: nowhere, a descriptor, or a
+# plain file, relative or below /tmp, with no part that starts with a dot.
+PLAIN_DESCRIPTOR = re.compile(r"[0-9]+|-")
+PLAIN_FILE = re.compile(r"(?P<temp>/tmp/)?\w[\w.@%+,:=-]*(?:/\w[\w.@%+,:=-]*)*", re.ASCII)
+SAME_SEPARATORS = {"\n": ";", "&": ";", "|&": "|"}
 
 
 def _over_lines(word: str) -> str:
@@ -417,6 +456,8 @@ COPROC = frozenset({"coproc"})
 QUOTE_CHARS = re.compile(r"['\"\\]")
 GH_PR_COMMANDS = frozenset({"create", "view", "checks"})
 PIPE_SOURCES = frozenset({"git", "gh"})
+# The gh commands that only read.
+GH_READS = (["pr", "view"], ["pr", "checks"], ["run", "view"], ["run", "list"])
 # The two `gh run` commands that are approved: the options that take no value, and those whose value
 # is the next word, with what that word may be. `--repo` is read on its own, as for gh pr.
 RUN_ID = re.compile(r"[0-9]+")
@@ -514,6 +555,53 @@ TITLE_OPTION = re.compile(
 # is not wrapped in (TITLE_OPTION ends the value at its own quote, so that one cannot occur). Never
 # `$`, a backtick, a backslash, a control character or any non-ASCII character.
 TITLE_CHARACTERS = re.compile(r"""[A-Za-z0-9 _.,:;()/#?!*&|<>\[\]{}+=@%^~'"-]*""")
+# Any other quoted text. Each of its characters is swapped for one of a private range before the
+# FORBIDDEN check and the split, so none of them is an operator, a blank or a pattern there, and a
+# word still shows which part of it was quoted. The range is refused in the original text. A single
+# quote right behind a closing one is no match: zsh may read the two as a quote inside the word.
+QUOTED_PART = re.compile(r"""'([^']*)'(?!')|"([^"]*)\"""")
+QUOTED_BASE = 0xE000
+HIDE_QUOTED = {code: QUOTED_BASE + code for code in range(0x80)}
+SHOW_QUOTED = {hidden: code for code, hidden in HIDE_QUOTED.items()}
+HIDDEN = re.compile(r"[\ue000-\ue07f]")
+# What the quotes may hold: what a title may, but for `!`, which an interactive shell may expand.
+QUOTED_CHARACTERS = re.compile(r"""[A-Za-z0-9 _.,:;()/#?*&|<>\[\]{}+=@%^~'"-]""")
+# A word with a quoted part: outside the quotes only characters that no shell expands. zsh reads a
+# word that starts with `=` as the path of a program.
+PARTLY_QUOTED = re.compile(r"(?!=)[A-Za-z0-9_.,:/@%+=\ue000-\ue07f-]+")
+QUOTE_REASON = (
+    "a quote is not allowed in an automatically approved command but around the title of gh pr"
+    " create and in the arguments of read-only git (not branch), gh pr view, gh pr checks and gh run"
+    " view"
+)
+# The gh commands that may have a quoted argument. Not `gh run list`: none of its values needs one.
+QUOTED_GH_COMMANDS = frozenset({("pr", "view"), ("pr", "checks"), ("run", "view")})
+# `--format` and `--pretty` with a quoted part: a built-in name, or a text of these placeholders.
+# No other one: git runs gpg for `%G.` and git describe for `%(describe)`, and a name that is not
+# built in is read from the config.
+QUOTED_FORMAT = re.compile(
+    r"oneline|short|medium|full|fuller|reference|raw"
+    r"|(?:t?format:|(?=[^%]*%))(?:[^%]|%(?:[HhTtPpDdsfbBn]|[ac][nedDrtiIsh]))*"
+)
+# The words of gh pr view and gh pr checks that may come before a quoted one, besides an operand.
+JQ_OPTIONS = frozenset({"--jq", "-q"})
+JQ_VALUE = "--jq="
+BEFORE_QUOTED_GH = JQ_OPTIONS | {"--json", "--repo", "-R"}
+QUOTED_GH_WORD = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._,/-]*")
+QUOTED_GH_REASON = (
+    "gh pr takes a quote only around a --jq (or -q) filter, or a plain name as an argument or as the"
+    " next word after --json or --repo"
+)
+# A `--jq` filter, quoted or not: strings, fields, numbers, punctuation and these functions. The others
+# print the environment (`env`) or read more input; `env` is refused inside any word as well. A name
+# right behind a dot is a field and never a function: two readings of it would take exponential time.
+JQ_FILTER = re.compile(
+    r'(?!-)(?:"[A-Za-z0-9 ._,:|()\[\]{}-]*"'
+    r"|\.[A-Za-z_][A-Za-z0-9_]*(?!\w)|[0-9]+(?!\w)|[ .,:|()\[\]{}-]"
+    r"|(?<!\.)(?:add|all|and|any|contains|empty|endswith|first|join|keys|last|length|map|not|or"
+    r"|reverse|select|sort|sort_by|startswith|tostring|type|unique)(?!\w))+"
+)
+JQ_ENVIRONMENT = "env"
 TRIMMERS = frozenset({"tail", "head"})
 TRIM_OPTIONS = re.compile(r"(?:-n [0-9]+|-[0-9]+)?")
 SEPARATORS = frozenset({"&&", "||", ";", "|"})
@@ -732,11 +820,34 @@ class DeadlineError(Exception):
 
 
 class Unsupported(Exception):
-    """The command is not a plain push this hook can check; the message says why."""
+    """The command is not a plain push this hook can check; the message says why. `cause` is what
+    makes the refusal one about the form (hook_support.FORM_KINDS); None: about the action."""
+
+    cause: str | None = None
+
+
+class Unread(Unsupported):
+    """A character, an operator or a word of the command that the hook does not read."""
+
+    cause = UNREAD
+
+
+class Unfollowed(Unsupported):
+    """A folder in the command that the hook cannot follow; the message says how to write it."""
+
+    cause = FOLDER
 
 
 class Escalate(Exception):
     """The command is a push the hook will not approve; the GM decides. The message says why."""
+
+
+class Refusal(NamedTuple):
+    """A refusal before its last sentence, and the cause that may make it one about the form: only when
+    its message shows a way, and only for a command that the hook approves when it is plain."""
+
+    message: str
+    cause: str | None = None
 
 
 @dataclass(frozen=True)
@@ -750,10 +861,12 @@ class Call:
 class Segment:
     """The words of one command and the last separator token before it (`&&`, `||`, `;`, `|`, `(`
     or `)`; "" for the first segment). An empty part between two separators is skipped: in
-    `(a) && b`, `b` follows `&&`, not `)`, and in `a | (b)`, `b` follows `(`, not `|`."""
+    `(a) && b`, `b` follows `&&`, not `)`, and in `a | (b)`, `b` follows `(`, not `|`. Right after
+    a group, `group` is where that starts among the segments: a pipe takes the text of all of it."""
 
     words: list[str]
     after: str
+    group: int | None = None
 
     @property
     def piped(self) -> bool:
@@ -865,32 +978,51 @@ def _hide_titles(command: str) -> str:
             raise Unsupported("the --title text is empty")
         odd = next((char for char in text if not TITLE_CHARACTERS.fullmatch(char)), None)
         if odd is not None:
-            raise Unsupported(f"{odd!r} is not allowed in a --title text of an approved command")
+            raise Unread(f"{odd!r} is not allowed in a --title text of an approved command")
         return found[1] + TITLE_WORD
 
     return TITLE_OPTION.sub(hide, command)
 
 
+def _hide_quotes(command: str) -> str:
+    """The command with the inside of each pair of quotes in hidden characters (HIDE_QUOTED) and the
+    quotes gone; Unsupported when it is empty or holds anything QUOTED_CHARACTERS does not. With no
+    backslash and no `$` left outside, a shell pairs the quotes the same way; one without its pair
+    is left for the FORBIDDEN check. Where a quote may stand is `_with_quotes`'s question."""
+
+    def hide(found: re.Match[str]) -> str:
+        text = found[1] if found[1] is not None else found[2]
+        if not text:
+            raise Unread("an empty pair of quotes is not allowed in an approved command")
+        odd = next((char for char in text if not QUOTED_CHARACTERS.fullmatch(char)), None)
+        if odd is not None:
+            raise Unread(f"{odd!r} is not allowed in a quoted word of an approved command")
+        return text.translate(HIDE_QUOTED)
+
+    return QUOTED_PART.sub(hide, command)
+
+
 def _tokens(command: str) -> list[str]:
-    """The words of a command, for approving it: anything the hook cannot follow is Unsupported.
-    (The guard reads a command with its own scanner, `_scan`.)"""
-    for marker in (MERGED, TITLE_WORD):
+    """The words of a command, for approving it: anything the hook cannot follow is Unsupported. A
+    quoted part is still hidden in its word. (The guard reads a command with its own scanner,
+    `_scan`.)"""
+    for marker in (MERGED, TITLE_WORD, *HIDDEN.findall(command)):
         if marker in command:
-            raise Unsupported(f"{marker!r} is not allowed in an automatically approved command")
-    text = MERGE_STDERR.sub(MERGED, _hide_titles(command))
+            raise Unread(f"{marker!r} is not allowed in an automatically approved command")
+    # The titles first: one that TITLE_OPTION sees inside other quotes leaves its TITLE_WORD there,
+    # where no quoted word may hold it.
+    text = MERGE_STDERR.sub(MERGED, _hide_quotes(_hide_titles(command)))
     found = FORBIDDEN.search(text.replace(MERGED, " ").replace(TITLE_WORD, " "))
     if found:
-        raise Unsupported(f"{found[0]!r} is not allowed in an automatically approved command")
+        raise Unread(f"{found[0]!r} is not allowed in an automatically approved command")
     words = _split(text)
     for word in words:
         if MERGED in word and word != MERGED:
-            raise Unsupported("2>&1 is approved only as a word of its own")
+            raise Unread("2>&1 is approved only as a word of its own")
         if TITLE_WORD in word and word not in (TITLE_WORD, f"--title={TITLE_WORD}"):
-            raise Unsupported(TITLE_REASON)
+            raise Unread(TITLE_REASON)
         if "~" in word and not _is_home(word):
-            raise Unsupported(
-                f"{word} would be expanded by the shell, which the hook cannot follow"
-            )
+            raise Unread(f"{word} would be expanded by the shell, which the hook cannot follow")
     return words
 
 
@@ -899,6 +1031,23 @@ def _is_operator(token: str) -> bool:
     nothing else. The empty word (`''`) and a quoted word that only starts with one (`"(a b)"`)
     are words."""
     return bool(token) and all(char in OPERATOR_CHARS for char in token)
+
+
+def _joined(parts: Sequence[list[str]], breaks: Sequence[str]) -> list[Segment]:
+    """The segments of the parts that are not empty, with the separators that stand between the
+    parts. A `)` that closes no group counts as the end of one that holds all before it."""
+    segments: list[Segment] = []
+    opened: list[int] = []
+    group: int | None = None
+    for part, before, after in zip(parts, ["", *breaks], [*breaks, ""], strict=True):
+        if part:
+            segments.append(Segment(part, before, group))
+            group = None
+        if after == "(":
+            opened.append(len(segments))
+        elif after == ")":
+            group = opened.pop() if opened else 0
+    return segments
 
 
 def _segments(tokens: Iterable[str]) -> list[Segment]:
@@ -912,22 +1061,81 @@ def _segments(tokens: Iterable[str]) -> list[Segment]:
             breaks.append(token)
             parts.append([])
         elif _is_operator(token):
-            raise Unsupported(f"the operator {token} is not approved automatically")
+            raise Unread(f"the operator {token} is not approved automatically")
         else:
             parts[-1].append(token)
     for index, part in enumerate(parts):
         opens_after = index < len(breaks) and breaks[index] == "("
         closes_before = index > 0 and breaks[index - 1] == ")"
         if not part and not (opens_after or closes_before):
-            raise Unsupported("the command has an empty part next to an operator")
-    return [
-        Segment(
-            part,
-            after=breaks[index - 1] if index > 0 else "",
+            raise Unread("the command has an empty part next to an operator")
+    return _joined(parts, breaks)
+
+
+def _first_argument(words: Sequence[str]) -> int | None:
+    """Where the arguments start in a command that may have quoted ones; None for any other. Its
+    name and subcommand are looked up as they stand, so a hidden character in them finds none."""
+    if words[0] == "gh" and tuple(words[1:3]) in QUOTED_GH_COMMANDS:
+        return 3
+    if words[0] == "git":
+        at = _git_subcommand_at(words[1:])
+        if at is not None and words[1 + at] in READ_ONLY_OPTIONS:
+            return at + 2
+    return None
+
+
+def _check_quoted_format(option: str) -> None:
+    if not QUOTED_FORMAT.fullmatch(option.partition("=")[2]):
+        raise Unsupported(
+            f"{option} has a placeholder or a name that is not approved in quotes (a %G one runs"
+            " gpg); approved are the built-in names, %H %h %T %t %P %p %D %d %s %f %b %B %n, and %a"
+            " or %c with one of n e d D r t i I s h"
         )
-        for index, part in enumerate(parts)
-        if part
-    ]
+
+
+def _check_filter(text: str) -> None:
+    if JQ_ENVIRONMENT in text.casefold() or not JQ_FILTER.fullmatch(text):
+        raise Unsupported(
+            f"the --jq filter {text!r} is not approved: no env in any word (jq prints the"
+            " environment), only .fields, strings, numbers, the punctuation . , : | ( ) [ ] { } -"
+            " and the plain functions such as map, select, length and join"
+        )
+
+
+def _check_quoted_gh_word(previous: str, word: str) -> None:
+    """A quoted word of `gh pr view` or `gh pr checks`, whose other options are free: it is the
+    filter, or a plain name where gh reads no option and no filter."""
+    if previous in JQ_OPTIONS:
+        _check_filter(word)
+    elif word.startswith(JQ_VALUE):
+        _check_filter(word.removeprefix(JQ_VALUE))
+    elif not QUOTED_GH_WORD.fullmatch(word) or (
+        previous.startswith("-") and previous not in BEFORE_QUOTED_GH
+    ):
+        raise Unread(QUOTED_GH_REASON)
+
+
+def _with_quotes(segment: Segment) -> Segment:
+    """The segment with its quoted parts shown again: the words a shell makes, which the option
+    lists then judge like any other. Unsupported for a quote that stands anywhere but in the
+    arguments of the commands of QUOTE_REASON, and for what only a quoted word can say."""
+    words = segment.words
+    if not any(HIDDEN.search(word) for word in words):
+        return segment
+    start = _first_argument(words)
+    if start is None or any(HIDDEN.search(word) for word in words[:start]):
+        raise Unread(QUOTE_REASON)
+    shown = [word.translate(SHOW_QUOTED) for word in words]
+    for index in range(start, len(words)):
+        if not HIDDEN.search(words[index]):
+            continue
+        if not PARTLY_QUOTED.fullmatch(words[index]):
+            raise Unread(f"{shown[index]} holds more than plain characters outside the quotes")
+        if words[:2] == ["gh", "pr"]:
+            _check_quoted_gh_word(shown[index - 1], shown[index])
+        elif shown[index].startswith(FORMAT_OPTIONS):
+            _check_quoted_format(shown[index])
+    return replace(segment, words=shown)
 
 
 def _goes_by_process(path: str, folder: str = os.sep) -> bool:
@@ -941,7 +1149,7 @@ def _goes_by_process(path: str, folder: str = os.sep) -> bool:
 def _checked_folder(word: str, folder: Folder) -> Folder:
     """`folder`, which the command names as `word`, once no path of it depends on the process."""
     if any(_goes_by_process("", path) for path in folder.every_path()):
-        raise Unsupported(
+        raise Unfollowed(
             f"where the folder {word} leads depends on the process that opens it (it goes by a"
             f" process's own link or ends in /proc), so the hook cannot check it: {OWN_PATH}"
         )
@@ -959,14 +1167,20 @@ def _start_folder(cwd: str) -> Folder:
             by_pwd = named if os.path.samefile(named, cwd) else None
     start = Folder((cwd,), by_pwd)
     # A path with no link in it needs no walk, and neither does a command that stays there.
-    return start if os.path.realpath(cwd) == cwd else _checked_folder(cwd, start)
+    if os.path.realpath(cwd) == cwd:
+        return start
+    try:
+        return _checked_folder(cwd, start)
+    except Unfollowed as exc:
+        # Not about the form: the command does not name this folder, so no wording of it helps.
+        raise Unsupported(str(exc)) from None
 
 
 def _named_folder(word: str) -> str:
     """The word of a `cd` or a `git -C` as the shell hands it on; a `^` starts a pattern in zsh
     with EXTENDED_GLOB."""
     if "^" in word:
-        raise Unsupported(f"the shell may read {word} as a pattern: {OWN_PATH}")
+        raise Unfollowed(f"the shell may read {word} as a pattern: {OWN_PATH}")
     return os.path.expanduser(word)
 
 
@@ -979,13 +1193,13 @@ def _after_cd(
     them: the caller decides whether a failed cd keeps them). `known` keeps where each folder and
     word led, for the next `cd` of the line."""
     if len(arguments) != 1 or arguments[0].startswith("-"):
-        raise Unsupported("cd is approved automatically only with one directory and no option")
+        raise Unfollowed("cd is approved automatically only with one directory and no option")
     word = arguments[0]
     if DIRECTORY_STACK.fullmatch(word):
-        raise Unsupported(f"zsh reads cd {word} as an entry of its folder stack: {OWN_PATH}")
+        raise Unfollowed(f"zsh reads cd {word} as an entry of its folder stack: {OWN_PATH}")
     target = _named_folder(word)
     if os.environ.get("CDPATH") and not SKIPS_CDPATH.match(target):
-        raise Unsupported(f"CDPATH is set, so cd {word} may lead to another folder: {OWN_PATH}")
+        raise Unfollowed(f"CDPATH is set, so cd {word} may lead to another folder: {OWN_PATH}")
     for folder in candidates:
         if (folder, word) not in known:
             known[folder, word] = _checked_folder(word, _moved(folder, target))
@@ -1030,24 +1244,32 @@ def _directories(folders: Iterable[Folder]) -> tuple[str, ...]:
             continue
         repositories = {_repository(path) for path in real}
         if None in repositories or len(repositories) > 1:
-            raise Unsupported(
+            raise Unfollowed(
                 f"{' and '.join(sorted(real))} are both readings of one folder (a .. after a link)"
                 f" and not one repository: {OWN_PATH}"
             )
     return tuple(dict.fromkeys(found))
 
 
-def _git_step(words: Sequence[str], candidates: Iterable[Folder]) -> GitStep:
+def _passing_over(any_folder: bool) -> contextlib.AbstractContextManager[None]:
+    """Passes over a folder that the hook cannot follow, when any folder will do."""
+    return contextlib.suppress(Unfollowed) if any_folder else contextlib.nullcontext()
+
+
+def _git_step(
+    words: Sequence[str], candidates: Iterable[Folder], *, any_folder: bool = False
+) -> GitStep:
     """A `git` segment (the words after `git`) as a step; Unsupported when it is not a push or a
-    read-only command."""
+    read-only command. With `any_folder` a `-C` that cannot be followed is passed over."""
     arguments = list(words)
     folders = list(candidates)
     while arguments and arguments[0].startswith("-"):
         option = arguments.pop(0)
         if option == "-C" and arguments:
             word = arguments.pop(0)
-            target = _named_folder(word)
-            folders = [_checked_folder(word, folder.inside(target)) for folder in folders]
+            with _passing_over(any_folder):
+                target = _named_folder(word)
+                folders = [_checked_folder(word, folder.inside(target)) for folder in folders]
         elif option != "--no-pager":
             raise Unsupported(f"git option {option} is not approved automatically")
     subcommand = arguments[0] if arguments else ""
@@ -1062,13 +1284,54 @@ def _without_merge(words: list[str]) -> tuple[list[str], bool]:
     merged = words[-1] == MERGED
     body = words[:-1] if merged else words
     if not body or MERGED in body or (merged and body[0] not in PIPE_SOURCES):
-        raise Unsupported("2>&1 is approved only as the last word of a git or gh command")
+        raise Unread("2>&1 is approved only as the last word of a git or gh command")
     return body, merged
 
 
-def _check_trim(words: Sequence[str], follows_source: bool, is_last: bool) -> None:
-    """`tail` or `head` fed by a git or gh segment, as the last part, with no option, -n N or -N."""
-    if not (follows_source and is_last):
+def _trims(segment: Segment) -> bool:
+    return segment.words[0] in TRIMMERS
+
+
+def _only_reads(words: Sequence[str]) -> bool:
+    """Whether these are the words of a git or gh command that reads; its options are checked apart."""
+    if words[0] == "gh":
+        return list(words[1:3]) in GH_READS
+    return words[0] == "git" and _git_subcommand(words[1:]) in {"branch", *READ_ONLY_OPTIONS}
+
+
+def _groups_only_read(segments: Sequence[Segment], first: int) -> bool:
+    """Whether the source of a pipe at `first` only reads, and so does every command of each group
+    that a later part of the pipe takes its text from. A `cd` there is no command that prints, and a
+    `tail` or `head` in a pipe passes on what it gets."""
+    starts = [each.group for each in segments[first + 1 :] if each.group is not None]
+    return all(
+        _only_reads(each.words) or each.words[0] == "cd" or (each.piped and _trims(each))
+        for each in segments[min([first, *starts]) :]
+    )
+
+
+def _ends_in_trimmers(segments: Sequence[Segment], index: int) -> bool:
+    """Whether the `tail` or `head` at `index` is the last part of a pipe from a git or gh segment,
+    or one of the last two parts, one of each, of a pipe from one that only reads, or from a group
+    of such ones (`_groups_only_read`)."""
+    first = index
+    while first and segments[first].piped and _trims(segments[first]):
+        first -= 1
+    trimmers = segments[first + 1 :]
+    if segments[first].words[0] not in PIPE_SOURCES or len(trimmers) == 1:
+        return segments[first].words[0] in PIPE_SOURCES
+    names = [segment.words[0] for segment in trimmers if segment.piped]
+    return (
+        len(trimmers) == 2
+        and sorted(names) == sorted(TRIMMERS)
+        and _groups_only_read(segments, first)
+    )
+
+
+def _check_trim(segments: Sequence[Segment], index: int) -> None:
+    """`tail` or `head` where `_ends_in_trimmers` lets it stand, with no option, -n N or -N."""
+    words = segments[index].words
+    if not _ends_in_trimmers(segments, index):
         raise Unsupported(f"{words[0]} is approved only as the last part of a pipe from git or gh")
     if not TRIM_OPTIONS.fullmatch(" ".join(words[1:])):
         raise Unsupported(f"{words[0]} is approved only with no option, -n <N> or -<N>")
@@ -1248,6 +1511,8 @@ def _check_long_option(
             _check_repo(file, directories)
         else:
             _check_file_option(name, file, cwd, directories)
+    elif name in JQ_OPTIONS:
+        _check_filter(value if equals else (pending.pop(0) if pending else ""))
     elif name in LONG_VALUED and not equals and pending and pending[0] in TITLE_OPTIONS:
         pending.pop(0)  # `--base --title`: gh reads `--title` as the base, so no title option here
     return 0
@@ -1273,6 +1538,8 @@ def _check_short_options(
             value = rest.removeprefix("=") if rest else (pending.pop(0) if pending else "")
             if letter in SHORT_FILE_OPTIONS:
                 _check_file_option(f"-{letter}", value, cwd, directories)
+            if f"-{letter}" in JQ_OPTIONS:
+                _check_filter(value)
             return int(letter == "t" and not rest and value == TITLE_WORD)
     return 0
 
@@ -1324,7 +1591,7 @@ def _check_gh_api(arguments: Sequence[str], cwd: str, directories: Sequence[str]
     repository's own origin remote that sets its body from a file (API_SHAPE). The field is
     `body` and no other (a base retarget stays with the GM)."""
     if any(TITLE_WORD in word for word in arguments):
-        raise Unsupported(TITLE_REASON)
+        raise Unread(TITLE_REASON)
     call = _parse_api(arguments)
     if call.methods != ("PATCH",):
         _refuse_api("needs -X PATCH (or --method PATCH) exactly once")
@@ -1374,7 +1641,7 @@ def _run_operands(command: str, arguments: Sequence[str], directories: Sequence[
 def _check_gh_run(arguments: Sequence[str], directories: Sequence[str]) -> None:
     """A `gh run` segment (the words after `gh run`): only `view <id>` and `list`, which read."""
     if any(TITLE_WORD in word for word in arguments):
-        raise Unsupported(TITLE_REASON)
+        raise Unread(TITLE_REASON)
     command = arguments[0] if arguments else ""
     if command == "rerun":
         raise Escalate(RERUN_REASON)
@@ -1396,8 +1663,9 @@ def _check_gh(arguments: Sequence[str], cwd: str, directories: Sequence[str]) ->
     shell metacharacters were refused with the whole text, but for a quoted title, which arrives
     here as TITLE_WORD: it must be the value of `--title` or `-t` of `pr create`, and nowhere
     else. Options are free but for `--repo`/`-R` (only this directory's origin), a browser or
-    editor (`--web`, `--editor`), and the file options (`--body-file`, `--template`,
-    `--recover`, `-F`, `-T`), which read a file the PM can post."""
+    editor (`--web`, `--editor`), the filter of `--jq` and `-q` (`_check_filter`), and the file
+    options (`--body-file`, `--template`, `--recover`, `-F`, `-T`), which read a file the PM can
+    post."""
     if arguments[:1] == ["api"]:
         _check_gh_api(arguments[1:], cwd, directories)
         return
@@ -1409,7 +1677,7 @@ def _check_gh(arguments: Sequence[str], cwd: str, directories: Sequence[str]) ->
         raise Escalate(f"{name} is not approved automatically")
     quoted_titles = sum(word.count(TITLE_WORD) for word in arguments)
     if quoted_titles and arguments[1] != "create":
-        raise Unsupported(TITLE_REASON)
+        raise Unread(TITLE_REASON)
     pending = list(arguments[2:])
     consumed = 0
     while pending:
@@ -1421,7 +1689,7 @@ def _check_gh(arguments: Sequence[str], cwd: str, directories: Sequence[str]) ->
         elif option.startswith("-") and option != "-":
             consumed += _check_short_options(option[1:], pending, cwd, directories)
     if consumed != quoted_titles:
-        raise Unsupported(TITLE_REASON)
+        raise Unread(TITLE_REASON)
 
 
 def _chain_after(
@@ -1448,48 +1716,57 @@ def _is_merge(words: Sequence[str]) -> bool:
 def _refuse_company(segments: Sequence[Segment]) -> None:
     """A `gh run` command and a git merge are approved only as their own command, after any `cd`: a
     fetch before a merge may bring a tag that git then reads for `<remote>/<base>`, after the hook
-    has looked. A final `tail` or `head` may follow a gh run, but not a merge, which a closed pipe
-    could stop halfway."""
+    has looked. A final `tail` or `head`, or both, may follow a gh run, but not a merge, which a
+    closed pipe could stop halfway."""
     commands = [segment.words for segment in segments if segment.words[0] != "cd"]
     if len(commands) > 1 and any(_is_merge(words) for words in commands):
         raise Escalate(f"git merge next to another command or a pipe is refused; {MERGE_FORMS}")
-    if commands and segments[-1].piped:
-        commands.pop()
+    commands = [words for words in commands if words[0] not in TRIMMERS]
     if len(commands) > 1 and any(words[:2] == ["gh", "run"] for words in commands):
         _refuse_run("gh run next to another command is not approved automatically")
 
 
 def _plan(command: str, cwd: str) -> list[GitStep]:
-    """The git steps of a command made only of `cd`, gh pr segments, git segments and a last
-    `| tail`/`| head`. Every cd and gh segment is checked here; the git steps are returned."""
+    """The git steps of a command, read from its text (see `_steps`)."""
+    tokens = _tokens(command)
+    narrowing = not any(token in PARENS for token in tokens)
+    segments = [_with_quotes(segment) for segment in _segments(tokens)]
+    return _steps(segments, cwd, narrowing=narrowing)
+
+
+def _steps(
+    segments: Sequence[Segment], cwd: str, *, narrowing: bool, any_folder: bool = False
+) -> list[GitStep]:
+    """The git steps of a command made only of `cd`, gh pr segments, git segments and the last
+    `| tail`/`| head`. Every cd and gh segment is checked here; the git steps are returned. With
+    `any_folder`, for the kind of a refusal, a folder that the hook cannot follow is passed over: the
+    command is judged in the one before it."""
     # Every folder a segment so far may have run in or moved to, once each, in order.
     possible = {_start_folder(cwd): None}
     # Where an `&&` segment runs; None once the list is tainted.
     chained: Collection[Folder] | None = possible
     known: dict[tuple[Folder, str], Folder] = {}
     steps: list[GitStep] = []
-    tokens = _tokens(command)
-    narrowing = not any(token in PARENS for token in tokens)
-    segments = _segments(tokens)
     for index, segment in enumerate(segments):
         chained = _chain_after(segment.after, possible, chained, narrowing)
         folders = possible if chained is None else chained
         words, _ = _without_merge(segment.words)
         if words[0] != "gh" and any(TITLE_WORD in word for word in words):
-            raise Unsupported(TITLE_REASON)
-        previous = segments[index - 1].words[0] if index else ""
+            raise Unread(TITLE_REASON)
         if words[0] in TRIMMERS and segment.piped:
-            _check_trim(words, previous in PIPE_SOURCES, is_last=index == len(segments) - 1)
+            _check_trim(segments, index)
         elif segment.piped:
             raise Unsupported(f"a pipe into {words[0]} is not approved automatically")
         elif words[0] == "cd":
-            moved = _after_cd(folders, words[1:], known)
+            moved = list(folders)
+            with _passing_over(any_folder):
+                moved = _after_cd(folders, words[1:], known)
             possible = possible | dict.fromkeys(moved)
             chained = None if chained is None else moved
         elif words[0] == "gh":
             _check_gh(words[1:], cwd, _directories(possible))
         elif words[0] == "git":
-            steps.append(_git_step(words[1:], folders))
+            steps.append(_git_step(words[1:], folders, any_folder=any_folder))
         elif ASSIGNMENT.match(words[0]):
             raise Unsupported(
                 f"{words[0]} sets an environment variable for the command, which is not approved"
@@ -2033,11 +2310,109 @@ def _approved_forms(command: str) -> str:
     return ""
 
 
-def _unsupported(command: str, reason: Unsupported) -> str:
+def _with_kind(message: str, cause: str | None = None) -> str:
+    """The refusal with its last sentence: whether it is about the action or about the form."""
+    told: str = hook_support.with_kind(message, cause)
+    return told
+
+
+def _check_target(redirect: str, target: "Token", *, moved: bool) -> None:
+    """Unsupported when a redirect may write to, or read, a place that another hook protects. A
+    relative file counts as plain only in a text that changes no folder (`moved`)."""
+    if target.kind is TokenKind.WORD and not target.quoted:
+        if redirect in {">&", "<&"} and PLAIN_DESCRIPTOR.fullmatch(target.text):
+            return
+        plain = PLAIN_FILE.fullmatch(target.text)
+        if target.text == os.devnull or (plain and (plain["temp"] or not moved)):
+            return
+    raise Unsupported("a redirect to a place that may be protected")
+
+
+def _check_targets(tokens: Sequence["Token"]) -> None:
+    """`_check_target` for each redirect of a scanned text."""
+    moved = any(token.kind is TokenKind.WORD and token.text == "cd" for token in tokens)
+    for token, target in itertools.pairwise(tokens):
+        if token.kind is TokenKind.REDIRECT:
+            _check_target(token.text, target, moved=moved)
+
+
+def _plain_words(tokens: Sequence["Token"]) -> list[str]:
+    """The words a shell makes of one command, with no redirect and each plain parameter read as a
+    stand-in; Unsupported when there is more to it, as for a parameter in an option. A format meets
+    the list of the quoted ones. The `--` of a gh command is left out, so that every word after it is
+    judged as an option too."""
+    commands = _simple_commands(tokens)
+    if len(commands) != 1 or commands[0].heredocs or not commands[0].words:
+        raise Unsupported("not one plain command")
+    words: list[str] = []
+    for word in commands[0].words:
+        folder = words[:1] == ["cd"] or (words[:1] == ["git"] and words[-1] == "-C")
+        if folder and PLAIN_PARAMETER.search(word):
+            words.append(FOLDER_STAND_IN)
+        elif word.startswith("-") and "$" in word:
+            raise Unsupported("an option of unknown value")
+        else:
+            words.append(PLAIN_PARAMETER.sub(STAND_IN, word))
+    if any("$" in word for word in words):
+        raise Unsupported("a word of unknown value")
+    for word in words:
+        if word.startswith(FORMAT_OPTIONS):
+            _check_quoted_format(word)
+    return [word for word in words if word != "--"] if words[0] == "gh" else words
+
+
+def _plain_segments(command: str) -> list[Segment]:
+    """The commands of a text in the very words a shell makes of them (`_plain_words`), whatever the
+    quotes, backslashes and line ends in it. Unsupported for a text that runs another one, whose
+    words only the shell can tell, or that has a redirect to any but a plain file
+    (`_check_targets`)."""
+    scanned = _scan(command)
+    bare = PLAIN_PARAMETER.sub("", QUOTED_TEXT.sub("", command))
+    if scanned.substitutions or scanned.arithmetic or REMADE_TEXT.search(bare):
+        raise Unsupported("a word of unknown value")
+    if any(mark in command for mark in (MERGED, TITLE_WORD)):
+        raise Unsupported("a character the hook marks words with")
+    tokens = [*scanned.tokens, Token(TokenKind.SEPARATOR, ";")]
+    _check_targets(tokens)
+    parts: list[list[str]] = []
+    breaks: list[str] = []
+    part: list[Token] = []
+    for token in tokens:
+        if token.kind is not TokenKind.SEPARATOR:
+            part.append(token)
+            continue
+        separator = SAME_SEPARATORS.get(token.text, token.text)
+        if separator not in SEPARATORS | PARENS:
+            raise Unsupported(f"the operator {token.text}")
+        if part or separator != ";":  # a line end after `&&` goes on with the list
+            parts.append(_plain_words(part) if part else [])
+            breaks.append(separator)
+        part = []
+    return _joined(parts, breaks[:-1]) if parts else []
+
+
+def _approved_when_plain(command: str, cwd: str) -> bool:
+    """Whether the hook approves what the text does once it is written plainly, in a folder that it
+    can follow: the same checks, on the words a shell makes of it."""
+    try:
+        segments = _plain_segments(command)
+        narrowing = not any(segment.after in PARENS for segment in segments)
+        for step in _steps(segments, cwd, narrowing=narrowing, any_folder=True):
+            _check_step(step)
+    except (Escalate, Unsupported):
+        return False
+    return True
+
+
+def _unsupported(command: str, reason: Unsupported) -> Refusal:
     """The refusal of a command the hook cannot read or check, with the forms it does approve."""
     if _mentions_pull(command):
-        return ESCALATE.format(reason=PULL_REASON)
-    return f"{ESCALATE.format(reason=reason)} {_approved_forms(command)}".rstrip()
+        return Refusal(ESCALATE.format(reason=PULL_REASON))
+    forms = _approved_forms(command)
+    shows_a_way = bool(forms) or reason.cause == FOLDER
+    return Refusal(
+        f"{ESCALATE.format(reason=reason)} {forms}".rstrip(), reason.cause if shows_a_way else None
+    )
 
 
 def _preview(command: str) -> str:
@@ -2050,58 +2425,80 @@ def _preview(command: str) -> str:
 
 def _mixed_refusal(command: str, cwd: str) -> str | None:
     """Only for a readable mix. Recheck each guarded command in its directory, with its exact
-    quotes and redirects. A lone command with its cd prefix cannot itself be a mix."""
+    quotes and redirects. A lone command with its cd prefix cannot itself be a mix. The refusal is
+    about the form when every guarded command was judged and may run on its own; of the others it
+    only says that this hook does not judge them. Else each refused one is about the action,
+    whatever its cause: it stands last, with its own sentence."""
     try:
         plain, guarded = _separate_commands(_scan(command))
     except Unsupported:
         return None
     if not plain or not guarded:
         return None
-    names = ", ".join(_preview(part) for part in plain)
-    messages = [
-        f"{PREFIX} Nothing on this line ran. These need no approval from this guard. You may run"
-        f" each on its own without the others: {names}. Keep the original conditions and input."
-    ]
-    for part in guarded:
-        answer = decide(Call(BASH, part, cwd))
-        if answer is None:
-            messages.append(
-                f"You may run {_preview(part)} on its own. {_approved_forms(part)}".rstrip()
+    names = ", ".join(_preview(part) for part in plain[:MOST_NAMED])
+    if len(plain) > MOST_NAMED:
+        names += f" and {len(plain) - MOST_NAMED} more"
+    allowed = [f"{PREFIX} Nothing on this line ran. This hook does not judge {names}."]
+    refused = []
+    for part in guarded[:MOST_NAMED]:
+        refusal = _refusal(part, cwd)
+        if refusal is None:
+            allowed.append(
+                f"You may run {_preview(part)} on its own, under the same conditions."
+                f" {_approved_forms(part)}".rstrip()
             )
         else:
-            reason = answer.removeprefix(f"{PREFIX} {DENIED} Why: ")
-            messages.append(
-                f"Refused {_preview(part)}. {reason} Do not try another form. If you need this"
-                " command, send it to the GM as a QUESTION or a PROD-STEP."
+            reason = refusal.message.removeprefix(f"{PREFIX} {DENIED} Why: ")
+            refused.append(
+                _with_kind(f"Refused {_preview(part)}. {reason} It is a QUESTION or a PROD-STEP.")
             )
-    return " ".join(messages)
+    if not refused:
+        return _with_kind(" ".join(allowed), MIXED if len(guarded) <= MOST_NAMED else None)
+    return " ".join(allowed + refused)
+
+
+def _refusal(command: str, cwd: str) -> Refusal | None:
+    """Why the whole of a command is refused; None to approve it."""
+    try:
+        for step in _plan(command, cwd):
+            _check_step(step)
+    except Escalate as exc:
+        return Refusal(ESCALATE.format(reason=exc))
+    except Unsupported as exc:
+        return _unsupported(command, exc)
+    return None
 
 
 def decide(call: Call) -> str | None:
     """None to approve the call, else the message that refuses it."""
     if call.command is None:
-        return ESCALATE.format(reason=f"{call.tool} asks for permission")
-    try:
-        for step in _plan(call.command, call.cwd):
-            _check_step(step)
-    except Escalate as exc:
-        refusal = ESCALATE.format(reason=exc)
-    except Unsupported as exc:
-        refusal = _unsupported(call.command, exc)
-    else:
+        return _with_kind(ESCALATE.format(reason=f"{call.tool} asks for permission"))
+    refusal = _refusal(call.command, call.cwd)
+    if refusal is None:
         return None
-    return _mixed_refusal(call.command, call.cwd) or refusal
+    mixed = _mixed_refusal(call.command, call.cwd)
+    if mixed:
+        return mixed
+    message, cause = refusal
+    about_the_form = cause is not None and _approved_when_plain(call.command, call.cwd)
+    return _with_kind(message, cause if about_the_form else None)
 
 
-def _git_subcommand(arguments: Sequence[str]) -> str:
-    """The subcommand of the words after `git`: the first that is not a global option or its value."""
-    words = iter(arguments)
-    for word in words:
+def _git_subcommand_at(arguments: Sequence[str]) -> int | None:
+    """Where the subcommand stands in the words after `git`: the first that is not a global option
+    or its value."""
+    words = enumerate(arguments)
+    for index, word in words:
         if word in GIT_VALUED_OPTIONS:
             next(words, None)
         elif not word.startswith("-"):
-            return word
-    return ""
+            return index
+    return None
+
+
+def _git_subcommand(arguments: Sequence[str]) -> str:
+    index = _git_subcommand_at(arguments)
+    return "" if index is None else arguments[index]
 
 
 class TokenKind(Enum):
@@ -2711,7 +3108,7 @@ def _plain_part(tokens: Sequence[Token]) -> list[str]:
 
 
 def _separate_commands(scanned: Scanned) -> tuple[list[str], list[str]]:
-    """Up to three original commands of each kind. Read the rest too, or give no advice."""
+    """The original commands of each kind. Read them all, or give no advice."""
     if scanned.substitutions or scanned.arithmetic or "\n" in scanned.source:
         raise Unsupported("the line contains a substitution or newline")
     chained = all(t.text == "&&" for t in scanned.tokens if t.kind is TokenKind.SEPARATOR)
@@ -2734,8 +3131,7 @@ def _separate_commands(scanned: Scanned) -> tuple[list[str], list[str]]:
         else:
             needs_check = words[:2] == ["git", "fetch"] or _segment_is_guarded(words)
             group = guarded if needs_check else plain
-            if len(group) < 3:
-                group.append(" && ".join([*directories, source]))
+            group.append(" && ".join([*directories, source]))
         first, start = index + 1, token.offset + len(token.text)
     return plain, guarded
 
@@ -3134,8 +3530,8 @@ def _checked(argv: Sequence[str], stdin: TextIO) -> Decision:
             signal.setitimer(signal.ITIMER_REAL, 0)
     except DeadlineError:
         raise
-    # Fail closed on any error (closed stdin, a broken sibling module, a bug): Claude lets the call
-    # through to the prompt on anything but a decision.
+    # Fail closed on any error (closed stdin, a broken sibling module, a bug): without a decision
+    # the prompt stays open.
     except Exception as exc:
         logging.exception("coven %s: internal error; refusing", HOOK)
         return Decision(UNCHECKED.format(why=f"internal error {exc!r}"), guard=_guarding(argv))
@@ -3203,8 +3599,8 @@ def main(
 
 
 def cli() -> int:
-    """main() for the command line, with a last catch: an uncaught exception would exit 1, which
-    lets the call through to the prompt."""
+    """main() for the command line, with a last catch: an uncaught exception prints no decision,
+    which leaves the prompt open."""
     try:
         return main()
     except DeadlineError:

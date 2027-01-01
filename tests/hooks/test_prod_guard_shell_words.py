@@ -494,7 +494,7 @@ def test_a_written_word_the_shells_read_differently_is_refused(
     assert last is not None
     assert word in last.message
     assert "write the path out" in last.message.lower()
-    assert refusal(command) == next(filter(None, [*earlier, last])).message
+    assert refusal(command) == next(filter(None, [*earlier, last])).told("pm")
 
 
 # More places a write may stand in: what is around the word opens a group, a string or a body.

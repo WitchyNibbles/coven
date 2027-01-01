@@ -31,7 +31,9 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   Write, Edit, MultiEdit and NotebookEdit under any of them, any MCP input that names one, and any
   Bash command that runs in one or whose text reaches it, by name, by a path that resolves into it
   (`~`, `$HOME`, symlinks), by a glob that can match it, or, after a `cd`, `env -C`, `git -C` or
-  `find` in its holding folder, by its plain name. A glob character in quotes or after a backslash
+  `find` in its holding folder, by its plain name. For coven's config and the settings files a glob
+  after a `cd` does not count in a text that only reads and cannot lead there (`_globs_apart`:
+  `cd ~/proj && grep -rn x src/coven/**/*.py`). A glob character in quotes or after a backslash
   is literal (`ls '.*'`, `grep -E "[0-9]*"`), but only on a line of plain data commands
   (GLOB_LITERAL_COMMANDS, `find` without actions, a `sed` whose script, read command by command in
   each way a sed may, runs and writes nothing) with no unquoted `$`; a heredoc body copied by `cat`
@@ -114,7 +116,9 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   and for `claude` alone a plugin check: `claude plugin validate|test` with literal words and no
   option but `--strict`, which needs no session, where nothing else on the line could redefine
   `claude` or take its output; `_plugin_check_spans`. Every other `claude plugin` command stays
-  refused) or run their packages, `claude-code` and `@openai/codex`. A local file named like
+  refused) or run their packages, `claude-code` and `@openai/codex`. A quoted pattern of `grep` or
+  `rg` starts nothing beside `git ls-files` or a `find` that only tests names, either
+  (`_without_listed_patterns`). A local file named like
   claude's package (`claude-code.d.ts`, `claude-code-guard.js`) is only text in a word of a
   command that prints (`_printing_commands`) on a line with no `$`, backtick, `<` or unquoted
   parenthesis (`_file_name_words`); written to a file, piped to a shell, `xargs` or a writer, or
@@ -251,7 +255,7 @@ WALKED_HINT = (
 USAGE = "usage: prod_guard.py [--no-approvals] | prod_guard.py --check <guard.json>"
 CHECK_FLAG = "--check"
 NO_APPROVALS_FLAG = "--no-approvals"
-DENY_ONLY_NOTE = "a PM on OpenCode never runs a production step: send it to the GM as a PROD-STEP"
+DENY_ONLY_NOTE = "a PM on OpenCode never runs a production step"
 ROLE_VAR = "COVEN_SESSION_ROLE"
 MEMORY_SEARCH = ("coven", "memory", "search")  # a read of the store: the words after it are data
 # A read must expand to the value of the variable (or text made from it), never to its name:
@@ -366,8 +370,18 @@ PYTHON_SCRIPT_OPTIONS = frozenset("IBEsSuO")
 SED_PRINT_OPTIONS = frozenset("nErsuz")  # sed options that change neither files nor the script
 SED_PRINT_SCRIPT = re.compile(r"[\d,;pq=]+")  # line numbers and print or quit only: no w or e
 UNIQ_FLAGS = frozenset("cdDiuz")  # the short options of `uniq` that take no value
-FIND_ACTION_PREFIXES = ("-exec", "-ok", "-delete", "-fprint", "-fls")  # find writes or runs
+FIND_ACTION_PREFIXES = ("-exec", "-ok", "-delete", "-rm", "-fprint", "-fls")  # find writes or runs
 BRACE_OR_GLOB = frozenset("{*?[")  # unquoted, a word may expand to other words
+# What a command that only lists files may have (`_lists_files`): the options of `git ls-files`, and
+# the tests of `find`, with a value and without one. Any other word is not read.
+LISTING_OPTIONS = frozenset(
+    {*("--", "-z", "-c", "--cached", "-o", "--others", "-m", "--modified", "-d", "--deleted")}
+    | {*("-s", "--stage", "--exclude-standard", "--full-name")}
+)
+FIND_TESTS = frozenset(
+    {*("-name", "-iname", "-path", "-type", "-maxdepth", "-mindepth", "-newer", "-size", "-mtime")}
+)
+FIND_WORDS = frozenset({"-not", "-o", "(", ")", "-print"})
 # A git query prints one commit id or nothing, and writes nothing (`_without_git_queries`): exactly
 # `$(git merge-base ARGS)` or `$(git rev-parse ARGS)`, single spaces, at least one argument, each
 # `--short`, `--short=<digits>`, `--verify`, `-q` or a plain word; no backslash before the `$`.
@@ -526,12 +540,16 @@ OWN_COMMAND = frozenset({"command", "builtin", "-p", "--"})
 # A `cd` or `pushd` word of a text, quotes and all, bounded as SHELL_SPLIT bounds a word ...
 CD_WORD = re.compile(r"(?<![^\s;&|<>()`'\"=,{}])(?:cd|pushd)(?![^\s;&|<>()`'\"=,{}])")
 # ... and the one operand it may have for `_written_cds_clear`: a literal path from `/` or `~/`
-# (a quoted `~` is literal: not from `~/`), maybe in quotes, that no other text goes on with and
-# no other operand follows (zsh's `cd old new` swaps a part of the folder) before the command ends.
+# (a quoted `~` is literal: not from `~/`; for a `~name` see CD_LITERAL), maybe in quotes, that no
+# other text goes on with and no other operand follows (zsh's `cd old new` swaps a part of the
+# folder) before the command ends.
 CD_OPERAND = re.compile(
     r"[ \t]+(?:--[ \t]+)?(?:(?P<q>['\"])(?P<quoted>/[\w./@+%:,=-]*)(?P=q)"
-    r"|(?P<bare>[/~][\w./@+%:,=-]*))(?=['\"`]?[ \t]*(?:$|[\n;&|)]))"
+    r"|(?P<bare>(?:/|~(?![\w.@+%:,=-]))[\w./@+%:,=-]*))(?=['\"`]?[ \t]*(?:$|[\n;&|)]))"
 )
+# The start of a literal operand of `cd` for `_clear_cd`: what stands after a `~` before the first `/`
+# names a user's folder or one the shell remembers.
+CD_LITERAL = re.compile(r"/|~(?:/|\Z)")
 # Characters that continue a name: the store's name counts only as a whole token without them.
 NAME_CHARS = "A-Za-z0-9_.-"
 LOOKUP_OPTIONS = frozenset({"-v", "-V"})  # `command -v claude` only looks claude up
@@ -1016,6 +1034,21 @@ COMMAND_OPENERS = frozenset(
     {"if", "then", "elif", "else", "do", "while", "until", "!", "{", "time"}
 )
 COMPOUND_CLOSERS = frozenset({"done", "fi", "}", "esac"})
+# The programs of a text that only reads, for the zones that ask `_only_reads_apart`. None takes an
+# output file as an operand, makes a path or sets a variable. The options of `find`, `grep`, `sed` and
+# `sort` are judged by what each may have (`_lists_files`, GREP_OPTION, `_sed_reads`, SORT_OPTION).
+PLAIN_READERS = frozenset(
+    {
+        *("cat", "head", "tail", "wc", "ls", "stat", "grep", "egrep", "fgrep", "find", "sed"),
+        *("sort", "cmp", "jq", "cut", "tr", "column", "nl", "tac", "du", "realpath"),
+        *("readlink", "basename", "dirname", "md5sum", "sha1sum", "sha256sum"),
+        *("echo", "true", "pwd", "cd"),
+    }
+)
+GREPS = frozenset({"grep", "egrep", "fgrep"})
+GREP_OPTION = re.compile(
+    r"-[ABCEFGHILPRabcehilmnoqrsvwx\d]+|--(?:include|exclude|exclude-dir|color)=.*"
+)
 # Words that bash and zsh read differently (`_unread_word_rule`): a parenthesis that opens no command,
 # array or function, zsh's number range `<1-9>`, and a `~name` for a name the machine does not know.
 NUMBER_RANGE = re.compile(r"<\d*-\d*>")
@@ -1235,7 +1268,10 @@ TARGET_DIRECTORY = re.compile(r"(?:-t|--target-directory=?)(.*)")
 REDIRECT_WORD = re.compile(r"(?:\d+|&)?(?:<<<|<<-?|<>|<&|>&|>>|>\||<|>)(.*)")
 OUTPUT_REDIRECT = re.compile(r"\d*>>?\|?(.*)")
 FIND_ACTIONS = frozenset(
-    {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls"}
+    {
+        *("-delete", "-rm", "-exec", "-execdir", "-ok", "-okdir"),
+        *("-fprint", "-fprint0", "-fprintf", "-fls"),
+    }
 )
 # Fields whose value is a path in the built-in edit tools.
 PATH_KEYS = frozenset({"file_path", "notebook_path", "path"})
@@ -1637,10 +1673,22 @@ def _reaches_out(call: Call) -> bool:
 
 class Refused(NamedTuple):
     """A refusal and what it is about: the target system, or the short stable name of the rule
-    (`role-change`, `store-write`, `unreadable-store`...). The hook log records the name."""
+    (`role-change`, `store-write`, `unreadable-store`...). The hook log records the name. `cause` is
+    one of hook_support's for a refusal that is not plainly about the action."""
 
     message: str
     system: str
+    cause: str | None = None
+
+    def told(self, role: str | None) -> str:
+        """The whole refusal, as a session with this COVEN_SESSION_ROLE reads it."""
+        return _with_kind(self.message, role, self.cause)
+
+
+def _with_kind(message: str, role: str | None, cause: str | None = None) -> str:
+    """The refusal with its last sentence: whether it is about the action or about the form."""
+    told: str = hook_support.with_kind(message, cause, has_gm=role is not None)
+    return told
 
 
 type Rule = Callable[[Call, Path, str, datetime], Refused | None]
@@ -3122,6 +3170,8 @@ class _Zone(NamedTuple):
     siblings: tuple[Path, ...] = ()
     # A project's worktree path in a `cd` or `git -C` only moves there (`_worktree_spans`).
     project_worktrees: bool = False
+    # A glob that cannot lead to it is no name of it in a text that only reads (`_globs_apart`).
+    globs_apart: bool = False
     # Whether a path is judged where its walk leads too (`_walked_places`); off, a second look
     # tells whether only the walk caused a refusal.
     walks: bool = True
@@ -3152,6 +3202,7 @@ def _config_zone() -> _Zone:
         frozenset({folder.name}),
         CONFIG_ENTRIES,
         (folder.parent.name,),
+        globs_apart=True,
     )
 
 
@@ -3179,6 +3230,7 @@ def _settings_zone() -> _Zone:
         (),
         (CLAUDE_FOLDER, *(folder.name for folder in folders)),
         tuple((CLAUDE_FOLDER, name) for name in SETTINGS_FILES),
+        globs_apart=True,
     )
 
 
@@ -5335,11 +5387,12 @@ class _Where(NamedTuple):
     """Where a text runs: its folder, whether that is known (False when it may run elsewhere than
     `cwd`: an MCP tool's own working directory), and whether every `cd` of the text goes to a
     folder that cannot lead to the zone (`_cds_clear`), so a relative glob after it does not
-    count."""
+    count; or whether the text only reads and no glob of it can lead there (`_globs_apart`)."""
 
     cwd: str
     known: bool = True
     cds_clear: bool = False
+    globs_apart: bool = False
 
 
 def _text_reaches(text: str, where: _Where, zone: _Zone, *, glob_text: str | None = None) -> bool:
@@ -5379,7 +5432,8 @@ def _expanded_text_reaches(text: str, where: _Where, zone: _Zone, *, glob_text: 
         or (bool(CHANGE_DIR.intersection(words)) and not where.cds_clear)
         or bool(zone.parents and _names_parent(_words_of(glob_text), zone))
     )
-    if cwd_moves and (
+    globs_count = cwd_moves and not where.globs_apart
+    if globs_count and (
         _bash_glob_names_zone(glob_text, zone)
         if cwd_known
         else _relative_glob_names_zone(words, zone)
@@ -8615,12 +8669,12 @@ def _clear_folder(path: str | None, zone: _Zone) -> bool:
 
 
 def _clear_cd(each: _SimpleCommand, cwd: str, zone: _Zone) -> bool:
-    """Whether a `cd` or `pushd` has one literal operand from `/` or `~` (after a `--`) that is a
-    folder clear of the zone (`_clear_folder`)."""
+    """Whether a `cd` or `pushd` has one literal operand, from `/` or `~/` or a lone `~` (after a
+    `--`), that is a folder clear of the zone (`_clear_folder`)."""
     operands = [word for word in _proper_words(each.words)[1:] if word.value != "--"]
     if len(operands) != 1 or operands[0].value is None:
         return False
-    return operands[0].value.startswith(("/", "~")) and _clear_folder(
+    return CD_LITERAL.match(operands[0].value) is not None and _clear_folder(
         _resolve(operands[0].value, cwd), zone
     )
 
@@ -8689,6 +8743,93 @@ def _clear_up(folder: str | None, climb: int, zone: _Zone) -> bool:
         return False
     path = Path(folder)
     return all(_clear_folder(str(above), zone) for above in [path, *path.parents][: climb + 1])
+
+
+def _globs_apart(command: str, cwd: str, zone: _Zone) -> bool:
+    """Whether a text, for a zone with `globs_apart`, only reads (`_only_reads_apart`) and no glob of
+    it can lead to the zone: each `cd` goes to a literal folder clear of it (`_cds_clear`)
+    and not named like one that holds it, wherever that folder is, no other word can name such a
+    folder (`.claude`, `.c*`) or names a file of the zone, and none holds a brace, which may make
+    such a name. A bare `*` matches no name that starts with a dot."""
+    commands = _scanned_commands(command) if GLOB_CHARS.intersection(command) else None
+    if commands is None or "{" in command:
+        return False
+    lines = [_proper_words(each.words) for each in commands]
+    moves = [line for line in lines if line and line[0].value in CHANGE_DIR]
+    if len(moves) != sum(word in CHANGE_DIR for word in _words_of(command)):
+        return False  # a `cd` in a quoted text
+    if not _cds_clear(command, cwd, zone, _glob_climb(command)):
+        return False
+    operands = [word for move in moves for word in move[1:]]
+    folders = {
+        os.path.basename(place)
+        for word in operands
+        for place in _both_places(_unquoted(word.raw), cwd)
+    }
+    if folders.intersection((*zone.parents, *zone.globs)):
+        return False
+    if os.path.basename(os.path.realpath(cwd)) in zone.parents:
+        return False  # where the text goes on after a `cd` that fails
+    files = zone.entries or zone.globs  # the settings zone is its files, and has no entries
+    rest = _blank(command, [(word.start, word.end) for word in operands])
+    parts = {part for word in _words_of(rest) for part in word.split("/")}
+    if any(
+        part in files or (set(part) != {"*"} and _matches_any(zone.parents, part)) for part in parts
+    ):
+        return False
+    return _only_reads_apart(command, cwd)
+
+
+def _reads_plainly(words: Sequence[_ShellWord]) -> bool:
+    """Whether a command is one of PLAIN_READERS by its plain name (no wrapper, assignment or loop),
+    with no live `$`. A `find` has only the words of `_lists_files`. A `grep` has only options of
+    GREP_OPTION, and no glob from a word's first character on, which may become an option."""
+    if not words or words[0].value not in PLAIN_READERS:
+        return False
+    if any(_live_dollars(word.raw) for word in words):
+        return False
+    if words[0].value == "find":
+        return _lists_files(words)
+    return words[0].value not in GREPS or all(
+        GREP_OPTION.fullmatch(_unquoted(word.raw))
+        if _unquoted(word.raw).startswith("-")
+        else _unquoted(word.raw)[:1] not in GLOB_CHARS or not _may_expand([word])
+        for word in words[1:]
+    )
+
+
+def _both_places(path: str, cwd: str) -> list[str]:
+    """Where a path leads by its names and by its links."""
+    return [place for place in (_by_name(path, cwd), _resolve(path, cwd)) if place is not None]
+
+
+@functools.cache
+def _only_reads_apart(command: str, cwd: str) -> bool:
+    """`_only_reads_text` for the zones that do not ask it for themselves, asked once for a call: of
+    one zone that holds the user folder, coven's config and the settings files. Every command is a
+    plain reader (`_reads_plainly`), and every word stands in the text as it is run: no `$` outside
+    single quotes, no backtick. It writes no file the guard does not know or that is named like one
+    of these places, wherever it is."""
+    commands = _scanned_commands(command)
+    if commands is None or "`" in command:
+        return False
+    if "$" in _blank(command, [(word.start, word.end) for c in commands for word in c.words]):
+        return False  # in a redirect or a heredoc
+    if not all(_reads_plainly(each.words) for each in commands):
+        return False
+    user, config, settings = _claude_folder_zone(), _config_zone(), _settings_zone()
+    zone = user._replace(
+        roots=(*user.roots, *config.roots, *settings.roots), suffixes=settings.suffixes
+    )
+    if not _only_reads_text(command, zone, cwd):
+        return False
+    tokens = config.tokens | settings.tokens
+    return not any(
+        file is None
+        or any(_names_token(place, tokens) for place in (file, *_both_places(file, cwd)))
+        for each in commands
+        for file in each.write_paths
+    )
 
 
 def _runs_code(each: _SimpleCommand, zone: _Zone) -> bool:
@@ -8775,7 +8916,8 @@ def _bash_touches(call: Call, zone: _Zone, *, follow_cds: bool = False) -> bool:
     clear = (follow_cds and _clear_folder(cwd, zone)) or (
         zone.shell_reads and _cds_clear(bash.command, call.cwd, zone, _glob_climb(glob_code))
     )
-    where = _Where(call.cwd, cds_clear=clear)
+    apart = zone.globs_apart and _globs_apart(bash.command, call.cwd, zone)
+    where = _Where(call.cwd, cds_clear=clear, globs_apart=apart)
 
     def reaches(blanked: Sequence[tuple[int, int]], judged: _Zone) -> bool:
         texts = (
@@ -9020,7 +9162,7 @@ def _zone_refusal(
     )
     message = (
         f"{PREFIX} a '{role}' session cannot write to {zone.label}, {reach}; only the GM session"
-        " may: ask the GM. In Bash, glob-like text in a heredoc body or a script counts too"
+        " may. In Bash, glob-like text in a heredoc body or a script counts too"
         " (`**x**`, `.c*`): write the script with the Write tool and run it in its own Bash call"
     )
     if unfollowed_cd:
@@ -9029,7 +9171,7 @@ def _zone_refusal(
         message += ". " + UNKNOWN_FOLDER_HINT
     if by_walk:
         message += ". " + WALKED_HINT
-    return Refused(message, zone.name)
+    return Refused(message, zone.name, hook_support.PLACE)
 
 
 def _bash(call: Call) -> Bash:
@@ -9290,9 +9432,7 @@ def _role_changes(code: str) -> bool:
 
 def _role_variable_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
     if _role_changes(_bash(call).code):
-        return Refused(
-            f"{PREFIX} a '{role}' session cannot change {ROLE_VAR}; ask the GM", "role-change"
-        )
+        return Refused(f"{PREFIX} a '{role}' session cannot change {ROLE_VAR}", "role-change")
     return None
 
 
@@ -9362,9 +9502,7 @@ def _package_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refuse
         (CODEX_PACKAGE, code),
     ):
         if package in read or _joins_the_package(command, read, package):
-            return Refused(
-                f"{PREFIX} a '{role}' session cannot run {package}; ask the GM", "installer"
-            )
+            return Refused(f"{PREFIX} a '{role}' session cannot run {package}", "installer")
     return None
 
 
@@ -9438,16 +9576,62 @@ def _without_plugin_checks(command: str, code: str) -> str:
     return _blank(code, _plugin_check_spans(command))
 
 
+def _lists_files(words: Sequence[_ShellWord]) -> bool:
+    """Whether a command, written plainly, only prints names of files: `git ls-files` with options
+    of LISTING_OPTIONS, or a `find` of literal folders whose every other word is a test of
+    FIND_TESTS with its value or one of FIND_WORDS. Any other option may write or run something."""
+    values = [word.value for word in words]
+    given = [value for value in values if value is not None]
+    if len(given) != len(values) or any(_holds_expansion(word.raw) for word in words):
+        return False
+    if [word.raw for word in words[:2]] == ["git", "ls-files"]:
+        return all(not word.startswith("-") or word in LISTING_OPTIONS for word in given[2:])
+    if not words or words[0].raw != "find":
+        return False
+    rest = iter(itertools.dropwhile(lambda word: word[:1] not in ("-", "("), given[1:]))
+    return all(
+        word in FIND_WORDS or (word in FIND_TESTS and next(rest, None) is not None) for word in rest
+    )
+
+
+def _without_listed_patterns(command: str) -> str:
+    """`command` with the quoted patterns of its `grep` and `rg` commands blanked when nothing on the
+    line could run them: where code_text blanks them with a plain `ls` in the place of each
+    command that lists files (`_lists_files`). The command as it is otherwise."""
+    if "find" not in command and "ls-files" not in command:
+        return command
+    commands = _scanned_commands(command) or []
+    listings = [each.words for each in commands if _lists_files(each.words)]
+    if not listings:
+        return command
+    plain = _blank(command, [(word.start, word.end) for words in listings for word in words])
+    for words in listings:
+        plain = f"{plain[: words[0].start]}ls{plain[words[0].start + 2 :]}"
+    code: str = _shell_words().code_text(plain)
+    searched = _without_patterns(command)
+    patterns = [
+        (word.start, word.end)
+        for each in commands
+        if each.words and each.words[0].value in ("grep", "rg")
+        for word in each.words[1:]
+        if word.raw.startswith(("'", '"'))
+        and not code[word.start : word.end].strip()
+        and not searched[word.start : word.end].strip()
+    ]
+    return _blank(command, patterns)
+
+
 def _start_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
     """A start of one of STARTED_PROGRAMS in the code text: data on an inert line (a note's
-    heredoc, a commit message) starts nothing, and neither does a plain version query or, for
-    claude alone, a plugin check (`claude plugin validate|test`, blanked before the text is
-    read)."""
+    heredoc, a commit message) starts nothing, and neither does a search pattern beside a listing
+    of files (`_without_listed_patterns`), a plain version query or, for claude alone, a plugin
+    check (`claude plugin validate|test`, blanked before the text is read)."""
     bash = _bash(call)
     if _is_version_query(bash.command):
         return None
+    code = bash.code if bash.code != bash.command else _without_listed_patterns(bash.command)
     for program in STARTED_PROGRAMS:
-        said = bash.code
+        said = code
         if program == "claude":
             said = _without_plugin_checks(bash.command, said)
         found = (
@@ -9457,8 +9641,7 @@ def _start_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused 
         )
         if found:
             return Refused(
-                f"{PREFIX} a '{role}' session cannot start {program} sessions;"
-                " ask the GM to start one",
+                f"{PREFIX} a '{role}' session cannot start {program} sessions; the GM starts them",
                 f"{program}-start",
             )
     return None
@@ -9477,6 +9660,7 @@ def _remote_host_rule(call: Call, _store: Path, role: str, _now: datetime) -> Re
         f"{PREFIX} a '{role}' session cannot run {problem.cli} with a host that is not written"
         f" out in the command ({problem.why}); write the host literally",
         "remote-host",
+        hook_support.UNREAD,
     )
 
 
@@ -9665,8 +9849,7 @@ def _coven_writer_rule(call: Call, _store: Path, role: str, _now: datetime) -> R
     if sub is None:
         return None
     return Refused(
-        f"{PREFIX} a '{role}' session cannot run coven {sub}: it changes {_written_by(sub)};"
-        " ask the GM",
+        f"{PREFIX} a '{role}' session cannot run coven {sub}: it changes {_written_by(sub)}",
         "coven-write",
     )
 
@@ -9721,7 +9904,7 @@ def _unread_word_rule(call: Call, _store: Path, role: str, _now: datetime) -> Re
     )
     if not found.followed:
         message += "; or write the script with the Write tool and run it in its own Bash call"
-    return Refused(message, "unread-word")
+    return Refused(message, "unread-word", hook_support.UNREAD)
 
 
 def _given_word(text: str, at: int) -> tuple[str | None, int]:
@@ -10048,12 +10231,13 @@ def _role_lost_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refu
         return None
     return Refused(
         f"{PREFIX} a '{role}' session cannot start {program} without its environment: its role is"
-        " not seen there; ask the GM",
+        " not seen there",
         "role-lost",
     )
 
 
-# A restricted session's Bash checks, in order: the first refusal wins. New checks are new rules.
+# A restricted session's Bash checks, in order: the first refusal wins, but for one about the form
+# (`_shown`). New checks are new rules.
 # The coven writer rule stands before the start rule, which reads the `codex` of `coven codex setup`
 # as a start in several forms (`env -i coven codex setup`): the writer rule says what it does.
 BASH_RULES: tuple[Rule, ...] = (
@@ -10073,17 +10257,42 @@ BASH_RULES: tuple[Rule, ...] = (
 CUT_RULES: tuple[Rule, ...] = (_coven_writer_rule, _start_rule, _remote_host_rule, _zone_rule)
 
 
+def _shown(refusals: Iterable[Refused | None]) -> Refused | None:
+    """The refusal a call gets: the first, and no other is asked for when that is about the action. One
+    about the form stands only when no other rule refuses the call, for its way would lead to that
+    refusal: then the first about the action is shown, or else the same one with no way to take."""
+    found = filter(None, refusals)
+    first = next(found, None)
+    if first is None or first.cause not in hook_support.FORM_KINDS:
+        return first
+    shown = first
+    for other in found:
+        if other.cause not in hook_support.FORM_KINDS:
+            return other
+        if other.system != first.system:
+            shown = first._replace(cause=None)
+    return shown
+
+
+def _bash_refusals(
+    call: Call, command: str, store: Path, role: str, now: datetime
+) -> Iterator[Refused | None]:
+    """What each rule says of a Bash command, in order, each asked only when its answer is wanted. The
+    second lock on the role comes last, so that no other refusal changes its message."""
+    for rule in BASH_RULES:
+        yield rule(call, store, role, now)
+    if _shell_cut(command) != command:
+        cut = replace(call, cut=True)
+        for rule in CUT_RULES:
+            yield rule(cut, store, role, now)
+    yield _role_lost_rule(call, store, role, now)
+
+
 def _bash_refusal(call: Call, store: Path, role: str, now: datetime) -> Refused | None:
-    """Why a restricted session may not run this Bash command: the first rule that refuses it. The
-    second lock on the role is asked last, so that no other refusal changes its message."""
+    """Why a restricted session may not run this Bash command (see `_shown`)."""
     if call.bash is None:
         return None
-    refusals = (rule(call, store, role, now) for rule in BASH_RULES)
-    found = next(filter(None, refusals), None)
-    if found is None and _shell_cut(call.bash.command) != call.bash.command:
-        cut = replace(call, cut=True)
-        found = next(filter(None, (rule(cut, store, role, now) for rule in CUT_RULES)), None)
-    return found or _role_lost_rule(call, store, role, now)
+    return _shown(_bash_refusals(call, call.bash.command, store, role, now))
 
 
 def _tool_refusal(call: Call, store: Path, role: str, _now: datetime) -> Refused | None:
@@ -10238,7 +10447,7 @@ def _read_store(call: Call, store: Path, now: datetime, *, use_approvals: bool =
         return _no_valid_guard_reading(call, store, exc)
     if enforced.targets is None:
         missing = Refused(
-            f"{PREFIX} {GUARD_FILE} is missing from the committed store; ask the user",
+            f"{PREFIX} {GUARD_FILE} is missing from the committed store; the user has to put it back",
             "missing-guard",
         )
         return _Reading([], restricted_only=missing if out else None)
@@ -10276,17 +10485,21 @@ def explain(
     _real.cache_clear()
     _places_hit.cache_clear()
     _unknown_home.cache_clear()
+    _only_reads_apart.cache_clear()
     call = _call(payload)
     reading = _read_store(call, store, now, use_approvals=use_approvals)
     rule = _restricted_refusal(call, store, ASSUMED_ROLE if role is None else role, now)
     restricted = rule or reading.restricted_only
-    chosen = restricted if role is not None and restricted else reading.everyone
+    shown = _shown((rule, reading.restricted_only, reading.everyone))
+    if restricted and shown is not restricted:
+        restricted = restricted._replace(cause=None)  # its way leads to the refusal that is shown
+    chosen = shown if role is not None else reading.everyone
     return Explanation(
         call,
         reading.hits,
-        restricted.message if restricted else None,
+        restricted.told(ASSUMED_ROLE) if restricted else None,
         reading.note,
-        chosen.message if chosen else None,
+        chosen.told(role) if chosen else None,
         _verdict(reading.everyone, restricted),
         reading.unreadable,
         chosen.system if chosen else None,
@@ -10304,9 +10517,9 @@ def explain_without_config(
     return Explanation(
         call,
         [],
-        refusal.message if refusal else None,
+        refusal.told(ASSUMED_ROLE) if refusal else None,
         "",
-        chosen.message if chosen else None,
+        chosen.told(role) if chosen else None,
         _verdict(None, refusal),
         str(exc),
         chosen.system if chosen else None,
@@ -10359,8 +10572,13 @@ def _record(found: Explanation, role: str | None) -> None:
         logging.exception("coven %s: could not write the hook log", HOOK)
 
 
-def _refuse_bad_input(exc: PayloadError) -> int:
-    print(f"{PREFIX} could not parse hook input ({exc}); blocking", file=sys.stderr)
+def _print_refusal(message: str, role: str | None) -> None:
+    """For a refusal that no rule made: the guard could not judge the call at all."""
+    print(_with_kind(message, role), file=sys.stderr)
+
+
+def _refuse_bad_input(exc: PayloadError, role: str | None) -> int:
+    _print_refusal(f"{PREFIX} could not parse hook input ({exc}); blocking", role)
     hook_support.log_failure(HOOK, f"could not parse hook input ({exc})")
     return 2
 
@@ -10371,7 +10589,7 @@ def _guard(store: Path, role: str | None, stdin: TextIO, *, use_approvals: bool)
             _payload(stdin), store, role, datetime.now(UTC), use_approvals=use_approvals
         )
     except PayloadError as exc:
-        return _refuse_bad_input(exc)
+        return _refuse_bad_input(exc, role)
     _record(found, role)
     if found.message:
         print(found.message, file=sys.stderr)
@@ -10399,11 +10617,11 @@ def _unreadable_config(exc: ConfigError, role: str | None, stdin: TextIO) -> int
     try:
         call = _call(_payload(stdin))
     except PayloadError as bad:
-        return _refuse_bad_input(bad)
+        return _refuse_bad_input(bad, role)
     refusal = _config_refusal(exc, call)
     if refusal is None:
         return 0
-    print(refusal.message, file=sys.stderr)
+    print(refusal.told(role), file=sys.stderr)
     return 2
 
 
@@ -10424,10 +10642,10 @@ def _check(argv: Sequence[str]) -> int:
 def run(argv: Sequence[str], stdin: TextIO, environ: Mapping[str, str]) -> int:
     if argv[:1] == [CHECK_FLAG]:
         return _check(argv[1:])
-    if list(argv) not in ([], [NO_APPROVALS_FLAG]):
-        print(f"{PREFIX} {USAGE}; blocking", file=sys.stderr)
-        return 2
     role = environ.get(ROLE_VAR)
+    if list(argv) not in ([], [NO_APPROVALS_FLAG]):
+        _print_refusal(f"{PREFIX} {USAGE}; blocking", role)
+        return 2
     try:
         config = read_config()
     except ConfigError as exc:
@@ -10450,14 +10668,14 @@ def _checked(argv: Sequence[str], stdin: TextIO, environ: Mapping[str, str]) -> 
     # Fail closed on any error (closed stdin, a broken sibling module, a bug): Claude treats every
     # exit code but 2 as non-blocking.
     except Exception as exc:
-        print(f"{PREFIX} internal error ({exc!r}); blocking", file=sys.stderr)
+        _print_refusal(f"{PREFIX} internal error ({exc!r}); blocking", environ.get(ROLE_VAR))
         logging.exception("coven %s: internal error; blocking", HOOK)
         hook_support.log_failure(HOOK, f"internal error ({exc!r})")
         return 2
 
 
-def _too_slow() -> int:
-    print(TOO_SLOW, file=sys.stderr)
+def _too_slow(environ: Mapping[str, str]) -> int:
+    _print_refusal(TOO_SLOW, environ.get(ROLE_VAR))
     hook_support.log_failure(HOOK, "the check took too long")
     return 2
 
@@ -10467,16 +10685,13 @@ def main(
     stdin: TextIO | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> int:
+    environ = os.environ if environ is None else environ
     previous = signal.signal(signal.SIGALRM, _past_deadline)
     try:
-        return _checked(
-            sys.argv[1:] if argv is None else argv,
-            stdin or sys.stdin,
-            os.environ if environ is None else environ,
-        )
+        return _checked(sys.argv[1:] if argv is None else argv, stdin or sys.stdin, environ)
     # The one-shot alarm can land anywhere in _checked, its error handler included: still block.
     except DeadlineError:
-        return _too_slow()
+        return _too_slow(environ)
     finally:
         signal.signal(signal.SIGALRM, previous)  # _checked disarmed the timer already
 
@@ -10487,7 +10702,7 @@ def cli() -> int:
     try:
         return main()
     except DeadlineError:
-        return _too_slow()
+        return _too_slow(os.environ)
 
 
 if __name__ == "__main__":
