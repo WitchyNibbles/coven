@@ -31,6 +31,9 @@
   to 16 s. A regular expression with some twenty or more negated sets (`[^a]*`) is no longer slow or
   refused as too slow. A glob over thousands of folders (`rm -rf many/*/.x*`) is judged about
   three times as fast.
+- A guard hook that runs out of time or cannot start now blocks the call. This needs Claude Code
+  2.1.295 or later. On an older version a hook that runs out of time still lets the call through, and
+  one that cannot start may do so too.
 - Managers can take a reasoned recommendation within the task when a revert undoes its effects
   and it touches no production, sends nothing outside the machine and deletes no data. Business
   rules, known defects and conflicting readings of the task still come to you. The general
