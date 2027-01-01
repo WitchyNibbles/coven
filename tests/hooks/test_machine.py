@@ -83,7 +83,7 @@ def test_a_folder_next_to_the_way_to_the_scratch_folder_is_not_there(tmp_path: P
 
 
 @pytest.mark.parametrize(
-    "folder", ["/usr/lib", "/usr/lib/a", "/proc/self/fd", "/opt", "/home/somebody/work"]
+    "folder", ["/usr/lib", "/usr/lib/a", "/proc/self/fd", "/opt", "/home/user/work"]
 )
 def test_a_folder_below_one_that_holds_something_must_be_written_down(folder: str) -> None:
     with pytest.raises(pytest.fail.Exception, match=folder):
@@ -98,8 +98,8 @@ def test_a_folder_below_one_that_holds_something_must_be_written_down(folder: st
         ("/tmp/a", True),
         ("/home/user/scratch/another", False),
         ("/home/user/work", False),
-        ("/home/somebody/work", False),
-        ("/home/somebody", False),
+        ("/home/runner/work", False),
+        ("/home/runner", False),
         ("/opt", False),
     ],
 )
