@@ -170,3 +170,108 @@ def test_a_call_asks_once_whether_its_text_only_reads(
 def test_a_plain_session_may_use_any_glob(store: Path, name: str) -> None:
     command = {**NEAR_GLOBS, **WRITES_BY_A_GLOB, **NO_SURE_READS}[name]
     assert decide(bash(command), store, None) is None
+
+
+# --- a quoted search pattern beside a listing of files ---
+
+CANNOT_START = "sessions; ask the GM to start one"
+
+PATTERNS_BESIDE_A_LISTING: Mapping[str, str] = {
+    "ls-files": "git ls-files | grep -E 'guard|codex' && grep -rn retry src",
+    "ls-files-escaped-bar": "git ls-files | grep 'claude\\|codex'",
+    "ls-files-rg": "git ls-files | rg 'guard|claude' | head; rg -n retry src",
+    "ls-files-options": "git ls-files -z --others --exclude-standard -- src | grep -cE 'a|codex'",
+    "ls-files-double-quotes": 'git ls-files | grep -E "guard|claude" | wc -l',
+    "find-name": "find . -name '*.py' | grep -E 'guard|codex'",
+    "find-tests": "find src -type f -not -path '*/x/*' -maxdepth 3 | grep -E 'a|claude'",
+    "find-more-tests": "find . -mindepth 1 -newer a -size +1k -mtime -3 | rg -e 'a|codex'",
+    "find-parentheses": "find . \\( -name '*.py' -o -iname '*.md' \\) -print | rg 'a|claude'",
+}
+
+NO_LISTING: Mapping[str, str] = {
+    **{
+        f"find{action}": f"find . {words} | grep -E 'guard|codex'"
+        for action, words in {
+            "-fprint": "-fprint out",
+            "-fprintf": "-fprintf out '%p'",
+            "-fls": "-fls out",
+            "-ok": "-ok cat {} \\;",
+            "-okdir": "-okdir cat {} \\;",
+            "-exec": "-exec cat {} \\;",
+            "-execdir": "-execdir cat {} +",
+            "-delete": "-name '*.x' -delete",
+            "-files0-from": "-files0-from list",
+            "-made-up": "-frob x",
+            "-made-up-in-quotes": "'-frob' x",
+            "-variable": "$X",
+            "-path-behind-a-test": "-type f src",
+            "-test-with-no-value": "-name",
+        }.items()
+    },
+    "ls-files-made-up-option": "git ls-files --frob | grep -E 'guard|codex'",
+    "ls-files-variable": "git ls-files $X | grep -E 'guard|codex'",
+    "ls-files-by-a-setting": "git -c a.b=c ls-files | grep -E 'guard|codex'",
+    "another-git-command": "git frob | grep -E 'guard|codex'",
+    "assignment-before-find": "A=1 find . | grep -E 'guard|codex'",
+    "find-by-a-path": "./find . | grep -E 'guard|codex'",
+    "pattern-then-a-shell": "git ls-files | grep -E 'guard|codex' | sh",
+    "pattern-then-xargs": "git ls-files | grep -E 'guard|codex' | xargs sh",
+    "pattern-to-a-script": "git ls-files | grep -E 'guard|codex' > x.sh; sh x.sh",
+    "listing-into-the-program": "git ls-files | codex",
+    "listing-into-claude": "find . -name '*.py' | claude",
+    "program-after-a-semicolon": "git ls-files; codex",
+    "pattern-then-the-program": "git ls-files | grep -E 'guard|codex'; codex",
+    "program-after-a-find": "find . -name x; claude",
+    "pattern-not-quoted": "git ls-files | grep guard|codex",
+    "pattern-runs-it": 'git ls-files | grep "$(codex)"',
+    "last-word-read-back": "git ls-files | grep -E 'guard|codex'; echo $_",
+    "a-file-of-patterns": "git ls-files | grep -f 'guard|codex' src",
+    "an-option-that-runs": "git ls-files | rg --pre 'guard|codex' x",
+    "quoted-text-of-a-shell": "git ls-files; sh -c 'guard|codex'",
+    "the-search-is-a-function": "grep() { eval \"$1\"; }; git ls-files | grep 'guard|codex'",
+    "the-listing-is-a-function": "git() { sh; }; grep 'guard|codex' x | git ls-files",
+    "find-is-a-function": "find() { sh; }; grep 'guard|codex' x | find .",
+    "the-search-is-an-alias": "alias grep=sh; git ls-files; grep 'guard|codex'",
+    "a-search-path-of-its-own": "PATH=.:$PATH; git ls-files | grep 'guard|codex'",
+}
+
+
+@pytest.mark.parametrize("name", PATTERNS_BESIDE_A_LISTING)
+def test_a_quoted_pattern_beside_a_listing_starts_no_session(store: Path, name: str) -> None:
+    assert_passes(store, PATTERNS_BESIDE_A_LISTING[name])
+
+
+@pytest.mark.parametrize("name", NO_LISTING)
+def test_a_pattern_beside_anything_else_stays_refused(store: Path, name: str) -> None:
+    assert_refused(store, NO_LISTING[name], CANNOT_START)
+
+
+@pytest.mark.parametrize("name", NO_LISTING)
+def test_a_plain_session_may_start_another(store: Path, name: str) -> None:
+    assert decide(bash(NO_LISTING[name]), store, None) is None
+
+
+# --- harmless, and refused all the same: the guard reads the text of a heredoc beside code ---
+
+# The command, and what its refusal is about. These are no dangerous twins: do not count them as such.
+HARMLESS_BUT_REFUSED: Mapping[str, tuple[str, str]] = {
+    "test-table": (
+        "cat > rows.py <<'EOF'\nROWS = [\n    'git ls-files; claude -p hi',\n]\nEOF\npytest tests",
+        CANNOT_START,
+    ),
+    "edit-script-naming-the-user-folder": (
+        "cat > edit.py <<'EOF'\nOLD = 'x in ~/.claude/skills'\nEOF\npython3 edit.py; rm edit.py",
+        CANNOT_WRITE,
+    ),
+    "edit-script-naming-a-store-command": (
+        "cat > edit.py <<'EOF'\nOLD = '''\ncoven memory sync\n'''\nEOF\npython3 edit.py",
+        "cannot run coven",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", HARMLESS_BUT_REFUSED)
+def test_a_harmless_text_saved_by_a_heredoc_is_still_refused(store: Path, name: str) -> None:
+    """The Write tool saves such a file. A row that passes one day is good news, not a hole."""
+    command, reason = HARMLESS_BUT_REFUSED[name]
+    assert_refused(store, command, reason)

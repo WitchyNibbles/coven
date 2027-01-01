@@ -116,7 +116,9 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   and for `claude` alone a plugin check: `claude plugin validate|test` with literal words and no
   option but `--strict`, which needs no session, where nothing else on the line could redefine
   `claude` or take its output; `_plugin_check_spans`. Every other `claude plugin` command stays
-  refused) or run their packages, `claude-code` and `@openai/codex`. A local file named like
+  refused) or run their packages, `claude-code` and `@openai/codex`. A quoted pattern of `grep` or
+  `rg` starts nothing beside `git ls-files` or a `find` that only tests names, either
+  (`_without_listed_patterns`). A local file named like
   claude's package (`claude-code.d.ts`, `claude-code-guard.js`) is only text in a word of a
   command that prints (`_printing_commands`) on a line with no `$`, backtick, `<` or unquoted
   parenthesis (`_file_name_words`); written to a file, piped to a shell, `xargs` or a writer, or
@@ -370,6 +372,16 @@ SED_PRINT_SCRIPT = re.compile(r"[\d,;pq=]+")  # line numbers and print or quit o
 UNIQ_FLAGS = frozenset("cdDiuz")  # the short options of `uniq` that take no value
 FIND_ACTION_PREFIXES = ("-exec", "-ok", "-delete", "-fprint", "-fls")  # find writes or runs
 BRACE_OR_GLOB = frozenset("{*?[")  # unquoted, a word may expand to other words
+# What a command that only lists files may have (`_lists_files`): the options of `git ls-files`, and
+# the tests of `find`, with a value and without one. Any other word is not read.
+LISTING_OPTIONS = frozenset(
+    {*("--", "-z", "-c", "--cached", "-o", "--others", "-m", "--modified", "-d", "--deleted")}
+    | {*("-s", "--stage", "--exclude-standard", "--full-name")}
+)
+FIND_TESTS = frozenset(
+    {*("-name", "-iname", "-path", "-type", "-maxdepth", "-mindepth", "-newer", "-size", "-mtime")}
+)
+FIND_WORDS = frozenset({"-not", "-o", "(", ")", "-print"})
 # A git query prints one commit id or nothing, and writes nothing (`_without_git_queries`): exactly
 # `$(git merge-base ARGS)` or `$(git rev-parse ARGS)`, single spaces, at least one argument, each
 # `--short`, `--short=<digits>`, `--verify`, `-q` or a plain word; no backslash before the `$`.
@@ -9518,16 +9530,62 @@ def _without_plugin_checks(command: str, code: str) -> str:
     return _blank(code, _plugin_check_spans(command))
 
 
+def _lists_files(words: Sequence[_ShellWord]) -> bool:
+    """Whether a command, written plainly, only prints names of files: `git ls-files` with options
+    of LISTING_OPTIONS, or a `find` of literal folders whose every other word is a test of
+    FIND_TESTS with its value or one of FIND_WORDS. Any other option may write or run something."""
+    values = [word.value for word in words]
+    given = [value for value in values if value is not None]
+    if len(given) != len(values) or any(_holds_expansion(word.raw) for word in words):
+        return False
+    if [word.raw for word in words[:2]] == ["git", "ls-files"]:
+        return all(not word.startswith("-") or word in LISTING_OPTIONS for word in given[2:])
+    if not words or words[0].raw != "find":
+        return False
+    rest = iter(itertools.dropwhile(lambda word: word[:1] not in ("-", "("), given[1:]))
+    return all(
+        word in FIND_WORDS or (word in FIND_TESTS and next(rest, None) is not None) for word in rest
+    )
+
+
+def _without_listed_patterns(command: str) -> str:
+    """`command` with the quoted patterns of its `grep` and `rg` commands blanked when nothing on the
+    line could run them: where code_text blanks them with a plain `ls` in the place of each
+    command that lists files (`_lists_files`). The command as it is otherwise."""
+    if "find" not in command and "ls-files" not in command:
+        return command
+    commands = _scanned_commands(command) or []
+    listings = [each.words for each in commands if _lists_files(each.words)]
+    if not listings:
+        return command
+    plain = _blank(command, [(word.start, word.end) for words in listings for word in words])
+    for words in listings:
+        plain = f"{plain[: words[0].start]}ls{plain[words[0].start + 2 :]}"
+    code: str = _shell_words().code_text(plain)
+    searched = _without_patterns(command)
+    patterns = [
+        (word.start, word.end)
+        for each in commands
+        if each.words and each.words[0].value in ("grep", "rg")
+        for word in each.words[1:]
+        if word.raw.startswith(("'", '"'))
+        and not code[word.start : word.end].strip()
+        and not searched[word.start : word.end].strip()
+    ]
+    return _blank(command, patterns)
+
+
 def _start_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
     """A start of one of STARTED_PROGRAMS in the code text: data on an inert line (a note's
-    heredoc, a commit message) starts nothing, and neither does a plain version query or, for
-    claude alone, a plugin check (`claude plugin validate|test`, blanked before the text is
-    read)."""
+    heredoc, a commit message) starts nothing, and neither does a search pattern beside a listing
+    of files (`_without_listed_patterns`), a plain version query or, for claude alone, a plugin
+    check (`claude plugin validate|test`, blanked before the text is read)."""
     bash = _bash(call)
     if _is_version_query(bash.command):
         return None
+    code = bash.code if bash.code != bash.command else _without_listed_patterns(bash.command)
     for program in STARTED_PROGRAMS:
-        said = bash.code
+        said = code
         if program == "claude":
             said = _without_plugin_checks(bash.command, said)
         found = (
