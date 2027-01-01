@@ -160,6 +160,9 @@ them and re-run `coven project`.
 No rule may be switched off in the repo. If a rule blocks real work, stop and tell the user: it is
 changed in coven, for every repo.
 
+A correction that reviews of this one repo keep repeating can become a test of its own:
+[project-rule.md](project-rule.md) says when, and has an example.
+
 ## 4. Commit
 
 Commit `.coven/`, the workflow and the wiring, then re-run
