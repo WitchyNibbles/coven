@@ -324,7 +324,8 @@ def test_the_experiment_can_be_found(name: str) -> None:
 
 def test_the_pm_rules_on_the_implementers_choices_before_the_review(runtime: Runtime) -> None:
     assert (
-        "Before the review, read the choices an implementer's report lists: one about behaviour, "
+        "Before the review, after a fix round too, read the choices an implementer's report lists: "
+        "one about behaviour, "
         "permissions, security or secrets, and any question, goes through the `Decisions` steps of "
         "the PM role."
     ) in words(runtime.skill)
@@ -339,7 +340,8 @@ def test_the_pm_rules_on_the_implementers_choices_before_the_review(runtime: Run
 )
 def test_native_development_rules_on_the_choices_before_the_review(path: str) -> None:
     assert (
-        "Before the review, read the choices an implementer's report lists: one about behavior, "
+        "Before the review, after a fix round too, read the choices an implementer's report lists: "
+        "one about behavior, "
         "permissions, security or secrets, and any question, is decided by the same rules as your "
         "own, by the user or the parent agent where you may not decide it."
     ) in words(REPO / path)

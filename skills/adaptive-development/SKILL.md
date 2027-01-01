@@ -57,8 +57,9 @@ of the combined result.
 Use `coven:explorer` for bounded investigation, `coven:implementer` for delegated implementation,
 `coven:reviewer` for independent task review and `coven:final-reviewer` for final branch review,
 with the existing role and dispatch choices. Delegate only work with a concrete expected result.
-Before the review, read the choices an implementer's report lists: one about behaviour, permissions,
-security or secrets, and any question, goes through the `Decisions` steps of the PM role.
+Before the review, after a fix round too, read the choices an implementer's report lists: one about
+behaviour, permissions, security or secrets, and any question, goes through the `Decisions` steps of
+the PM role.
 
 ## Complete the work
 
