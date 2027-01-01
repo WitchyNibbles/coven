@@ -2,9 +2,11 @@
 a redirect, the value of a wrapper's option. Whatever they hold, the guard finds the program the shell
 runs. Every command is only a text the guard judges, in this process, on a made-up home: none is run."""
 
+import re
 import shlex
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 import test_prod_guard_shell_words as shell_words_tests
@@ -288,6 +290,52 @@ def test_a_copy_to_a_free_place_passes_with_a_redirect_after_it(
 ) -> None:
     for command in ("cp -r ~/a /tmp/b", "rsync -a /tmp/a/ /srv/b/", "tar -xf /tmp/a.tar -C /tmp/b"):
         assert refusal(f"{command} {redirect}") is None
+
+
+class _Counted:
+    """A pattern that counts the words it is asked about."""
+
+    def __init__(self, pattern: re.Pattern[str]) -> None:
+        self._pattern = pattern
+        self.asked = 0
+
+    def fullmatch(self, word: str) -> re.Match[str] | None:
+        self.asked += 1
+        return self._pattern.fullmatch(word)
+
+
+@pytest.mark.parametrize(
+    "crowd", ["env -- - ", "nsenter -t 1 ", "sudo A=1 -u me ", "env -u cp ", "env -u tar >o "]
+)
+def test_a_crowd_of_wrappers_is_looked_through_for_redirects_once(
+    monkeypatch: pytest.MonkeyPatch, crowd: str
+) -> None:
+    """Not once more for each word of it: that is quadratic, and a hook that outlasts its deadline
+    decides nothing."""
+    counted = _Counted(pg.REDIRECT_WORD)
+    monkeypatch.setattr(pg, "REDIRECT_WORD", counted)
+    text = crowd * 100 + "ls"
+    pg._write_targets(text)
+    assert counted.asked <= len(text.split())
+
+
+@pytest.mark.parametrize(
+    ("command", "judged"), [("nice -n 5 env A=1 cat", 1), ("env a.b=1 cat", 2)]
+)
+def test_the_head_of_a_fed_command_is_judged_once_for_each_way_to_read_it(
+    monkeypatch: pytest.MonkeyPatch, command: str, judged: int
+) -> None:
+    heads: list[list[int]] = []
+    judge = pg._reads_stdin_at
+
+    def noted(words: list[str], head: Any, fed: bool) -> bool:
+        heads.append(head.indices)
+        found: bool = judge(words, head, fed)
+        return found
+
+    monkeypatch.setattr(pg, "_reads_stdin_at", noted)
+    assert not pg._words_run_stdin(command.split(), fed=True)
+    assert len(heads) == judged
 
 
 # A text a shell reads that is written in other ways than HANDED does.

@@ -2006,9 +2006,11 @@ def _hides_text(words: Sequence[str], head: _Head, names: Sequence[str]) -> bool
 
 def _head_runs_stdin(words: Sequence[str], fed: bool) -> bool:
     """`_words_run_stdin` for the words as they are. The last word of the head is judged, so both
-    words that may be the program are asked about: `env ./a=$x cat`."""
-    heads = (_command_head(words, any_name=any_name) for any_name in (True, False))
-    return any(_reads_stdin_at(words, head, fed) for head in heads)
+    words that may be the program are asked about: `env ./a=$x cat`. Mostly they are the same one."""
+    head, as_named = (_command_head(words, any_name=any_name) for any_name in (True, False))
+    return _reads_stdin_at(words, head, fed) or (
+        as_named != head and _reads_stdin_at(words, as_named, fed)
+    )
 
 
 def _reads_stdin_at(words: Sequence[str], head: _Head, fed: bool) -> bool:
@@ -4258,15 +4260,20 @@ def _operands(args: Sequence[str]) -> list[str]:
 def _without_redirects(words: Sequence[str]) -> list[str]:
     """A command's words but its redirects (REDIRECT_WORD), and the file of one whose operator
     stands alone (`2> /dev/null`)."""
-    found: list[str] = []
+    return [words[index] for index in _outside_redirects(words)]
+
+
+def _outside_redirects(words: Sequence[str]) -> list[int]:
+    """The indices of `_without_redirects`."""
+    found: list[int] = []
     redirected = False
-    for word in words:
+    for index, word in enumerate(words):
         if redirected:
             redirected = False
         elif match := REDIRECT_WORD.fullmatch(word):
             redirected = not match[1]
         else:
-            found.append(word)
+            found.append(index)
     return found
 
 
@@ -4324,15 +4331,20 @@ def _replaced_operands(words: Sequence[str], index: int) -> list[str]:
     return _find_targets(args) if name == "find" else []
 
 
-def _command_targets(words: Sequence[str], index: int) -> list[str]:
+def _command_targets(words: Sequence[str], index: int, plain: Sequence[int]) -> list[str]:
     """The words a command at `index` changes or replaces: what it deletes, moves, links or
     changes the mode of (`_replaced_operands`), the destination of a copy, the folder an archive
     unpacks into. A destination is told by its place, so the words are read without the redirects too:
-    with their quotes dropped, one may be a name as well (`'>x'`)."""
-    name, args = _basename(words[index]), words[index + 1 :]
+    with their quotes dropped, one may be a name as well (`'>x'`). `plain` is `_outside_redirects` of
+    the words: asked for each command of a crowd, it would be quadratic."""
+    name = _basename(words[index])
+    if name not in CHANGES_FILES:
+        return []
     if name in CHANGES_OPERANDS or name == "find":
         return _replaced_operands(words, index)
-    readings = dict.fromkeys((tuple(args), tuple(_without_redirects(args))))
+    args = tuple(words[index + 1 :])
+    behind = plain[bisect.bisect_right(plain, index) :]
+    readings = dict.fromkeys((args, tuple(words[at] for at in behind)))
     return [target for each in readings for target in _destinations(name, each)]
 
 
@@ -4384,8 +4396,9 @@ def _step(words: Sequence[str], *, bare: bool = True, cut: bool = False) -> _Ste
     targets = _redirect_targets(words)
     replaced: list[str] = []
     links: list[str] = []
+    plain = _outside_redirects(words)
     for index in _runnable(words):
-        targets += _command_targets(words, index)
+        targets += _command_targets(words, index, plain)
         replaced += _replaced_operands(words, index)
         if _basename(words[index]) == "ln":
             links += _operands(words[index + 1 :])
