@@ -276,13 +276,25 @@ def test_a_link_that_changes_between_two_calls_is_followed_again() -> None:
 
 
 def variables(modules: list[ModuleType]) -> dict[str, object]:
-    """The module variables, each with what it holds now when a call could change that in place."""
-    return {
-        f"{module.__name__}.{name}": (id(value), repr(value))
-        for module in modules
-        for name, value in vars(module).items()
-        if not callable(value) and not isinstance(value, ModuleType) and name != "__builtins__"
-    }
+    """The module variables, and the attributes of the classes and functions written in the modules,
+    each with what it holds now when a call could change that in place."""
+    found: dict[str, object] = {}
+    waiting: list[tuple[str, object]] = [(module.__name__, module) for module in modules]
+    written_in = {module.__name__ for module in modules}
+    looked_at: set[int] = set()
+    while waiting:
+        place, holder = waiting.pop()
+        if id(holder) in looked_at:
+            continue
+        looked_at.add(id(holder))
+        for name, value in vars(holder).items():
+            if isinstance(value, ModuleType) or name == "__builtins__":
+                continue
+            if not callable(value):
+                found[f"{place}.{name}"] = (id(value), repr(value))
+            elif getattr(value, "__module__", None) in written_in and hasattr(value, "__dict__"):
+                waiting.append((f"{place}.{name}", value))
+    return found
 
 
 @pytest.mark.parametrize(("hook", "call"), CALLS)
@@ -298,6 +310,28 @@ def test_a_call_changes_no_variable_of_the_hooks_modules(
     assert variables(modules) == before
 
 
+@pytest.mark.parametrize(
+    ("kept", "links"),
+    [
+        ("links = {}", "links"),
+        ("class _Seen:\n    links = {}", "_Seen.links"),
+        ("class _Seen:\n    class Inner:\n        links = {}", "_Seen.Inner.links"),
+        ("def _seen(): ...\n_seen.links = {}", "_seen.links"),
+        ("class _Seen:\n    def find(self): ...\n    find.links = {}", "_Seen.find.links"),
+    ],
+    ids=["variable", "class", "inner-class", "function", "method"],
+)
+def test_what_a_hook_keeps_in_a_class_or_on_a_function_is_noticed(
+    tmp_path: Path, kept: str, links: str
+) -> None:
+    script = tmp_path / "remembers.py"
+    script.write_text(f"{kept}\ndef main():\n    {links}['a'] = 'b'\n    return 0\n")
+    hook = load_module(script, "remembers")
+    before = variables([hook])
+    judge(hook, bash("ls"))
+    assert variables([hook]) != before
+
+
 def state() -> dict[str, object]:
     mask = os.umask(0o077)
     os.umask(mask)
@@ -306,7 +340,9 @@ def state() -> dict[str, object]:
         "environment": dict(os.environ),
         "folder": os.getcwd(),
         "umask": mask,
-        "handlers": [signal.getsignal(each) for each in (signal.SIGALRM, signal.SIGTERM)],
+        "handlers": [
+            signal.getsignal(each) for each in (signal.SIGALRM, signal.SIGTERM, signal.SIGHUP)
+        ],
         "timer": signal.getitimer(signal.ITIMER_REAL),
         "sys": (list(sys.path), sys.argv, sys.stdin, sys.stdout, sys.stderr),
         "logging": (list(root.handlers), root.level),
@@ -326,6 +362,7 @@ def test_what_a_call_changes_in_the_process_is_put_back(tmp_path: Path) -> None:
         os.umask(0)
         signal.signal(signal.SIGALRM, signal.SIG_IGN)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
         signal.setitimer(signal.ITIMER_REAL, 600)
         sys.path.insert(0, "/left")
         logging.basicConfig(level=logging.DEBUG, force=True)
