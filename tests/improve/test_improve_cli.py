@@ -335,7 +335,8 @@ def test_a_folder_that_cannot_be_written_stops_only_this_command(
 
 
 def without_sqlite(*argv: str) -> subprocess.CompletedProcess[str]:
-    script = f"import sys; sys.modules['_sqlite3'] = None; {COVEN[2]}"
+    """`sqlite3` is blocked too: coverage, when it measures this process, has already loaded it."""
+    script = f"import sys; sys.modules['sqlite3'] = sys.modules['_sqlite3'] = None; {COVEN[2]}"
     return subprocess.run(
         [sys.executable, "-c", script, *argv],
         stdin=subprocess.DEVNULL,
