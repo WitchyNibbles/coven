@@ -72,9 +72,9 @@ CI workflow: `.github/workflows/coven-check.yml` is one job that runs `check.py 
 On a push that merges a pull request and leaves exactly the files its run already tested, the job
 skips the check, ends green and names that run. In any doubt the check runs.
 
-When the Python tests make that job too slow, the repo can spread them over several jobs. Set a
-whole number from 2 to 16 in the top `pyproject.toml`, then run `coven project --force` (after the
-user agrees to replace the workflow):
+When a large Python test suite makes that job too slow, the repo can spread it over several jobs.
+Set a whole number from 2 to 16 in the top `pyproject.toml`, then run `coven project --force` (after
+the user agrees to replace the workflow):
 
 ```toml
 [tool.coven]
@@ -84,6 +84,10 @@ check-parts = 4
 Each job `part` then runs its share of the tests, and the job `check` joins them and runs the rest
 of the full check. That workflow also uses `actions/upload-artifact` and
 `actions/download-artifact`, both pinned by commit. Without the setting nothing changes.
+
+Every part must have a test that passes. A test's name decides its part, so with few tests a part
+can stay empty, and running it again does not help: lower the number or remove the setting, then run
+`coven project --force` again.
 
 ## 3. Fix-up
 

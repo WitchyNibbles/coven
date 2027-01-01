@@ -770,7 +770,10 @@ def _run_part(
         green = len(entries) == len(python)
         passed = sum(entry.passed for entry in entries.values())
         if green and not passed:
-            print(f"tests: part {split} ran no test")
+            print(
+                f"tests: part {split} ran no test; every part needs one that passes, so use fewer "
+                "parts or none (in CI: lower check-parts under [tool.coven], or remove it)"
+            )
         elif green:
             record = load_parts().Record(sha, state.dirty, runner, split.part, split.parts, entries)
             _leave_record(record, Path(tmp), out)

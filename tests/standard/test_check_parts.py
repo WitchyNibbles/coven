@@ -517,7 +517,9 @@ def test_a_part_that_keeps_no_test_at_all_fails(run_check, check_parts, py_proje
     commit_all(py_project)
     out = run_check(py_project, "part", "2/2", "--out", str(tmp_path / "out"))
     assert out.returncode == 1
-    assert "tests: part 2/2 ran no test" in out.stdout
+    assert "tests: part 2/2 ran no test; every part needs one that passes" in out.stdout
+    assert "use fewer parts or none" in out.stdout
+    assert "lower check-parts under [tool.coven]" in out.stdout
     assert list((tmp_path / "out").iterdir()) == []
 
 

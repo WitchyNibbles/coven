@@ -227,16 +227,20 @@ The check runs formatting, lint, strict types, tests with coverage and a few rep
 suppressions, no agent co-author trailers). `python3 .coven/check.py fast <tests>` is for use while
 you work; `python3 .coven/check.py full --base <ref>` is for the pull request, in CI too.
 
-In CI the full check is one job. If its Python tests take too long, spread them over 2 to 16 jobs: add
-this to the repo's top `pyproject.toml` and run `coven project PATH --force`.
+In CI the full check is one job. If a large Python test suite makes it too slow, spread the tests
+over 2 to 16 jobs: add this to the repo's top `pyproject.toml` and run `coven project PATH --force`.
+A repo whose Python projects are all in subfolders, with no `pyproject.toml` at the top, cannot use
+it.
 
 ```toml
 [tool.coven]
 check-parts = 4
 ```
 
-Each `part` job then runs its share of the tests. The job `check` joins the results, runs the rest of
-the check and fails if a part is missing or failed, so it is the only job to require in branch
+Each `part` job then runs its share of the tests. A test's name decides its part, and every part
+must have a test that passes: with few tests a part can stay empty, and the check fails until you
+lower the number or remove the setting. The job `check` joins the results, runs the rest of the
+check and fails if a part is missing or failed, so it is the only job to require in branch
 protection. The workflow also uses `actions/upload-artifact` and `actions/download-artifact`, pinned
 by commit like the others. GitHub keeps the parts' results for one day; to run a failed part again
 after that, run all the jobs again.
