@@ -213,6 +213,11 @@ and reviewers use opus too. The more PMs run at once, the faster you spend. The 
 `pm_cap`, with default 2; setup asks for it and the manager skill reads it. The hierarchy was
 designed for at most 4. coven does not show what a PM has cost yet.
 
+- `coven improve import --dataset <name> <file>` stores events (a refusal, a check, a script, a
+  question) in a private file in coven's cache folder, each once and with its names hashed.
+  `coven improve summary` counts them and `coven improve clear` deletes the file. Nothing runs these
+  but you.
+
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/section-dark.svg"><source media="(prefers-color-scheme: light)" srcset="docs/assets/section-light.svg"><img src="docs/assets/section-light.svg" alt="" width="120"></picture></p>
 
 ## The code standard

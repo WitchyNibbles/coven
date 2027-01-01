@@ -21,6 +21,10 @@
 - The review templates hold the rule on refused calls in a project manager's session.
 - The manager and subagent-driven-development skills are shorter with the same rules: layouts,
   resume steps, the process diagram and the example are in files beside them, read when needed.
+- New: `coven improve import`, `summary` and `clear` keep a local record of what slows the work down:
+  refusals, checks, scripts and questions, one event per line of a file you give. Names are stored
+  only as hashes and no other text is stored. The record stays on your machine, and no hook or
+  session writes to it.
 
 ## 0.5.1 (2027-01-01)
 

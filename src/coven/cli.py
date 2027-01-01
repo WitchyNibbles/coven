@@ -8,8 +8,9 @@ import sys
 from coven import approve, doctor, guard, memory, opencode, pm, project, setup
 from coven.codex import cli as codex
 from coven.errors import CovenError
+from coven.improve import cli as improve
 
-COMMANDS = (approve, codex, doctor, guard, memory, opencode, pm, project, setup)
+COMMANDS = (approve, codex, doctor, guard, improve, memory, opencode, pm, project, setup)
 
 
 def build_parser() -> argparse.ArgumentParser:
