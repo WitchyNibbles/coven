@@ -14,6 +14,8 @@
   repo's top `pyproject.toml` cannot be read as TOML. Before, `coven project` installed the standard
   and listed the broken file among the wiring left to do. They also stop when `[tool.coven]` there
   holds a setting that coven does not know.
+- The project-standard skill says when a correction that one repo's reviews keep repeating should
+  become a test of that repo, with an example: an import rule. Nothing changes in a repo without one.
 - The routing text that every session gets at its start is 9% shorter. It holds the adaptive route in
   short; the full rule stands in the project manager's text and in the skill.
 - Role agents wait for tests without a `sleep` loop, and a reviewer's or explorer's report has at
