@@ -3525,6 +3525,48 @@ def test_a_wrapped_push_is_guarded(repo, command):
     assert_guarded(command, repo)
 
 
+# What env and sudo read before the command they run, `{}` being the command.
+ENV_AND_SUDO_WORDS = [
+    "env -- - {}",
+    "env -i -- - {}",
+    "env a.b=1 {}",
+    "env A=1 a-b=1 {}",
+    "env -- -x=1 {}",
+    "env 'x y=1' {}",
+    # env takes a path with a `=` for a variable; it may as well be the program
+    "env /a=b {}",
+    "env a.b=/x {}",
+    "env /a=b a.b=1 {}",
+    "sudo a.b=1 {}",
+    "sudo ./a=b {}",
+    "sudo A=1 -u me {}",
+    "sudo A=1 -n {}",
+    "sudo a.b=1 -E B=2 --user=me {}",
+    "sudo A=1 -D/x {}",
+    "sudo A=1 -Z {}",  # an option the table does not know: the words are read whole
+    "nice env -- - sudo A=1 -n {}",
+]
+
+
+@pytest.mark.parametrize("front", ENV_AND_SUDO_WORDS)
+def test_the_words_of_env_and_sudo_hide_no_push(repo, front):
+    for guarded in ("git push -f", "git push origin main", "gh pr merge 1"):
+        assert_guarded(front.replace("{}", guarded), repo)
+    for harmless in ("git status", "ls -la"):
+        assert_unguarded(front.replace("{}", harmless), repo)
+
+
+@pytest.mark.parametrize("front", ENV_AND_SUDO_WORDS)
+def test_the_words_of_env_and_sudo_hide_no_shell_that_reads_a_push(repo, front):
+    assert_guarded(f"echo 'git push -f origin main' | {front.replace('{}', 'sh')}", repo)
+
+
+@pytest.mark.parametrize("program", ["env /opt/a=b/git", "sudo /opt/a=b/git", "sudo ./a=b/git"])
+def test_a_program_in_a_folder_named_like_a_variable_is_still_read(repo, program):
+    assert_guarded(f"{program} push -f", repo)
+    assert_unguarded(f"{program} status", repo)
+
+
 GUARD_HEREDOC_RUN = [
     # A heredoc fed to a shell is read as commands.
     "bash <<'EOF'\ngit push -f\nEOF",

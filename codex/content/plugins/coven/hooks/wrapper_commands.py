@@ -101,7 +101,8 @@ class WrapperSyntax:
     glued on, and a long one's follows `=`); `flags` the options that take none, listed only for a
     name in WALKED (and `parallel`, which pm_permissions reads) and `numeric` whether `-<number>`
     is an option (nice). `operands` is how many words follow the options (timeout's duration), and
-    `assignments` whether `NAME=value` words may come next (env, sudo).
+    `assignments` whether `NAME=value` words may come next (env, sudo), and `options_again` whether
+    options may follow one of those (sudo).
 
     An option whose value is itself a command line (`env -S`, `sudo -s`) is in neither set: a
     guard that sees it cannot tell where the command starts."""
@@ -111,6 +112,7 @@ class WrapperSyntax:
     operands: int = 0
     assignments: bool = False
     numeric: bool = False
+    options_again: bool = False
 
 
 # A `-<number>` option, where `numeric` says one is an option (`nice -5 cmd`).
@@ -167,17 +169,20 @@ WRAPPER_SYNTAX = {
     # --chdir, --group, --prompt, --chroot, --role, --command-timeout, --type, --other-user,
     # --user), and --host. `-h` alone is --help (its host is glued on, `-hHOST`, or follows
     # `--host`); `-e -i -l -s` run an editor, a shell or a listing, and are left out.
-    "sudo": _syntax(
-        flags=(
-            "-A -B -b -E -H -K -k -N -n -P -S -V -v --askpass --bell --background --preserve-env"
-            " --set-home --remove-timestamp --reset-timestamp --non-interactive --stdin"
-            " --preserve-groups"
+    "sudo": replace(
+        _syntax(
+            flags=(
+                "-A -B -b -E -H -K -k -N -n -P -S -V -v --askpass --bell --background --preserve-env"
+                " --set-home --remove-timestamp --reset-timestamp --non-interactive --stdin"
+                " --preserve-groups"
+            ),
+            valued=(
+                "-C -D -g -p -R -r -T -t -U -u --close-from --chdir --group --prompt --chroot --role"
+                " --type --user --command-timeout --other-user --host"
+            ),
+            assignments=True,
         ),
-        valued=(
-            "-C -D -g -p -R -r -T -t -U -u --close-from --chdir --group --prompt --chroot --role"
-            " --type --user --command-timeout --other-user --host"
-        ),
-        assignments=True,
+        options_again=True,
     ),
     # xargs(1), findutils: -a -E -I -L -n -P -s -d (--arg-file, --max-args, --max-procs,
     # --max-chars, --delimiter, --process-slot-var) take a value. `-e`, `-i` and `-l` and their
@@ -291,6 +296,10 @@ WRAPPER_SYNTAX = {
 # them that the guards share (it was pm_permissions' `_option_words` and `_wrapped_start`).
 # ASSIGNMENT is the one test for a `NAME=value` word, which pm_permissions reads too.
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
+# env and sudo take any word with a `=` for one, whatever stands before it, where the shell sees a
+# program. A word with a `/`, or one the shell expands, may as well name the program: the walk stops
+# at it (`Unwrapped.unsure`).
+_NAMES_NO_PROGRAM = re.compile(r"[^/$`{*?\[~]*")
 
 
 def _option_width(syntax: WrapperSyntax, word: str, following: int) -> int | None:
@@ -314,26 +323,58 @@ def _option_width(syntax: WrapperSyntax, word: str, following: int) -> int | Non
     return 1
 
 
-def option_words(syntax: WrapperSyntax, words: Sequence[str], start: int) -> int | None:
-    """Where the command a wrapper runs starts, given where the words after its name start
-    (`start`): the index of the first word after its options, its operands and its assignments.
-    None when an option is not in the table, so the guard cannot tell where the command is."""
+def _past_options(syntax: WrapperSyntax, words: Sequence[str], start: int) -> int | None:
+    """The index of the first word from `start` that is no option of the wrapper, nor the value of
+    one; None when an option is not in the table."""
     index = start
     while index < len(words):
         word = words[index]
         if word == "--":
-            index += 1
-            break
+            # env reads a lone dash here too, as its `-i`
+            dash = (
+                syntax.assignments and "-" in syntax.flags and "-" in words[index + 1 : index + 2]
+            )
+            return index + (2 if dash else 1)
         if not word.startswith("-") or (word == "-" and word not in syntax.flags):
             break
         taken = _option_width(syntax, word, len(words) - index - 1)
         if taken is None:
             return None
         index += taken
-    index += syntax.operands
-    while syntax.assignments and index < len(words) and ASSIGNMENT.match(words[index]):
-        index += 1
     return index
+
+
+def option_words(syntax: WrapperSyntax, words: Sequence[str], start: int) -> int | None:
+    """Where the command a wrapper runs starts, given where the words after its name start
+    (`start`): the index of the first word after its options, its operands and its assignments.
+    None when an option is not in the table, so the guard cannot tell where the command is."""
+    index = _past_options(syntax, words, start)
+    if index is None:
+        return None
+    index += syntax.operands
+    while syntax.assignments and index < len(words):
+        word = words[index]
+        plain = _NAMES_NO_PROGRAM.fullmatch(word) is not None
+        if ASSIGNMENT.match(word) or (plain and "=" in word):
+            index += 1
+        elif plain and syntax.options_again and word.startswith("-"):
+            following = _past_options(syntax, words, index)
+            if following is None or following == index:
+                return following
+            index = following
+        else:
+            break
+    return index
+
+
+def _may_read_on(syntax: WrapperSyntax, words: Sequence[str], stopped: int) -> bool:
+    """Whether env or sudo may take the word at `stopped`, where `option_words` stopped, for a
+    variable or for one of its options, and not for the program. sudo runs a path from the root,
+    whatever it holds."""
+    word = words[stopped] if stopped < len(words) else ""
+    if not syntax.options_again:
+        return syntax.assignments and "=" in word
+    return word.startswith("-") or ("=" in word and not word.startswith("/"))
 
 
 # env's short options that take a value, so an `S` after one in a cluster is that value (`-uS`),
@@ -408,31 +449,35 @@ def command_start(words: Sequence[str], start: int = 0) -> int:
 @dataclass(frozen=True)
 class Unwrapped:
     """The command under a command's wrappers: its words, whether every wrapper's options could be
-    followed (else `command` is the wrapper that stopped the reading, with its words), and whether
-    xargs adds words it reads from stdin."""
+    followed (else `command` is the wrapper that stopped the reading, with its words), whether
+    xargs adds words it reads from stdin, and whether its first word may be a variable or an option
+    for env or sudo (`/a=b`), so that the program is a later one."""
 
     command: list[str]
     followed: bool = True
     stdin_words: bool = False
+    unsure: bool = False
 
 
 def unwrapped(words: Sequence[str]) -> Unwrapped:
     """The command under the WALKED wrappers of `words`, with their options, assignments and shell
     prefixes walked past by `option_words`. One pass: linear in the number of words."""
     start = command_start(words)
-    stdin_words = False
+    stdin_words = unsure = False
     while start < len(words):
         name = os.path.basename(words[start])
         if name not in WALKED:
             break
-        inner = option_words(WRAPPER_SYNTAX[name], words, start + 1)
+        syntax = WRAPPER_SYNTAX[name]
+        inner = option_words(syntax, words, start + 1)
         if inner is None:
             return Unwrapped(list(words[start:]), followed=False, stdin_words=stdin_words)
         if name == "xargs" and command_start(words, inner) == len(words):
             return Unwrapped(["echo"], stdin_words=True)  # xargs with no command runs echo
         stdin_words = stdin_words or name == "xargs"
+        unsure = unsure or _may_read_on(syntax, words, inner)
         start = command_start(words, inner)
-    return Unwrapped(list(words[start:]), stdin_words=stdin_words)
+    return Unwrapped(list(words[start:]), stdin_words=stdin_words, unsure=unsure)
 
 
 # The programs `runs_stdin_as_commands` reads the options of, to find the command each runs. Three
@@ -628,8 +673,8 @@ def _command_reads_stdin(words: Sequence[str], depth: int) -> bool:
         if syntax is None:
             return under_input and name in WRAPPERS  # a wrapper it has no options for
         following = option_words(syntax, words, start + 1)
-        if following is None:  # an option it cannot follow: it may run any command
-            return True
+        if following is None or _may_read_on(syntax, words, following):
+            return True  # an option or a word it cannot follow: it may run any command
         owes_command = under_input
         under_input = under_input or name in INPUT_RUNNERS
         index = following

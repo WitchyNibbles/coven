@@ -774,6 +774,28 @@ def test_valued_options_are_counted_for_each_command_of_a_line(world: World) -> 
     assert best_decision_time(world, line) < GUARD_TIMEOUT_SECONDS
 
 
+# What env and sudo read before the command they run, `{}` being the command.
+ENV_AND_SUDO_WORDS = [
+    "env -- - {}",
+    "env a.b=1 {}",
+    "env /a=b {}",
+    "sudo a.b=1 {}",
+    "sudo ./a=b {}",
+    "sudo A=1 -n {}",
+    "nice env -- - sudo A=1 -n {}",
+]
+
+
+@pytest.mark.parametrize("front", ENV_AND_SUDO_WORDS)
+def test_the_words_of_env_and_sudo_hide_no_shell_that_reads_a_pipe(
+    world: World, front: str
+) -> None:
+    for shell in ("sh", "bash -s", "sudo -s"):
+        command = f"echo x | {front.replace('{}', shell)}"
+        assert world.call("Bash", "command", command) is not None, command
+    assert world.call("Bash", "command", f"echo x | {front.replace('{}', 'cat')}") is None
+
+
 # A glued option cluster is read letter by letter, as the program reads it: in `sudo -nu x sh` the
 # `u` takes `x`, and `sh` is the command. The valued letter that takes the next word is also read
 # as a flag (a loose reading), so `x` is checked as the command too.

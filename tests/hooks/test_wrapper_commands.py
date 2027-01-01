@@ -413,6 +413,26 @@ NEW_NAMES = (
         ("sudo", ["sudo", "-u", "me", "ls"], 3),
         ("sudo", ["sudo", "-n", "A=1", "ls"], 3),
         ("sudo", ["sudo", "-h", "h", "ls"], None),  # an option the table does not list
+        # env reads a lone dash after the end of its options, and any word with a `=` as a variable
+        ("env", ["env", "--", "-", "ls"], 3),
+        ("env", ["env", "-i", "--", "-", "A=1", "ls"], 5),
+        ("env", ["env", "--", "ls", "-"], 2),
+        ("env", ["env", "a.b=1", "x y=1", "ls"], 3),
+        ("env", ["env", "--", "-x=1", "ls"], 3),
+        ("env", ["env", "a.b=1", "-n", "ls"], 2),  # no option of env's follows a variable
+        ("sudo", ["sudo", "a.b=1", "ls"], 2),
+        # sudo reads options again after a variable
+        ("sudo", ["sudo", "A=1", "-u", "me", "ls"], 4),
+        ("sudo", ["sudo", "a.b=1", "-n", "B=2", "--", "ls"], 5),
+        ("sudo", ["sudo", "A=1", "-Z", "ls"], None),
+        # a path or a word that expands may be the program: the walk stops at it
+        ("env", ["env", "/a=b", "ls"], 1),
+        ("env", ["env", "a.b=/x", "ls"], 1),
+        ("env", ["env", "$X=1", "ls"], 1),
+        ("sudo", ["sudo", "/a=b", "ls"], 1),
+        # no other wrapper takes a variable, nor a dash after the end of its options
+        ("nice", ["nice", "a.b=1", "ls"], 1),
+        ("nice", ["nice", "--", "-", "ls"], 2),
         ("nice", ["nice", "-n"], None),  # a valued option with no value
         ("nice", ["nice", "-x", "sh"], None),
         ("nice", ["nice", "--unknown", "sh"], None),
@@ -422,6 +442,26 @@ def test_the_walker_returns_where_the_command_starts(
     name: str, words: list[str], end: int | None
 ) -> None:
     assert table.option_words(table.WRAPPER_SYNTAX[name], words, 1) == end
+    assert table.option_words(table.WRAPPER_SYNTAX[name], tuple(words), 1) == end
+
+
+@pytest.mark.parametrize(
+    ("words", "unsure"),
+    [
+        (["env", "/a=b", "ls"], True),
+        (["env", "a.b=/x", "ls"], True),
+        (["nice", "env", "-i", "$X=1", "ls"], True),
+        (["sudo", "./a=b", "ls"], True),
+        (["sudo", "A=1", "-D/x", "ls"], True),
+        (["sudo", "A=1", "-u$X", "ls"], True),
+        (["sudo", "/a=b", "ls"], False),  # sudo runs it
+        (["nice", "/a=b", "ls"], False),
+        (["env", "A=1", "ls", "/a=b"], False),
+        (["/a=b", "ls"], False),
+    ],
+)
+def test_the_walk_says_when_the_program_may_be_a_later_word(words: list[str], unsure: bool) -> None:
+    assert table.unwrapped(words).unsure is unsure
 
 
 @pytest.mark.parametrize("name", sorted(table.WRAPPER_SYNTAX))
@@ -603,6 +643,10 @@ READS_STDIN = [
     ["sh", "-c", "exec 'sh"],
     ["su", "-c", "'ls"],
     ["sh", "-c", "env -S 'x y' ls"],  # an option the table cannot follow
+    ["sh", "-c", "env -- - sh"],
+    ["sh", "-c", "env a.b=1 sh"],
+    ["sh", "-c", "sudo A=1 -n sh"],
+    ["sh", "-c", "env /a=b sh"],  # a variable for env: the program is a later word
     # An empty word where the command is due cannot be read as a program (final fix 1).
     ["sh", "-c", "nice ''"],
     ["sh", "-c", "''"],
@@ -822,6 +866,9 @@ READS_NO_STDIN = [
     # A `-c` string that runs no shell keeps its verdict (hole 1, Review Focus 1).
     ["sh", "-c", "cat"],
     ["sh", "-c", "ls; cat"],
+    ["sh", "-c", "env -- - ls"],
+    ["sh", "-c", "env a.b=1 ls"],
+    ["sh", "-c", "sudo A=1 -n ls"],
     ["sh", "-c", "echo sh"],
     ["sh", "-c", "--", "ls"],
     ["sh", "-c", "-x", "ls"],
