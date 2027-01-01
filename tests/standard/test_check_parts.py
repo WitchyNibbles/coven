@@ -2,13 +2,15 @@
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
 
 import pytest
-from support import REPO, load_module
+from support import CHECK_MODULES, CORE, REPO, TEST_CORE, commit_all, git, load_module, receipt
 
 CHECK_PARTS = REPO / "standard/check_parts.py"
 PLAIN_ID = "tests/test_core.py::test_add"
@@ -276,3 +278,238 @@ def test_a_project_missing_from_every_part_is_named(check_parts, tmp_path):
         "part 1: did not run the tests of project tools",
         "part 2: did not run the tests of project tools",
     ]
+
+
+# --- check.py part ----------------------------------------------------------------
+
+# Notes the id of each test that runs in the file RAN names.
+NOTE_IDS = (
+    "import os\n\nimport pytest\n\n\n"
+    "@pytest.fixture(autouse=True)\n"
+    "def note_id(request):\n"
+    '    with open(os.environ["RAN"], "a", encoding="utf-8") as ran:\n'
+    '        ran.write(request.node.nodeid + "\\n")\n'
+)
+MANY = (
+    "import pytest\n\n\n"
+    '@pytest.mark.parametrize("n", range(8))\n'
+    "def test_n(n):\n    assert n >= 0\n"
+)
+FIELD = re.compile(r"(\w+)=(\S+)")
+
+
+def fields(out: subprocess.CompletedProcess[str]) -> dict[str, str]:
+    return dict(FIELD.findall(receipt(out)))
+
+
+@pytest.fixture
+def many(py_project: Path) -> Path:
+    """The green project with nine tests, some in each of two parts."""
+    (py_project / "tests/test_many.py").write_text(MANY)
+    commit_all(py_project)
+    return py_project
+
+
+def name_in(check_parts: ModuleType, part: int, file: str = "tests/test_core.py") -> str:
+    """A test function's name whose id in `file` belongs to `part` of 2."""
+    names = (f"test_case_{n}" for n in range(100))
+    return next(name for name in names if check_parts.part_of(f"{file}::{name}", 2) == part)
+
+
+def test_the_parts_run_every_test_once(run_check, many, tmp_path):
+    (many / "tests/conftest.py").write_text(NOTE_IDS)
+    commit_all(many)
+    listed = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q"],
+        cwd=many,
+        env={**os.environ, "PYTHONPATH": "src"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    collected = [line for line in listed.stdout.splitlines() if "::" in line]
+    ran = []
+    for part in ("1", "2"):
+        log = tmp_path / f"ran-{part}"
+        run = run_check(
+            many, "part", f"{part}/2", "--out", str(tmp_path / part), env={"RAN": str(log)}
+        )
+        assert run.returncode == 0, run.stdout
+        ran += log.read_text().splitlines()
+        assert fields(run)["tests"] == str(len(log.read_text().splitlines()))
+    assert len(collected) == 9
+    assert sorted(ran) == sorted(collected)
+
+
+def test_the_receipt_of_a_part(run_check, many, tmp_path):
+    out = run_check(many, "part", "1/2", "--out", str(tmp_path / "out"))
+    sha = git(many, "rev-parse", "--short=7", "HEAD").strip()
+    assert re.fullmatch(
+        rf"CHECK part exit=0 sha={sha} dirty=no part=1/2 tests=[1-8] of=9 runner=override",
+        receipt(out),
+    )
+
+
+def test_a_part_leaves_its_record_and_visible_coverage_data(run_check, many, tmp_path):
+    (many / "notes.txt").write_text("")
+    run_check(many, "part", "2/2", "--out", str(tmp_path / "out"))
+    data = json.loads((tmp_path / "out/part-2.json").read_text())
+    assert data["sha"] == git(many, "rev-parse", "HEAD").strip()
+    assert (data["dirty"], data["runner"], data["part"], data["parts"]) == (True, "override", 2, 2)
+    assert sorted(path.name for path in (tmp_path / "out").iterdir()) == [
+        "part-2-0.coverage",
+        "part-2.json",
+    ]
+
+
+def test_a_part_runs_nothing_but_tests(run_check, many, tmp_path):
+    (many / "src/pkg/core.py").write_text(CORE + "\n\ndef bad(x, y=[]):\n  return y\n")
+    out = run_check(many, "part", "1/2", "--out", str(tmp_path / "out"))
+    assert out.returncode == 0, out.stdout
+
+
+def test_a_failing_test_fails_its_part_and_leaves_no_record(run_check, check_parts, many, tmp_path):
+    name = name_in(check_parts, 2)
+    (many / "tests/test_core.py").write_text(
+        TEST_CORE.replace("test_add", name).replace("== 3", "== 4")
+    )
+    commit_all(many)
+    bad = run_check(many, "part", "2/2", "--out", str(tmp_path / "bad"))
+    assert bad.returncode == 1
+    assert f"FAILED tests/test_core.py::{name}" in bad.stdout
+    assert fields(bad)["tests"] == "fail"
+    assert list((tmp_path / "bad").iterdir()) == []
+    assert run_check(many, "part", "1/2", "--out", str(tmp_path / "good")).returncode == 0
+
+
+def test_a_part_whose_tests_all_skip_ran_none(run_check, py_project, check_parts, tmp_path):
+    here, other = name_in(check_parts, 1), name_in(check_parts, 2)
+    (py_project / "tests/test_core.py").write_text(
+        f'import pytest\n\n\ndef {here}():\n    pytest.skip("no")\n\n\ndef {other}():\n    pass\n'
+    )
+    commit_all(py_project)
+    out = run_check(py_project, "part", "1/2", "--out", str(tmp_path / "out"))
+    assert out.returncode == 1
+    assert "tests: part 1/2 ran no test" in out.stdout
+    assert " tests=0 of=2 " in receipt(out)
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_a_part_that_keeps_no_test_at_all_fails(run_check, check_parts, py_project, tmp_path):
+    (py_project / "tests/test_core.py").write_text(
+        TEST_CORE.replace("test_add", name_in(check_parts, 1))
+    )
+    commit_all(py_project)
+    out = run_check(py_project, "part", "2/2", "--out", str(tmp_path / "out"))
+    assert out.returncode == 1
+    assert "tests: part 2/2 ran no test" in out.stdout
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_a_project_without_tests_fails_its_part(run_check, py_project, tmp_path):
+    (py_project / "tests/test_core.py").write_text("")
+    commit_all(py_project)
+    out = run_check(py_project, "part", "1/2", "--out", str(tmp_path / "out"))
+    assert out.returncode == 1
+    assert " tests=fail of=0 " in receipt(out)
+
+
+REPEATS = (
+    "import copy\n\n\n"
+    "def pytest_collection_modifyitems(items):\n    items.append(copy.copy(items[0]))\n"
+)
+
+
+def test_two_tests_with_one_id_fail_the_part(run_check, check_parts, many, tmp_path):
+    (many / "tests/conftest.py").write_text(REPEATS)
+    commit_all(many)
+    outs = [
+        run_check(many, "part", f"{part}/2", "--out", str(tmp_path / str(part))) for part in (1, 2)
+    ]
+    assert [out.returncode for out in outs] == [1, 1]
+    for out in outs:
+        assert "tests: two tests have the id 'tests/test_core.py::test_add'" in out.stdout
+
+
+DESELECTS = "def pytest_collection_modifyitems(items):\n    del items[0]\n"
+
+
+def test_the_split_comes_after_the_projects_own_choice(run_check, many, tmp_path):
+    # A worker loads the project's conftest.py before the plugin, the controller after it.
+    (many / "tests/conftest.py").write_text(DESELECTS)
+    commit_all(many)
+    out = run_check(many, "part", "1/2", "--out", str(tmp_path / "out"))
+    assert out.returncode == 0, out.stdout
+    assert fields(out)["of"] == "8"
+
+
+PARTS_RULE = "a part is K/N, with N from 2 and K from 1 to N"
+
+
+@pytest.mark.parametrize("text", ["0/4", "5/4", "2", "1/1"])
+def test_a_bad_part_is_a_setup_error(run_check, py_project, tmp_path, text):
+    out = run_check(py_project, "part", text, "--out", str(tmp_path / "out"))
+    assert out.returncode == 2
+    sha = git(py_project, "rev-parse", "--short=7", "HEAD").strip()
+    assert receipt(out) == f'CHECK part exit=2 sha={sha} dirty=no error="{PARTS_RULE}"'
+
+
+def test_a_folder_that_holds_a_record_is_a_setup_error(run_check, py_project, tmp_path):
+    (tmp_path / "part-3.json").write_text("{}")
+    out = run_check(py_project, "part", "1/2", "--out", str(tmp_path))
+    assert out.returncode == 2
+    assert receipt(out).endswith('error="--out holds the record of a part already"')
+
+
+def test_a_folder_that_cannot_be_made_is_a_setup_error(run_check, py_project, tmp_path):
+    (tmp_path / "file").write_text("")
+    out = run_check(py_project, "part", "1/2", "--out", str(tmp_path / "file/out"))
+    assert out.returncode == 2
+    assert receipt(out).endswith('error="--out cannot be made (NotADirectoryError)"')
+
+
+def test_a_part_needs_a_python_project(run_check, git_repo, tmp_path):
+    out = run_check(git_repo, "part", "1/2", "--out", str(tmp_path / "out"))
+    assert out.returncode == 2
+    assert receipt(out).endswith('error="no Python project found: there are no tests to split"')
+
+
+def test_a_part_needs_a_commit(run_check, tmp_path):
+    repo = tmp_path / "new"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "pyproject.toml").write_text("")
+    (repo / "uv.lock").write_text("")
+    out = run_check(repo, "part", "1/2", "--out", str(tmp_path / "out"))
+    assert out.returncode == 2
+    assert receipt(out) == (
+        'CHECK part exit=2 sha=none dirty=yes error="a part needs a commit to name in its record"'
+    )
+
+
+def install_standard(repo: Path) -> Path:
+    """The repo's `.coven/` as `coven project` installs it, committed; returns its check.py."""
+    for name in CHECK_MODULES:
+        shutil.copy(REPO / "standard" / name, repo / ".coven" / name)
+    for folder, name in (("typescript", "eslint.config.mjs"), ("typescript", "tsconfig.base.json")):
+        shutil.copy(REPO / "standard" / folder / name, repo / ".coven" / name)
+    commit_all(repo)
+    return repo / ".coven/check.py"
+
+
+def test_without_check_parts_a_part_is_a_setup_error(run_check, py_project, tmp_path):
+    check = install_standard(py_project)
+    (py_project / ".coven/check_parts.py").unlink()
+    out = run_check(py_project, "part", "1/2", "--out", str(tmp_path / "out"), check=check)
+    assert out.returncode == 2
+    assert "Traceback" not in out.stderr
+    assert receipt(out).endswith('error=".coven/check_parts.py is missing (re-run coven project)"')
+
+
+def test_a_check_parts_from_another_version_is_a_setup_error(run_check, py_project, tmp_path):
+    check = install_standard(py_project)
+    (py_project / ".coven/check_parts.py").write_text("STANDARD_VERSION = 99\n")
+    out = run_check(py_project, "part", "1/2", "--out", str(tmp_path / "out"), check=check)
+    assert out.returncode == 2
+    assert ".coven/check_parts.py: " in receipt(out)
+    assert receipt(out).endswith('re-run coven project"')

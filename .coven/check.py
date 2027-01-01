@@ -22,7 +22,8 @@ MINIMUM_PYTHON = (3, 11)
 # module uses from another is added, removed, or changes meaning or signature.
 STANDARD_VERSION = 8
 # The siblings loaded when the check starts, in dependency order. check_ts.py loads only when a
-# TypeScript project needs it, and check_mod.py (which builds on it) only when a mod does.
+# TypeScript project needs it, check_mod.py (which builds on it) only when a mod does, and
+# check_parts.py only when the tests are split into parts.
 EAGER = ("check_stages", "check_repo", "check_python")
 SIBLING_PREFIX = "coven_"
 # What loading a broken or stale sibling raises, its module code included. Anything else is a bug
@@ -136,6 +137,7 @@ def _load_eager() -> tuple[dict[str, ModuleType], str | None]:
 _EAGER, LOAD_PROBLEM = _load_eager()
 
 if TYPE_CHECKING:
+    import check_parts
     import check_python
     import check_repo
     import check_stages
@@ -147,6 +149,10 @@ else:
 
 def _yes_no(value: bool) -> str:
     return "yes" if value else "no"
+
+
+def _receipt_head(mode: str, code: int, sha: str | None, dirty: bool) -> str:
+    return f"CHECK {mode} exit={code} sha={sha or 'none'} dirty={_yes_no(dirty)}"
 
 
 @dataclass
@@ -175,8 +181,7 @@ class Receipt:
         return cls(mode, 2, sha, dirty, error=error)
 
     def line(self) -> str:
-        sha = self.sha or "none"
-        head = f"CHECK {self.mode} exit={self.exit} sha={sha} dirty={_yes_no(self.dirty)}"
+        head = _receipt_head(self.mode, self.exit, self.sha, self.dirty)
         if self.error is not None:
             return f'{head} error="{self.error}"'
         return (
@@ -184,6 +189,25 @@ class Receipt:
             f"suppressions={self.suppressions} skipped={self.skipped} format={self.format} "
             f"lint={self.lint} types={self.types} tests={self.tests} coverage={self.coverage} "
             f"base={self.base} runner={self.runner}"
+        )
+
+
+@dataclass
+class PartReceipt:
+    """The receipt of one part of the tests: it has no field that only a full check can fill."""
+
+    exit: int
+    sha: str | None
+    dirty: bool
+    split: check_parts.Split
+    tests: str  # how many passed, over all the projects
+    of: str  # how many the projects have
+    runner: str
+
+    def line(self) -> str:
+        return (
+            f"{_receipt_head('part', self.exit, self.sha, self.dirty)} part={self.split} "
+            f"tests={self.tests} of={self.of} runner={self.runner}"
         )
 
 
@@ -198,9 +222,12 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
         default=None,
         help="ref to diff against (default: where HEAD left the default branch)",
     )
+    part = modes.add_parser("part", help="one part of the Python tests of a full check")
+    part.add_argument("split", metavar="K/N", help="which part (from 1), of how many (from 2)")
+    part.add_argument("--out", required=True, metavar="DIR", help="where to leave the record")
     modes.add_parser("install", help="install every project's locked dependencies")
     args, extra = parser.parse_known_args(argv)
-    if args.mode in ("full", "install") and extra:
+    if args.mode in ("full", "part", "install") and extra:
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
     if args.mode == "fast":
         args.paths = [*args.paths, *extra]  # options among them are refused with a receipt
@@ -464,6 +491,29 @@ def _check_mod_problem(projects: list[check_repo.Project]) -> str | None:
     return problem
 
 
+CHECK_PARTS = "check_parts.py"
+
+
+@functools.cache
+def load_parts() -> ModuleType:
+    """The module of the tests' parts that sits next to this script (loaded once, see `_load`).
+
+    Raises FileNotFoundError when `.coven/` has check.py without it.
+    """
+    return _load("check_parts", needs=("parse_split", "read_joined"))
+
+
+def _check_parts_problem() -> str | None:
+    """Why check_parts.py cannot be used."""
+    try:
+        load_parts()
+    except FileNotFoundError:
+        return f"{check_repo.STANDARD_DIR}/{CHECK_PARTS} is missing (re-run coven project)"
+    except LOAD_ERRORS as error:
+        return _load_problem("check_parts", error)
+    return None
+
+
 def _missing_ts_stages(
     project: check_repo.Project, projects: list[check_repo.Project]
 ) -> check_stages.Stages:
@@ -576,6 +626,121 @@ def _run_stages(
     )
 
 
+PARTS_RULE = "a part is K/N, with N from 2 and K from 1 to N"
+NO_PYTHON_PROJECT = "no Python project found: there are no tests to split"
+
+
+def _out_problem(out: Path) -> str | None:
+    """Make the folder of the part's record; why it cannot be used, or None."""
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        return f"--out cannot be made ({type(error).__name__})"
+    if any(out.glob(load_parts().RECORD_GLOB)):
+        return "--out holds the record of a part already"
+    return None
+
+
+def _part_problem(
+    repo: Path, cwd: Path, python: list[check_repo.Project], args: argparse.Namespace
+) -> str | None:
+    """Why this part of the tests cannot run here; `args.out` is an empty folder when it can."""
+    problem = _python_version_error() or _check_parts_problem()
+    if problem is None and load_parts().parse_split(args.split) is None:
+        problem = PARTS_RULE
+    if problem is None and not python:
+        problem = NO_PYTHON_PROJECT
+    if problem is None and _full_sha(repo) is None:
+        problem = "a part needs a commit to name in its record"
+    return problem or _setup_problem(repo, cwd, python, args) or _out_problem(cwd / args.out)
+
+
+def _full_sha(repo: Path) -> str | None:
+    head = check_repo.git(repo, "rev-parse", "HEAD")
+    return head.stdout.strip() if head.returncode == 0 else None
+
+
+def _project_part(
+    project: check_repo.Project, split: check_parts.Split, index: int, tmp: Path
+) -> tuple[check_parts.Collected | None, check_parts.ProjectPart | None]:
+    """Run the project's tests of this part: what it collected, and its entry in the record.
+
+    The entry is None when the run failed. Its coverage data is then in the folder `tmp`, under
+    the name the entry gives.
+    """
+    parts = load_parts()
+    work = tmp / f"work-{index}"
+    work.mkdir()
+    notes = work / "collected"
+    env = parts.plugin_env(work / "plugin")
+    ran = check_python.part_tests(project, parts.plugin_args(split, notes), env, work)
+    if ran is None:
+        return None, None
+    collected = None
+    try:
+        collected = parts.read_collected(notes)
+    except ValueError as error:
+        print(f"tests: {error}")
+    passed = check_python.part_passed(*ran, collected)
+    if passed is None or collected is None:
+        return collected, None
+    data = check_python.part_data(work)
+    name = parts.data_name(split, index) if data.is_file() else None
+    if name is not None:
+        shutil.move(data, tmp / name)
+    return collected, parts.ProjectPart(
+        collected.total, collected.digest, collected.kept, passed, name
+    )
+
+
+def _leave_record(record: check_parts.Record, tmp: Path, out: Path) -> None:
+    """Put the part's coverage data and then its record into `out`."""
+    for entry in record.projects.values():
+        if entry.data is not None:
+            shutil.copyfile(tmp / entry.data, out / entry.data)
+    load_parts().write_record(out, record)
+
+
+def _run_part(
+    repo: Path,
+    python: list[check_repo.Project],
+    split: check_parts.Split,
+    out: Path,
+    state: check_repo.GitState,
+) -> PartReceipt:
+    """Run one part of every Python project's tests; leave its record in `out` if all passed."""
+    sha = _full_sha(repo) or ""  # before the tests, which could commit
+    runner = "override" if check_stages.runner_override() else "uv"
+    entries: dict[str, check_parts.ProjectPart] = {}
+    totals: list[int | None] = []
+    with tempfile.TemporaryDirectory(prefix="coven-check-") as tmp:
+        for index, project in enumerate(python):
+            where = check_repo.where(repo, project)
+            if len(python) > 1:
+                print(f"=== {where} ({project.kind}) ===")
+            collected, entry = _project_part(project, split, index, Path(tmp))
+            totals.append(None if collected is None else collected.total)
+            if entry is not None:
+                entries[where] = entry
+        green = len(entries) == len(python)
+        passed = sum(entry.passed for entry in entries.values())
+        if green and not passed:
+            print(f"tests: part {split} ran no test")
+        elif green:
+            record = load_parts().Record(sha, state.dirty, runner, split.part, split.parts, entries)
+            _leave_record(record, Path(tmp), out)
+    known = [total for total in totals if total is not None]
+    return PartReceipt(
+        exit=0 if green and passed else 1,
+        sha=state.sha,
+        dirty=state.dirty,
+        split=split,
+        tests=str(passed) if green else "fail",
+        of=str(sum(known)) if len(known) == len(python) else "fail",
+        runner=runner,
+    )
+
+
 def _install_commands(
     repo: Path, projects: list[check_repo.Project]
 ) -> tuple[list[tuple[check_repo.Project, list[str]]], str | None]:
@@ -647,7 +812,7 @@ def install(cwd: Path) -> int:
     return 1 if failed else 0
 
 
-def _receipt_for(cwd: Path, args: argparse.Namespace) -> Receipt:
+def _receipt_for(cwd: Path, args: argparse.Namespace) -> Receipt | PartReceipt:
     """Run the requested checks: their receipt, or the setup error that kept them from running."""
     found = _repo_root(cwd, args.mode)
     if isinstance(found, Receipt):
@@ -655,9 +820,16 @@ def _receipt_for(cwd: Path, args: argparse.Namespace) -> Receipt:
     # Read before any stage: the tools write caches that flip `dirty`.
     state = check_repo.git_state(found)
     projects = check_repo.discover(found)
-    problem = _setup_problem(found, cwd, projects, args)
+    python = [project for project in projects if project.kind == "python"]
+    if args.mode == "part":
+        problem = _part_problem(found, cwd, python, args)
+    else:
+        problem = _setup_problem(found, cwd, projects, args)
     if problem:
         return Receipt.setup_error(args.mode, state.sha, state.dirty, problem)
+    if args.mode == "part":
+        split = load_parts().parse_split(args.split)
+        return _run_part(found, python, split, cwd / args.out, state)
     return _run_stages(found, cwd, projects, args, state)
 
 
@@ -704,7 +876,7 @@ def main(argv: list[str] | None = None) -> int:
     except check_repo.GitStopped as error:
         # A git call that did not finish says nothing: no receipt may be built on its silence.
         return _refuse(args.mode, str(error))
-    if receipt.skipped:
+    if isinstance(receipt, Receipt) and receipt.skipped:
         print(f"note: {receipt.skipped} vendored/generated files skipped (.gitattributes)")
     if check_stages.runner_override():
         print(

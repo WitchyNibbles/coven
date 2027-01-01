@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 from xml.parsers import expat
 
 if TYPE_CHECKING:
+    import check_parts
     import check_repo
     import check_stages
 else:
@@ -666,6 +667,8 @@ NO_TESTS_RAN = "no tests ran"
 XDIST = "pytest-xdist"
 XDIST_MISSING = re.compile(r"(?:unrecognized arguments|no such option): -n\b")
 PYTEST_NOTHING_COLLECTED = 5
+# What the summary of a run can hold when no test passed and none failed.
+NONE_PASSED = re.compile(r"\b\d+ (?:skipped|xfailed)\b")
 
 
 def _show_failed_tests(output: str) -> None:
@@ -861,6 +864,36 @@ def _coverage_args(root: Path, work: Path, xml: Path) -> list[str] | None:
     ]
 
 
+# First, so that a missing pytest-xdist reports "-n" as the first unrecognized argument.
+IN_PARALLEL = ("-q", "-n", "auto")
+COVERAGE_DATA = ".coverage"
+NO_PASSING_TEST = "tests: no tests ran (full mode needs at least one passing test)"
+
+
+def _run_pytest(
+    root: Path, args: list[str], work: Path, env: dict[str, str] | None = None
+) -> tuple[int, str]:
+    """Run pytest with its coverage data in the folder `work`: the exit code and the output."""
+    return check_stages.run_tool(
+        root,
+        "pytest",
+        *args,
+        stage="tests",
+        extra_env={**(env or {}), "COVERAGE_FILE": str(work / COVERAGE_DATA)},
+    )
+
+
+def _passed(code: int, output: str) -> int | None:
+    """How many tests a pytest run says passed; None when it failed or does not say."""
+    if code != 0:
+        return None
+    counts = PASSED.findall(output)
+    if not counts and NO_TESTS_RAN not in output:
+        print("tests: pytest exited 0 without a pass summary")
+        return None
+    return int(counts[-1]) if counts else 0
+
+
 def _tests_stage(
     project: check_repo.Project, mode: str, paths: list[str], xml: Path
 ) -> tuple[str, bool]:
@@ -872,27 +905,53 @@ def _tests_stage(
         coverage_args = _coverage_args(root, xml.parent, xml)
         if coverage_args is None:
             return "fail", False
-        # First, so that a missing pytest-xdist reports "-n" as the first unrecognized argument.
-        args = ["-q", "-n", "auto", *paths, *coverage_args]
-    code, output = check_stages.run_tool(
-        root,
-        "pytest",
-        *args,
-        stage="tests",
-        extra_env={"COVERAGE_FILE": str(xml.parent / ".coverage")},
-    )
+        args = [*IN_PARALLEL, *paths, *coverage_args]
+    code, output = _run_pytest(root, args, xml.parent)
     if code == PYTEST_NOTHING_COLLECTED and mode == "fast":
         return "0", True
-    counts = PASSED.findall(output)
-    passed = counts[-1] if counts else "0"
-    if code == 0 and not counts and NO_TESTS_RAN not in output:
-        print("tests: pytest exited 0 without a pass summary")
-    elif code == 0 and mode == "full" and passed == "0":
-        print("tests: no tests ran (full mode needs at least one passing test)")
-    elif code == 0:
-        return passed, True
+    passed = _passed(code, output)
+    if code == 0 and mode == "full" and passed == 0:
+        print(NO_PASSING_TEST)
+    elif passed is not None:
+        return str(passed), True
     _show_test_failure(output)
     return "fail", False
+
+
+def part_tests(
+    project: check_repo.Project, args: list[str], env: dict[str, str], work: Path
+) -> tuple[int, str] | None:
+    """Run one part of the project's tests as full mode runs them all: the exit code and output.
+
+    `args` and `env` bring in the plugin that keeps the part. The coverage data goes to
+    `part_data(work)`. None (after saying why) when the coverage settings cannot be used.
+    """
+    coverage_args = _coverage_args(project.root, work, work / "coverage.xml")
+    if coverage_args is None:
+        return None
+    return _run_pytest(project.root, [*IN_PARALLEL, *coverage_args, *args], work, env)
+
+
+def part_data(work: Path) -> Path:
+    """Where a pytest run with this work folder leaves its coverage data."""
+    return work / COVERAGE_DATA
+
+
+def part_passed(code: int, output: str, collected: check_parts.Collected | None) -> int | None:
+    """How many tests passed in a part of a project; None (after saying why) when it failed.
+
+    A part may hold none of the project's tests, or only ones that skip: what counts is that the
+    project has tests, and the join wants one that passed.
+    """
+    if collected is not None and collected.total:
+        if code == PYTEST_NOTHING_COLLECTED and not collected.kept:
+            return 0
+        if code == 0 and not PASSED.search(output) and NONE_PASSED.search(output):
+            return 0
+    passed = _passed(code, output)
+    if passed is None:
+        _show_test_failure(output)
+    return passed
 
 
 def _has_code(path: Path) -> bool:
