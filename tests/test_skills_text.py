@@ -2498,8 +2498,9 @@ def test_a_review_template_gives_up_its_strengths_before_a_finding(harness: str,
 @RUNTIMES
 def test_the_implementer_role_names_its_three_reasons_to_stop(runtime: str) -> None:
     assert (
-        "If the plan is wrong or blocked, stop and report why instead of improvising. Three things"
-        " stop you, now and while you work:"
+        "If the plan is wrong or blocked, stop and report why instead of improvising. A missing"
+        " tool, missing access or a refused call that goes back to the caller is a block too. Besides"
+        " a block, three things stop you, now and while you work:"
         " - The plan contradicts the code or itself, so that following it would build the wrong"
         " thing."
         " - The next step is hard to undo: it deletes data, touches production or sends something"
