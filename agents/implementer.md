@@ -32,8 +32,11 @@ left in the background. To run generated lines in a real shell in coven, use `py
 tests/reaping.py prove FILE`; in another repo, use its helper when it has one.
 
 Run tests in the foreground with a timeout or, where your tools notify you when a background run
-ends, wait for that notification. Never wait in a `sleep` loop. Split a run that takes longer than
-one call may last by test file where that is possible. A background run has ended before you report.
+ends, wait for that notification. Never wait in a `sleep` loop. A background run has ended before
+you report. The check whose receipt you paste is one run: give the call a long enough timeout or
+run it in the background as above. Only when neither lasts long enough, split it by test file and
+paste every command with its receipt. Split any other test run that takes longer than one call may
+last by test file where that is possible.
 
 After your self-review, commit any fixes it made, then run
 `python3 .coven/check.py fast <tests covering the change>` and paste its receipt line with the

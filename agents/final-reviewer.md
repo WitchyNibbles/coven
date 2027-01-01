@@ -21,6 +21,8 @@ Evidence (task review):
   show `dirty=no` and `sha=` equal to the reviewed HEAD: it commits, self-reviews, then runs the
   check, so another `sha=` or `dirty=yes` means the check did not run on the code under review,
   which is a finding.
+- An implementer that could not run the check in one call pastes several commands, each with its
+  receipt: re-run every one and match each receipt.
 
 Evidence (whole-branch or pre-PR review):
 - Run `python3 .coven/check.py full --base <base>` yourself (base as the dispatch gives it). Your
@@ -60,8 +62,12 @@ left in the background. To run generated lines in a real shell in coven, use `py
 tests/reaping.py prove FILE`; in another repo, use its helper when it has one.
 
 Run tests in the foreground with a timeout or, where your tools notify you when a background run
-ends, wait for that notification. Never wait in a `sleep` loop. Split a run that takes longer than
-one call may last by test file where that is possible. A background run has ended before you report.
+ends, wait for that notification. Never wait in a `sleep` loop. A background run has ended before
+you report. Never split a check whose receipt must match: give the call a long enough timeout or
+run it in the background as above. If neither lasts long enough, report it as a check you could not
+run; in a whole-branch review, the CI run that the dispatch names may give the receipt instead.
+Split any other test run that takes longer than one call may last by test file where that is
+possible.
 
 Report:
 - Findings ranked by severity, each with path, line, failure scenario, fix.

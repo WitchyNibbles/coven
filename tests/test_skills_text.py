@@ -2421,10 +2421,39 @@ def test_a_role_that_runs_tests_never_waits_in_a_sleep_loop(runtime: str, role: 
     assert (
         "in another repo, use its helper when it has one. Run tests in the foreground with a"
         " timeout or, where your tools notify you when a background run ends, wait for that"
-        " notification. Never wait in a `sleep` loop. Split a run that takes longer than one call"
-        " may last by test file where that is possible. A background run has ended before you"
-        " report."
+        " notification. Never wait in a `sleep` loop. A background run has ended before you report."
     ) in role_text(runtime, role)
+
+
+SPLIT_OTHER_RUNS = (
+    "Split any other test run that takes longer than one call may last by test file where that is"
+    " possible."
+)
+
+
+@RUNTIMES
+@REVIEWERS
+def test_a_reviewer_never_splits_a_check_whose_receipt_must_match(runtime: str, role: str) -> None:
+    text = role_text(runtime, role)
+    assert (
+        "Never split a check whose receipt must match: give the call a long enough timeout or run it"
+        " in the background as above. If neither lasts long enough, report it as a check you could"
+        " not run; in a whole-branch review, the CI run that the dispatch names may give the receipt"
+        f" instead. {SPLIT_OTHER_RUNS}"
+    ) in text
+    assert (
+        "- An implementer that could not run the check in one call pastes several commands, each"
+        " with its receipt: re-run every one and match each receipt."
+    ) in text.split("Evidence (task review):")[1].split("Evidence (whole-branch")[0]
+
+
+@RUNTIMES
+def test_the_implementers_check_is_one_run_or_a_receipt_for_every_part(runtime: str) -> None:
+    assert (
+        "The check whose receipt you paste is one run: give the call a long enough timeout or run it"
+        " in the background as above. Only when neither lasts long enough, split it by test file and"
+        f" paste every command with its receipt. {SPLIT_OTHER_RUNS}"
+    ) in role_text(runtime, "implementer")
 
 
 @RUNTIMES
@@ -2514,3 +2543,13 @@ def test_a_report_may_hold_a_check_that_could_not_run(harness: str, name: str) -
         "Every line is a verdict, a finding with file:line, or a check you ran or could not run —"
         " no preamble, no process narration"
     ) in flat(REVIEW_TEMPLATES[name][harness] / name)
+
+
+@HARNESSES
+@pytest.mark.parametrize("name", ["task-reviewer-prompt.md", "re-review-prompt.md"])
+def test_a_review_template_matches_every_receipt_of_a_split_check(harness: str, name: str) -> None:
+    path = REVIEW_TEMPLATES[name][harness] / name
+    assert (
+        "A check that was split has several commands, each with its receipt: run every one and match"
+        " each receipt. Your receipt must show"
+    ) in flat(path)
