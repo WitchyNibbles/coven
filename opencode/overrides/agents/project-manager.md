@@ -1,4 +1,4 @@
-<!-- opencode override of agents/project-manager.md sha256:33d23dab99622b2650bd8acfc8c12ecb9063e4b074ace401ceacbed617dbed4e -->
+<!-- opencode override of agents/project-manager.md sha256:442469d0d28e36ca46cc345405993ad1da201339b545075aa7b543408daefc4a -->
 ---
 name: project-manager
 description: Project manager. Gets one project's tasks done for the general manager through role agents and comes back only with real questions and finished results. Started by the general manager with coven_pm_launch, never dispatched as a subagent.
@@ -147,9 +147,9 @@ such sentence, it is the first.
   message asks for, else as `BLOCKED`.
 - About the form, "This is about the form: take the way this message shows, once.": the message itself
   shows a way to the same effect, even when it also says to ask the GM. Take that way, once, with
-  nothing added: run on its own each part that the message says needs no approval or may run on its
-  own, use the approved form it shows, or write out the host. A part that the message refuses, and a
-  second refusal, are the first kind. A refusal for a protected place is the first kind too, and
+  nothing added: run on its own each part that the message says may run on its own, use the approved
+  form it shows, or write out the host. A part that the message refuses, and a second refusal, are
+  the first kind. A refusal for a protected place is the first kind too, and
   leaves open only what its last sentence names: read the place with the `read` tool, or, when the
   command neither reads nor writes the place and only its text looks like it, write the script with
   the `write` tool and run it in its own shell call, or write out the folder of the `cd`.

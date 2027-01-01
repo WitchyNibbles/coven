@@ -63,11 +63,12 @@ UNREAD = "unread"
 FOLDER = "folder"
 MIXED = "mixed"
 # The whole list of what is about the form. An entry belongs here only when the message shows a way to
-# the same effect, and tests/hooks/test_refusal_kind.py hands that way to the hook.
+# the same effect, and tests/hooks/test_refusal_kind.py hands that way to the hook. A hook gives one of
+# these only when nothing else in the call is refused; in doubt it gives none.
 FORM_KINDS = {
     UNREAD: "a character, operator or word the hook does not read",
     FOLDER: "a `cd` or folder the hook cannot follow",
-    MIXED: "a push or other checked command on one line with others, when each may run on its own",
+    MIXED: "a push or other checked command that may run on its own, on one line with others",
 }
 
 

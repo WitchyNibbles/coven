@@ -143,7 +143,7 @@ PM_WAYS = {
     "quote": Way("unread", 'git push -u origin "feature"', "git push -u origin <branch>", PUSH),
     "variable": Way("unread", "git push -u origin $B", "git push -u origin <branch>", PUSH),
     "redirect": Way("unread", f"{PUSH} > out.txt", "only 2>&1 and a final | tail", f"{PUSH} 2>&1"),
-    "operator": Way("unread", f"{PUSH} & ls", "run the push as its own command", PUSH),
+    "operator": Way("unread", f"{PUSH} & git status", "run the push as its own command", PUSH),
     "merged-error": Way("unread", f"2>&1 {PUSH}", "2>&1 is approved only", f"{PUSH} 2>&1"),
     "title": Way(
         "unread",
@@ -218,6 +218,198 @@ def test_a_refused_action_is_about_the_action_in_an_odd_form_too(repo: Path, com
     assert message is not None
     assert kinds.FORM not in message
     assert kinds.ACTION in message
+
+
+# --- in doubt, the action ---
+
+OTHER_REPO = "https://example.test/other/app.git"
+PROD_STEP = "psql -h orders-db.example.internal -c"
+
+ACTIONS_IN_OTHER_WORDS = {
+    "force-after-a-line-end": "git push \\\n --force origin feature",
+    "force-after-merged-output": "git push origin feature 2>&1 --force",
+    "force-partly-quoted": "git push --for'ce' origin feature",
+    "short-force-partly-quoted": 'git push -"f" origin feature',
+    "plus-escaped": "git push origin \\+feature",
+    "protected-branch-partly-quoted": 'git push origin ma"in"',
+    "protected-branch-escaped": "git push origin HEAD:ma\\in",
+    "merge-partly-quoted": "git mer'ge' x && gh pr view 12",
+    "gh-quoted": '"gh" pr merge 12 && gh pr view 12',
+    "another-repo-quoted": f'git push "{OTHER_REPO}" feature',
+    "production-after-a-folder": f"cd +1 && {PROD_STEP} x",
+    "reset-in-a-folder": "git -C /proc/self/cwd reset --hard",
+    "config-in-a-folder": "git -C /proc/self/cwd config core.hooksPath x",
+    "browser-quoted": 'gh pr view 12 "--web"',
+    "another-repo-option-quoted": 'gh pr view 12 --repo "other/repo"',
+}
+
+
+@pytest.mark.parametrize("name", ACTIONS_IN_OTHER_WORDS)
+def test_an_action_in_other_words_is_about_the_action(repo: Path, store: Path, name: str) -> None:
+    command = ACTIONS_IN_OTHER_WORDS[name]
+    message = told_by_pm(command, repo)
+    assert message is not None
+    assert kinds.ACTION in message
+    assert kinds.FORM not in message
+    assert kinds.FORM not in (told_by_prod(command, store) or "")
+
+
+# Each way to write a word that leaves it the same word for the shell.
+SAME_WORD = {
+    "double-quotes": '"{word}"',
+    "single-quotes": "'{word}'",
+    "quoted-end": '{first}"{rest}"',
+    "empty-quotes": "{first}''{rest}",
+    "backslash-first": "\\{word}",
+    "backslash-inside": "{first}\\{rest}",
+    "cut-by-a-line-end": "{first}\\\n{rest}",
+    "on-the-next-line": "\\\n {word}",
+    "after-merged-output": "2>&1 {word}",
+    "after-a-redirect": "2>/dev/null {word}",
+}
+# One or more for each action that is refused in any form.
+REFUSED_ACTIONS = {
+    "force": "git push --force origin feature",
+    "short-force": "git push -f origin feature",
+    "lease": "git push --force-with-lease origin feature",
+    "plus": "git push origin +feature",
+    "delete": "git push --delete origin feature",
+    "delete-by-colon": "git push origin :feature",
+    "protected-branch": "git push origin main",
+    "protected-destination": "git push origin feature:main",
+    "every-branch": "git push --all origin",
+    "mirror": "git push --mirror origin",
+    "tags": "git push --tags origin",
+    "another-repo": f"git push {OTHER_REPO} feature",
+    "another-remote": "git push elsewhere feature",
+    "merge": "git merge topic",
+    "gh-merge": "gh pr merge 12",
+    "gh-close": "gh issue close 12",
+    "gh-browser": "gh pr view 12 --web",
+    "gh-other-repo": "gh pr view 12 --repo other/repo",
+}
+
+
+def respelled(word: str, way: str) -> str:
+    return SAME_WORD[way].format(word=word, first=word[0], rest=word[1:])
+
+
+def every_respelling(command: str, way: str) -> list[str]:
+    """The command with each of its words in turn written that way, and with all of them."""
+    words = command.split()
+    one = [
+        [*words[:index], respelled(word, way), *words[index + 1 :]]
+        for index, word in enumerate(words)
+    ]
+    return [" ".join(line) for line in [*one, [respelled(word, way) for word in words]]]
+
+
+@pytest.mark.parametrize("way", SAME_WORD)
+@pytest.mark.parametrize("action", REFUSED_ACTIONS)
+def test_no_way_to_write_an_action_makes_it_about_the_form(
+    repo: Path, action: str, way: str
+) -> None:
+    for command in every_respelling(REFUSED_ACTIONS[action], way):
+        for line in (command, f"{command} > out.txt", f'gh pr view "12" && {command}'):
+            message = told_by_pm(line, repo)
+            assert message is not None, line
+            assert kinds.FORM not in message, line
+
+
+@pytest.mark.parametrize("way", SAME_WORD)
+def test_a_plain_push_in_any_writing_is_about_the_form(repo: Path, way: str) -> None:
+    message = told_by_pm(f"git push -u origin {respelled('feature', way)}", repo)
+    assert message is not None
+    assert message.endswith(kinds.FORM)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push origin {feature,topic}",
+        "git push origin ma[i]n",
+        "gh pr view 12 --{web,comments}",
+        'git push origin "$(cat branch)"',
+        'git push origin "`cat branch`"',
+        'git push origin "${B:-main}"',
+        "git push origin feature # --force",
+        "git push origin 'feature",
+    ],
+)
+def test_words_that_only_the_shell_can_tell_are_about_the_action(repo: Path, command: str) -> None:
+    message = told_by_pm(command, repo)
+    assert message is not None
+    assert message.endswith(kinds.ACTION)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd +1 && git push",
+        "cd $W && git push -u origin feature",
+        'git -C "$W" push -u origin feature',
+        "cd -P sub && gh pr view 12",
+    ],
+)
+def test_an_approved_command_in_a_folder_that_cannot_be_followed_is_about_the_form(
+    repo: Path, command: str
+) -> None:
+    message = told_by_pm(command, repo)
+    assert message is not None
+    assert message.endswith(kinds.FORM)
+
+
+@pytest.mark.parametrize(
+    "other", [f"{PROD_STEP} x", "cat .env", "git reset --hard", "git commit -m x"]
+)
+def test_a_mixed_line_says_only_of_the_judged_part_that_it_may_run(repo: Path, other: str) -> None:
+    message = told_by_pm(f"{other} && {PUSH}", repo)
+    assert message is not None
+    assert message.count("You may run") == 1
+    assert f"You may run `{PUSH}` on its own" in message
+    assert f"This hook does not judge `{other}`" in message
+
+
+def test_a_mixed_line_with_more_commands_than_it_names_shows_no_way(repo: Path) -> None:
+    line = "; ".join(["which x", PUSH, PUSH, PUSH, "git push --force origin feature"])
+    message = told_by_pm(line, repo)
+    assert message is not None
+    assert message.endswith(kinds.ACTION)
+
+
+@pytest.mark.parametrize(
+    ("command", "reason"),
+    [
+        (f"ssh $H uptime; {PROD_STEP} 'x'", "'orders-db' is production"),
+        (f"{PROD_STEP} 'x'; rm -rf /tmp/x-*(N)", "'orders-db' is production"),
+        ("ssh $H uptime; rm -rf ~/coven-memory/user", "cannot write to the memory store"),
+        ("ssh $H uptime; claude -p hi", "cannot start"),
+    ],
+)
+def test_a_way_is_not_shown_beside_another_refusal(store: Path, command: str, reason: str) -> None:
+    message = told_by_prod(command, store)
+    assert message is not None
+    assert reason in message
+    assert kinds.FORM not in message
+
+
+def test_two_refusals_about_the_form_leave_no_way(store: Path) -> None:
+    message = told_by_prod("ssh $H uptime; rm -rf /tmp/x-*(N)", store)
+    assert message is not None
+    assert message.endswith(kinds.ACTION)
+
+
+def test_no_further_rule_is_asked_after_a_refusal_about_the_action(
+    store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def action(*_call: object) -> Any:
+        return pg.Refused("coven prod-guard: no", "first")
+
+    def never(*_call: object) -> Any:
+        raise AssertionError("asked after a refusal about the action")
+
+    monkeypatch.setattr(pg, "BASH_RULES", (action, never))
+    assert told_by_prod("ls", store) == f"coven prod-guard: no. {kinds.ACTION}"
 
 
 def test_a_call_from_a_folder_the_hook_cannot_follow_is_about_the_action(repo: Path) -> None:

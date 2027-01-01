@@ -2293,7 +2293,7 @@ def assert_refused(command, repo):
     message = denied(fill(command, repo), repo)
     if command in MIXED_LINES:
         assert message.startswith(f"{PREFIX} Nothing on this line ran."), command
-        assert "need no approval from this guard" in message
+        assert "This hook does not judge `" in message
     else:
         assert message.startswith(f"{PREFIX} {DENIED}"), command
     return message
@@ -6693,11 +6693,11 @@ def test_a_mixed_line_sends_only_the_refused_command_to_the_gm(repo):
     message = denied(line, repo)
     assert guard(request(line, repo)) == (2, "", message + "\n")
     assert message.startswith(f"{PREFIX} Nothing on this line ran.")
-    assert "need no approval from this guard" in message
+    assert "This hook does not judge `" in message
     assert "git worktree add -b x ../wt main" in message
     assert "which python3" in message
     assert "head -3" in message
-    assert "run each on its own" in message
+    assert "You may run" not in message
     assert "Refused `gh auth status 2>&1`" in message
     assert "gh auth status is not approved automatically" in message
     assert message.endswith(f"It is a QUESTION or a PROD-STEP. {ACTION}")
@@ -7644,3 +7644,29 @@ def test_the_module_text_describes_the_quoted_arguments():
     text = " ".join(pm.__doc__.split())
     assert "a quoted argument of a read-only git command" in text
     assert "`gh run list` takes no quote" in text
+
+
+# Harmless, and refused all the same by the guard: the command, and a part of its reason.
+HARMLESS_BUT_GUARDED = {
+    "script-on-each-listed-file": (
+        'for f in $(git ls-files "*.sh"); do sh tools/lint.sh "$f"; done',
+        "is not allowed",
+    ),
+    "script-on-the-output-of-git": (
+        "python3 tools/count.py <(git log --oneline)",
+        "is not allowed",
+    ),
+    "job-log-into-a-quoted-grep": (
+        "gh run view 123 --log --job 456 | grep 'error'",
+        "is not allowed",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", HARMLESS_BUT_GUARDED)
+def test_a_harmless_text_is_still_refused_by_the_guard(github_repo, name):
+    """A row that passes one day is good news, not a hole."""
+    command, reason = HARMLESS_BUT_GUARDED[name]
+    code, _, refusal = guard(request(command, github_repo))
+    assert code == 2
+    assert reason in refusal

@@ -1964,7 +1964,7 @@ def test_the_pm_reads_ci_and_the_gm_re_runs_a_failed_check_once(harness: str) ->
         "--branch <name>",
         "--limit <N>",
         "--json <fields>",
-        "run on its own each part that the message says needs no approval or may run on its own",
+        "run on its own each part that the message says may run on its own",
         "Ask the GM to re-run",
     ):
         assert form in pm
@@ -2036,8 +2036,9 @@ ACTION_REFUSAL = (
 FORM_REFUSAL = (
     '- About the form, "This is about the form: take the way this message shows, once.": the'
     " message itself shows a way to the same effect, even when it also says to ask the GM. Take that"
-    " way, once, with nothing added: run on its own each part that the message says needs no approval or may run on its own, use the"
-    " approved form it shows, or write out the host. A part that the message refuses, and a second"
+    " way, once, with nothing added: run on its own each part that the message says may run on its"
+    " own, use the approved form it shows, or write out the host. A part that the message refuses,"
+    " and a second"
     " refusal, are the first kind. A refusal for a protected place is the first kind too, and"
     " leaves open only what its last sentence names: read the place with {read}, or, when the"
     " command neither reads nor writes the place and only its text looks like it, write the script"

@@ -80,15 +80,23 @@ It is about the form only when it is on a short list and the message shows a way
 a character, operator or word the hook does not read (a host that is not written out too), a `cd` or
 folder it cannot follow, and a line that mixes a push with other commands. Everything else, and every
 refusal added later that names no kind, is about the action. A check that took too long is about the
-action: its message shows no way. So is a text that the hook cannot read and that names a push with
-force, a delete, a protected branch, a merge or a `gh` command off the approved list.
+action: its message shows no way.
+
+In doubt the sentence says action, because a wrong "form" tells a role to try a refused action again:
+
+- The project manager's hook says form only when it approves the same commands written plainly: it
+  takes the words a shell makes of the text, and gives them to the checks that approve a command. A
+  plain `$NAME` counts as the current branch, and a folder it cannot follow as the one before it.
+- The production guard says form only when no other rule refuses the call. Else it shows the refusal
+  that is about the action.
 
 - A refusal for a protected place is about the action even when loose text caused it, because the guard
   cannot tell. Its message shows ways that the role may take, so it ends with a sentence of its own:
   "This is about the action: send it to the GM. Only a read with the Read tool, or a command that
   neither reads nor writes that place, may take the way this message shows."
-- A mixed line whose parts may all run on their own is about the form. When a part is refused, the kind
-  is said for that part, which is about the action whatever its cause, and the line has no other kind.
+- A mixed line is about the form when each part that the hook judges may run on its own. Of the other
+  parts the message says only that this hook does not judge them. When a part is refused, the kind is
+  said for that part, which is about the action whatever its cause, and the line has no other kind.
 - A session with no role is the GM's own or the user's. It reads "This is about the action: do not
   reword or reroute it; it is for the user to decide."
 

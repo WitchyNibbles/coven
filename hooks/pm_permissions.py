@@ -356,6 +356,8 @@ DAMAGED = (
     f"{PREFIX} could not check this request (coven's hook files are damaged: {{error}}); refused."
     f" Reinstall the coven plugin, and send the step as a QUESTION. {ABOUT_THE_ACTION}"
 )
+# How many commands of each kind the refusal of a mixed line names; more are not judged.
+MOST_NAMED = 3
 FORCE_REASON = "a force push (--force, --force-with-lease, -f or a +refspec)"
 TOO_SLOW = "the check took too long"
 
@@ -370,18 +372,14 @@ HOLDS_GH_PR = re.compile(r"\bgh\s+pr\s+(?:create|view|checks)\b")
 HOLDS_GH_RUN = re.compile(r"\bgh\s+run\b")
 # A git merge (not merge-base, merge-tree or mergetool), for the refusal that names the two forms.
 HOLDS_MERGE = re.compile(r"\bgit\s[^;&|\n]*?(?<![\w/-])merge(?![\w/-])")
-# What the GM decides in any form, by its words alone, in a text the hook cannot read: after `push`,
-# a word for force, a delete, more than one branch or a protected one; a gh command that is not on the
-# approved list. A word too many is no harm: the refusal is then about the action.
-COMMAND_BREAK = re.compile(r"[;&|\n]")
-PUSH_BEYOND = re.compile(
-    r"[\s\"'](?:\+|:|-[a-z]*[fd]|--(?:force|mirror|delete|all|tags|prune))"
-    rf"|(?<![\w.-])(?:{'|'.join(PROTECTED)})(?![\w./-])",
-    re.IGNORECASE,
-)
-GH_BEYOND = re.compile(
-    r"(?<![\w.-])gh\s+(?!pr\s+(?:create|view|checks)\b|run\s+(?:view|list)\b)", re.IGNORECASE
-)
+# For the kind of a refusal (`_plain_segments`): a parameter with nothing but its name, what it is read
+# as (a push of the current branch, and no folder but the one before), the quoted parts of a text,
+# and what makes other words, or none, of the rest: a brace, a glob, a comment.
+PLAIN_PARAMETER = re.compile(r"\$(?:\w+|\{\w+\})")
+STAND_IN, FOLDER_STAND_IN = "HEAD", "."
+QUOTED_TEXT = re.compile(r"""\\.|'[^']*'|"(?:[^"\\]|\\.)*\"""", re.DOTALL)
+REMADE_TEXT = re.compile(r"[{*?\[]|(?<!\S)#")
+SAME_SEPARATORS = {"\n": ";", "&": ";", "|&": "|"}
 
 
 def _over_lines(word: str) -> str:
@@ -839,7 +837,8 @@ class Escalate(Exception):
 
 
 class Refusal(NamedTuple):
-    """A refusal before its last sentence, and the cause that makes it one about the form, if any."""
+    """A refusal before its last sentence, and the cause that may make it one about the form: only when
+    its message shows a way, and only for a command that the hook approves when it is plain."""
 
     message: str
     cause: str | None = None
@@ -1234,17 +1233,25 @@ def _directories(folders: Iterable[Folder]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
-def _git_step(words: Sequence[str], candidates: Iterable[Folder]) -> GitStep:
+def _passing_over(any_folder: bool) -> contextlib.AbstractContextManager[None]:
+    """Passes over a folder that the hook cannot follow, when any folder will do."""
+    return contextlib.suppress(Unfollowed) if any_folder else contextlib.nullcontext()
+
+
+def _git_step(
+    words: Sequence[str], candidates: Iterable[Folder], *, any_folder: bool = False
+) -> GitStep:
     """A `git` segment (the words after `git`) as a step; Unsupported when it is not a push or a
-    read-only command."""
+    read-only command. With `any_folder` a `-C` that cannot be followed is passed over."""
     arguments = list(words)
     folders = list(candidates)
     while arguments and arguments[0].startswith("-"):
         option = arguments.pop(0)
         if option == "-C" and arguments:
             word = arguments.pop(0)
-            target = _named_folder(word)
-            folders = [_checked_folder(word, folder.inside(target)) for folder in folders]
+            with _passing_over(any_folder):
+                target = _named_folder(word)
+                folders = [_checked_folder(word, folder.inside(target)) for folder in folders]
         elif option != "--no-pager":
             raise Unsupported(f"git option {option} is not approved automatically")
     subcommand = arguments[0] if arguments else ""
@@ -1683,17 +1690,26 @@ def _refuse_company(segments: Sequence[Segment]) -> None:
 
 
 def _plan(command: str, cwd: str) -> list[GitStep]:
+    """The git steps of a command, read from its text (see `_steps`)."""
+    tokens = _tokens(command)
+    narrowing = not any(token in PARENS for token in tokens)
+    segments = [_with_quotes(segment) for segment in _segments(tokens)]
+    return _steps(segments, cwd, narrowing=narrowing)
+
+
+def _steps(
+    segments: Sequence[Segment], cwd: str, *, narrowing: bool, any_folder: bool = False
+) -> list[GitStep]:
     """The git steps of a command made only of `cd`, gh pr segments, git segments and the last
-    `| tail`/`| head`. Every cd and gh segment is checked here; the git steps are returned."""
+    `| tail`/`| head`. Every cd and gh segment is checked here; the git steps are returned. With
+    `any_folder`, for the kind of a refusal, a folder that the hook cannot follow is passed over: the
+    command is judged in the one before it."""
     # Every folder a segment so far may have run in or moved to, once each, in order.
     possible = {_start_folder(cwd): None}
     # Where an `&&` segment runs; None once the list is tainted.
     chained: Collection[Folder] | None = possible
     known: dict[tuple[Folder, str], Folder] = {}
     steps: list[GitStep] = []
-    tokens = _tokens(command)
-    narrowing = not any(token in PARENS for token in tokens)
-    segments = [_with_quotes(segment) for segment in _segments(tokens)]
     for index, segment in enumerate(segments):
         chained = _chain_after(segment.after, possible, chained, narrowing)
         folders = possible if chained is None else chained
@@ -1705,13 +1721,15 @@ def _plan(command: str, cwd: str) -> list[GitStep]:
         elif segment.piped:
             raise Unsupported(f"a pipe into {words[0]} is not approved automatically")
         elif words[0] == "cd":
-            moved = _after_cd(folders, words[1:], known)
+            moved = list(folders)
+            with _passing_over(any_folder):
+                moved = _after_cd(folders, words[1:], known)
             possible = possible | dict.fromkeys(moved)
             chained = None if chained is None else moved
         elif words[0] == "gh":
             _check_gh(words[1:], cwd, _directories(possible))
         elif words[0] == "git":
-            steps.append(_git_step(words[1:], folders))
+            steps.append(_git_step(words[1:], folders, any_folder=any_folder))
         elif ASSIGNMENT.match(words[0]):
             raise Unsupported(
                 f"{words[0]} sets an environment variable for the command, which is not approved"
@@ -2261,23 +2279,64 @@ def _with_kind(message: str, cause: str | None = None) -> str:
     return told
 
 
-def _refused_in_any_form(command: str) -> bool:
-    """Whether the text names a merge, a push or a gh command that is not the hook's to approve."""
-    return (
-        HOLDS_MERGE.search(command) is not None
-        or GH_BEYOND.search(command) is not None
-        or any(
-            PUSH_BEYOND.search(part.partition("push")[2]) for part in COMMAND_BREAK.split(command)
-        )
-    )
+def _plain_words(tokens: Sequence["Token"]) -> list[str]:
+    """The words a shell makes of one command, with no redirect and each plain parameter read as a
+    stand-in; Unsupported when there is more to it. The `--` of a gh command is left out, so that
+    every word after it is judged as an option too."""
+    commands = _simple_commands(tokens)
+    if len(commands) != 1 or commands[0].heredocs or not commands[0].words:
+        raise Unsupported("not one plain command")
+    words: list[str] = []
+    for word in commands[0].words:
+        folder = words[:1] == ["cd"] or (words[:1] == ["git"] and words[-1] == "-C")
+        if folder and PLAIN_PARAMETER.search(word):
+            words.append(FOLDER_STAND_IN)
+        else:
+            words.append(PLAIN_PARAMETER.sub(STAND_IN, word))
+    if any("$" in word for word in words):
+        raise Unsupported("a word of unknown value")
+    return [word for word in words if word != "--"] if words[0] == "gh" else words
 
 
-def _form_cause(command: str, reason: Unsupported, forms: str) -> str | None:
-    """The cause of a refusal about the form: one that hook_support lists, where the message shows a
-    way (the approved `forms`, or for a folder the reason itself) and the text holds nothing that is
-    refused in any form. Else None: it is about the action."""
-    shows_a_way = bool(forms) or reason.cause == FOLDER
-    return reason.cause if shows_a_way and not _refused_in_any_form(command) else None
+def _plain_segments(command: str) -> list[Segment]:
+    """The commands of a text in the very words a shell makes of them (`_plain_words`), whatever the
+    quotes, backslashes and line ends in it. Unsupported for a text that runs another one, or whose
+    words only the shell can tell."""
+    scanned = _scan(command)
+    bare = PLAIN_PARAMETER.sub("", QUOTED_TEXT.sub("", command))
+    if scanned.substitutions or scanned.arithmetic or REMADE_TEXT.search(bare):
+        raise Unsupported("a word of unknown value")
+    if any(mark in command for mark in (MERGED, TITLE_WORD)):
+        raise Unsupported("a character the hook marks words with")
+    segments: list[Segment] = []
+    part: list[Token] = []
+    after = ""
+    for token in [*scanned.tokens, Token(TokenKind.SEPARATOR, ";")]:
+        if token.kind is not TokenKind.SEPARATOR:
+            part.append(token)
+            continue
+        separator = SAME_SEPARATORS.get(token.text, token.text)
+        if separator not in SEPARATORS | PARENS:
+            raise Unsupported(f"the operator {token.text}")
+        if part:
+            segments.append(Segment(_plain_words(part), after))
+        if part or separator != ";":  # a line end after `&&` goes on with the list
+            after = separator
+        part = []
+    return segments
+
+
+def _approved_when_plain(command: str, cwd: str) -> bool:
+    """Whether the hook approves what the text does once it is written plainly, in a folder that it
+    can follow: the same checks, on the words a shell makes of it."""
+    try:
+        segments = _plain_segments(command)
+        narrowing = not any(segment.after in PARENS for segment in segments)
+        for step in _steps(segments, cwd, narrowing=narrowing, any_folder=True):
+            _check_step(step)
+    except (Escalate, Unsupported):
+        return False
+    return True
 
 
 def _unsupported(command: str, reason: Unsupported) -> Refusal:
@@ -2285,8 +2344,9 @@ def _unsupported(command: str, reason: Unsupported) -> Refusal:
     if _mentions_pull(command):
         return Refusal(ESCALATE.format(reason=PULL_REASON))
     forms = _approved_forms(command)
+    shows_a_way = bool(forms) or reason.cause == FOLDER
     return Refusal(
-        f"{ESCALATE.format(reason=reason)} {forms}".rstrip(), _form_cause(command, reason, forms)
+        f"{ESCALATE.format(reason=reason)} {forms}".rstrip(), reason.cause if shows_a_way else None
     )
 
 
@@ -2301,7 +2361,8 @@ def _preview(command: str) -> str:
 def _mixed_refusal(command: str, cwd: str) -> str | None:
     """Only for a readable mix. Recheck each guarded command in its directory, with its exact
     quotes and redirects. A lone command with its cd prefix cannot itself be a mix. The refusal is
-    about the form when every command may run on its own. Else each refused one is about the action,
+    about the form when every guarded command was judged and may run on its own; of the others it
+    only says that this hook does not judge them. Else each refused one is about the action,
     whatever its cause: it stands last, with its own sentence."""
     try:
         plain, guarded = _separate_commands(_scan(command))
@@ -2309,17 +2370,15 @@ def _mixed_refusal(command: str, cwd: str) -> str | None:
         return None
     if not plain or not guarded:
         return None
-    names = ", ".join(_preview(part) for part in plain)
-    allowed = [
-        f"{PREFIX} Nothing on this line ran. These need no approval from this guard. You may run"
-        f" each on its own without the others: {names}. Keep the original conditions and input."
-    ]
+    names = ", ".join(_preview(part) for part in plain[:MOST_NAMED])
+    allowed = [f"{PREFIX} Nothing on this line ran. This hook does not judge {names}."]
     refused = []
-    for part in guarded:
+    for part in guarded[:MOST_NAMED]:
         refusal = _refusal(part, cwd)
         if refusal is None:
             allowed.append(
-                f"You may run {_preview(part)} on its own. {_approved_forms(part)}".rstrip()
+                f"You may run {_preview(part)} on its own, under the same conditions."
+                f" {_approved_forms(part)}".rstrip()
             )
         else:
             reason = refusal.message.removeprefix(f"{PREFIX} {DENIED} Why: ")
@@ -2327,7 +2386,7 @@ def _mixed_refusal(command: str, cwd: str) -> str | None:
                 _with_kind(f"Refused {_preview(part)}. {reason} It is a QUESTION or a PROD-STEP.")
             )
     if not refused:
-        return _with_kind(" ".join(allowed), MIXED)
+        return _with_kind(" ".join(allowed), MIXED if len(guarded) <= MOST_NAMED else None)
     return " ".join(allowed + refused)
 
 
@@ -2350,7 +2409,12 @@ def decide(call: Call) -> str | None:
     refusal = _refusal(call.command, call.cwd)
     if refusal is None:
         return None
-    return _mixed_refusal(call.command, call.cwd) or _with_kind(*refusal)
+    mixed = _mixed_refusal(call.command, call.cwd)
+    if mixed:
+        return mixed
+    message, cause = refusal
+    about_the_form = cause is not None and _approved_when_plain(call.command, call.cwd)
+    return _with_kind(message, cause if about_the_form else None)
 
 
 def _git_subcommand_at(arguments: Sequence[str]) -> int | None:
@@ -2977,7 +3041,7 @@ def _plain_part(tokens: Sequence[Token]) -> list[str]:
 
 
 def _separate_commands(scanned: Scanned) -> tuple[list[str], list[str]]:
-    """Up to three original commands of each kind. Read the rest too, or give no advice."""
+    """The original commands of each kind. Read them all, or give no advice."""
     if scanned.substitutions or scanned.arithmetic or "\n" in scanned.source:
         raise Unsupported("the line contains a substitution or newline")
     chained = all(t.text == "&&" for t in scanned.tokens if t.kind is TokenKind.SEPARATOR)
@@ -3000,8 +3064,7 @@ def _separate_commands(scanned: Scanned) -> tuple[list[str], list[str]]:
         else:
             needs_check = words[:2] == ["git", "fetch"] or _segment_is_guarded(words)
             group = guarded if needs_check else plain
-            if len(group) < 3:
-                group.append(" && ".join([*directories, source]))
+            group.append(" && ".join([*directories, source]))
         first, start = index + 1, token.offset + len(token.text)
     return plain, guarded
 

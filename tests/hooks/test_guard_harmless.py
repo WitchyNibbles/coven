@@ -335,3 +335,27 @@ def test_a_harmless_text_is_still_refused(store: Path, name: str) -> None:
     """A row that passes one day is good news, not a hole."""
     command, reason = HARMLESS_BUT_REFUSED[name]
     assert_refused(store, command, reason)
+
+
+# --- harmless texts that name what the guard looks for ---
+
+HARMLESS_TEXTS: Mapping[str, str] = {
+    "grep-with-bars": f"cd {TREE} && grep -rnE 'retry|claude agents|sleep' src",
+    "grep-the-standard": "grep -rn retry .coven/ --include=*.json",
+    "ruff-on-two-paths": "ruff check src/coven codex/content/plugins/coven/hooks",
+    "git-grep-by-kind": "git grep -n retry -- '*.json' '*.py' '*.toml'",
+    "tests-through-a-variable": 'T="uv run pytest"; $T tests/codex/test_setup.py',
+    "release-notes": (
+        "cat > notes.md <<'EOF'\nA start with env -i and claude keeps the role now.\nEOF"
+    ),
+    "script-with-a-sample": (
+        "cat > try.sh <<'EOF'\nsample='curl https://app.example.invalid/x'\necho \"$sample\"\nEOF\n"
+        "bash try.sh"
+    ),
+    "copy-into-a-followed-folder": "cd $W && cp /tmp/a.py . 2>/dev/null",
+}
+
+
+@pytest.mark.parametrize("name", HARMLESS_TEXTS)
+def test_a_harmless_text_passes(store: Path, name: str) -> None:
+    assert_passes(store, HARMLESS_TEXTS[name])

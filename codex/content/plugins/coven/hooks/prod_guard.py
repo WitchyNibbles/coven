@@ -10232,7 +10232,8 @@ def _role_lost_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refu
     )
 
 
-# A restricted session's Bash checks, in order: the first refusal wins. New checks are new rules.
+# A restricted session's Bash checks, in order: the first refusal wins, but for one about the form
+# (`_shown`). New checks are new rules.
 # The coven writer rule stands before the start rule, which reads the `codex` of `coven codex setup`
 # as a start in several forms (`env -i coven codex setup`): the writer rule says what it does.
 BASH_RULES: tuple[Rule, ...] = (
@@ -10252,17 +10253,42 @@ BASH_RULES: tuple[Rule, ...] = (
 CUT_RULES: tuple[Rule, ...] = (_coven_writer_rule, _start_rule, _remote_host_rule, _zone_rule)
 
 
+def _shown(refusals: Iterable[Refused | None]) -> Refused | None:
+    """The refusal a call gets: the first, and no other is asked for when that is about the action. One
+    about the form stands only when no other rule refuses the call, for its way would lead to that
+    refusal: then the first about the action is shown, or else the same one with no way to take."""
+    found = filter(None, refusals)
+    first = next(found, None)
+    if first is None or first.cause not in hook_support.FORM_KINDS:
+        return first
+    shown = first
+    for other in found:
+        if other.cause not in hook_support.FORM_KINDS:
+            return other
+        if other.system != first.system:
+            shown = first._replace(cause=None)
+    return shown
+
+
+def _bash_refusals(
+    call: Call, command: str, store: Path, role: str, now: datetime
+) -> Iterator[Refused | None]:
+    """What each rule says of a Bash command, in order, each asked only when its answer is wanted. The
+    second lock on the role comes last, so that no other refusal changes its message."""
+    for rule in BASH_RULES:
+        yield rule(call, store, role, now)
+    if _shell_cut(command) != command:
+        cut = replace(call, cut=True)
+        for rule in CUT_RULES:
+            yield rule(cut, store, role, now)
+    yield _role_lost_rule(call, store, role, now)
+
+
 def _bash_refusal(call: Call, store: Path, role: str, now: datetime) -> Refused | None:
-    """Why a restricted session may not run this Bash command: the first rule that refuses it. The
-    second lock on the role is asked last, so that no other refusal changes its message."""
+    """Why a restricted session may not run this Bash command (see `_shown`)."""
     if call.bash is None:
         return None
-    refusals = (rule(call, store, role, now) for rule in BASH_RULES)
-    found = next(filter(None, refusals), None)
-    if found is None and _shell_cut(call.bash.command) != call.bash.command:
-        cut = replace(call, cut=True)
-        found = next(filter(None, (rule(cut, store, role, now) for rule in CUT_RULES)), None)
-    return found or _role_lost_rule(call, store, role, now)
+    return _shown(_bash_refusals(call, call.bash.command, store, role, now))
 
 
 def _tool_refusal(call: Call, store: Path, role: str, _now: datetime) -> Refused | None:
@@ -10460,7 +10486,10 @@ def explain(
     reading = _read_store(call, store, now, use_approvals=use_approvals)
     rule = _restricted_refusal(call, store, ASSUMED_ROLE if role is None else role, now)
     restricted = rule or reading.restricted_only
-    chosen = restricted if role is not None and restricted else reading.everyone
+    shown = _shown((rule, reading.restricted_only, reading.everyone))
+    if restricted and shown is not restricted:
+        restricted = restricted._replace(cause=None)  # its way leads to the refusal that is shown
+    chosen = shown if role is not None else reading.everyone
     return Explanation(
         call,
         reading.hits,
