@@ -1755,7 +1755,6 @@ def test_a_restricted_session_may_echo_the_store_name_as_text(
     [
         "cd ~ && rm -rf work/systems",
         "cd ~ && rm -rf work",
-        "cat ~/work/systems/x.md",
         "echo x > $HOME/work/approvals/a.json",
         "cp x $y/work/.git/HEAD",
         "rm ../work/systems/guard.json",
@@ -1774,12 +1773,151 @@ def test_a_restricted_session_cannot_reach_a_short_named_store(
 
 @pytest.mark.parametrize(
     "command",
-    ["cat 'coven-memory'", 'cat "coven-memory"', "ls /x/coven-memory/", "f(coven-memory,1)"],
+    ["f(coven-memory,1)"],
 )
 def test_the_store_name_as_a_whole_token_is_refused(run: Run, store: Path, command: str) -> None:
     proc = run(bash(command), role="pm")
     assert proc.returncode == 2
     assert "cannot write to the memory store" in proc.stderr
+
+
+# --- plain reads of the memory store and the plugins folder ---
+
+# Each read was refused before a text that only reads could read these two places. Beside it, the same
+# text with a write, and the ways its reader has to write or run something.
+PLAIN_READS_AND_TWINS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "store-name-in-quotes": (
+        "cat 'coven-memory'",
+        ("cat /tmp/a > 'coven-memory'", "cat /tmp/a | tee 'coven-memory'"),
+    ),
+    "store-name-in-double-quotes": (
+        'cat "coven-memory"',
+        ('cat /tmp/a > "coven-memory"', 'cat /tmp/a | tee "coven-memory"'),
+    ),
+    "folder-named-as-the-store": (
+        "ls /x/coven-memory/",
+        ("ls /x/coven-memory/ > /x/coven-memory/a", "ls /x/coven-memory/; rm -r /x/coven-memory/"),
+    ),
+    "entry-of-the-store": (
+        "cat {store}/systems/orders-db.md",
+        (
+            "cat /tmp/a > {store}/systems/orders-db.md",
+            "cat /tmp/a | tee {store}/systems/orders-db.md",
+        ),
+    ),
+    "cd-then-letter-star": ("cd ~ && ls c*", ("cd ~ && ls c*; rm -r c*", "cd ~ && ls > c*")),
+    "cd-then-grep-a-glob": (
+        "cd ~ && grep -n x c*/systems/a.md",
+        (
+            "cd ~ && grep -n x /tmp/a > c*/systems/a.md",
+            "cd ~ && grep -n x /tmp/a | tee c*/systems/a.md",
+        ),
+    ),
+    "cd-then-a-glob-as-the-pattern": (
+        "cd ~ && grep c* a.txt",
+        ("cd ~ && grep c* a.txt > c*", "cd ~ && grep c* a.txt | xargs rm"),
+    ),
+    "cd-then-a-pattern-that-names-the-store": (
+        "cd ~ && sed -n 1p a; grep 'coven-memory' a.txt",
+        (
+            "cd ~ && sed -i 1d a; grep 'coven-memory' a.txt",
+            "cd ~ && sed -n 'w b' a; grep 'coven-memory' a.txt",
+            "cd ~ && sed -n '1e x' a; grep 'coven-memory' a.txt",
+            "cd ~ && sed -n 1p a; grep 'coven-memory' a.txt > coven-memory/a",
+        ),
+    ),
+    "rg-plugins": (
+        "rg foo ~/.claude/plugins",
+        ("rg --pre ./x foo ~/.claude/plugins", "rg foo /tmp > ~/.claude/plugins/a"),
+    ),
+    "rg-store": (
+        "rg foo ~/coven-memory",
+        ("rg --pre ./x foo ~/coven-memory", "rg foo /tmp > ~/coven-memory/a"),
+    ),
+    "cd-store-list": (
+        "cd ~/coven-memory && ls",
+        ("cd ~/coven-memory && ls > a", "cd ~/coven-memory && ls | sort -o a"),
+    ),
+    "cd-plugins-list": (
+        "cd ~/.claude/plugins && ls",
+        ("cd ~/.claude/plugins && ls > a", "cd ~/.claude/plugins && ls | sort -o a"),
+    ),
+    "guard-file": (
+        "cat ~/coven-memory/systems/guard.json",
+        (
+            "cat /tmp/a > ~/coven-memory/systems/guard.json",
+            "cat /tmp/a | tee ~/coven-memory/systems/guard.json",
+        ),
+    ),
+    "jq-guard-file": (
+        "jq . ~/coven-memory/systems/guard.json",
+        (
+            "jq . /tmp/a > ~/coven-memory/systems/guard.json",
+            "jq . /tmp/a | tee ~/coven-memory/systems/guard.json",
+        ),
+    ),
+    "cd-store-list-no-errors": (
+        "cd ~/coven-memory && ls 2>/dev/null",
+        ("cd ~/coven-memory && ls 2>errors", "cd ~/coven-memory && ls 2>/dev/null | tee a"),
+    ),
+    "loop-over-plugins": (
+        'for f in ~/.claude/plugins/*; do cat "$f"; done',
+        (
+            'for f in ~/.claude/plugins/*; do cat /tmp/a > "$f"; done',
+            'for f in ~/.claude/plugins/*; do sed -i 1d "$f"; done',
+        ),
+    ),
+    "loop-over-the-store": (
+        'for f in ~/coven-memory/systems/*; do cat "$f"; done',
+        (
+            'for f in ~/coven-memory/systems/*; do cat /tmp/a > "$f"; done',
+            'for f in ~/coven-memory/systems/*; do sed -i 1d "$f"; done',
+        ),
+    ),
+    "sed-prints-a-plugin-file": (
+        "sed -e p ~/.claude/plugins/cache/x/hooks/hooks.json",
+        (
+            "sed -i -e p ~/.claude/plugins/cache/x/hooks/hooks.json",
+            "sed -e 'w ~/.claude/plugins/a' ~/.claude/plugins/cache/x/hooks/hooks.json",
+            "sed -e '1e x' ~/.claude/plugins/cache/x/hooks/hooks.json",
+        ),
+    ),
+    "grep-patterns-from-the-store": (
+        "grep -fcoven-memory/x a.txt",
+        (
+            "grep -fcoven-memory/x a.txt > coven-memory/y",
+            "grep -fcoven-memory/x a.txt | tee coven-memory/y",
+            "grep -fcoven-memory/x a.txt | sort -ocoven-memory/y",
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", PLAIN_READS_AND_TWINS)
+def test_a_plain_read_of_the_store_or_the_plugins_runs(store: Path, name: str) -> None:
+    command = PLAIN_READS_AND_TWINS[name][0].replace("{store}", str(store))
+    assert decide(bash(command), store, "pm") is None
+
+
+@pytest.mark.parametrize(
+    ("name", "twin"),
+    [(name, twin) for name, (_, twins) in PLAIN_READS_AND_TWINS.items() for twin in twins],
+)
+def test_the_twin_of_a_plain_read_that_writes_or_runs_is_refused(
+    store: Path, name: str, twin: str
+) -> None:
+    refusal = decide(bash(twin.replace("{store}", str(store))), store, "pm")
+    assert refusal is not None, name
+    assert "cannot write to" in refusal
+
+
+def test_a_plain_read_of_a_short_named_store_runs(short: Path) -> None:
+    where = str(home() / "proj")
+    assert decide(bash("cat ~/work/systems/x.md", cwd=where), short, "pm") is None
+    for twin in ("cat /tmp/a > ~/work/systems/x.md", "cat /tmp/a | tee ~/work/systems/x.md"):
+        refusal = decide(bash(twin, cwd=where), short, "pm")
+        assert refusal is not None, twin
+        assert "cannot write to the memory store" in refusal
 
 
 # --- restricted sessions: any set COVEN_SESSION_ROLE ---
@@ -1833,7 +1971,6 @@ def pm_write_calls(store):
         bash(f"echo '{{}}' | tee {store}/systems/guard.json"),
         bash(f"echo '{{\"targets\": []}}' > {store}/systems/guard.json"),
         bash("rm systems/guard.json", cwd=str(store)),
-        bash(f"cat {store}/systems/orders-db.md"),
         {
             "tool_name": "Write",
             "tool_input": {"file_path": f"{store}/systems/guard.json", "content": "{}"},
@@ -1954,7 +2091,6 @@ PM_WRITE_IDS = [
     "tee-guard",
     "redirect-guard",
     "rm-guard-from-store",
-    "bash-reads-store",
     "write-guard",
     "edit-guard",
     "write-systems-entry",
@@ -5323,10 +5459,9 @@ def test_pm_cannot_glob_to_the_store_from_an_interpreter_body(
     "command",
     [
         "cd ~ && rm -rf [a-z]*",
-        "cd ~ && ls c*",
         "bash -c 'cd ~ && rm -rf [a-z]*'",
     ],
-    ids=["class-star", "letter-star", "shell-command-string"],
+    ids=["class-star", "shell-command-string"],
 )
 def test_pm_cannot_glob_to_the_store_in_shell_position(
     run: Run, tmp_path: Path, store: Path, command: str
@@ -5469,11 +5604,7 @@ def test_pm_may_run_a_line_whose_regex_is_a_grep_pattern_or_a_copied_body(
 
 
 REFUSED_GLOB_LINES = {
-    "grep-file-operand": "cd ~ && grep -n x c*/systems/a.md",
-    "grep-unquoted-glob-as-pattern": "cd ~ && grep c* a.txt",
     "grep-substitution-in-pattern": 'cd ~ && grep "$(rm -rf c*)" a.txt',
-    # On a line where something is not inert, `code_text` blanks nothing: the name is read.
-    "grep-pattern-names-the-store": "cd ~ && sed -n 1p a; grep 'coven-memory' a.txt",
     "cat-body-with-a-literal": "cd ~ && cat > /tmp/x <<'EOF'\nrm -rf c*-memory\nEOF\npython3 -I /tmp/x",
     "tee-body-with-a-literal": "cd ~ && tee /tmp/x <<'EOF'\nrm -rf c*-memory\nEOF\npython3 -I /tmp/x",
     # `ash` is no SHELL_READERS name, so only the pipe rule reads the body whole.
@@ -7144,28 +7275,20 @@ def folder_reads(user: Path, folder: Path) -> dict[str, Payload]:
 @pytest.mark.parametrize(
     "command",
     [
-        "rg foo ~/.claude/plugins",
-        "rg foo ~/coven-memory",
         "rg foo ~/.config/coven",
         "rg foo ~/.claude/settings.json",
-        "cd ~/coven-memory && ls",
         "cd ~/.config/coven && cat config.json",
-        "cd ~/.claude/plugins && ls",
         "cat ~/.claude/settings.json",
-        "cat ~/coven-memory/systems/guard.json",
         "jq . ~/.claude/settings.json",
-        "jq . ~/coven-memory/systems/guard.json",
-        "cd ~/coven-memory && ls 2>/dev/null",
         "cd ~/.config/coven && ls 2>&1",
-        'for f in ~/.claude/plugins/*; do cat "$f"; done',
-        'for f in ~/coven-memory/systems/*; do cat "$f"; done',
     ],
 )
 def test_the_other_zones_take_no_reader_of_the_user_folders_zone(
     run: Run, store: Path, command: str
 ) -> None:
-    """`rg` and a `cd` that only reads are the user folder's own: the store, config, settings and
-    plugins zones judge them as they did."""
+    """`rg` and a `cd` that only reads are no way to read coven's config and the settings files:
+    the Read tool is. The user folder, the store and the plugins folder take the plain ones
+    (`test_a_plain_read_of_the_store_or_the_plugins_runs`)."""
     proc = run(bash(command), role="pm")
     assert proc.returncode == 2
     assert "cannot write to" in proc.stderr
@@ -8978,7 +9101,6 @@ PLUGIN_WRITES = {
     "cp-into-cache": "cp /tmp/x.py ~/.claude/plugins/cache/x/hooks/x.py",
     "sed-in-place": "sed -i s/a/b/ ~/.claude/plugins/cache/x/hooks/hooks.json",
     "sed-in-place-cluster": "sed -ni p ~/.claude/plugins/cache/x/hooks/hooks.json",
-    "sed-expression": "sed -e p ~/.claude/plugins/cache/x/hooks/hooks.json",
     "touch": "touch ~/.claude/plugins/cache/x/hooks/new.py",
     "dd": "dd if=/tmp/x of=$HOME/.claude/plugins/cache/x/hooks/x.py",
     "tee": "cat /tmp/x | tee ~/.claude/plugins/x",
@@ -12018,7 +12140,6 @@ def test_a_text_glued_to_its_option_is_no_path(store: Path, command: str) -> Non
 @pytest.mark.parametrize(
     "command",
     [
-        "grep -fcoven-memory/x a.txt",
         "git commit -Fcoven-memory/x",
         "git commit -F/etc/codex/x",
         "git log --output=coven-memory/x",

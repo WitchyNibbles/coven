@@ -33,7 +33,9 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   (`~`, `$HOME`, symlinks), by a glob that can match it, or, after a `cd`, `env -C`, `git -C` or
   `find` in its holding folder, by its plain name. For coven's config and the settings files a glob
   after a `cd` does not count in a text that only reads and cannot lead there (`_globs_apart`:
-  `cd ~/proj && grep -rn x src/coven/**/*.py`). A glob character in quotes or after a backslash
+  `cd ~/proj && grep -rn x src/coven/**/*.py`). The store and the plugins folder may be read by a
+  text that only reads and sets each word its commands get (`_reads_plainly`: `cat`, `rg`, `ls`,
+  a loop of `head`). A glob character in quotes or after a backslash
   is literal (`ls '.*'`, `grep -E "[0-9]*"`), but only on a line of plain data commands
   (GLOB_LITERAL_COMMANDS, `find` without actions, a `sed` whose script, read command by command in
   each way a sed may, runs and writes nothing) with no unquoted `$`; a heredoc body copied by `cat`
@@ -1199,6 +1201,7 @@ LOOP_NAME = re.compile(r"[a-z][a-z0-9_]*")
 WHOLE_NAME = re.compile(r"(?<![\w-])\w+")
 SHELL_SET_NAMES = frozenset({"reply", "match", "mbegin", "mend", "status", "pipestatus", "argv"})
 LOOP_VALUE = re.compile(r"[\w./@+:,%=-]+")
+PATH_START = re.compile(r"[\w./~]")  # how a word that is no option and no glob starts
 LOOP_OPENERS = frozenset({LOOP, "while", "until", "select"})
 LOOP_END = "done"
 # A lone `[` (test's other name: never a glob, no `]` in its word), which the scanner gives up on
@@ -3138,6 +3141,8 @@ class _Zone(NamedTuple):
     project_worktrees: bool = False
     # A glob that cannot lead to it is no name of it in a text that only reads (`_globs_apart`).
     globs_apart: bool = False
+    plain_reads: bool = False  # Bash may read it, in a text that only reads (`_reads_plainly`)
+    store: Path | None = None  # the memory store, for the zones that ask `_only_reads_apart`
     # Whether a path is judged where its walk leads too (`_walked_places`); off, a second look
     # tells whether only the walk caused a refusal.
     walks: bool = True
@@ -3720,12 +3725,12 @@ def _zones(store: Path) -> tuple[_Zone, ...]:
     """The places a restricted session may not write, in the order a refusal names them: the
     user folder last, so a settings or plugins refusal names its own zone."""
     return (
-        _store_zone(store),
-        _config_zone(),
-        _settings_zone(),
+        _store_zone(store)._replace(plain_reads=True, store=store),
+        _config_zone()._replace(store=store),
+        _settings_zone()._replace(store=store),
         _codex_settings_zone(),
         _codex_managed_zone(),
-        _plugins_zone(),
+        _plugins_zone()._replace(plain_reads=True, store=store),
         _claude_folder_zone(),
     )
 
@@ -8745,7 +8750,40 @@ def _globs_apart(command: str, cwd: str, zone: _Zone) -> bool:
         part in files or (set(part) != {"*"} and _matches_any(zone.parents, part)) for part in parts
     ):
         return False
-    return _only_reads_apart(command, cwd)
+    return _only_reads_apart(command, cwd, zone.store)
+
+
+def _reads_plainly(command: str, cwd: str, zone: _Zone) -> bool:
+    """Whether a text, for a zone with `plain_reads`, only reads (`_only_reads_apart`) and every word
+    of its commands stands in it or is set by it (`_known_names`): none comes from another
+    expansion, from `xargs` or from the text of a `sh -c`. A redirect with no command is no read."""
+    commands = _scanned_commands(command) or []
+    known = _known_names(command, commands)
+    for each in commands:
+        words = _unwrapped(_proper_words(each.words))
+        if not words or _basename(words[0].value or "") in {"xargs", *SHELL_STRING_RUNNERS}:
+            return False
+        for word in each.words:
+            if word.value is None and _holds_expansion(known.sub("", word.raw)):
+                return False
+    return _only_reads_apart(command, cwd, zone.store)
+
+
+def _known_names(command: str, commands: Sequence[_SimpleCommand]) -> re.Pattern[str]:
+    """What matches the `$NAME` of each name that surely holds words of the text: one it binds to a
+    path before all else (`_bound_folders`) and nowhere else (`_references`), or the variable of a
+    loop (`_loops`) over words that start as a name or a path does, never as an option."""
+    bound = [name for name in _bound_folders(command, commands) if _references(name, command)]
+    looped = [
+        name
+        for name, words in _loops(command).items()
+        if all(
+            PATH_START.match(_unquoted(word.raw)) and not _holds_expansion(word.raw)
+            for word in words
+        )
+    ]
+    names = "|".join((*bound, *looped)) or "(?!)"  # no name: matches nothing
+    return re.compile(rf"\$(?:{names})(?![\w\[:])")
 
 
 def _both_places(path: str, cwd: str) -> list[str]:
@@ -8754,32 +8792,35 @@ def _both_places(path: str, cwd: str) -> list[str]:
 
 
 @functools.cache
-def _only_reads_apart(command: str, cwd: str) -> bool:
+def _only_reads_apart(command: str, cwd: str, store: Path | None) -> bool:
     """`_only_reads_text` for the zones that do not ask it for themselves, asked once for a call: of
-    one zone that holds the user folder, coven's config and the settings files. A text that writes a
-    file named like one of these places, wherever it is, does more than read."""
-    user, config, settings = _claude_folder_zone(), _config_zone(), _settings_zone()
+    one zone that holds the user folder, its plugins, coven's config, the settings files and the
+    store. A text that writes a file named like one of these places, wherever it is, or one the
+    guard does not know, does more than read."""
+    user, settings = _claude_folder_zone(), _settings_zone()
+    zones = [user, _config_zone(), settings, _plugins_zone()]
+    if store is not None:
+        zones.append(_store_zone(store))
     zone = user._replace(
-        roots=(*user.roots, *config.roots, *settings.roots), suffixes=settings.suffixes
+        roots=tuple(root for each in zones for root in each.roots), suffixes=settings.suffixes
     )
     if not _only_reads_text(command, zone, cwd):
         return False
-    tokens = config.tokens | settings.tokens
+    tokens = frozenset(token for each in zones for token in each.tokens)
     return not any(
-        _names_token(place, tokens)
+        file is None
+        or any(_names_token(place, tokens) for place in (file, *_both_places(file, cwd)))
         for each in _scanned_commands(command) or ()
         for file in _written_files(each)
-        for place in (file, *_both_places(file, cwd))
     )
 
 
-def _written_files(each: _SimpleCommand) -> list[str]:
-    """The files that a command of a text that only reads writes, as far as they are known: by a
-    redirect, by an argument, and the last word of a `cp`."""
+def _written_files(each: _SimpleCommand) -> list[str | None]:
+    """The files that a command of a text that only reads writes: by a redirect, by an argument, and
+    the last word of a `cp`. None: one that may expand."""
     words = _unwrapped(_proper_words(each.words))
     copied = [words[-1].value] if words and _basename(words[0].value or "") == "cp" else []
-    files = (*each.write_paths, *_files_by_argument(each, words), *copied)
-    return [file for file in files if file is not None]
+    return [*each.write_paths, *_files_by_argument(each, words), *copied]
 
 
 def _runs_code(each: _SimpleCommand, zone: _Zone) -> bool:
@@ -8848,6 +8889,8 @@ def _bash_touches(call: Call, zone: _Zone, *, follow_cds: bool = False) -> bool:
     bash = _bash(call)
     if zone.writes_only and _only_reads_text(bash.command, zone, call.cwd):
         return False  # it writes nothing, in the zone or out of it
+    if zone.plain_reads and _reads_plainly(bash.command, call.cwd, zone):
+        return False
     if any(_inside(cwd, os.path.realpath(root)) for root in zone.roots) and not _in_own(cwd, zone):
         return True
     sets = _regex_sets(bash.command)
@@ -8955,13 +8998,22 @@ def _loop_variants(command: str, code: str, glob_code: str) -> list[tuple[str, s
 
 @functools.lru_cache(maxsize=1)  # a call's text is looked at more than once
 def _literal_loops(command: str) -> Mapping[str, Sequence[str]]:
-    """The variables of a Bash text's `for NAME in WORDS` loops whose every value the guard can
-    write in, with those words: each word is literal (LOOP_VALUE), NAME is a LOOP_NAME the text
-    names in no other word and sets no other way (`NAME=`, LOOP_SETTERS), and every mention of it
-    is a plain `$NAME` the shell expands inside the loop's body (`_mentions_in_body`). None in a
-    text with a heredoc, whose quoting `_live_dollars` does not read, or one that may change how a
-    value splits (`_changes_word_splitting`). The scanner reads no `${...}`; a LONE_BRACKET is
-    read as `\\[`."""
+    """The variables of a Bash text's loops (`_loops`) whose every value the guard can write in, with
+    those words: each one is literal (LOOP_VALUE)."""
+    values = {
+        name: [_loop_value(word) for word in words] for name, words in _loops(command).items()
+    }
+    literal = {name: [v for v in each if v is not None] for name, each in values.items()}
+    return {name: each for name, each in literal.items() if len(each) == len(values[name])}
+
+
+def _loops(command: str) -> Mapping[str, Sequence[_ShellWord]]:
+    """The variables of a Bash text's `for NAME in WORDS` loops that hold one of WORDS wherever the
+    text reads them, with those words: NAME is a LOOP_NAME the text names in no other word and sets
+    no other way (`NAME=`, LOOP_SETTERS), and every mention of it is a plain `$NAME` the shell
+    expands inside the loop's body (`_mentions_in_body`). None in a text with a heredoc, whose
+    quoting `_live_dollars` does not read, or one that may change how a value splits
+    (`_changes_word_splitting`). The scanner reads no `${...}`; a LONE_BRACKET is read as `\\[`."""
     command = LONE_BRACKET.sub(r"\\[", command)
     commands = _shell_words().simple_commands(command)
     if (
@@ -8972,20 +9024,18 @@ def _literal_loops(command: str) -> Mapping[str, Sequence[str]]:
     ):
         return {}
     named = Counter(word.value for each in commands for word in each.words)
-    loops: dict[str, list[str]] = {}
+    loops: dict[str, Sequence[_ShellWord]] = {}
     for at, each in enumerate(commands):
         words = each.words
         if len(words) < 4 or words[0].value != LOOP or words[2].value != "in":
             continue
         name, end = words[1].raw, _loop_end(commands, at)
-        values = [_loop_value(word) for word in words[3:]]
-        literal = [value for value in values if value is not None]
-        if len(literal) < len(values) or end is None or named[name] != 1:
+        if end is None or named[name] != 1:
             continue
         if _loop_name_kept(command, name) and _mentions_in_body(
             command, name, (words[-1].end, end)
         ):
-            loops[name] = literal
+            loops[name] = words[3:]
     return loops
 
 

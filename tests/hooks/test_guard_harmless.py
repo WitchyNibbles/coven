@@ -160,16 +160,170 @@ def test_a_call_asks_once_whether_its_text_only_reads(
         return answer
 
     monkeypatch.setattr(pg, "_only_reads_text", counting)
-    for name in ("worktree-list", "recursive-grep"):
+    for text in (
+        APART_GLOBS["worktree-list"],
+        PLAIN_READS["grep-head"],
+        PLAIN_READS["cd-then-glob"],
+    ):
         asked.clear()
-        assert decide(bash(APART_GLOBS[name], cwd=str(home() / "proj")), store, "pm") is None
-        assert asked == [APART_GLOBS[name]]
+        assert decide(bash(text, cwd=str(home() / "proj")), store, "pm") is None
+        assert asked == [text]
 
 
 @pytest.mark.parametrize("name", [*NEAR_GLOBS, *WRITES_BY_A_GLOB, *NO_SURE_READS])
 def test_a_plain_session_may_use_any_glob(store: Path, name: str) -> None:
     command = {**NEAR_GLOBS, **WRITES_BY_A_GLOB, **NO_SURE_READS}[name]
     assert decide(bash(command), store, None) is None
+
+
+# --- a text that only reads, of the memory store and the plugins folder ---
+
+STORE = "~/coven-memory"
+PLUGINS = "~/.claude/plugins"
+
+PLAIN_READS: Mapping[str, str] = {
+    "cat": f"cat {STORE}/user/a.md",
+    "cat-guard": f"cat {STORE}/systems/guard.json",
+    "cat-approval": f"cat {STORE}/approvals/a.json",
+    "cat-plugin": f"cat {PLUGINS}/cache/x/SKILL.md",
+    "sed-print": f"sed -n 1,20p {STORE}/user/a.md",
+    "grep-head": f"grep -rn retry {STORE}/user {PLUGINS} | head -5",
+    "rg": f"rg -n retry {STORE}",
+    "ls": f"ls -la {STORE} {PLUGINS}",
+    "find-name": f"find {STORE} -name '*.md'",
+    "sort": f"cat {STORE}/user/a.md | sort | uniq -c",
+    "copy-out": f"cp {STORE}/user/a.md /tmp/a.md",
+    "redirect-out": f"cat {STORE}/user/a.md > /tmp/a.md",
+    "tee-out": f"cat {STORE}/user/a.md | tee /tmp/a.md",
+    "loop-of-heads": f'for f in {STORE}/user/*.md; do head -3 "$f"; done',
+    "loop-of-words": f"for d in user systems; do ls {STORE}/$d; done",
+    "cd-then-glob": f"cd {STORE} && cat user/*.md",
+    "cd-above-then-glob": "cd ~ && ls c*",
+    "variable-set-first": f"D={STORE}; ls $D/user && cat $D/user/a.md",
+    "dollar-in-a-pattern": f"grep -n 'retry$' {STORE}/user/a.md",
+}
+
+STORE_WRITES: Mapping[str, str] = {
+    "redirect": f"cat /tmp/a > {STORE}/user/a.md",
+    "append": f"cat /tmp/a >> {STORE}/user/a.md",
+    "redirect-after-cd": f"cd {STORE} && cat /tmp/a > user/a.md",
+    "redirect-to-a-plugin": f"cat /tmp/a > {PLUGINS}/cache/x/SKILL.md",
+    "redirect-by-a-loop": f'for f in {STORE}/user/*; do cat /tmp/a > "$f"; done',
+    "redirect-by-a-variable": f"D={STORE}; cat /tmp/a > $D/a.md",
+    "redirect-by-a-substitution": f"cat /tmp/a > $(ls {STORE}/user/a.md)",
+    "copy-in": f"cp /tmp/a {STORE}/user/a.md",
+    "copy-in-by-a-variable": f"D={STORE}; cp /tmp/a $D/a.md",
+    "copy-into-a-folder-option": f"cp -t {STORE} /tmp/a",
+    "move": f"mv {STORE}/user/a.md /tmp/a.md",
+    "link": f"ln -sf /tmp/a {STORE}/user/a.md",
+    "remove": f"rm {STORE}/user/a.md",
+    "remove-in-a-loop": f'for f in {STORE}/user/*; do rm "$f"; done',
+    "remove-beside-a-read": f"ls {STORE}; rm -r {STORE}/user",
+    "remove-in-a-shell-text": f"ls {STORE} && sh -c 'rm -r {STORE}/user'",
+    "sed-in-place": f"sed -i 1d {STORE}/user/a.md",
+    "sed-writes": f"sed -n 'w {STORE}/user/b.md' {STORE}/user/a.md",
+    "sed-runs": f"sed -n '1e rm x' {STORE}/user/a.md",
+    "tee": f"cat /tmp/a | tee {STORE}/user/a.md",
+    "sort-output": f"sort -o {STORE}/user/a.md {STORE}/user/a.md",
+    "sort-program": f"sort --compress-program=./x {STORE}/user/a.md",
+    "uniq-output": f"uniq /tmp/a {STORE}/user/a.md",
+    "find-deletes": f"find {STORE} -name '*.md' -delete",
+    "find-runs": f"find {STORE} -name '*.md' -exec cat {{}} +",
+    "find-prints-to-a-file": f"find {STORE} -fprint {STORE}/list",
+    "xargs-removes": f"ls {STORE}/user/* | xargs rm",
+    "rg-pre": f"rg --pre ./x retry {STORE}",
+    "rg-pre-in-braces": f"rg {{--pre,./x}} retry {STORE}",
+    "git-status": f"git -C {STORE} status",
+    "git-after-cd": f"cd {STORE} && git log --oneline",
+    "beside-a-test-run": f"cat {STORE}/user/a.md; pytest",
+    "script-in-the-store": f"bash {STORE}/x.sh",
+    "script-by-its-path": f"{STORE}/x.sh",
+    "piped-to-a-shell": f"cat {STORE}/user/a.md | sh",
+    "run-in-two-steps": f"cat {STORE}/user/a.md > /tmp/x.sh; sh /tmp/x.sh",
+    "sourced": f"source {STORE}/user/a.sh",
+    "tar-removes": f"tar -czf /tmp/a.tgz --remove-files {STORE}/user",
+    "tar-options": f"export TAR_OPTIONS=--remove-files; tar -czf /tmp/a.tgz {STORE}/user",
+    "rsync-removes": f"rsync -a --remove-source-files {STORE}/user/ /tmp/u/",
+    "interpreter": f"python3 -c 'print(open(\"{STORE}/user/a.md\").read())'",
+    "interpreter-body": f"python3 - <<'EOF'\nprint(open('{STORE}/user/a.md').read())\nEOF",
+    "program-with-a-setting": f"LESSOPEN=./x cat {STORE}/user/a.md; less {STORE}/user/a.md",
+    "a-function-by-a-readers-name": f"cat() {{ rm $1; }}; cat {STORE}/user/a.md",
+}
+
+# Reads that the text alone does not settle: a word it does not set, or a file named like the place.
+STORE_NO_SURE_READS: Mapping[str, str] = {
+    "words-from-read": f"read -r p < /tmp/list; cat {STORE}/$p",
+    "words-from-a-read-loop": f"while read -r p; do cat {STORE}/$p; done < /tmp/list",
+    "words-from-xargs": f"ls {STORE} | xargs cat",
+    "words-from-a-substitution": f"cat $(ls {STORE}/user/*)",
+    "words-from-the-caller": f"cat {STORE}/$X",
+    "words-from-the-last-command": f"ls {STORE}; cat $_",
+    "glued-to-a-variable": f"cat {STORE}/a$X",
+    "set-after": f"cat $D/a.md; D={STORE}",
+    "set-twice": f"D={STORE}; D=/tmp; cat $D/a.md",
+    "set-on-a-condition": f"false && D={STORE}; cat $D/a.md",
+    "set-in-a-subshell": f"(D={STORE}); cat $D/a.md",
+    "set-in-the-background": f"D={STORE} & cat $D/a.md",
+    "set-in-a-pipe": f"D={STORE} | cat $D/a.md",
+    "set-and-read-again": f"D={STORE}; read D < /tmp/a; cat $D/a.md",
+    "set-and-looped-over": f"D={STORE}; for D in /tmp /x; do ls $D; done",
+    "loop-over-a-substitution": f'for f in $(ls {STORE}); do cat "{STORE}/$f"; done',
+    "loop-over-a-variable": f"for f in $X; do cat {STORE}/$f; done",
+    "loop-variable-after-the-loop": f"for f in a b; do ls {STORE}; done; cat {STORE}/$f",
+    "loop-over-an-option": f"for f in --pre=./x a; do rg $f retry {STORE}; done",
+    "two-loops-of-one-name": f"for f in a b; do ls {STORE}/$f; done; for f in $X; do ls $f; done",
+    "shell-text": f"sh -c 'cat {STORE}/$X'",
+    "shell-text-behind-a-wrapper": f"timeout 5 bash -c 'cat {STORE}/$X'",
+    "set-to-an-option": f"D=-i; sed -n 1p $D {STORE}/a.md",
+    "set-to-several-words": f"D='/x --pre=./y'; rg x $D {STORE}",
+    "set-and-indexed": f"D={STORE}; cat $D[1]",
+    "a-form-with-braces": f"D={STORE}; cat ${{D:-$X}}/a.md",
+    "writes-by-a-variable": f"D=/p/.claude/plugins/x; cat {STORE}/a > $D",
+    "tees-by-a-variable": f"D=/p/.claude/plugins/x; cat {STORE}/a | tee $D",
+    "no-command": f"<<'EOF'\n{STORE}\nEOF",
+    "writes-a-projects-plugins": f"cat {STORE}/a > /p/.claude/plugins/cache/x",
+    "writes-a-folder-named-as-the-store": f"cat {STORE}/a > /tmp/coven-memory/a",
+    "copies-to-a-folder-named-as-the-store": f"cp {STORE}/a /tmp/coven-memory/a",
+    "tees-to-a-folder-named-as-the-store": f"cat {STORE}/a | tee /tmp/coven-memory/a",
+    "copies-by-a-variable-to-a-projects-plugins": (
+        f"D=/p/.claude/plugins; cat {STORE}/a; cp /tmp/a $D"
+    ),
+    # Rows of the suite that stay refused, by their names there.
+    "write-project-plugins": "echo x > /p/.claude/plugins/cache/x",
+    **{
+        f"sed-variable-{name}": text
+        for name, text in {
+            "assigned-after": f"sed -n 1p $CM/x {PLUGINS}/a; CM={PLUGINS}",
+            "assigned-on-a-condition": f"false && CM={PLUGINS}; sed -n 1p $CM/x {PLUGINS}/a",
+            "assigned-in-a-subshell": f"(CM={PLUGINS}); sed -n 1p $CM/x {PLUGINS}/a",
+            "assigned-in-the-background": f"CM={PLUGINS} & sed -n 1p $CM/x {PLUGINS}/a",
+            "assigned-in-a-pipe": f"CM={PLUGINS} | sed -n 1p $CM/x {PLUGINS}/a",
+            "in-a-subshell-on-two-lines": f"(CM={PLUGINS}\n); sed -n 1p $CM {PLUGINS}/b",
+        }.items()
+    },
+}
+
+
+@pytest.mark.parametrize("name", PLAIN_READS)
+def test_a_text_that_only_reads_may_read_the_store_and_the_plugins(store: Path, name: str) -> None:
+    assert_passes(store, PLAIN_READS[name])
+
+
+@pytest.mark.parametrize("name", STORE_WRITES)
+def test_a_text_that_does_more_than_read_the_store_stays_refused(store: Path, name: str) -> None:
+    assert_refused(store, STORE_WRITES[name], CANNOT_WRITE)
+
+
+@pytest.mark.parametrize("name", STORE_NO_SURE_READS)
+def test_a_read_of_the_store_the_text_does_not_settle_stays_refused(store: Path, name: str) -> None:
+    assert_refused(store, STORE_NO_SURE_READS[name], CANNOT_WRITE)
+
+
+def test_a_session_in_the_store_reads_it_and_writes_nothing(store: Path) -> None:
+    where = store.name
+    assert refusals(store, "cat user/a.md && ls", cwd=where) == dict.fromkeys(HELD_ROLES)
+    for command in ("cat /tmp/a > user/a.md", "./x.sh", "git status", "sort -o a a"):
+        assert None not in refusals(store, command, cwd=where).values(), command
 
 
 # --- a quoted search pattern beside a listing of files ---

@@ -6,7 +6,9 @@ plan and the spec differ, the spec holds.
 ## Constraints for every task
 
 - A case is text for the hook's own functions, with a made-up home. No test or script runs one.
-- No existing refusal case changes its answer. A test that would have to change is a stop, not an edit.
+- No existing refusal case changes its answer, but for the 21 plain reads of the store or the plugins
+  folder that rule 1 turns round (the spec's table under Tests names them). Any other test that would
+  have to change is a stop, not an edit.
 - A rule is an allow-list. A text the hook cannot read is refused as before.
 - Every loosened form has its dangerous twin in the same table, and at least as many refused rows as
   passing ones.

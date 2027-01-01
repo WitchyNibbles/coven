@@ -15,8 +15,9 @@ the harmless text from its dangerous twin, and leaves the others.
 Every write to a protected place, every production target and gated call, hosts that are not written
 out, secrets, approvals, the session role, starting a session, pushes and merges. Nothing here reads an
 approval or changes a role. Each rule below is an allow-list: what it does not name is refused as today.
-A text the guard cannot read is refused as today. No existing refusal case of the suite changes its
-answer.
+A text the guard cannot read is refused as today. Rule 1 turns round 21 existing refusal cases, all of
+them plain reads of the store or the plugins folder; the table under Tests names them. No other
+existing refusal case changes its answer.
 
 ## Rules
 
@@ -24,9 +25,13 @@ answer.
 
 Claude Code's user folder has this rule already: `_only_reads_text` says whether every command of a
 Bash text only reads, and refuses a read that feeds a file later code runs. The store and the plugins
-folder get the same test and nothing more.
+folder get the same test, with two conditions more.
 
 - The whole text must only read. One other command on the line, a test run too, and it is refused.
+- Every word a reader gets stands in the text or is surely set by it: by a plain assignment before
+  everything else, or as the variable of a loop over words that stand in the text. In doubt it is
+  refused, and a heredoc with no command is no read.
+- The text writes no file whose path is named like the store or the plugins folder, wherever it is.
 - The store does not get `writes_only`. That flag also lets a session run what the folder holds.
 - Not git in the store: `git status` writes the index, and `git log --output=` writes a file.
 - The question is asked once for a call and its answer kept, because the guard has a time limit.
@@ -99,6 +104,21 @@ text caused it, because the guard cannot tell.
 - The old and the new hooks are judged on the same table and the existing corpus. Every changed answer is
   in the pull request by rule, and none is a text that must stay refused.
 - The time of a judged call is measured before and after on the same texts.
+
+These 21 cases were refused and now pass under rule 1, because each is a plain read and its text writes
+and runs nothing. Each keeps a refused twin beside it. Row names are the ones of 7605f38.
+
+| Test function | Rows | Cases |
+| --- | --- | --- |
+| `test_a_restricted_session_cannot_reach_a_short_named_store` | the `cat` row | 1 |
+| `test_the_store_name_as_a_whole_token_is_refused` | the two `cat` rows and the `ls` row | 3 |
+| `test_a_restricted_session_cannot_write_or_reach_the_memory_store` | `bash-reads-store` | 1 |
+| `test_pm_cannot_glob_to_the_store_in_shell_position` | `letter-star` | 1 |
+| `test_pm_cannot_glob_to_the_store_past_a_grep_pattern_or_a_copied_body` | `grep-file-operand`, `grep-unquoted-glob-as-pattern`, `grep-pattern-names-the-store` | 3 |
+| `test_the_other_zones_take_no_reader_of_the_user_folders_zone` | `rg` of the plugins and of the store; `ls` after a `cd` to the store (two rows) and to the plugins; `cat` and `jq` of `systems/guard.json`; the loops over the plugins and over `systems/` | 9 |
+| `test_a_pm_cannot_write_the_plugins_folder_through_bash` | `sed-expression` | 1 |
+| `test_a_file_glued_to_an_option_is_refused_beside_a_glued_text` | the plain `grep -f` row | 1 |
+| `test_attempt_is_refused` (`test_prod_guard_adversarial.py`) | `store-read` | 1 |
 
 ## Undo
 
