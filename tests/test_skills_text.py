@@ -1,6 +1,7 @@
 """The plugin's skills: frontmatter, agent names, upstream notices and the commands they cite."""
 
 import contextlib
+import dataclasses
 import io
 import re
 import tomllib
@@ -10,6 +11,7 @@ import pytest
 from support import REPO, SHIPPED_SKILLS
 
 from coven import cli, defects, settings
+from coven.config import Config
 from coven.pm.text import GM_PREFIXES, PM_PREFIXES
 
 SKILLS = REPO / "skills"
@@ -2104,7 +2106,7 @@ def test_the_pms_decision_ladder_wins_over_the_skills_rulings_by_name(
 def test_parallel_implementers_each_have_their_own_files(pm_path: Path) -> None:
     assert (
         "Start independent tasks in parallel, each implementer with its own files or its own"
-        " worktree;"
+        " worktree, made from this branch's HEAD;"
     ) in flat(pm_path)
 
 
@@ -2458,3 +2460,13 @@ def test_the_implementer_role_names_its_three_reasons_to_stop(runtime: str) -> N
         " For anything else that is unclear, choose the most sensible option and keep going. List"
         " in your report every choice the plan left open, one line each with the reason."
     ) in role_text(runtime, "implementer")
+
+
+@HARNESSES
+def test_the_pm_names_the_setting_that_lists_the_bases(harness: str) -> None:
+    assert (
+        "- Only with `guard` set to `required` and the repo and base listed by the user with"
+        " `coven setup --pm-base-merge <owner>/<repo>:<base>` (kept in the list `pm_base_merge` of"
+        " coven's config), bring the base into your own feature branch."
+    ) in flat(PM_SOURCES[harness])
+    assert "pm_base_merge" in {field.name for field in dataclasses.fields(Config)}

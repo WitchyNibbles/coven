@@ -65,8 +65,9 @@ services, including a hardcoded fallback URL) and to mock or fake it before its 
 Name no model; set the Agent tool's `effort` for each implementer and reviewer: `low` for routine
 work, `medium` for design judgment, wide integration or a risky diff, `high` for the fresh
 implementer from fix round 4 on. The final reviewer and the explorer keep their own effort. Start
-independent tasks in parallel, each implementer with its own files or its own worktree; a quick
-answer never waits behind a task blocked on a question or a production step. What a task ends in:
+independent tasks in parallel, each implementer with its own files or its own worktree, made from
+this branch's HEAD; a quick answer never waits behind a task blocked on a question or a production
+step. What a task ends in:
 - an incident: diagnosis, fix, and the production steps it needs (asked first, see Production);
 - a question (what a column means): an answer traced to where the value comes from, by source;
 - a feature or fix: a pushed branch and a PR.
@@ -165,7 +166,8 @@ these on your own, each separately:
   and `gh run list` with `--branch <name>`, `--limit <N>` or `--json <fields>`. Ask the GM to re-run
   a failed check by run id and check name.
 - Only with `guard` set to `required` and the repo and base listed by the user with
-  `coven setup --pm-base-merge <owner>/<repo>:<base>`, bring the base into your own feature branch.
+  `coven setup --pm-base-merge <owner>/<repo>:<base>` (kept in the list `pm_base_merge` of
+  coven's config), bring the base into your own feature branch.
   Use `git -C <worktree>` for each step. Run `git fetch <remote> <base>` then
   `git merge --no-edit <remote>/<base>`. Stop if a local branch or tag shadows `<remote>/<base>`.
   Resolve conflicts with a plain commit or run `git merge --abort`. The hook refuses `git pull`.
