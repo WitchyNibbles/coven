@@ -173,7 +173,10 @@ def _pyproject(project: Path) -> dict[str, Any]:
 
 
 def _dev_dependencies(project: Path) -> set[str]:
-    data = _pyproject(project)
+    try:
+        data = _pyproject(project)
+    except ProjectError:
+        return set()  # the wiring names a file that is not valid TOML
     groups = data.get("dependency-groups")
     dev = groups.get("dev") if isinstance(groups, dict) else None
     if not isinstance(dev, list):
@@ -397,8 +400,6 @@ def _projects(project: Path) -> tuple[ModuleType, list[Project]]:
         projects: list[Project] = check.check_repo.discover(project)
     if not projects:
         raise ProjectError(f"no Python, TypeScript or Claude Code mod project found in {project}")
-    for found in projects:
-        _pyproject(found.root)  # one that cannot be read stops coven before it writes anything
     return check, projects
 
 

@@ -10,6 +10,9 @@
   `[tool.coven]` in the repo's top `pyproject.toml` to a number from 2 to 16 and run
   `coven project --force`. That workflow needs two more pinned actions, `actions/upload-artifact` and
   `actions/download-artifact`. [How to set it up](README.md#the-code-standard).
+- `coven project` and `coven project --check` now stop with an error, before writing anything, when the
+  repo's top `pyproject.toml` cannot be read as TOML. Before, `coven project` installed the standard
+  and listed the broken file among the wiring left to do.
 
 ## 0.5.1 (2027-01-01)
 

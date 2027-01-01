@@ -149,20 +149,21 @@ def test_a_setting_coven_does_not_know_is_refused_by_name(bare_repo: Path, table
     assert not (bare_repo / ".coven").exists()
 
 
-@pytest.mark.parametrize(
+UNREADABLE = pytest.mark.parametrize(
     "content", [b"[tool.coven\ncheck-parts = 3\n", b"# \xff\n"], ids=["not TOML", "not UTF-8"]
 )
-@pytest.mark.parametrize("directory", [".", "backend"])
-def test_a_pyproject_that_cannot_be_read_stops_before_anything_is_written(
-    bare_repo: Path, directory: str, content: bytes
+
+
+@UNREADABLE
+def test_a_top_pyproject_that_cannot_be_read_stops_before_anything_is_written(
+    bare_repo: Path, content: bytes
 ):
     set_parts(bare_repo, 3)
     setup(bare_repo)
     script = bare_repo / ".coven/check.py"
     script.write_text("# stale copy\n")
     workflow = (bare_repo / WORKFLOW).read_bytes()
-    broken = bare_repo / directory / "pyproject.toml"
-    broken.parent.mkdir(exist_ok=True)
+    broken = bare_repo / "pyproject.toml"
     broken.write_bytes(content)
     said = re.escape(f"{broken}: cannot be read as TOML (")
     with pytest.raises(ProjectError, match=said):
@@ -171,6 +172,20 @@ def test_a_pyproject_that_cannot_be_read_stops_before_anything_is_written(
         drift(bare_repo)
     assert (bare_repo / WORKFLOW).read_bytes() == workflow
     assert script.read_text() == "# stale copy\n"
+
+
+@UNREADABLE
+def test_a_pyproject_in_a_subfolder_that_cannot_be_read_is_a_wiring_line(
+    bare_repo: Path, content: bytes
+):
+    set_parts(bare_repo, 3)
+    (bare_repo / "backend").mkdir()
+    (bare_repo / "backend/pyproject.toml").write_bytes(content)
+    result = setup(bare_repo)
+    assert set(result.written) == PYTHON_FILES
+    assert any(line.startswith("backend: pyproject.toml: invalid TOML (") for line in result.wiring)
+    assert "        part: [1, 2, 3]\n" in (bare_repo / WORKFLOW).read_text()
+    assert drift(bare_repo) == []
 
 
 def test_an_empty_table_leaves_the_workflow_at_one_job(bare_repo: Path):
