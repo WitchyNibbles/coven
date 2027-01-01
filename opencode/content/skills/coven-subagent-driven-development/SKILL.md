@@ -294,7 +294,8 @@ Name the covering test files in the fix message — a one-line fix does not need
 Before re-dispatching the reviewer, confirm the fix report contains the covering test paths, the
 check command line and the receipt line; dispatch the re-review once all three are present.
 
-**The re-review is scoped.** Run the script of step 3 as `review-package PLAN_FILE FIX_BASE HEAD`, where
+**The re-review is scoped.** Run
+`bash "<base directory of this skill>/scripts/review-package" PLAN_FILE FIX_BASE HEAD`, where
 FIX_BASE is the head the previous review saw, and dispatch
 [re-review-prompt.md](re-review-prompt.md) with the findings list, the brief, the report file, and
 the printed diff path. The re-reviewer verdicts each finding ADDRESSED or NOT ADDRESSED and flags new
@@ -336,8 +337,9 @@ Critical/Important issues that are neither fixed nor parked-with-ruling at the c
 
 ## Final Review
 
-Run the script of step 3 as `review-package PLAN_FILE MERGE_BASE HEAD` (MERGE_BASE = the commit the
-branch started from, e.g. `git merge-base main HEAD`) and include the printed path in the final review dispatch. Dispatch the
+Run `bash "<base directory of this skill>/scripts/review-package" PLAN_FILE MERGE_BASE HEAD`
+(MERGE_BASE = the commit the branch started from, e.g. `git merge-base main HEAD`) and include the
+printed path in the final review dispatch. Dispatch the
 `final-reviewer` agent as Model Selection says, using the template of
 `coven-requesting-code-review`, [code-reviewer.md](../requesting-code-review/code-reviewer.md), which
 requires the full-mode check receipt for the branch HEAD. Point it at the ledger's deferred-minor and
@@ -345,7 +347,8 @@ parked lines so it can triage which must be fixed before merge.
 
 If the final whole-branch review returns findings, dispatch ONE fix subagent with the complete
 findings list — not one fixer per finding. Then run exactly one scoped re-review of the fix wave on
-the `reviewer` agent (`review-package PLAN_FILE FIX_BASE HEAD` over the fix range,
+the `reviewer` agent, over the fix range
+(`bash "<base directory of this skill>/scripts/review-package" PLAN_FILE FIX_BASE HEAD`,
 [re-review-prompt.md](re-review-prompt.md)). There is no second fix wave. Adjudicate any residual
 findings as in the task loop's breaker: park with rulings, or rule on the load-bearing ones and
 ledger what you decided. Only the four classes above stop you here. Residual load-bearing findings

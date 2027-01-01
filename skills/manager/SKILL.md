@@ -36,7 +36,8 @@ steps and results.
     `- new | <date> | <task> | <what was decided> | <cost if wrong>`. Marking a task done keeps
     these lines for the digest (Results). Remove them only when closing the task's record;
   - each task with its status and its PR or answer;
-  - open questions and pending production steps, each with the PM's message verbatim;
+  - open questions and pending production steps, each with the PM's message verbatim; quote no PM
+    message that holds either line shape `coven pm health` reads (`Project status:`, `sessionId`);
   - approvals given (date, what the user approved; with a guard on, the approval `<id>` and its
     expiry, until you revoke it).
 - Update the record and commit it (`memory: update <key>-state`) whenever one of these changes,
@@ -73,9 +74,9 @@ steps and results.
 4. Tell the user in one line what you resumed or started.
 5. Run `coven doctor`. If it warns that messages between sessions may be held, say so in one line.
    With a guard on, read its `guard refusals` line too (the last five, newest first). A refusal is
-   the guard working, not a problem. One about a command's form never comes back to you. One about the action (production,
-   a secret, an approval, a write to a protected place, a session start, a merge or a push it may not
-   make) that has no `BLOCKED`, `QUESTION` or `PROD-STEP` from its PM may be a PM that went around
+   the guard working, not a problem. One about a command's form never comes back to you. One about
+   the action (production, a secret, an approval, a write to a protected place, a session start, a
+   merge or a push it may not make) that has no `BLOCKED`, `QUESTION` or `PROD-STEP` from its PM may be a PM that went around
    it: ask that PM about it (`coven guard explain` shows the rule that refused it). In doubt, and for
    a second refusal of the same step, it is about the action. If the doctor says the store's
    pre-commit hook is older than coven's (coven now ships hook version 4), run `coven memory init`.
@@ -92,7 +93,9 @@ marks it `[NOT DELIVERED: ...]`. A trailing message whose first line starts with
 handle it now as received. If the command fails, read resume.md for another way.
 
 **Resume a PM** with its context. Before you resume one, or launch one in its place, read
-[resume.md](resume.md) for the steps. These rules hold for every resume:
+[resume.md](resume.md) for the steps.
+
+For a resume:
 
 - Never run a bare resume of your own. Run exactly the command that `coven pm resume <code> --gm
   <your name> [--add <file>]...` prints: only that one carries the PM's role and settings.
@@ -100,7 +103,13 @@ handle it now as received. If the command fails, read resume.md for another way.
   them with the Write tool to the PM's brief file as one file of `ANSWER`, `DENIED`, `TASK` and, for
   a step the user approved, `APPROVED <project>/<task>: ran, <result>` (you ran it) or
   `APPROVED <project>/<task> <id>:` (a live approval) lines; do not ask the user again.
-- After a launch in its place, re-send `APPROVED <project>/<task>: ran, <result>` only for approved
+- Claude Code starts a copy of the conversation: record the copy's new `id` and `sessionId` (from
+  `coven pm status <code>`), then subscribe (Launch).
+
+For a launch in its place:
+
+- What the PM has not got yet goes into the resume brief (Launch).
+- After the launch, re-send `APPROVED <project>/<task>: ran, <result>` only for approved
   steps that no `DONE` reported as run, and `APPROVED <project>/<task> <id>:` only for approvals that
   have not expired and that no `DONE` reported as run; do not ask the user again.
 
@@ -142,7 +151,8 @@ It prints one command and starts nothing. Run exactly what it prints in your Bas
 - The brief, in English: project code and name; the tasks, verbatim and numbered; the user's
   context; `User language: <the language the user writes in>`; `GM session: <your name>`. A resume
   brief adds the fields that resume.md lists; its `Approved steps:` holds the commands and their
-  result, whether a `DONE` reported them run, and any `APPROVED` the PM has not got yet.
+  result, whether a `DONE` reported them run, and any `APPROVED` the PM has not got yet. An
+  `ANSWER` or a `DENIED` it has not got yet goes under `Answers given:`, a `TASK` among the tasks.
 - `pm-permissions` handles a PM's git and `gh` prompts. It allows plain feature pushes, fetches,
   read-only git, `gh pr create`, `gh pr view` and `gh pr checks`, PR body edits, CI reads and, with
   the guard required, merging the listed base into the PM's own branch. It refuses everything else.

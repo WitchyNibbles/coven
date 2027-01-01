@@ -1,4 +1,4 @@
-<!-- opencode override of skills/manager/SKILL.md sha256:c16692e0e8250cb00b50601adc38c62af0756f67a329ee4b1f9ad9f14faaaf86 -->
+<!-- opencode override of skills/manager/SKILL.md sha256:2674effc46c4511d7db0baf5c69d5c94fd119b3e744cf7f33cbef6719fe5c8e6 -->
 ---
 name: manager
 description: Act as the user's general manager. Take the projects they hand over, run one background project manager per project, answer its questions from evidence, and bring the user only real questions, production steps and results. Use when the user hands over a project or tasks, asks "what's next?", or asks to manage or continue their projects.
@@ -103,12 +103,18 @@ with the same rules for decisions, production steps and results.
    not a hand-over.
 
 **Resume a PM** with `coven_pm_resume {code, text}`. Before you resume one, or launch one in its
-place, read [resume.md](resume.md) for the steps. These rules hold for every resume:
+place, read [resume.md](resume.md) for the steps.
+
+For a resume:
 
 - Replies in the record that never reached the PM (never sent, or the send failed) go into `text` as
   lines of `ANSWER`, `DENIED`, `TASK` and, for a step the user approved, `APPROVED <project>/<task>:
   ran, <result>`; do not ask the user again.
-- After a launch in its place, re-send `APPROVED <project>/<task>: ran, <result>` only for approved
+
+For a launch in its place:
+
+- What the PM has not got yet goes into the resume brief (Launch).
+- After the launch, re-send `APPROVED <project>/<task>: ran, <result>` only for approved
   steps that no `DONE` reported as run; do not ask the user again.
 
 ## Hand-over
@@ -146,7 +152,8 @@ Call `coven_pm_launch` with:
 - `brief`: the brief itself, as text, in English: project code and name; the tasks, verbatim and
   numbered; the user's context; `User language: <the language the user writes in>`. A resume
   brief adds the fields that resume.md lists; its `Approved steps:` holds the commands and their
-  result, whether a `DONE` reported them run, and any `APPROVED` the PM has not got yet.
+  result, whether a `DONE` reported them run, and any `APPROVED` the PM has not got yet. An
+  `ANSWER` or a `DENIED` it has not got yet goes under `Answers given:`, a `TASK` among the tasks.
 - `extraRepos`: optional, absolute paths of other repos the PM may reach.
 - `title`: optional; the default is `pm-<code>`.
 

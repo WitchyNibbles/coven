@@ -2597,7 +2597,7 @@ RENDERED_SKILLS = {
 # A little above what each text needs. A longer SKILL.md costs every session that runs on it:
 # say the rule once, or move a layout or an example to a file read on demand.
 SIZE_LIMITS = {
-    ("manager", "claude"): 36_500,
+    ("manager", "claude"): 36_600,
     ("manager", "opencode"): 28_000,
     ("subagent-driven-development", "claude"): 23_000,
     ("subagent-driven-development", "opencode"): 25_000,
@@ -2886,3 +2886,95 @@ def test_a_resume_brief_says_which_approved_steps_ran() -> None:
         for field in ("`Done:`", "`Answers given:`", "`Open questions:`", "`Approved steps:`"):
             assert field in steps, field
         assert "whether a `DONE` reported them run" in steps
+
+
+# Each moment that names a file read on demand, and each step that stands there, by file.
+MANAGER_ON_DEMAND = (
+    ("claude", "SKILL.md", "If the command fails, read [resume.md](resume.md) for the way without it."),
+    ("claude", "SKILL.md", "If the command fails, read resume.md for another way."),
+    ("claude", "SKILL.md", "A resume brief adds the fields that resume.md lists"),
+    ("opencode", "SKILL.md", "A resume brief adds the fields that resume.md lists"),
+    (
+        "claude",
+        "SKILL.md",
+        "quote no PM message that holds either line shape `coven pm health` reads",
+    ),
+    (
+        "claude",
+        "SKILL.md",
+        "record the copy's new `id` and `sessionId` (from `coven pm status <code>`), then subscribe",
+    ),
+    (
+        "claude",
+        "SKILL.md",
+        "An `ANSWER` or a `DENIED` it has not got yet goes under `Answers given:`, a `TASK` among the"
+        " tasks.",
+    ),
+    (
+        "opencode",
+        "SKILL.md",
+        "An `ANSWER` or a `DENIED` it has not got yet goes under `Answers given:`, a `TASK` among the"
+        " tasks.",
+    ),
+    ("claude", "resume.md", "1. If the PM still runs, `claude stop <id>` first"),
+    ("claude", "resume.md", "record the copy's new `id` and `sessionId`"),
+    ("claude", "resume.md", "The transcript is gone: launch a new PM"),
+    ("claude", "resume.md", "`coven pm health`: fall back to `claude agents --json --all`"),
+    ("claude", "resume.md", "Its PM is listed and not stopped: subscribe to it again"),
+    (
+        "claude",
+        "resume.md",
+        "Its PM stopped, retired or is gone: read its last output first, then resume it.",
+    ),
+    (
+        "claude",
+        "resume.md",
+        "`coven pm status --full <code>`: read the last `assistant` text entry of the transcript",
+    ),
+    (
+        "claude",
+        "state-record.md",
+        "The `sessionId` is the current session's: update it at every resume.",
+    ),
+    (
+        "opencode",
+        "resume.md",
+        "A PM archived in OpenCode must be unarchived there first; the resume refuses it and sends"
+        " nothing.",
+    ),
+    (
+        "opencode",
+        "resume.md",
+        "If it says there is no PM with that code, the session is gone: launch a new PM in its place.",
+    ),
+    ("opencode", "resume.md", "The text is not checked or framed: write the prefixes yourself."),
+)
+
+
+@pytest.mark.parametrize(("harness", "name", "clause"), MANAGER_ON_DEMAND)
+def test_each_moment_and_each_resume_step_is_there(harness: str, name: str, clause: str) -> None:
+    assert clause in flat(RENDERED_SKILLS["manager"][harness] / name)
+
+
+@HARNESSES
+def test_a_resume_and_a_launch_in_its_place_stay_apart(harness: str) -> None:
+    """The PM's brief file holds the replies at a resume, and the brief itself at a launch."""
+    text = flat(MANAGER_SOURCES[harness])
+    assert "These rules hold for every resume" not in text
+    both = text.split("**Resume a PM**")[1].split("## Hand-over")[0]
+    resume, launch = both.split("For a launch in its place:")
+    assert "For a resume:" in resume
+    assert "Replies in the record that never reached the PM" in resume
+    assert "re-send" not in resume
+    assert "re-send `APPROVED <project>/<task>: ran, <result>` only for approved steps" in launch
+    assert "goes into the resume brief (Launch)" in launch
+    assert "one file of" not in launch
+
+
+@HARNESSES
+def test_every_script_call_of_the_development_skill_is_a_command_that_runs(harness: str) -> None:
+    """The scripts are not on the PATH: a bare name copied from the text is not found."""
+    text = flat(SDD_SOURCES[harness])
+    assert re.findall(r"(?:sdd-workspace|task-brief|review-package) PLAN_FILE", text) == []
+    ranges = re.findall(r'`bash "[^"`]+/scripts/review-package" PLAN_FILE (\w+) HEAD`', text)
+    assert ranges == ["BASE", "FIX_BASE", "MERGE_BASE", "FIX_BASE"]
