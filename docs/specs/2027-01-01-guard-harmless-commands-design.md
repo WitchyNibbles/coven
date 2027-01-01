@@ -86,7 +86,10 @@ In doubt the sentence says action, because a wrong "form" tells a role to try a 
 
 - The project manager's hook says form only when it approves the same commands written plainly: it
   takes the words a shell makes of the text, and gives them to the checks that approve a command. A
-  plain `$NAME` counts as the current branch, and a folder it cannot follow as the one before it.
+  plain `$NAME` counts as the current branch, and a folder it cannot follow as the one before it. In an
+  option a `$NAME` is unknown, so the sentence says action. So it does for a redirect, unless that goes
+  to /dev/null, to a descriptor or to a plain file: a literal name below /tmp, or a relative one in a
+  text with no `cd`, and no part of it starts with a dot.
 - The production guard says form only when no other rule refuses the call. Else it shows the refusal
   that is about the action.
 
@@ -95,8 +98,9 @@ In doubt the sentence says action, because a wrong "form" tells a role to try a 
   "This is about the action: send it to the GM. Only a read with the Read tool, or a command that
   neither reads nor writes that place, may take the way this message shows."
 - A mixed line is about the form when each part that the hook judges may run on its own. Of the other
-  parts the message says only that this hook does not judge them. When a part is refused, the kind is
-  said for that part, which is about the action whatever its cause, and the line has no other kind.
+  parts the message names three, counts the rest, and says only that this hook does not judge them. When
+  a part is refused, the kind is said for that part, which is about the action whatever its cause, and
+  the line has no other kind.
 - A session with no role is the GM's own or the user's. It reads "This is about the action: do not
   reword or reroute it; it is for the user to decide."
 

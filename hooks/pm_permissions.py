@@ -247,6 +247,7 @@ follows its role: GitHub branch protection on the default branch is the real wal
 import contextlib
 import functools
 import importlib
+import itertools
 import json
 import logging
 import os
@@ -378,7 +379,11 @@ HOLDS_MERGE = re.compile(r"\bgit\s[^;&|\n]*?(?<![\w/-])merge(?![\w/-])")
 PLAIN_PARAMETER = re.compile(r"\$(?:\w+|\{\w+\})")
 STAND_IN, FOLDER_STAND_IN = "HEAD", "."
 QUOTED_TEXT = re.compile(r"""\\.|'[^']*'|"(?:[^"\\]|\\.)*\"""", re.DOTALL)
-REMADE_TEXT = re.compile(r"[{*?\[]|(?<!\S)#")
+REMADE_TEXT = re.compile(r"[{*?\[]|(?<![^\s;&|()<>])#")
+# Where a redirect of a command that is refused for its form may go: nowhere, a descriptor, or a
+# plain file, relative or below /tmp, with no part that starts with a dot.
+DESCRIPTOR = re.compile(r"[0-9]+|-")
+PLAIN_FILE = re.compile(r"(?P<temp>/tmp/)?\w[\w.@%+,:=-]*(?:/\w[\w.@%+,:=-]*)*", re.ASCII)
 SAME_SEPARATORS = {"\n": ";", "&": ";", "|&": "|"}
 
 
@@ -2279,10 +2284,31 @@ def _with_kind(message: str, cause: str | None = None) -> str:
     return told
 
 
+def _check_target(redirect: str, target: "Token", *, moved: bool) -> None:
+    """Unsupported when a redirect may write to, or read, a place that another hook protects. A
+    relative file counts as plain only in a text that changes no folder (`moved`)."""
+    if target.kind is TokenKind.WORD and not target.quoted:
+        if redirect in {">&", "<&"} and DESCRIPTOR.fullmatch(target.text):
+            return
+        plain = PLAIN_FILE.fullmatch(target.text)
+        if target.text == os.devnull or (plain and (plain["temp"] or not moved)):
+            return
+    raise Unsupported("a redirect to a place that may be protected")
+
+
+def _check_targets(tokens: Sequence["Token"]) -> None:
+    """`_check_target` for each redirect of a scanned text."""
+    moved = any(token.kind is TokenKind.WORD and token.text == "cd" for token in tokens)
+    for token, target in itertools.pairwise(tokens):
+        if token.kind is TokenKind.REDIRECT:
+            _check_target(token.text, target, moved=moved)
+
+
 def _plain_words(tokens: Sequence["Token"]) -> list[str]:
     """The words a shell makes of one command, with no redirect and each plain parameter read as a
-    stand-in; Unsupported when there is more to it. The `--` of a gh command is left out, so that
-    every word after it is judged as an option too."""
+    stand-in; Unsupported when there is more to it, as for a parameter in an option. A format meets
+    the list of the quoted ones. The `--` of a gh command is left out, so that every word after it is
+    judged as an option too."""
     commands = _simple_commands(tokens)
     if len(commands) != 1 or commands[0].heredocs or not commands[0].words:
         raise Unsupported("not one plain command")
@@ -2291,27 +2317,35 @@ def _plain_words(tokens: Sequence["Token"]) -> list[str]:
         folder = words[:1] == ["cd"] or (words[:1] == ["git"] and words[-1] == "-C")
         if folder and PLAIN_PARAMETER.search(word):
             words.append(FOLDER_STAND_IN)
+        elif word.startswith("-") and "$" in word:
+            raise Unsupported("an option of unknown value")
         else:
             words.append(PLAIN_PARAMETER.sub(STAND_IN, word))
     if any("$" in word for word in words):
         raise Unsupported("a word of unknown value")
+    for word in words:
+        if word.startswith(FORMAT_OPTIONS):
+            _check_quoted_format(word)
     return [word for word in words if word != "--"] if words[0] == "gh" else words
 
 
 def _plain_segments(command: str) -> list[Segment]:
     """The commands of a text in the very words a shell makes of them (`_plain_words`), whatever the
-    quotes, backslashes and line ends in it. Unsupported for a text that runs another one, or whose
-    words only the shell can tell."""
+    quotes, backslashes and line ends in it. Unsupported for a text that runs another one, whose
+    words only the shell can tell, or that has a redirect to any but a plain file
+    (`_check_targets`)."""
     scanned = _scan(command)
     bare = PLAIN_PARAMETER.sub("", QUOTED_TEXT.sub("", command))
     if scanned.substitutions or scanned.arithmetic or REMADE_TEXT.search(bare):
         raise Unsupported("a word of unknown value")
     if any(mark in command for mark in (MERGED, TITLE_WORD)):
         raise Unsupported("a character the hook marks words with")
+    tokens = [*scanned.tokens, Token(TokenKind.SEPARATOR, ";")]
+    _check_targets(tokens)
     segments: list[Segment] = []
     part: list[Token] = []
     after = ""
-    for token in [*scanned.tokens, Token(TokenKind.SEPARATOR, ";")]:
+    for token in tokens:
         if token.kind is not TokenKind.SEPARATOR:
             part.append(token)
             continue
@@ -2371,6 +2405,8 @@ def _mixed_refusal(command: str, cwd: str) -> str | None:
     if not plain or not guarded:
         return None
     names = ", ".join(_preview(part) for part in plain[:MOST_NAMED])
+    if len(plain) > MOST_NAMED:
+        names += f" and {len(plain) - MOST_NAMED} more"
     allowed = [f"{PREFIX} Nothing on this line ran. This hook does not judge {names}."]
     refused = []
     for part in guarded[:MOST_NAMED]:

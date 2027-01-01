@@ -334,10 +334,69 @@ def test_a_plain_push_in_any_writing_is_about_the_form(repo: Path, way: str) -> 
         'git push origin "${B:-main}"',
         "git push origin feature # --force",
         "git push origin 'feature",
+        *(
+            f"git push -u origin \"feature\" {mark}#'\ngh pr view 13 --{{web,comments}};#'"
+            for mark in (";", "&", "&&", "|")
+        ),
+        "(git push -u origin \"feature\")#'\ngh pr view 13 --{web,comments};#'",
+        "gh pr view 12 --$X",
+        'gh pr view 12 "--$X"',
+        "git push -$X origin feature",
     ],
 )
 def test_words_that_only_the_shell_can_tell_are_about_the_action(repo: Path, command: str) -> None:
     message = told_by_pm(command, repo)
+    assert message is not None
+    assert message.endswith(kinds.ACTION)
+
+
+def test_a_format_that_is_not_approved_in_quotes_is_about_the_action(repo: Path) -> None:
+    message = told_by_pm('git push -u origin "feature"\ngit log --format="%+GS"', repo)
+    assert message is not None
+    assert message.endswith(kinds.ACTION)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "/dev/null",
+        "out.txt",
+        "logs/out.txt",
+        "/tmp/out.txt",
+        "/tmp/logs/out.txt",
+    ],
+)
+def test_a_redirect_to_a_plain_file_is_about_the_form(repo: Path, target: str) -> None:
+    for redirect in (">", ">>", "2>"):
+        message = told_by_pm(f"{PUSH} {redirect} {target}", repo)
+        assert message is not None
+        assert message.endswith(kinds.FORM), redirect
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"{PUSH} > ~/.claude/settings.json",
+        f"{PUSH} > ~/coven-memory/approvals/a.json",
+        f"{PUSH} >> .env",
+        f"{PUSH} > ../out.txt",
+        f"{PUSH} > logs/../../out.txt",
+        f"{PUSH} > /tmp/../etc/out.txt",
+        f"{PUSH} > sub/.claude/out.txt",
+        f"{PUSH} > /etc/out.txt",
+        f"{PUSH} > $OUT",
+        f"{PUSH} > 'out.txt'",
+        f"{PUSH} > o\\ut.txt",
+        f"{PUSH} > o*.txt",
+        f"{PUSH} >& ~/out.txt",
+        f"{PUSH} 2>&1 > ~/out.txt",
+        f"> ~/out.txt {PUSH}",
+        f"{PUSH} > out.txt 2> ~/out.txt",
+        f"cd . && {PUSH} > out.txt",
+    ],
+)
+def test_any_other_redirect_is_about_the_action(repo: Path, line: str) -> None:
+    message = told_by_pm(line, repo)
     assert message is not None
     assert message.endswith(kinds.ACTION)
 
@@ -368,6 +427,23 @@ def test_a_mixed_line_says_only_of_the_judged_part_that_it_may_run(repo: Path, o
     assert message.count("You may run") == 1
     assert f"You may run `{PUSH}` on its own" in message
     assert f"This hook does not judge `{other}`" in message
+
+
+@pytest.mark.parametrize(
+    ("others", "named"),
+    [
+        (["which a", "which b", "which c"], "`which a`, `which b`, `which c`."),
+        (["which a", "which b", "which c", f"{PROD_STEP} x"], "`which c` and 1 more."),
+        (["which a", "which b", "which c", "which d", "which e"], "`which c` and 2 more."),
+    ],
+)
+def test_a_mixed_line_says_how_many_more_commands_are_not_judged(
+    repo: Path, others: list[str], named: str
+) -> None:
+    message = told_by_pm("; ".join([*others, PUSH]), repo)
+    assert message is not None
+    assert named in message
+    assert f"You may run `{PUSH}` on its own" in message
 
 
 def test_a_mixed_line_with_more_commands_than_it_names_shows_no_way(repo: Path) -> None:
