@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2027-01-01)
 
 - No session reads Claude Code's `.credentials.json` or Codex's `auth.json` any more, yours
   included. The deny-secrets hook refuses a read of either: each holds a token that starts sessions

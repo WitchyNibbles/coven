@@ -311,7 +311,7 @@ def test_known_gaps_lists_what_adopt_does_not_cover() -> None:
 
 def test_changelog_says_how_to_go_back_before_base_merges() -> None:
     text = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
-    entry = section(text, "Unreleased")
+    entry = text.split("## 0.5.0 ")[1].split("\n## ")[0]
     for needle in ("0.4.0", "pm_base_merge", "coven setup --undo", "remove"):
         assert needle in entry
 
