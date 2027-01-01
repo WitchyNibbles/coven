@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 import test_prod_guard_shell_words as shell_words_tests
 from corpus_harness import pg
+from refusal_kinds import ACTION
 from support import cpu_clock
 from test_prod_guard import NOW, bash, home
 from test_prod_guard_shell_words import Refusal
@@ -815,14 +816,14 @@ def _lost_rule(store: Path, command: str) -> str | None:
     if found is None:
         return None
     assert found.system == "role-lost"
-    message: str = found.message
+    message: str = found.told("pm")
     return message
 
 
 def _lost_message(program: str) -> str:
     return (
         f"coven prod-guard: a 'pm' session cannot start {program} without its environment:"
-        " its role is not seen there; ask the GM"
+        f" its role is not seen there. {ACTION}"
     )
 
 

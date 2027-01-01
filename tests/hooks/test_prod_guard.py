@@ -24,6 +24,7 @@ import pytest
 from in_process import judge
 from isolation import SCRATCH_HOME, require_scratch_home
 from path_spellings import CURRENT_FOLDER, HARMLESS, SPELLINGS, spellings
+from refusal_kinds import ACTION, FORM, NO_ROLE, assert_a_kind_is_printed, assert_one_kind
 from support import best_time, cpu_clock, load_module
 
 from coven import cli, paths
@@ -41,6 +42,9 @@ MAIL_MESSAGE = (
     "coven prod-guard: 'mail-send' is gated; this exact step needs the user's approval"
     " (send a PROD-STEP; the GM approves it with coven approve)"
 )
+# The same, whole, as a session with no role reads it.
+WHOLE_PROD_MESSAGE = f"{PROD_MESSAGE}. {NO_ROLE}"
+WHOLE_MAIL_MESSAGE = f"{MAIL_MESSAGE}. {NO_ROLE}"
 GUARD = {
     "targets": [
         {
@@ -197,8 +201,12 @@ def run(run_hook: Run) -> Run:
         if role is not None:
             merged[ROLE] = role
         if args or "PATH" in merged or isinstance(payload, str):
-            return run_hook(SCRIPT, payload, merged, args=args)
-        return judge(pg, payload, merged)
+            done = run_hook(SCRIPT, payload, merged, args=args)
+        else:
+            done = judge(pg, payload, merged)
+        if done.returncode == 2 and args[:1] != ("--check",):
+            assert_a_kind_is_printed(done.stderr)
+        return done
 
     return runner
 
@@ -236,6 +244,8 @@ def decide(
     payload: Payload, store: Path, role: str | None = None, now: datetime = NOW
 ) -> str | None:
     result: str | None = pg.decide(payload, store, role, now)
+    if result is not None:
+        assert_one_kind(result)
     return result
 
 
@@ -619,7 +629,7 @@ def test_the_approval_window(store: Path, expires: datetime, expected: bool) -> 
 
 def test_no_approvals_folder_approves_nothing(store: Path) -> None:
     shutil.rmtree(store / "approvals")
-    assert decide(bash(PROD_COMMAND), store) == PROD_MESSAGE
+    assert decide(bash(PROD_COMMAND), store) == WHOLE_PROD_MESSAGE
 
 
 def test_approvals_reads_every_record_with_its_id(store: Path) -> None:
@@ -801,7 +811,8 @@ def test_an_invalid_head_enforces_the_last_valid_guard_and_says_so(
     assert proc.returncode == 2
     assert PROD_MESSAGE in proc.stderr
     assert FALLBACK_NOTE in proc.stderr
-    assert proc.stderr.rstrip().endswith('must be an object {"targets": [...]})')
+    kind = NO_ROLE if role is None else ACTION
+    assert proc.stderr.rstrip().endswith(f'must be an object {{"targets": [...]}}). {kind}')
 
 
 def test_an_unrestricted_session_can_commit_a_fix_while_head_is_invalid(
@@ -1090,7 +1101,8 @@ def test_git_failing_on_approvals_refuses_a_production_step_only(
     message = decide(bash(PROD_COMMAND), store)
     assert message == (
         unreadable_store(store)
-        + "fatal: broken); Bash and MCP tools are blocked until git can read it: run coven doctor"
+        + "fatal: broken); Bash and MCP tools are blocked until git can read it: run coven doctor. "
+        + NO_ROLE
     )
     assert decide(bash("ls"), store) is None
 
@@ -1252,7 +1264,7 @@ def test_a_backtracking_pattern_hits_the_deadline(
     # ends it. `touch` is not an inert command, so the pattern reads the whole text.
     payload = json.dumps(bash("touch " + "a" * 64 + "b"))
     assert pg.main([], io.StringIO(payload), {}) == 2
-    assert capsys.readouterr().err.strip() == TOO_SLOW
+    assert capsys.readouterr().err.strip() == f"{TOO_SLOW}. {NO_ROLE}"
 
 
 def test_the_deadline_is_cleared_after_a_call(store: Path) -> None:
@@ -1404,7 +1416,7 @@ def test_the_real_hook_runs_through_the_wrapper(
 
 
 def test_decide_in_process(store: Path) -> None:
-    assert decide(bash(PROD_COMMAND), store) == PROD_MESSAGE
+    assert decide(bash(PROD_COMMAND), store) == WHOLE_PROD_MESSAGE
     assert decide(bash("ls"), store, "pm") is None
     assert decide(bash(PROD_COMMAND), None) is None  # no store: the guard is off
 
@@ -1429,7 +1441,7 @@ def test_decisions_are_logged(run: Run, store: Path) -> None:
     assert refused["decision"] == "deny"
     assert refused["tool"] == "Bash"
     assert refused["command"] == PROD_COMMAND
-    assert refused["message"] == PROD_MESSAGE
+    assert refused["message"] == WHOLE_PROD_MESSAGE
     assert (allowed["decision"], allowed["message"]) == ("allow", None)
 
 
@@ -1483,7 +1495,7 @@ def test_explain_lists_each_hit_with_its_trigger_and_approval(store: Path) -> No
         "mail-cli\\s+send",
     )
     assert second.approval is None
-    assert found.message == MAIL_MESSAGE
+    assert found.message == WHOLE_MAIL_MESSAGE
     assert found.verdict == "refused for every session"
 
 
@@ -2013,7 +2025,8 @@ def test_a_restricted_session_cannot_write_or_reach_the_memory_store(
     proc = run(payload, role="pm")
     assert proc.returncode == 2
     assert STORE_REFUSAL in proc.stderr
-    assert "ask the GM" in proc.stderr
+    assert "only the GM session may" in proc.stderr
+    assert "send it to the GM" in proc.stderr
     assert run(payload).returncode == 0
 
 
@@ -2440,7 +2453,7 @@ def test_a_restricted_session_cannot_set_or_unset_the_role_variable(
 ) -> None:
     proc = run(bash(command), role=role)
     assert proc.returncode == 2
-    assert f"coven prod-guard: a '{role}' session cannot change {ROLE}; ask the GM" in proc.stderr
+    assert f"coven prod-guard: a '{role}' session cannot change {ROLE}. {ACTION}" in proc.stderr
 
 
 # `cd` and `pwd` evaluate nothing and set no variable but PWD and OLDPWD, so they may stand beside
@@ -2596,7 +2609,7 @@ def test_cd_pwd_and_a_grep_pattern_do_not_hide_a_change_of_the_role(
 ) -> None:
     proc = run(bash(command), role=role)
     assert proc.returncode == 2
-    assert f"coven prod-guard: a '{role}' session cannot change {ROLE}; ask the GM" in proc.stderr
+    assert f"coven prod-guard: a '{role}' session cannot change {ROLE}. {ACTION}" in proc.stderr
 
 
 def printing(text: str) -> list[str]:
@@ -2897,7 +2910,7 @@ def test_pm_cannot_start_claude(run: Run, store: Path, command: str) -> None:
 def test_pm_cannot_run_claude_code(run: Run, store: Path, command: str) -> None:
     proc = run(bash(command), role="pm")
     assert proc.returncode == 2
-    assert "coven prod-guard: a 'pm' session cannot run claude-code; ask the GM" in proc.stderr
+    assert f"coven prod-guard: a 'pm' session cannot run claude-code. {ACTION}" in proc.stderr
     assert run(bash(command)).returncode == 0
 
 
@@ -3016,7 +3029,7 @@ def test_pm_may_mention_claude_code_as_data(run: Run, store: Path, command: str)
 def test_pm_cannot_start_codex(run: Run, store: Path, command: str) -> None:
     proc = run(bash(command), role="pm")
     assert proc.returncode == 2
-    refusal = "a 'pm' session cannot start codex sessions; ask the GM to start one"
+    refusal = f"a 'pm' session cannot start codex sessions; the GM starts them. {ACTION}"
     assert f"coven prod-guard: {refusal}" in proc.stderr
 
 
@@ -3032,7 +3045,7 @@ def test_pm_cannot_start_codex(run: Run, store: Path, command: str) -> None:
 def test_pm_cannot_run_the_codex_package(run: Run, store: Path, command: str) -> None:
     proc = run(bash(command), role="pm")
     assert proc.returncode == 2
-    assert "coven prod-guard: a 'pm' session cannot run @openai/codex; ask the GM" in proc.stderr
+    assert f"coven prod-guard: a 'pm' session cannot run @openai/codex. {ACTION}" in proc.stderr
 
 
 @pytest.mark.parametrize(
@@ -3309,7 +3322,7 @@ def test_pm_cannot_run_claude_code_written_across_quotes_or_backslashes(
 ) -> None:
     proc = run(bash(command), role="pm")
     assert proc.returncode == 2
-    assert "coven prod-guard: a 'pm' session cannot run claude-code; ask the GM" in proc.stderr
+    assert f"coven prod-guard: a 'pm' session cannot run claude-code. {ACTION}" in proc.stderr
 
 
 PLATFORM_PACKAGES = [
@@ -3368,7 +3381,7 @@ def test_pm_cannot_run_claude_code_named_with_a_version_path_or_suffix(
 ) -> None:
     proc = run(bash(command), role="pm")
     assert proc.returncode == 2
-    assert "coven prod-guard: a 'pm' session cannot run claude-code; ask the GM" in proc.stderr
+    assert f"coven prod-guard: a 'pm' session cannot run claude-code. {ACTION}" in proc.stderr
 
 
 @pytest.mark.parametrize(
@@ -3414,7 +3427,7 @@ def test_pm_cannot_rebuild_claude_code_from_a_file_name(
 ) -> None:
     proc = run(bash(command), role="pm")
     assert proc.returncode == 2
-    assert "coven prod-guard: a 'pm' session cannot run claude-code; ask the GM" in proc.stderr
+    assert f"coven prod-guard: a 'pm' session cannot run claude-code. {ACTION}" in proc.stderr
 
 
 @pytest.mark.parametrize(
@@ -4866,7 +4879,7 @@ def test_host_rule_names_the_cli_and_the_reason(run: Run, store: Path) -> None:
     proc = run(bash("cat hosts | xargs ssh"), role="pm")
     assert proc.stderr.strip() == (
         "coven prod-guard: a 'pm' session cannot run ssh with a host that is not written out"
-        " in the command (xargs/parallel supplies its arguments); write the host literally"
+        " in the command (xargs/parallel supplies its arguments); write the host literally. " + FORM
     )
 
 
@@ -5513,11 +5526,11 @@ def test_an_mcp_string_with_a_regex_is_read_as_it_was(
 UNTOLD_MESSAGE = (
     "coven prod-guard: a 'pm' session cannot run coven with a subcommand it cannot tell"
     " (it may be approve, setup, codex setup or memory adopt|init|save|sync): it changes the memory"
-    " store, coven's config or the Codex home; ask the GM"
+    f" store, coven's config or the Codex home. {ACTION}"
 )
 CODEX_SETUP_MESSAGE = (
-    "coven prod-guard: a 'pm' session cannot run coven codex setup: it changes the Codex home;"
-    " ask the GM"
+    "coven prod-guard: a 'pm' session cannot run coven codex setup: it changes the Codex home."
+    f" {ACTION}"
 )
 
 
@@ -5718,7 +5731,7 @@ def test_pm_cannot_reach_codex_doctor_through_a_shell_or_a_module(
         (
             "env -i coven approve a1 --expires-in 1h",
             "coven prod-guard: a 'pm' session cannot run coven approve: it changes the memory"
-            " store or coven's config; ask the GM",
+            f" store or coven's config. {ACTION}",
         ),
         ("coven $s", UNTOLD_MESSAGE),
         ("xargs coven < f", UNTOLD_MESSAGE),
@@ -10200,7 +10213,7 @@ def test_the_log_holds_the_role_class_and_never_the_raw_role(
 # --- deny-only mode: a PM on OpenCode never uses an approval ---
 
 NO_APPROVALS = ("--no-approvals",)
-OPENCODE_REFUSAL = "a PM on OpenCode never runs a production step: send it to the GM as a PROD-STEP"
+OPENCODE_REFUSAL = "a PM on OpenCode never runs a production step. This is about the action: "
 EXAMPLE_COMMAND = "psql -h db.example.invalid -c 'x'"
 EXAMPLE_GUARD = {
     "targets": [

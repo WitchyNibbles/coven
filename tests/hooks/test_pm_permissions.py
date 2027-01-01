@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from isolation import require_scratch_home
 from path_spellings import spellings
+from refusal_kinds import ACTION, FORM, assert_a_kind_is_printed, assert_one_kind
 from support import cpu_clock, load_module
 
 SCRIPT = Path(__file__).resolve().parents[2] / "hooks" / "pm_permissions.py"
@@ -108,6 +109,9 @@ def ask(payload, role="pm", argv=()):
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         code = pm.main(list(argv), stdin, {ROLE: role})
+    if '"deny"' in out.getvalue():
+        answer = json.loads(out.getvalue().splitlines()[0])["hookSpecificOutput"]["decision"]
+        assert_one_kind(answer["message"])
     return code, out.getvalue()
 
 
@@ -875,7 +879,7 @@ def test_a_bad_payload_in_a_pm_session_is_refused(payload, why):
     assert decision["behavior"] == "deny"
     assert decision["message"].startswith(f"{PREFIX} could not check this request (")
     assert why in decision["message"]
-    assert decision["message"].endswith("; refused. Send the step to the GM as a QUESTION.")
+    assert decision["message"].endswith(f"; refused. Send the step as a QUESTION. {ACTION}")
 
 
 def test_an_internal_error_in_a_pm_session_is_refused(repo, monkeypatch):
@@ -1968,6 +1972,8 @@ def guard(payload, role="pm"):
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = pm.main(GUARD_ARGV, stdin, {ROLE: role})
+    if code == 2:
+        assert_a_kind_is_printed(err.getvalue())
     return code, out.getvalue(), err.getvalue()
 
 
@@ -6643,9 +6649,19 @@ def test_a_mixed_line_sends_only_the_refused_command_to_the_gm(repo):
     assert "run each on its own" in message
     assert "Refused `gh auth status 2>&1`" in message
     assert "gh auth status is not approved automatically" in message
-    assert "Do not try another form" in message
-    assert "send it to the GM" in message
+    assert message.endswith(f"It is a QUESTION or a PROD-STEP. {ACTION}")
     assert DENIED not in message
+    assert FORM not in message
+
+
+def test_a_mixed_line_says_the_kind_of_each_part_it_refuses(repo):
+    message = denied("gh auth status; which x; git push origin main; git push origin feature", repo)
+    first, second = message.split(" Refused ")[1:]
+    assert "gh auth status" in first
+    assert first.endswith(ACTION)
+    assert "pushing to main" in second
+    assert second.count(ACTION) == 1
+    assert "You may run `git push origin feature` on its own" in message
 
 
 def test_a_mixed_line_rechecks_the_push_in_the_right_directory(repo, tmp_path):
@@ -6664,7 +6680,7 @@ def test_a_mixed_line_keeps_a_relative_cd_with_the_commands_after_it(repo):
     message = denied("cd sub && git add a && git push origin feature", repo)
     assert "`cd sub && git add a`" in message
     assert "You may run `cd sub && git push origin feature` on its own" in message
-    assert "Do not try another form" not in message
+    assert message.endswith(FORM)
 
 
 def test_a_mixed_line_keeps_quotes_and_redirects_when_checking_a_push(repo):

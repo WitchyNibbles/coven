@@ -69,16 +69,27 @@ actions. Everything else on the line is judged as today.
 
 ### 5. The refusal names its kind
 
-Each refusal of both hooks ends with one of two sentences, from one place in the code:
+Each refusal of both hooks ends with the sentence of its kind, from one place in the code
+(`hooks/hook_support.py`):
 
 - "This is about the action: do not reword or reroute it; send it to the GM."
 - "This is about the form: take the way this message shows, once."
 
 It is about the form only when it is on a short list and the message shows a way to the same effect:
-a character or operator the hook does not read, a `cd` the guard cannot follow, a line that mixes a push
-with other commands, a command too long to read. Everything else, and every refusal added later that
-names no kind, is about the action. A refusal for a protected place is about the action even when loose
-text caused it, because the guard cannot tell.
+a character, operator or word the hook does not read (a host that is not written out too), a `cd` or
+folder it cannot follow, and a line that mixes a push with other commands. Everything else, and every
+refusal added later that names no kind, is about the action. A check that took too long is about the
+action: its message shows no way. So is a text that the hook cannot read and that names a push with
+force, a delete, a protected branch, a merge or a `gh` command off the approved list.
+
+- A refusal for a protected place is about the action even when loose text caused it, because the guard
+  cannot tell. Its message shows ways that the role may take, so it ends with a sentence of its own:
+  "This is about the action: send it to the GM. Only a read with the Read tool, or a command that
+  neither reads nor writes that place, may take the way this message shows."
+- A mixed line whose parts may all run on their own is about the form. When a part is refused, the kind
+  is said for that part, which is about the action whatever its cause, and the line has no other kind.
+- A session with no role is the GM's own or the user's. It reads "This is about the action: do not
+  reword or reroute it; it is for the user to decide."
 
 `agents/project-manager.md` says what a role does with each kind. Its words and these must agree.
 

@@ -1,5 +1,6 @@
 """What the hooks share: a loader for the modules next to them, a depth-limited JSON reader, a
-never-failing failure log and `run_reaped`, the one way a hook starts a process.
+never-failing failure log, the sentences that say what a refusal is about and `run_reaped`, the one
+way a hook starts a process.
 
 Hooks run as `python3 -I <hook>` (through launch.py), which leaves this folder off sys.path, and they are not a
 package. Each hook therefore puts this folder on sys.path itself and imports this module by name
@@ -42,6 +43,44 @@ PARENT_SIGNALS: tuple[int, ...] = (signal.SIGTERM, signal.SIGHUP)
 # closing quote is optional so that a cut-off string cannot make the scan quadratic.
 _STRING_OR_BRACKET = re.compile(r'"[^"\\]*(?:\\.?[^"\\]*)*"?|([\[\]{}])', re.DOTALL)
 _STEP = {"[": 1, "{": 1, "]": -1, "}": -1}
+
+# The last sentence of every refusal of prod-guard and pm-permissions: whether it is about the action
+# or about the form of the command. agents/project-manager.md quotes the first and the last.
+ABOUT_THE_ACTION = "This is about the action: do not reword or reroute it; send it to the GM."
+# The same for a session with no role: the GM's own or the user's, which has no GM to send it to.
+ABOUT_THE_ACTION_NO_ROLE = (
+    "This is about the action: do not reword or reroute it; it is for the user to decide."
+)
+# A protected place: the guard cannot tell a command that reaches it from one whose text only looks so.
+ABOUT_A_PLACE = (
+    "This is about the action: send it to the GM. Only a read with the Read tool, or a command that"
+    " neither reads nor writes that place, may take the way this message shows."
+)
+ABOUT_THE_FORM = "This is about the form: take the way this message shows, once."
+# What may cause a refusal to be anything but plainly about the action.
+PLACE = "place"
+UNREAD = "unread"
+FOLDER = "folder"
+MIXED = "mixed"
+# The whole list of what is about the form. An entry belongs here only when the message shows a way to
+# the same effect, and tests/hooks/test_refusal_kind.py hands that way to the hook.
+FORM_KINDS = {
+    UNREAD: "a character, operator or word the hook does not read",
+    FOLDER: "a `cd` or folder the hook cannot follow",
+    MIXED: "a push or other checked command on one line with others, when each may run on its own",
+}
+
+
+def with_kind(message: str, cause: str | None = None, *, has_gm: bool = True) -> str:
+    """A refusal with the sentence of its kind at the end. A cause that is not known here, or none,
+    is about the action. `has_gm` is False for a session with no role."""
+    if cause in FORM_KINDS:
+        sentence = ABOUT_THE_FORM
+    elif cause == PLACE:
+        sentence = ABOUT_A_PLACE
+    else:
+        sentence = ABOUT_THE_ACTION if has_gm else ABOUT_THE_ACTION_NO_ROLE
+    return f"{message.removesuffix('.')}. {sentence}"
 
 
 @functools.cache

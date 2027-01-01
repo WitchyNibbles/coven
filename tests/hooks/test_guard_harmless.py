@@ -197,7 +197,7 @@ def test_a_plain_session_may_use_any_glob(store: Path, name: str) -> None:
 
 # --- a quoted search pattern beside a listing of files ---
 
-CANNOT_START = "sessions; ask the GM to start one"
+CANNOT_START = "sessions; the GM starts them"
 
 PATTERNS_BESIDE_A_LISTING: Mapping[str, str] = {
     "ls-files": "git ls-files | grep -E 'guard|codex' && grep -rn retry src",

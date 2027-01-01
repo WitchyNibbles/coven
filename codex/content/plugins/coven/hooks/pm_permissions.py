@@ -260,7 +260,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from pathlib import Path
 from types import ModuleType
-from typing import NoReturn, TextIO
+from typing import NamedTuple, NoReturn, TextIO
 
 # `-I` leaves this folder off sys.path, so put it there for hook_support, the one module found so.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -274,6 +274,11 @@ try:
     # An older wrapper_commands without the shared assignment test is damaged: refuse, as for a
     # missing file, rather than approve a command the env-assignment rule cannot read.
     ASSIGNMENT: re.Pattern[str] = wrapper_commands.ASSIGNMENT
+    # The last sentence of a refusal, and the causes that make it one about the form.
+    ABOUT_THE_ACTION: str = hook_support.ABOUT_THE_ACTION
+    UNREAD: str = hook_support.UNREAD
+    FOLDER: str = hook_support.FOLDER
+    MIXED: str = hook_support.MIXED
     SUPPORT_ERROR: str | None = None
 except Exception as exc:
     logging.exception("coven pm-permissions: hook_support or wrapper_commands cannot be loaded")
@@ -300,6 +305,9 @@ except Exception as exc:
         READER_SYNTAX={},
     )
     ASSIGNMENT = wrapper_commands.ASSIGNMENT
+    # Said by _refuse_damaged, with no hook_support to read it from.
+    ABOUT_THE_ACTION = "This is about the action: do not reword or reroute it; send it to the GM."
+    UNREAD = FOLDER = MIXED = ""
     SUPPORT_ERROR = type(exc).__name__
 
 HOOK = "pm-permissions"
@@ -340,12 +348,12 @@ GH_HINT = (
     " directory's origin remote."
 )
 UNCHECKED = (
-    f"{PREFIX} could not check this request ({{why}}); refused. Send the step to the GM as a"
-    " QUESTION."
+    f"{PREFIX} could not check this request ({{why}}); refused. Send the step as a QUESTION."
+    f" {ABOUT_THE_ACTION}"
 )
 DAMAGED = (
     f"{PREFIX} could not check this request (coven's hook files are damaged: {{error}}); refused."
-    " Reinstall the coven plugin, and send the step to the GM as a QUESTION."
+    f" Reinstall the coven plugin, and send the step as a QUESTION. {ABOUT_THE_ACTION}"
 )
 FORCE_REASON = "a force push (--force, --force-with-lease, -f or a +refspec)"
 TOO_SLOW = "the check took too long"
@@ -361,6 +369,18 @@ HOLDS_GH_PR = re.compile(r"\bgh\s+pr\s+(?:create|view|checks)\b")
 HOLDS_GH_RUN = re.compile(r"\bgh\s+run\b")
 # A git merge (not merge-base, merge-tree or mergetool), for the refusal that names the two forms.
 HOLDS_MERGE = re.compile(r"\bgit\s[^;&|\n]*?(?<![\w/-])merge(?![\w/-])")
+# What the GM decides in any form, by its words alone, in a text the hook cannot read: after `push`,
+# a word for force, a delete, more than one branch or a protected one; a gh command that is not on the
+# approved list. A word too many is no harm: the refusal is then about the action.
+COMMAND_BREAK = re.compile(r"[;&|\n]")
+PUSH_BEYOND = re.compile(
+    r"[\s\"'](?:\+|:|-[a-z]*[fd]|--(?:force|mirror|delete|all|tags|prune))"
+    rf"|(?<![\w.-])(?:{'|'.join(PROTECTED)})(?![\w./-])",
+    re.IGNORECASE,
+)
+GH_BEYOND = re.compile(
+    r"(?<![\w.-])gh\s+(?!pr\s+(?:create|view|checks)\b|run\s+(?:view|list)\b)", re.IGNORECASE
+)
 
 
 def _over_lines(word: str) -> str:
@@ -793,11 +813,33 @@ class DeadlineError(Exception):
 
 
 class Unsupported(Exception):
-    """The command is not a plain push this hook can check; the message says why."""
+    """The command is not a plain push this hook can check; the message says why. `cause` is what
+    makes the refusal one about the form (hook_support.FORM_KINDS); None: about the action."""
+
+    cause: str | None = None
+
+
+class Unread(Unsupported):
+    """A character, an operator or a word of the command that the hook does not read."""
+
+    cause = UNREAD
+
+
+class Unfollowed(Unsupported):
+    """A folder in the command that the hook cannot follow; the message says how to write it."""
+
+    cause = FOLDER
 
 
 class Escalate(Exception):
     """The command is a push the hook will not approve; the GM decides. The message says why."""
+
+
+class Refusal(NamedTuple):
+    """A refusal before its last sentence, and the cause that makes it one about the form, if any."""
+
+    message: str
+    cause: str | None = None
 
 
 @dataclass(frozen=True)
@@ -926,7 +968,7 @@ def _hide_titles(command: str) -> str:
             raise Unsupported("the --title text is empty")
         odd = next((char for char in text if not TITLE_CHARACTERS.fullmatch(char)), None)
         if odd is not None:
-            raise Unsupported(f"{odd!r} is not allowed in a --title text of an approved command")
+            raise Unread(f"{odd!r} is not allowed in a --title text of an approved command")
         return found[1] + TITLE_WORD
 
     return TITLE_OPTION.sub(hide, command)
@@ -941,10 +983,10 @@ def _hide_quotes(command: str) -> str:
     def hide(found: re.Match[str]) -> str:
         text = found[1] if found[1] is not None else found[2]
         if not text:
-            raise Unsupported("an empty pair of quotes is not allowed in an approved command")
+            raise Unread("an empty pair of quotes is not allowed in an approved command")
         odd = next((char for char in text if not QUOTED_CHARACTERS.fullmatch(char)), None)
         if odd is not None:
-            raise Unsupported(f"{odd!r} is not allowed in a quoted word of an approved command")
+            raise Unread(f"{odd!r} is not allowed in a quoted word of an approved command")
         return text.translate(HIDE_QUOTED)
 
     return QUOTED_PART.sub(hide, command)
@@ -956,23 +998,21 @@ def _tokens(command: str) -> list[str]:
     `_scan`.)"""
     for marker in (MERGED, TITLE_WORD, *HIDDEN.findall(command)):
         if marker in command:
-            raise Unsupported(f"{marker!r} is not allowed in an automatically approved command")
+            raise Unread(f"{marker!r} is not allowed in an automatically approved command")
     # The titles first: one that TITLE_OPTION sees inside other quotes leaves its TITLE_WORD there,
     # where no quoted word may hold it.
     text = MERGE_STDERR.sub(MERGED, _hide_quotes(_hide_titles(command)))
     found = FORBIDDEN.search(text.replace(MERGED, " ").replace(TITLE_WORD, " "))
     if found:
-        raise Unsupported(f"{found[0]!r} is not allowed in an automatically approved command")
+        raise Unread(f"{found[0]!r} is not allowed in an automatically approved command")
     words = _split(text)
     for word in words:
         if MERGED in word and word != MERGED:
-            raise Unsupported("2>&1 is approved only as a word of its own")
+            raise Unread("2>&1 is approved only as a word of its own")
         if TITLE_WORD in word and word not in (TITLE_WORD, f"--title={TITLE_WORD}"):
-            raise Unsupported(TITLE_REASON)
+            raise Unread(TITLE_REASON)
         if "~" in word and not _is_home(word):
-            raise Unsupported(
-                f"{word} would be expanded by the shell, which the hook cannot follow"
-            )
+            raise Unread(f"{word} would be expanded by the shell, which the hook cannot follow")
     return words
 
 
@@ -994,14 +1034,14 @@ def _segments(tokens: Iterable[str]) -> list[Segment]:
             breaks.append(token)
             parts.append([])
         elif _is_operator(token):
-            raise Unsupported(f"the operator {token} is not approved automatically")
+            raise Unread(f"the operator {token} is not approved automatically")
         else:
             parts[-1].append(token)
     for index, part in enumerate(parts):
         opens_after = index < len(breaks) and breaks[index] == "("
         closes_before = index > 0 and breaks[index - 1] == ")"
         if not part and not (opens_after or closes_before):
-            raise Unsupported("the command has an empty part next to an operator")
+            raise Unread("the command has an empty part next to an operator")
     return [
         Segment(
             part,
@@ -1052,7 +1092,7 @@ def _check_quoted_gh_word(previous: str, word: str) -> None:
     elif not QUOTED_GH_WORD.fullmatch(word) or (
         previous.startswith("-") and previous not in BEFORE_QUOTED_GH
     ):
-        raise Unsupported(QUOTED_GH_REASON)
+        raise Unread(QUOTED_GH_REASON)
 
 
 def _with_quotes(segment: Segment) -> Segment:
@@ -1064,13 +1104,13 @@ def _with_quotes(segment: Segment) -> Segment:
         return segment
     start = _first_argument(words)
     if start is None or any(HIDDEN.search(word) for word in words[:start]):
-        raise Unsupported(QUOTE_REASON)
+        raise Unread(QUOTE_REASON)
     shown = [word.translate(SHOW_QUOTED) for word in words]
     for index in range(start, len(words)):
         if not HIDDEN.search(words[index]):
             continue
         if not PARTLY_QUOTED.fullmatch(words[index]):
-            raise Unsupported(f"{shown[index]} holds more than plain characters outside the quotes")
+            raise Unread(f"{shown[index]} holds more than plain characters outside the quotes")
         if words[:2] == ["gh", "pr"]:
             _check_quoted_gh_word(shown[index - 1], shown[index])
         elif shown[index].startswith(FORMAT_OPTIONS):
@@ -1089,7 +1129,7 @@ def _goes_by_process(path: str, folder: str = os.sep) -> bool:
 def _checked_folder(word: str, folder: Folder) -> Folder:
     """`folder`, which the command names as `word`, once no path of it depends on the process."""
     if any(_goes_by_process("", path) for path in folder.every_path()):
-        raise Unsupported(
+        raise Unfollowed(
             f"where the folder {word} leads depends on the process that opens it (it goes by a"
             f" process's own link or ends in /proc), so the hook cannot check it: {OWN_PATH}"
         )
@@ -1107,14 +1147,20 @@ def _start_folder(cwd: str) -> Folder:
             by_pwd = named if os.path.samefile(named, cwd) else None
     start = Folder((cwd,), by_pwd)
     # A path with no link in it needs no walk, and neither does a command that stays there.
-    return start if os.path.realpath(cwd) == cwd else _checked_folder(cwd, start)
+    if os.path.realpath(cwd) == cwd:
+        return start
+    try:
+        return _checked_folder(cwd, start)
+    except Unfollowed as exc:
+        # Not about the form: the command does not name this folder, so no wording of it helps.
+        raise Unsupported(str(exc)) from None
 
 
 def _named_folder(word: str) -> str:
     """The word of a `cd` or a `git -C` as the shell hands it on; a `^` starts a pattern in zsh
     with EXTENDED_GLOB."""
     if "^" in word:
-        raise Unsupported(f"the shell may read {word} as a pattern: {OWN_PATH}")
+        raise Unfollowed(f"the shell may read {word} as a pattern: {OWN_PATH}")
     return os.path.expanduser(word)
 
 
@@ -1127,13 +1173,13 @@ def _after_cd(
     them: the caller decides whether a failed cd keeps them). `known` keeps where each folder and
     word led, for the next `cd` of the line."""
     if len(arguments) != 1 or arguments[0].startswith("-"):
-        raise Unsupported("cd is approved automatically only with one directory and no option")
+        raise Unfollowed("cd is approved automatically only with one directory and no option")
     word = arguments[0]
     if DIRECTORY_STACK.fullmatch(word):
-        raise Unsupported(f"zsh reads cd {word} as an entry of its folder stack: {OWN_PATH}")
+        raise Unfollowed(f"zsh reads cd {word} as an entry of its folder stack: {OWN_PATH}")
     target = _named_folder(word)
     if os.environ.get("CDPATH") and not SKIPS_CDPATH.match(target):
-        raise Unsupported(f"CDPATH is set, so cd {word} may lead to another folder: {OWN_PATH}")
+        raise Unfollowed(f"CDPATH is set, so cd {word} may lead to another folder: {OWN_PATH}")
     for folder in candidates:
         if (folder, word) not in known:
             known[folder, word] = _checked_folder(word, _moved(folder, target))
@@ -1178,7 +1224,7 @@ def _directories(folders: Iterable[Folder]) -> tuple[str, ...]:
             continue
         repositories = {_repository(path) for path in real}
         if None in repositories or len(repositories) > 1:
-            raise Unsupported(
+            raise Unfollowed(
                 f"{' and '.join(sorted(real))} are both readings of one folder (a .. after a link)"
                 f" and not one repository: {OWN_PATH}"
             )
@@ -1210,7 +1256,7 @@ def _without_merge(words: list[str]) -> tuple[list[str], bool]:
     merged = words[-1] == MERGED
     body = words[:-1] if merged else words
     if not body or MERGED in body or (merged and body[0] not in PIPE_SOURCES):
-        raise Unsupported("2>&1 is approved only as the last word of a git or gh command")
+        raise Unread("2>&1 is approved only as the last word of a git or gh command")
     return body, merged
 
 
@@ -1472,7 +1518,7 @@ def _check_gh_api(arguments: Sequence[str], cwd: str, directories: Sequence[str]
     repository's own origin remote that sets its body from a file (API_SHAPE). The field is
     `body` and no other (a base retarget stays with the GM)."""
     if any(TITLE_WORD in word for word in arguments):
-        raise Unsupported(TITLE_REASON)
+        raise Unread(TITLE_REASON)
     call = _parse_api(arguments)
     if call.methods != ("PATCH",):
         _refuse_api("needs -X PATCH (or --method PATCH) exactly once")
@@ -1522,7 +1568,7 @@ def _run_operands(command: str, arguments: Sequence[str], directories: Sequence[
 def _check_gh_run(arguments: Sequence[str], directories: Sequence[str]) -> None:
     """A `gh run` segment (the words after `gh run`): only `view <id>` and `list`, which read."""
     if any(TITLE_WORD in word for word in arguments):
-        raise Unsupported(TITLE_REASON)
+        raise Unread(TITLE_REASON)
     command = arguments[0] if arguments else ""
     if command == "rerun":
         raise Escalate(RERUN_REASON)
@@ -1557,7 +1603,7 @@ def _check_gh(arguments: Sequence[str], cwd: str, directories: Sequence[str]) ->
         raise Escalate(f"{name} is not approved automatically")
     quoted_titles = sum(word.count(TITLE_WORD) for word in arguments)
     if quoted_titles and arguments[1] != "create":
-        raise Unsupported(TITLE_REASON)
+        raise Unread(TITLE_REASON)
     pending = list(arguments[2:])
     consumed = 0
     while pending:
@@ -1569,7 +1615,7 @@ def _check_gh(arguments: Sequence[str], cwd: str, directories: Sequence[str]) ->
         elif option.startswith("-") and option != "-":
             consumed += _check_short_options(option[1:], pending, cwd, directories)
     if consumed != quoted_titles:
-        raise Unsupported(TITLE_REASON)
+        raise Unread(TITLE_REASON)
 
 
 def _chain_after(
@@ -1624,7 +1670,7 @@ def _plan(command: str, cwd: str) -> list[GitStep]:
         folders = possible if chained is None else chained
         words, _ = _without_merge(segment.words)
         if words[0] != "gh" and any(TITLE_WORD in word for word in words):
-            raise Unsupported(TITLE_REASON)
+            raise Unread(TITLE_REASON)
         previous = segments[index - 1].words[0] if index else ""
         if words[0] in TRIMMERS and segment.piped:
             _check_trim(words, previous in PIPE_SOURCES, is_last=index == len(segments) - 1)
@@ -2181,11 +2227,39 @@ def _approved_forms(command: str) -> str:
     return ""
 
 
-def _unsupported(command: str, reason: Unsupported) -> str:
+def _with_kind(message: str, cause: str | None = None) -> str:
+    """The refusal with its last sentence: whether it is about the action or about the form."""
+    told: str = hook_support.with_kind(message, cause)
+    return told
+
+
+def _refused_in_any_form(command: str) -> bool:
+    """Whether the text names a merge, a push or a gh command that is not the hook's to approve."""
+    return (
+        HOLDS_MERGE.search(command) is not None
+        or GH_BEYOND.search(command) is not None
+        or any(
+            PUSH_BEYOND.search(part.partition("push")[2]) for part in COMMAND_BREAK.split(command)
+        )
+    )
+
+
+def _form_cause(command: str, reason: Unsupported, forms: str) -> str | None:
+    """The cause of a refusal about the form: one that hook_support lists, where the message shows a
+    way (the approved `forms`, or for a folder the reason itself) and the text holds nothing that is
+    refused in any form. Else None: it is about the action."""
+    shows_a_way = bool(forms) or reason.cause == FOLDER
+    return reason.cause if shows_a_way and not _refused_in_any_form(command) else None
+
+
+def _unsupported(command: str, reason: Unsupported) -> Refusal:
     """The refusal of a command the hook cannot read or check, with the forms it does approve."""
     if _mentions_pull(command):
-        return ESCALATE.format(reason=PULL_REASON)
-    return f"{ESCALATE.format(reason=reason)} {_approved_forms(command)}".rstrip()
+        return Refusal(ESCALATE.format(reason=PULL_REASON))
+    forms = _approved_forms(command)
+    return Refusal(
+        f"{ESCALATE.format(reason=reason)} {forms}".rstrip(), _form_cause(command, reason, forms)
+    )
 
 
 def _preview(command: str) -> str:
@@ -2198,7 +2272,9 @@ def _preview(command: str) -> str:
 
 def _mixed_refusal(command: str, cwd: str) -> str | None:
     """Only for a readable mix. Recheck each guarded command in its directory, with its exact
-    quotes and redirects. A lone command with its cd prefix cannot itself be a mix."""
+    quotes and redirects. A lone command with its cd prefix cannot itself be a mix. The refusal is
+    about the form when every command may run on its own. Else each refused one is about the action,
+    whatever its cause: it stands last, with its own sentence."""
     try:
         plain, guarded = _separate_commands(_scan(command))
     except Unsupported:
@@ -2206,39 +2282,47 @@ def _mixed_refusal(command: str, cwd: str) -> str | None:
     if not plain or not guarded:
         return None
     names = ", ".join(_preview(part) for part in plain)
-    messages = [
+    allowed = [
         f"{PREFIX} Nothing on this line ran. These need no approval from this guard. You may run"
         f" each on its own without the others: {names}. Keep the original conditions and input."
     ]
+    refused = []
     for part in guarded:
-        answer = decide(Call(BASH, part, cwd))
-        if answer is None:
-            messages.append(
+        refusal = _refusal(part, cwd)
+        if refusal is None:
+            allowed.append(
                 f"You may run {_preview(part)} on its own. {_approved_forms(part)}".rstrip()
             )
         else:
-            reason = answer.removeprefix(f"{PREFIX} {DENIED} Why: ")
-            messages.append(
-                f"Refused {_preview(part)}. {reason} Do not try another form. If you need this"
-                " command, send it to the GM as a QUESTION or a PROD-STEP."
+            reason = refusal.message.removeprefix(f"{PREFIX} {DENIED} Why: ")
+            refused.append(
+                _with_kind(f"Refused {_preview(part)}. {reason} It is a QUESTION or a PROD-STEP.")
             )
-    return " ".join(messages)
+    if not refused:
+        return _with_kind(" ".join(allowed), MIXED)
+    return " ".join(allowed + refused)
+
+
+def _refusal(command: str, cwd: str) -> Refusal | None:
+    """Why the whole of a command is refused; None to approve it."""
+    try:
+        for step in _plan(command, cwd):
+            _check_step(step)
+    except Escalate as exc:
+        return Refusal(ESCALATE.format(reason=exc))
+    except Unsupported as exc:
+        return _unsupported(command, exc)
+    return None
 
 
 def decide(call: Call) -> str | None:
     """None to approve the call, else the message that refuses it."""
     if call.command is None:
-        return ESCALATE.format(reason=f"{call.tool} asks for permission")
-    try:
-        for step in _plan(call.command, call.cwd):
-            _check_step(step)
-    except Escalate as exc:
-        refusal = ESCALATE.format(reason=exc)
-    except Unsupported as exc:
-        refusal = _unsupported(call.command, exc)
-    else:
+        return _with_kind(ESCALATE.format(reason=f"{call.tool} asks for permission"))
+    refusal = _refusal(call.command, call.cwd)
+    if refusal is None:
         return None
-    return _mixed_refusal(call.command, call.cwd) or refusal
+    return _mixed_refusal(call.command, call.cwd) or _with_kind(*refusal)
 
 
 def _git_subcommand_at(arguments: Sequence[str]) -> int | None:

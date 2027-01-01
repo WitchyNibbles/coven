@@ -255,7 +255,7 @@ WALKED_HINT = (
 USAGE = "usage: prod_guard.py [--no-approvals] | prod_guard.py --check <guard.json>"
 CHECK_FLAG = "--check"
 NO_APPROVALS_FLAG = "--no-approvals"
-DENY_ONLY_NOTE = "a PM on OpenCode never runs a production step: send it to the GM as a PROD-STEP"
+DENY_ONLY_NOTE = "a PM on OpenCode never runs a production step"
 ROLE_VAR = "COVEN_SESSION_ROLE"
 MEMORY_SEARCH = ("coven", "memory", "search")  # a read of the store: the words after it are data
 # A read must expand to the value of the variable (or text made from it), never to its name:
@@ -1669,10 +1669,22 @@ def _reaches_out(call: Call) -> bool:
 
 class Refused(NamedTuple):
     """A refusal and what it is about: the target system, or the short stable name of the rule
-    (`role-change`, `store-write`, `unreadable-store`...). The hook log records the name."""
+    (`role-change`, `store-write`, `unreadable-store`...). The hook log records the name. `cause` is
+    one of hook_support's for a refusal that is not plainly about the action."""
 
     message: str
     system: str
+    cause: str | None = None
+
+    def told(self, role: str | None) -> str:
+        """The whole refusal, as a session with this COVEN_SESSION_ROLE reads it."""
+        return _with_kind(self.message, role, self.cause)
+
+
+def _with_kind(message: str, role: str | None, cause: str | None = None) -> str:
+    """The refusal with its last sentence: whether it is about the action or about the form."""
+    told: str = hook_support.with_kind(message, cause, has_gm=role is not None)
+    return told
 
 
 type Rule = Callable[[Call, Path, str, datetime], Refused | None]
@@ -9146,7 +9158,7 @@ def _zone_refusal(
     )
     message = (
         f"{PREFIX} a '{role}' session cannot write to {zone.label}, {reach}; only the GM session"
-        " may: ask the GM. In Bash, glob-like text in a heredoc body or a script counts too"
+        " may. In Bash, glob-like text in a heredoc body or a script counts too"
         " (`**x**`, `.c*`): write the script with the Write tool and run it in its own Bash call"
     )
     if unfollowed_cd:
@@ -9155,7 +9167,7 @@ def _zone_refusal(
         message += ". " + UNKNOWN_FOLDER_HINT
     if by_walk:
         message += ". " + WALKED_HINT
-    return Refused(message, zone.name)
+    return Refused(message, zone.name, hook_support.PLACE)
 
 
 def _bash(call: Call) -> Bash:
@@ -9416,9 +9428,7 @@ def _role_changes(code: str) -> bool:
 
 def _role_variable_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
     if _role_changes(_bash(call).code):
-        return Refused(
-            f"{PREFIX} a '{role}' session cannot change {ROLE_VAR}; ask the GM", "role-change"
-        )
+        return Refused(f"{PREFIX} a '{role}' session cannot change {ROLE_VAR}", "role-change")
     return None
 
 
@@ -9488,9 +9498,7 @@ def _package_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refuse
         (CODEX_PACKAGE, code),
     ):
         if package in read or _joins_the_package(command, read, package):
-            return Refused(
-                f"{PREFIX} a '{role}' session cannot run {package}; ask the GM", "installer"
-            )
+            return Refused(f"{PREFIX} a '{role}' session cannot run {package}", "installer")
     return None
 
 
@@ -9629,8 +9637,7 @@ def _start_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused 
         )
         if found:
             return Refused(
-                f"{PREFIX} a '{role}' session cannot start {program} sessions;"
-                " ask the GM to start one",
+                f"{PREFIX} a '{role}' session cannot start {program} sessions; the GM starts them",
                 f"{program}-start",
             )
     return None
@@ -9649,6 +9656,7 @@ def _remote_host_rule(call: Call, _store: Path, role: str, _now: datetime) -> Re
         f"{PREFIX} a '{role}' session cannot run {problem.cli} with a host that is not written"
         f" out in the command ({problem.why}); write the host literally",
         "remote-host",
+        hook_support.UNREAD,
     )
 
 
@@ -9837,8 +9845,7 @@ def _coven_writer_rule(call: Call, _store: Path, role: str, _now: datetime) -> R
     if sub is None:
         return None
     return Refused(
-        f"{PREFIX} a '{role}' session cannot run coven {sub}: it changes {_written_by(sub)};"
-        " ask the GM",
+        f"{PREFIX} a '{role}' session cannot run coven {sub}: it changes {_written_by(sub)}",
         "coven-write",
     )
 
@@ -9893,7 +9900,7 @@ def _unread_word_rule(call: Call, _store: Path, role: str, _now: datetime) -> Re
     )
     if not found.followed:
         message += "; or write the script with the Write tool and run it in its own Bash call"
-    return Refused(message, "unread-word")
+    return Refused(message, "unread-word", hook_support.UNREAD)
 
 
 def _given_word(text: str, at: int) -> tuple[str | None, int]:
@@ -10220,7 +10227,7 @@ def _role_lost_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refu
         return None
     return Refused(
         f"{PREFIX} a '{role}' session cannot start {program} without its environment: its role is"
-        " not seen there; ask the GM",
+        " not seen there",
         "role-lost",
     )
 
@@ -10410,7 +10417,7 @@ def _read_store(call: Call, store: Path, now: datetime, *, use_approvals: bool =
         return _no_valid_guard_reading(call, store, exc)
     if enforced.targets is None:
         missing = Refused(
-            f"{PREFIX} {GUARD_FILE} is missing from the committed store; ask the user",
+            f"{PREFIX} {GUARD_FILE} is missing from the committed store; the user has to put it back",
             "missing-guard",
         )
         return _Reading([], restricted_only=missing if out else None)
@@ -10457,9 +10464,9 @@ def explain(
     return Explanation(
         call,
         reading.hits,
-        restricted.message if restricted else None,
+        restricted.told(ASSUMED_ROLE) if restricted else None,
         reading.note,
-        chosen.message if chosen else None,
+        chosen.told(role) if chosen else None,
         _verdict(reading.everyone, restricted),
         reading.unreadable,
         chosen.system if chosen else None,
@@ -10477,9 +10484,9 @@ def explain_without_config(
     return Explanation(
         call,
         [],
-        refusal.message if refusal else None,
+        refusal.told(ASSUMED_ROLE) if refusal else None,
         "",
-        chosen.message if chosen else None,
+        chosen.told(role) if chosen else None,
         _verdict(None, refusal),
         str(exc),
         chosen.system if chosen else None,
@@ -10532,8 +10539,13 @@ def _record(found: Explanation, role: str | None) -> None:
         logging.exception("coven %s: could not write the hook log", HOOK)
 
 
-def _refuse_bad_input(exc: PayloadError) -> int:
-    print(f"{PREFIX} could not parse hook input ({exc}); blocking", file=sys.stderr)
+def _print_refusal(message: str, role: str | None) -> None:
+    """For a refusal that no rule made: the guard could not judge the call at all."""
+    print(_with_kind(message, role), file=sys.stderr)
+
+
+def _refuse_bad_input(exc: PayloadError, role: str | None) -> int:
+    _print_refusal(f"{PREFIX} could not parse hook input ({exc}); blocking", role)
     hook_support.log_failure(HOOK, f"could not parse hook input ({exc})")
     return 2
 
@@ -10544,7 +10556,7 @@ def _guard(store: Path, role: str | None, stdin: TextIO, *, use_approvals: bool)
             _payload(stdin), store, role, datetime.now(UTC), use_approvals=use_approvals
         )
     except PayloadError as exc:
-        return _refuse_bad_input(exc)
+        return _refuse_bad_input(exc, role)
     _record(found, role)
     if found.message:
         print(found.message, file=sys.stderr)
@@ -10572,11 +10584,11 @@ def _unreadable_config(exc: ConfigError, role: str | None, stdin: TextIO) -> int
     try:
         call = _call(_payload(stdin))
     except PayloadError as bad:
-        return _refuse_bad_input(bad)
+        return _refuse_bad_input(bad, role)
     refusal = _config_refusal(exc, call)
     if refusal is None:
         return 0
-    print(refusal.message, file=sys.stderr)
+    print(refusal.told(role), file=sys.stderr)
     return 2
 
 
@@ -10597,10 +10609,10 @@ def _check(argv: Sequence[str]) -> int:
 def run(argv: Sequence[str], stdin: TextIO, environ: Mapping[str, str]) -> int:
     if argv[:1] == [CHECK_FLAG]:
         return _check(argv[1:])
-    if list(argv) not in ([], [NO_APPROVALS_FLAG]):
-        print(f"{PREFIX} {USAGE}; blocking", file=sys.stderr)
-        return 2
     role = environ.get(ROLE_VAR)
+    if list(argv) not in ([], [NO_APPROVALS_FLAG]):
+        _print_refusal(f"{PREFIX} {USAGE}; blocking", role)
+        return 2
     try:
         config = read_config()
     except ConfigError as exc:
@@ -10623,14 +10635,14 @@ def _checked(argv: Sequence[str], stdin: TextIO, environ: Mapping[str, str]) -> 
     # Fail closed on any error (closed stdin, a broken sibling module, a bug): Claude treats every
     # exit code but 2 as non-blocking.
     except Exception as exc:
-        print(f"{PREFIX} internal error ({exc!r}); blocking", file=sys.stderr)
+        _print_refusal(f"{PREFIX} internal error ({exc!r}); blocking", environ.get(ROLE_VAR))
         logging.exception("coven %s: internal error; blocking", HOOK)
         hook_support.log_failure(HOOK, f"internal error ({exc!r})")
         return 2
 
 
-def _too_slow() -> int:
-    print(TOO_SLOW, file=sys.stderr)
+def _too_slow(environ: Mapping[str, str]) -> int:
+    _print_refusal(TOO_SLOW, environ.get(ROLE_VAR))
     hook_support.log_failure(HOOK, "the check took too long")
     return 2
 
@@ -10640,16 +10652,13 @@ def main(
     stdin: TextIO | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> int:
+    environ = os.environ if environ is None else environ
     previous = signal.signal(signal.SIGALRM, _past_deadline)
     try:
-        return _checked(
-            sys.argv[1:] if argv is None else argv,
-            stdin or sys.stdin,
-            os.environ if environ is None else environ,
-        )
+        return _checked(sys.argv[1:] if argv is None else argv, stdin or sys.stdin, environ)
     # The one-shot alarm can land anywhere in _checked, its error handler included: still block.
     except DeadlineError:
-        return _too_slow()
+        return _too_slow(environ)
     finally:
         signal.signal(signal.SIGALRM, previous)  # _checked disarmed the timer already
 
@@ -10660,7 +10669,7 @@ def cli() -> int:
     try:
         return main()
     except DeadlineError:
-        return _too_slow()
+        return _too_slow(os.environ)
 
 
 if __name__ == "__main__":
