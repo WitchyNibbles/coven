@@ -1,0 +1,115 @@
+# Where the time of coven's sessions goes
+
+2027-01-01, coven 0.5.1. `bench/usage_report.py` now has a section "Time". It says where the elapsed
+time of the sessions goes, so that a later change can be compared with the same report.
+
+## Real figures
+
+REAL FIGURES: to be added by the project manager
+
+## Repeat it
+
+```bash
+python3 bench/usage_report.py --since 2026-12-01 --until 2026-12-31 --no-amounts
+python3 bench/session_text.py
+```
+
+Both run with the system `python3` and need no package. The days are in UTC, and both are counted in
+full. `--no-amounts` takes the money out of the rest of the report. The section "Time" has none.
+
+Claude Code deletes transcripts after 30 days by default. A window can be counted again only while
+its transcripts exist, so keep the printed report.
+
+## The kinds
+
+Each second between the first and the last record of a session is in exactly one kind:
+
+| Kind | What it holds |
+| --- | --- |
+| model | from a prompt or a tool result to the end of the next message of the model |
+| work | inside any call that is not in a row below |
+| checks | inside a command that runs tests or coven's check |
+| repeated | a check with the same command as an earlier one in the session, with no edit seen in between |
+| polling | inside a command that only waits, such as `sleep` or `--watch` |
+| person | inside a question dialog that the user answered |
+| refused | inside a call that a hook refused |
+| unknown | everything else |
+
+Calls can run side by side in one session. A second then goes to the first open kind in this order:
+model, work, checks, repeated, polling, person, refused. A wait is counted only when nothing useful
+ran next to it. The kinds of a session add up to its time. In the printed table the column "checks"
+includes "repeated", so do not add both.
+
+Unknown is never guessed into another kind. It holds:
+
+- the time from the end of a turn to the next prompt, which includes a project manager's wait for the
+  general manager's answer
+- a call with no result, and a dialog with no answer
+- a wait of more than two hours, because the machine probably slept
+- a command that both waits and runs a check, or whose quotes never end
+- the time before a message after an interruption or a line that cannot be read, or before a message
+  that Claude Code wrote itself
+
+## Totals and coverage
+
+"Session s" adds up every session. "Elapsed s" counts the time that sessions share once. Two workers
+that start together and take 10 and 6 seconds give 16 session seconds and 10 elapsed seconds.
+
+An incomplete session stays in the count of attempted sessions. It is one whose last call has no
+result, or whose file has a line that cannot be read. The report also gives the number of days with
+no record. It does not see the sessions of Codex and OpenCode.
+
+## Limits
+
+- **Refused calls are a lower bound.** A call counts as refused when its result is an error that
+  starts with one of two wordings: `PreToolUse:<tool> hook error`, which
+  [Claude Code's hooks reference](https://code.claude.com/docs/en/hooks) shows, or the prefix of
+  coven's own hooks, such as `coven prod-guard:`. A refusal in other words is counted as the kind
+  of call it was.
+- Repeated checks can be too high: an edit made inside a script is not seen. They can also be too
+  low: a check that writes its output to a file outside `/tmp` counts as an edit.
+- A command that runs in the background ends at once in the transcript, so its run time is not seen.
+- Time at a permission prompt is inside the call, so it is not in "person".
+- A subagent has its own transcript. While its parent waits for it, the parent's time is work.
+- The last table says what a change could save at most. It does not say that a change would save it.
+
+## Example with made-up sessions
+
+SYNTHETIC: these figures come from the invented sessions in `tests/test_usage_time.py`. They say
+nothing about real work. A test checks that this block is what the code prints.
+
+```text
+Time
+  sessions attempted: 4, of them incomplete: 1 (a line that cannot be read, or the last call has no result)
+  days of the window with no record: 0 of 1
+  not seen: the sessions of Codex and OpenCode (only Claude Code's transcripts are read)
+
+  role             sessions   session s   elapsed s
+  pm                      1        1810        1810
+  implementer             2         670         370
+  reviewer                1         100         100
+  total                   4        2580        1810
+  session s adds up every session; elapsed s counts the time that sessions share once, so the first may be larger
+
+Time by kind (session seconds; checks holds the repeated ones)
+  role                 model      work    checks  repeated   polling   refused    person   unknown
+  pm                     137         1         0         0       900         2       240       530
+  implementer            429         1       240       120         0         0         0         0
+  reviewer               100         0         0         0         0         0         0         0
+  total                  666         2       240       120       900         2       240       530
+  refused calls: 1
+
+Time that a change could save, at most (session hours, share of session time)
+  polling               0.25   34.9%
+  unknown               0.15   20.5%
+  person                0.07    9.3%
+  repeated checks       0.03    4.7%
+  refused calls         0.00    0.1%
+  do nothing            0.00    0.0%
+```
+
+## The text at the start of a session
+
+`bench/session_text.py` runs the plugin's SessionStart hooks in a made-up home with an empty store.
+For this checkout they add 8702 characters: 8419 from `session_context` (the routing text) and 283
+from `memory_context`. This figure is measured, not synthetic, and is the same on every machine.
