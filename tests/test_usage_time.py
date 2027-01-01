@@ -432,19 +432,44 @@ def test_a_turn_ends_with_its_last_message(usage_time: ModuleType, tmp_path: Pat
     assert kinds_of(usage_time, tmp_path, lines) == {"model": 4, "work": 2, "between turns": 54}
 
 
-def test_a_message_starts_a_turn_when_the_last_one_said_that_its_turn_ended(
+@pytest.mark.parametrize(
+    ("between", "kinds"),
+    [
+        pytest.param(
+            [prompt(at(6), "a note of the engine", isMeta=True)],
+            {"model": 5, "between turns": 1, "unknown": 60},
+            id="a-note",
+        ),
+        pytest.param(
+            [line("system", at(7)), line("system", at(40))],
+            {"model": 5, "between turns": 2, "unknown": 59},
+            id="the-first-of-two",
+        ),
+        pytest.param([], {"model": 5, "unknown": 61}, id="nothing"),
+    ],
+)
+def test_a_turn_with_no_prompt_ends_the_idle_time_at_the_first_record(
+    usage_time: ModuleType, tmp_path: Path, between: Lines, kinds: dict[str, float]
+) -> None:
+    """The model wrote for some of the time after it, and nothing says for how much."""
+    ended = [prompt(at(0)), assistant(at(5), "m1", stop_reason="end_turn")]
+
+    lines = [*ended, *between, assistant(at(66), "m2")]
+
+    assert kinds_of(usage_time, tmp_path, lines) == kinds
+
+
+def test_a_message_that_thinks_and_then_answers_ends_its_turn(
     usage_time: ModuleType, tmp_path: Path
 ) -> None:
-    lines = [
-        assistant(at(0), "m1", stop_reason="end_turn"),
-        prompt(at(5), "a note of the engine", isMeta=True),
-        assistant(at(9), "m2"),
-    ]
+    lines = [assistant(at(0), "m1", THINKING), assistant(at(1), "m1", TEXT), prompt(at(50))]
 
-    assert kinds_of(usage_time, tmp_path, lines) == {"between turns": 9}
+    assert kinds_of(usage_time, tmp_path, lines) == {"model": 1, "between turns": 49}
 
 
 OPEN_CALL = bash("a", "ls")
+THINKING: dict[str, object] = {"type": "thinking", "thinking": "which one?"}
+TEXT: dict[str, object] = {"type": "text", "text": "the first"}
 
 
 @pytest.mark.parametrize(
@@ -480,6 +505,7 @@ OPEN_CALL = bash("a", "ls")
         ),
         pytest.param([assistant(at(0), "m1", model="<synthetic>")], id="synthetic"),
         pytest.param([assistant(at(0), "m1", stop_reason="max_tokens")], id="cut-off"),
+        pytest.param([assistant(at(0), "m1", THINKING)], id="only-thought"),
         pytest.param([assistant(at(0), "m1", stop_reason="tool_use")], id="a-call-to-come"),
     ],
 )

@@ -62,9 +62,9 @@ REFUSAL = re.compile(r"\s*(?:PreToolUse:\S+ hook error\b|coven [a-z-]+: )")
 INTERRUPTED = "[Request interrupted by user"
 # The model of a message that Claude Code wrote itself (an API error, a resumed session).
 ENGINE_MODEL = "<synthetic>"
-# The stop reasons of a message that ends its turn. Any other one says that more should follow;
-# a message without one says neither.
+# The stop reasons of a message that ends its turn.
 TURN_ENDS = ("end_turn", "stop_sequence")
+THINKING = ("thinking", "redacted_thinking")
 
 
 @dataclass(frozen=True)
@@ -102,7 +102,8 @@ class Timeline:
     days: frozenset[date]  # in UTC, each day with a record
     # From a prompt or a tool result to the end of the message that answers it.
     model: tuple[tuple[datetime, datetime], ...]
-    # From the end of a turn to the prompt or the message that starts the next one.
+    # From the end of a turn to the prompt that starts the next one; to the first record after the
+    # end when no prompt does.
     between_turns: tuple[tuple[datetime, datetime], ...]
     # From a call that never got a result to the message or the prompt that follows it.
     no_result: tuple[tuple[datetime, datetime], ...]
@@ -208,6 +209,15 @@ def _first_text(content: object) -> str:
     return next((text for text in texts if isinstance(text, str)), "")
 
 
+def _ends_turn(message: Mapping[str, object]) -> bool | None:
+    """Whether a line of a message says that its turn ends here; None when it does not say."""
+    reason = message.get("stop_reason")
+    if reason is not None:
+        return reason in TURN_ENDS
+    types = [block.get("type") for block in blocks(message.get("content"))]
+    return False if types and all(kind in THINKING for kind in types) else None
+
+
 class _Turn:
     """When the turn ended, as far as the file shows it clearly: with a message of the model that
     makes no call, in a turn where every call has its result."""
@@ -215,14 +225,20 @@ class _Turn:
     def __init__(self, *, message_calls: bool = False) -> None:
         self.ended: datetime | None = None
         self.ended_by_word = False  # the message itself says so
+        self.noted: datetime | None = None  # the first record after the end
         self.message_calls = message_calls
         self._all_answered = True
 
-    def message(self, at: datetime, stop_reason: object, *, is_new: bool) -> None:
+    def message(self, at: datetime, *, ends: bool | None, is_new: bool) -> None:
         self.message_calls = self.message_calls and not is_new
-        ends = stop_reason is None or stop_reason in TURN_ENDS
-        self.ended = at if ends and self._all_answered and not self.message_calls else None
-        self.ended_by_word = self.ended is not None and stop_reason is not None
+        clear = ends is not False and self._all_answered and not self.message_calls
+        self.ended = at if clear else None
+        self.ended_by_word = clear and ends is True
+        self.noted = None
+
+    def note(self, at: datetime) -> None:
+        if self.ended is not None and self.noted is None:
+            self.noted = at
 
     def call(self) -> None:
         self.message_calls = True
@@ -270,6 +286,11 @@ class _Clock:
         self._last = at if self._last is None else max(self._last, at)
         self._days.add(at.astimezone(UTC).date())
 
+    def note(self, at: datetime) -> None:
+        """A record that is no message, prompt or result."""
+        self.record(at)
+        self._turn.note(at)
+
     def prompt(self, at: datetime) -> None:
         self._after_history = False
         self.record(at)
@@ -290,14 +311,15 @@ class _Clock:
         self._asked = None if self._after_history or self._open_calls else at
 
     def message(
-        self, message_id: str, at: datetime, *, by_model: bool, stop_reason: object
+        self, message_id: str, at: datetime, *, by_model: bool, ends_turn: bool | None
     ) -> None:
         self._after_history = False
         self.record(at)
         is_new = message_id != self._message_id
         if is_new:
             if self._turn.ended_by_word and by_model:
-                self._next_turn(at)
+                # No prompt says when the model began: it may write from the first record on.
+                self._next_turn(self._turn.noted)
             self._message_id = message_id
             asked = at if self._asked is None else min(self._asked, at)
             self._model.append((asked if by_model else at, at))
@@ -311,7 +333,7 @@ class _Clock:
             if self._between_turns and self._between_turns[-1][0] == end:
                 self._between_turns.pop()  # a prompt came while the model still wrote
         if by_model:
-            self._turn.message(at, stop_reason, is_new=is_new)
+            self._turn.message(at, ends=ends_turn, is_new=is_new)
         else:
             self._turn.lost_track()
 
@@ -324,9 +346,9 @@ class _Clock:
         self._asked = None
         self._turn.lost_track()
 
-    def _next_turn(self, at: datetime) -> None:
-        if self._turn.ended is not None:
-            self._between_turns.append((self._turn.ended, at))
+    def _next_turn(self, idle_until: datetime | None) -> None:
+        if self._turn.ended is not None and idle_until is not None:
+            self._between_turns.append((self._turn.ended, idle_until))
         # The last message may still go on after a prompt that came while it was written.
         self._turn = _Turn(message_calls=self._turn.message_calls)
 
@@ -404,7 +426,7 @@ class _Transcript:
         """A line of another type: only its time is kept."""
         at = timestamp(record.get("timestamp"))
         if at is not None:
-            self._clock.record(at)
+            self._clock.note(at)
 
     def _add_assistant(self, record: Mapping[str, object]) -> None:
         at = timestamp(record.get("timestamp"))
@@ -417,8 +439,8 @@ class _Transcript:
             self._clock.copied_message()
             return
         model = message.get("model")
-        by_model, stop_reason = model != ENGINE_MODEL, message.get("stop_reason")
-        self._clock.message(message_id, at, by_model=by_model, stop_reason=stop_reason)
+        by_model = model != ENGINE_MODEL
+        self._clock.message(message_id, at, by_model=by_model, ends_turn=_ends_turn(message))
         known = self._messages.get(message_id)
         self._messages[message_id] = (
             Message(message_id, at, model if isinstance(model, str) else "", usage)
@@ -464,7 +486,7 @@ class _Transcript:
         if _first_text(content).startswith(INTERRUPTED):
             self._clock.interrupted(at)
         elif is_meta:
-            self._clock.record(at)  # a note of Claude Code, not a prompt
+            self._clock.note(at)  # of Claude Code, not a prompt
         else:
             self._clock.prompt(at)
 
