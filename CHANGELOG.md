@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The CI workflow no longer repeats the full check on main after a merge that leaves exactly the
+  files its pull request's run tested: the job ends green and names that run. In any doubt it checks.
+  Run `coven project --force` to take the new workflow; it now also reads runs and pull requests.
 - The routing text that every session gets at its start is 9% shorter. It holds the adaptive route in
   short; the full rule stands in the project manager's text and in the skill.
 

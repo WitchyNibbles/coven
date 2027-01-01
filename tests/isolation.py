@@ -70,6 +70,7 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("COVEN_SESSION_ROLE", raising=False)
     # Claude Code sets it in a background session: a run from one must not hand it to a hook.
     monkeypatch.delenv("CLAUDE_JOB_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)  # the user's own: a hook follows its links
     for name in ("COVEN_OPENCODE_HOME", "COVEN_OPENCODE_BIN", *os.environ):
         if name.startswith("OPENCODE_") or name.startswith("COVEN_OPENCODE_"):
             monkeypatch.delenv(name, raising=False)
