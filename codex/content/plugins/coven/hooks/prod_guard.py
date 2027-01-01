@@ -581,6 +581,10 @@ PROGRAM_WORDS = {
     # Before a `/` it is a folder (`src/codex/a.py`). Claude Code's own program is in such a folder.
     "codex": re.compile(r"(?<![\w.-])codex(?![\w./-])"),
 }
+# In an address (`https://...`) that folder counts again: a shell may be given what it serves. Each
+# address is one match up to the next blank, so that a text with many of them is read once.
+ADDRESS = re.compile(r"://\S*")
+CODEX_IN_ADDRESS = re.compile(r"(?<![\w.-])codex/")
 # A folder of tests for codex is no program where pytest is the program and the folder one of its
 # plain operands (`python -m pytest tests/codex`). The ways to start pytest are this short list:
 # any other word before it may take `pytest` as a value and run the word after. (The walk over a
@@ -2062,7 +2066,15 @@ def _reads_stdin_at(words: Sequence[str], head: _Head, fed: bool) -> bool:
 def _names_program(text: str, program: str) -> bool:
     """Whether `program` is a whole word in `text`, quotes dropped or not."""
     word = PROGRAM_WORDS[program]
-    return bool(word.search(text) or word.search(_unquoted(text)))
+    return any(
+        word.search(view) or (program == "codex" and _has_codex_address(view))
+        for view in (text, _unquoted(text))
+    )
+
+
+def _has_codex_address(text: str) -> bool:
+    """Whether an address in `text` holds a folder named codex."""
+    return any(CODEX_IN_ADDRESS.search(address) for address in ADDRESS.findall(text))
 
 
 def _looks_up(segment: str, program: str) -> bool:
