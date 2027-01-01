@@ -576,7 +576,13 @@ PLACEHOLDER, PLACEHOLDER_WORD = "{}", "_"
 # leave the one the guard judges.
 STARTED_PROGRAMS: Final = ("claude", "codex")
 # Each as a whole word: not `.claude`, `claude-code-guide` or `codex_x`.
-PROGRAM_WORDS = {name: re.compile(rf"(?<![\w.-]){name}(?![\w.-])") for name in STARTED_PROGRAMS}
+PROGRAM_WORDS = {
+    "claude": re.compile(r"(?<![\w.-])claude(?![\w.-])"),
+    # Before a `/` it is a folder (`src/codex/a.py`). Claude Code's own program is in such a folder.
+    "codex": re.compile(r"(?<![\w.-])codex(?![\w./-])"),
+}
+# A folder of tests for codex, which is no program: `python -m pytest tests/codex`.
+CODEX_TESTS = re.compile(r"(?:^|[/=])tests?/codex$")
 # `npx @anthropic-ai/claude-code`. Searched in the command without its data parts (a commit message,
 # a PR body, a search pattern), so that `--body "... https://claude.com/claude-code"` passes.
 CLAUDE_PACKAGE = "claude-code"
@@ -1822,7 +1828,10 @@ def _runs_command(segment: str, program: str) -> bool:
     """Whether one simple command runs `program`, maybe through wrappers such as `sudo -u me`.
     Quotes and backslashes are dropped as the shell drops them."""
     words = _split_env_strings(_unquoted(segment).split())
-    return any(_basename(words[index]) == program for index in _command_candidates(words))
+    return any(
+        _basename(words[index]) == program and not CODEX_TESTS.search(words[index])
+        for index in _command_candidates(words)
+    )
 
 
 def _backtick_segment(before: str, fed: bool, run: str, inside: bool) -> tuple[str, bool]:

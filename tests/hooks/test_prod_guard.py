@@ -2915,6 +2915,19 @@ def test_pm_may_mention_claude_code_as_data(run: Run, store: Path, command: str)
         'cod"ex" exec hi',
         "echo 'codex exec hi' | sh",
         "$(which codex) exec hi",
+        # beside a folder of that name, by a path, and with a redirected input
+        "python3 -m pytest tests/codex; codex exec hi",
+        "timeout 60 codex exec tests/codex",
+        "bin/codex exec hi",
+        "node_modules/.bin/codex exec hi",
+        "src/codex exec hi",
+        "C=/usr/bin/codex; $C exec hi",
+        "mytests/codex exec hi",
+        "echo 'codex exec src/codex/a.py' | sh",
+        "echo '/usr/bin/codex exec hi' | sh",
+        "echo 'cd src/codex/ && codex exec hi' | sh",
+        "T='codex exec hi'; $T </dev/null",
+        "T='timeout 60 codex exec'; ${=T} src/codex/a.py </dev/null",
         # no plugin check is excepted for codex, as `claude plugin validate` is
         "codex plugin validate x",
     ],
@@ -2962,6 +2975,15 @@ def test_pm_cannot_run_the_codex_package(run: Run, store: Path, command: str) ->
         "ls -la codex",
         "python3 .coven/check.py fast tests/codex",
         "cat > notes.md <<'EOF'\ncodex exec hi\nEOF",
+        # a folder of tests named like the program
+        "python3 -m pytest tests/codex",
+        "timeout 60 uv run --frozen pytest -q tests/codex -p no:cacheprovider",
+        "env A=1 .venv/bin/python -m pytest -q test/codex",
+        "F=tests/codex; ls $F",
+        # a folder in a path, where a program that cannot be read has its input redirected
+        "$PY -m pytest src/codex/test_a.py </dev/null",
+        'T="timeout 60 uv run pytest"; ${=T} tests/codex/test_a.py </dev/null 2>&1 | tail -4',
+        "S=src/codex/a.py; $W/bin/python -I b.py $S 'x = f(lambda: g(h))' </dev/null",
     ],
 )
 def test_pm_may_name_codex(run: Run, store: Path, command: str) -> None:
