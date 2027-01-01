@@ -7,6 +7,7 @@ import errno
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Iterator, Sequence
@@ -27,6 +28,14 @@ BENCH = REPO / "bench"
 SCRIPT = BENCH / "usage_events.py"
 HOOKS = REPO / "hooks"
 PLUGIN = "/opt/plugins/cache/coven/coven/0.5.1/hooks"
+# What fail-closed.sh, which starts every hook, prints by itself: taken from its source, in order.
+FAIL_CLOSED_SAYS = [
+    text.replace("$name", "prod-guard").replace("$code", "1")
+    for text in re.findall(
+        r'"(coven[ :][^"]*)"', (HOOKS / "fail-closed.sh").read_text(encoding="utf-8")
+    )
+]
+(CRASHED,) = (text for text in FAIL_CLOSED_SAYS if "(exit 1)" in text)
 TURNED_DOWN = (
     "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was"
     " a file edit, the new_string was NOT written to the file)."
@@ -134,6 +143,18 @@ def test_a_line_repeated_after_the_result_takes_nothing_back(
     call = assistant(at(0), "m1", bash("git log"))
 
     assert event_of(exporter, tmp_path, call, tool_result(at(1), "t1"), call).result == "ok"
+
+
+def test_the_first_of_two_results_of_a_call_counts(exporter: ModuleType, tmp_path: Path) -> None:
+    event = event_of(
+        exporter,
+        tmp_path,
+        assistant(at(0), "m1", bash("git log")),
+        tool_result(at(1), "t1"),
+        tool_result(at(2), "t1", is_error=True, content="Exit code 1"),
+    )
+
+    assert (event.result, event.duration_ms) == ("ok", 60_000)
 
 
 def test_a_result_that_comes_after_other_messages_belongs_to_its_call(
@@ -295,10 +316,16 @@ def test_a_line_that_cannot_be_used_is_passed_over(exporter: ModuleType, tmp_pat
             id="prod",
         ),
         pytest.param(
-            hook_error("coven: prod_guard_gate.py failed (exit 1); blocking"),
+            hook_error(CRASHED),
             "prod_guard",
             "0.5.1",
             id="crash",
+        ),
+        pytest.param(
+            hook_error(CRASHED).replace(PLUGIN, "${CLAUDE_PLUGIN_ROOT}/hooks"),
+            "prod_guard",
+            None,
+            id="path not expanded",
         ),
         pytest.param(
             "coven pm-permissions: a PM may not run this.", "pm_permissions", None, id="no path"
@@ -537,9 +564,10 @@ def test_a_permission_hook_that_could_not_decide_is_unreadable(
 def test_the_cause_of_a_real_refusal_of_the_secrets_hook(
     exporter: ModuleType, secrets_hook_says: Says, tmp_path: Path, given: str, cause: str
 ) -> None:
-    event = refused(exporter, tmp_path, hook_error(secrets_hook_says(given)))
+    text = hook_error(secrets_hook_says(given), f"{PLUGIN}/deny_secrets.py")
 
-    assert (event.op, event.cause) == ("prod_guard", cause)
+    event = refused(exporter, tmp_path, text)
+    assert (event.op, event.cause) == ("deny_secrets", cause)
 
 
 @pytest.mark.parametrize(
@@ -553,10 +581,29 @@ def test_a_sentence_at_the_end_of_a_refusal_changes_no_cause(
     assert refused(exporter, tmp_path, text).cause == "secret"
 
 
-def test_a_hook_that_crashed_is_unreadable(exporter: ModuleType, tmp_path: Path) -> None:
-    text = hook_error("coven: prod_guard_gate.py failed (exit 1); blocking")
+def test_the_cause_of_each_refusal_of_the_script_that_starts_the_hooks(
+    exporter: ModuleType, tmp_path: Path
+) -> None:
+    """A new text in the script fails here until it has its cause."""
+    causes = [refused(exporter, tmp_path, hook_error(text)).cause for text in FAIL_CLOSED_SAYS]
 
-    assert refused(exporter, tmp_path, text).cause == "unreadable"
+    assert list(zip(FAIL_CLOSED_SAYS, causes, strict=True)) == [
+        ("coven deny-secrets: could not check this call (sed failed); blocking", "unreadable"),
+        ("coven deny-secrets: access to 'prod-guard' is blocked (secrets)", "secret"),
+        ("coven deny-secrets: could not check this call (grep failed); blocking", "unreadable"),
+        (
+            "coven prod-guard: this python3 is too old to run the production guard; Bash and MCP"
+            " tools are blocked until Python 3.12+ is installed",
+            "unreadable",
+        ),
+        (
+            "coven prod-guard: this python3 is too old to check this call; blocking until"
+            " Python 3.12+ is installed",
+            "unreadable",
+        ),
+        ("coven: fail-closed.sh: no hook command", "other"),
+        ("coven: prod-guard failed (exit 1); blocking", "unreadable"),
+    ]
 
 
 def test_a_refusal_in_words_that_are_not_known_has_another_cause(

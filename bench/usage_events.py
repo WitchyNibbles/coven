@@ -93,7 +93,7 @@ CAUSE_WORDS = (
         re.compile(
             r"could not (?:parse|check) |cannot read |internal error|the check took too long"
             r"| failed \(exit |no earlier committed version|is missing from the committed store"
-            r"|with a host that is not written|' is blocked \("
+            r"|with a host that is not written|' is blocked \(|this python3 is too old to "
         ),
     ),
 )
@@ -102,7 +102,8 @@ HOOK = re.compile(
     r"\bcoven (prod-guard|pm-permissions|deny-secrets): "
     r"|/hooks/(prod_guard|pm_permissions|deny_secrets)(?:_gate)?\.py\b"
 )
-# The plugin's version is the folder above `hooks` where Claude Code installs it.
+# The plugin's version is the folder above `hooks` where Claude Code installs it. Unconfirmed: a
+# refusal may name the hook as `${CLAUDE_PLUGIN_ROOT}/hooks/…`, and then the revision is null.
 VERSION = re.compile(r"/([0-9]{1,4}(?:\.[0-9]{1,4}){1,3})/hooks/")
 # A refusal says which hook and why at its start.
 REFUSAL_HEAD = 4_000
