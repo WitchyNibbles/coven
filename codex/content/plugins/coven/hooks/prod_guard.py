@@ -122,6 +122,7 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   scoped name, since `codex` alone is a common word, and no local file is excepted for it;
 - run `coven approve`, `coven setup`, `coven codex setup`, `coven memory adopt|init|save|sync`,
   or `coven` with a subcommand the guard cannot tell;
+- start `coven` or `claude` by an `env` that takes its environment away (`_role_lost_rule`);
 - run a remote CLI (ssh, scp, rsync, psql, curl and the like) whose host is not written out in the
   command, since a target pattern could not see it;
 - write a file in Bash by a word that bash and zsh read differently (`_unread_word_rule`): one with
@@ -332,6 +333,10 @@ ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 SHELL_STRING_RUNNERS = frozenset({"sh", "bash", "zsh", "dash"})  # `sh -c STRING`, read as a text
 # The wrapper tables are shared with opencode_server_guard.py (wrapper_commands.py).
 _WRAPPER_COMMANDS: ModuleType = hook_support.sibling("wrapper_commands")
+# env and sudo: each word that holds a `=` is one to them, whatever its name (`env a.b=1 claude`).
+TAKES_ASSIGNMENTS = frozenset(
+    name for name, syntax in _WRAPPER_COMMANDS.WRAPPER_SYNTAX.items() if syntax.assignments
+)
 SHELLS: frozenset[str] = _WRAPPER_COMMANDS.SHELLS
 SHELL_READERS: frozenset[str] = _WRAPPER_COMMANDS.SHELL_READERS
 CHARACTER_CLASS = re.compile(r"\[[^\]]*\]")  # a glob's `[a-z]`: one character from a set
@@ -1063,6 +1068,78 @@ BODY_TABS = re.compile(r"^\t+", re.MULTILINE)
 OPAQUE = re.compile(
     r"\$'(?:[^'\\]|\\.)*'|'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.|(?<![^\s;&|(])#[^\n]*", re.DOTALL
 )
+# For `_shell_cut`. A text with none of these is left as it is.
+MAY_HOLD_A_CUT = re.compile(r"""['"\\`{]|\$\(|\]=|\+=""")
+# What ends a word for a reader that drops the quotes: for one that splits at braces and backticks too,
+# for the walk of a command's head, and in quotes, where the braces of a variable stay.
+CUTS_A_WORD = re.compile(r"[\s;&|()]")
+CUTS_A_FRONT_WORD = re.compile(r"[\s;&|(){}`]")
+CUTS_A_FLAT_WORD = re.compile(r"[\s;&|()<>]")
+CUTS_IN_QUOTES = re.compile(r"\$\{\w+(?::?-[^{}\s;&|()]*)?\}|(?P<cut>[\s;&|(){}`])")
+BRACED = re.compile(r"\$\{([^{}]*)\}")
+# The name of an assignment, to an item or one that adds too, and what a plain name does not hold.
+FRONT_ASSIGNMENT = re.compile(r"([A-Za-z_]\w*(?:\[[^\]\n]*\])?\+?)=")
+NOT_IN_A_VARIABLE = re.compile(r"\W")
+# In a text whose code is not known: the value of an assignment, the file of a redirect, and a quoted
+# value after an option or the file of a lock, but no text an option hands to a shell; also a quoted
+# assignment right behind env or sudo, whose name may hold a blank.
+FRONT_WORD = re.compile(
+    r"""(?:(?<![\w$])(?P<name>[A-Za-z_]\w*(?:\[[^\]\n]*\])?\+?)=|(?<=[<>])[&|]?[ \t]*"""
+    r"""|(?:(?<=\benv[ \t])|(?<=\bsudo[ \t]))(?=['"][^'"=]*=)"""
+    r"""|(?P<option>(?<!\S)(?:--?(?!split|-?(?:command|call|run[ \t]))[\w-]*[^\WcS]|flock)[ \t]+)(?=\$?['"]))"""
+    r"""(?P<value>(?:\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*"|\\"(?:[^"\\]|\\[^"])*\\\""""
+    r"""|\$\([^()]*\)|\$\{[^{}]*\}|`[^`]*`|\\.|[^\s'"\\;&|<>()`])+)""",
+    re.DOTALL,
+)
+UNFOLLOWED_IN_A_WORD = re.compile(r"\$'(?:[^'\\]|\\.)*'|\\\n", re.DOTALL)
+OPENS_A_QUOTE = re.compile(r"\$?['\"]")
+ANY_ESCAPE = re.compile(r"\\(.)", re.DOTALL)
+# A word, once no quote in the text holds a cut; the item an assignment names may hold blanks.
+FLAT_WORD = re.compile(r"(?:(?<!\S)[A-Za-z_]\w*\[[^\]\n;&|]*\]\+?=)?[^\s;&|()]+")
+MOST_CUTS = 6  # a text handed to a shell in a text handed to one, followed this deep
+# The wrappers that run the words after them as a text that a shell reads again, and those that run the
+# string given to an option: one with a `c` (`_holds_c`), or one of COMMAND_OPTIONS.
+RUNS_WORDS_AS_TEXT = frozenset({EVAL, "trap", "watch", "ssh", PARALLEL, "sg", *ANYWHERE_WRAPPERS})
+STRING_OPTION_RUNNERS = COMMAND_STRING_RUNNERS | {"npx", "bunx", "pnpx", "sg", "nix-shell"}
+COMMAND_OPTIONS = frozenset({"--command", "--call", "--run"})
+# For `_lost_start`. `env` as a word with others after it, however its quotes are written.
+QUOTE_MARK_RUN = r"(?:\\\n|['\"\\])*"
+ENV_WORD = re.compile(
+    rf"(?<![\w.$-])e{QUOTE_MARK_RUN}n{QUOTE_MARK_RUN}v{QUOTE_MARK_RUN}(?=[ \t<>])"
+)
+# A `$(...)`, with parentheses in it four deep, and a part of a word wherever the reading starts: a quote
+# that nothing closes ends a string that was opened before.
+INNERMOST = r"\([^()]*+\)"
+IN_INNERMOST = rf"\((?:[^()]++|{INNERMOST})*+\)"
+WHOLE_SUBSTITUTION = rf"\$\((?:[^()]++|\((?:[^()]++|{IN_INNERMOST})*+\))*+\)"
+GIVEN_PART = re.compile(
+    r"\$'(?P<ansi>(?:\\.|[^'\\])*+)'|\$?'(?P<single>[^']*+)'"
+    rf"|\$?\"(?P<double>(?:\\.|{WHOLE_SUBSTITUTION}|[^\"\\])*+)\""
+    rf"|(?P<expansion>{WHOLE_SUBSTITUTION}|`[^`]*+`|\$\{{[^{{}}]*+\}})"
+    r"|\\(?P<escaped>.)|(?P<plain>[^\s;&|()<>'\"`\\$]++|\$)|(?P<closes>['\"])",
+    re.DOTALL,
+)
+BETWEEN_COMMANDS = re.compile(r"[\s;&|()<>`\\]+")
+# What a text in quotes loses when the command that is given it hands it on: a quote written in a string
+# of its own kind, an escape, and env's own blank in the string of its `-S`.
+QUOTED_ONCE_MORE = re.compile(r"""'\\''|'"'"'|\\(?P<escaped>[$`"\\])|(?P<blank>\\_)""")
+COMMAND_ENDS = re.compile(r"(?<!\|)(?P<pipe>\|&?)(?!\|)|[;&|()`\n]")
+IGNORE_ENVIRONMENT = "--ignore-environment"
+# env's options that take a value: those of the shared table and, of newer and other systems' versions,
+# `-a`, `-P`, `-L` and `-U`.
+ENV_VALUED: frozenset[str] = _WRAPPER_COMMANDS.WRAPPER_SYNTAX[ENV].valued | {
+    *("-a", "--argv0", "-P", "-L", "-U")
+}
+LOST_PROGRAMS: Final = ("coven", "claude")
+# The options of a runner whose value is the project's folder: it may have the name of a program.
+PROJECT_OPTIONS = tuple([option] for option in sorted(FOLDER_OPTIONS | {"--project"}))
+# Once the words after the `env`s of a text come to more characters than this, no further one is read,
+# and a text that names coven or claude is refused.
+MOST_READ_AGAIN = 100_000
+# python's options up to a `-m`, whose module may be glued on, and those that take the next word.
+PYTHON_MODULE = re.compile(r"-[A-Za-bd-ln-zA-VY-Z]*m(?P<module>.*)", re.DOTALL)
+PYTHON_VALUED = re.compile(r"-[A-Za-z]*[WX]|--check-hash-based-pycs")
+HERE_STRING = "<<<"
 GROUP = re.compile(r"\((?!\s*\))")
 GROUP_OR_TEST = re.compile(rf"{GROUP.pattern}|{TEST_OPEN.pattern}")
 # A `${...}` that `_LiveCode` reads past and that may hold such a word: commands for the newer shells
@@ -1113,6 +1190,7 @@ CHANGES_OPERANDS = frozenset(
     {"rm", "rmdir", "unlink", "mv", "ln", "chmod", "chown", "chgrp", "truncate", "shred", "tee"}
 )
 CHANGES_DESTINATION = frozenset({"cp", "install", "rsync"})
+CHANGES_FILES = CHANGES_OPERANDS | CHANGES_DESTINATION | {"find", "tar", "unzip"}
 # IFS named other than in an expansion (`$IFS`, `${IFS}`), and zsh's ways to split words as sh does.
 IFS_NAMED = re.compile(r"(?<![\w$\{])IFS\b")
 WORD_SPLIT_OPTION = re.compile(r"shwordsplit")
@@ -1223,6 +1301,7 @@ class Call:
     tool_input: Mapping[str, object]
     cwd: str  # the session's working directory, or this process's when the payload has none
     transcript: str | None = None  # the payload's transcript_path, when it is a string
+    cut: bool = False  # judged with its words cut as the shell cuts them (`_shell_cut`)
 
 
 @dataclass(frozen=True)
@@ -1621,6 +1700,7 @@ class _Due:
     positional: bool = False  # a wrapper's positional argument is due (timeout's duration)
     target: bool = False  # the word before is a bare redirect operator: this one is its target
     launched: bool = False  # a launcher came before: its subcommand word (`run`) may follow
+    assigned: bool = False  # env or sudo came before: any word with a `=` may be an assignment
 
 
 def _launches(name: str) -> bool:
@@ -1637,7 +1717,7 @@ def _due_after(due: _Due, word: str) -> _Due | None:
     if due.launched and word in LAUNCHER_COMMANDS:  # `uv run`, `mise exec`, `nix develop`
         return due
     if name in WRAPPERS:
-        return _Due(positional=name in POSITIONAL_WRAPPERS)
+        return _Due(positional=name in POSITIONAL_WRAPPERS, assigned=name in TAKES_ASSIGNMENTS)
     if _launches(name):
         return _Due(positional=name in DIRECTORY_LAUNCHERS, launched=True)
     if REDIRECT.match(word):  # `>out`, `2>&1`, or a bare `>` before its target
@@ -1648,9 +1728,13 @@ def _due_after(due: _Due, word: str) -> _Due | None:
         return replace(due, value=False)
     if due.positional:
         return replace(due, positional=False)
-    if ASSIGNMENT.match(_unquoted(word)) or word[:1].isdigit():  # env takes `"A=1"` too
-        return due
-    return None
+    return due if _may_assign(due, word) or word[:1].isdigit() else None
+
+
+def _may_assign(due: _Due, word: str) -> bool:
+    """Whether `word` may be an assignment: as the shell names one, quoted too, since env takes
+    `"A=1"`, or behind env and sudo with any name (`a.b=1`)."""
+    return bool(ASSIGNMENT.match(_unquoted(word))) or (due.assigned and "=" in word)
 
 
 class _Head(NamedTuple):
@@ -1675,9 +1759,10 @@ def _run_word(words: Sequence[str], index: int, unfound: set[str]) -> int | None
     return found
 
 
-def _command_head(words: Sequence[str]) -> _Head:
+def _command_head(words: Sequence[str], *, any_name: bool = True) -> _Head:
     """The indices of a simple command's head: its wrappers with their options, values,
-    assignments and redirects, up to and including its first command other than a wrapper.
+    assignments and redirects, up to and including its first command other than a wrapper. Without
+    `any_name`, an assignment that only env or sudo takes for one is that command (`env ./a=b`).
 
     Linear on purpose: a backtracking regex could outlast the hook timeout, and a hook that does
     not exit 2 lets the call through."""
@@ -1702,7 +1787,7 @@ def _command_head(words: Sequence[str]) -> _Head:
         after = _due_after(due, word)
         if after is None:
             return _Head(head, open=False)
-        due = after
+        due = after if any_name else replace(after, assigned=False)
     return _Head(head, open=True)
 
 
@@ -1920,8 +2005,14 @@ def _hides_text(words: Sequence[str], head: _Head, names: Sequence[str]) -> bool
 
 
 def _head_runs_stdin(words: Sequence[str], fed: bool) -> bool:
-    """`_words_run_stdin` for the words as they are."""
-    head = _command_head(words)
+    """`_words_run_stdin` for the words as they are. The last word of the head is judged, so both
+    words that may be the program are asked about: `env ./a=$x cat`."""
+    heads = (_command_head(words, any_name=any_name) for any_name in (True, False))
+    return any(_reads_stdin_at(words, head, fed) for head in heads)
+
+
+def _reads_stdin_at(words: Sequence[str], head: _Head, fed: bool) -> bool:
+    """`_head_runs_stdin` for one head of the words."""
     names = [_basename(words[index]) for index in head.indices]
     if names and not names[-1] and _is_fed(words, fed):
         return True  # an empty word (`nice ''`) is no program it can follow, as an expansion is not
@@ -1952,18 +2043,18 @@ def _looks_up(segment: str, program: str) -> bool:
     return lookup is not None and program in names[lookup + 1 :]
 
 
-def _view_starts(text: str, program: str) -> bool:
+def _view_starts(text: str, program: str, said: str) -> bool:
     """Whether a simple command in `text` runs `program`; or a lookup of it sits next to a
     substitution, which can put its path in command position (`$(which claude) -p`, or through a
-    variable), while a bare lookup passes; or `program` is a word in a text where a shell runs what
-    stdin holds (`echo 'codex exec hi' | sh`)."""
+    variable), while a bare lookup passes; or `program` is a word of `said`, the text with its words
+    as written, where a shell runs what stdin holds (`echo 'codex exec hi' | sh`)."""
     segments = COMMAND_SPLIT.split(text)
     if any(_runs_command(segment, program) for segment in segments):
         return True
     substitutes = any(opener in text for opener in SUBSTITUTIONS)
     if substitutes and any(_looks_up(segment, program) for segment in segments):
         return True
-    return _names_program(text, program) and any(
+    return _names_program(said, program) and any(
         _runs_stdin(segment, fed) for segment, fed in _fed_segments(text)
     )
 
@@ -1986,22 +2077,26 @@ def _command_views(command: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys((*views, *map(_redirects_apart, (*views, *plain)))))
 
 
-def _starts(command: str, program: str) -> bool:
-    """Whether `command` starts `program` in any of its views (`_command_views`)."""
-    return any(_view_starts(view, program) for view in _command_views(command))
+def _starts(command: str, program: str, said: str | None = None) -> bool:
+    """Whether `command` starts `program` in any of its views (`_command_views`). `said` is the
+    command as written when `command` is its `_shell_cut`."""
+    return any(_view_starts(view, program, said or view) for view in _command_views(command))
 
 
 def programs(command: str) -> Iterator[tuple[str, ...]]:
     """The words of a Bash command that it may run as a program, each with the word after it, read
-    as `_starts` reads them, with the redirects and without. Every word counts where a
-    shell runs what stdin holds. For codex_tool_gate.py."""
-    for view in _command_views(_bash_text(command).code):
+    as `_starts` reads them, as written and with its words cut as the shell cuts them, with the
+    redirects and without. Every word counts where a shell runs what stdin holds. For
+    codex_tool_gate.py."""
+    code = _bash_text(command).code
+    cut = _braces_joined(_judged_cut(code, command))
+    for view in dict.fromkeys((*_command_views(code), *_command_views(cut))):
         for segment in COMMAND_SPLIT.split(view):
             split = _unquoted(segment).split()
             for words in map(_split_env_strings, (split, _without_redirects(split))):
                 yield from (tuple(words[at : at + 2]) for at in _command_candidates(words))
         if any(_runs_stdin(segment, fed) for segment, fed in _fed_segments(view)):
-            words = SHELL_SPLIT.split(_unquoted(view))
+            words = SHELL_SPLIT.split(_unquoted(code))
             yield from (tuple(words[index : index + 2]) for index in range(len(words)))
 
 
@@ -2579,10 +2674,11 @@ def _written(piece: _Written) -> str:
     return piece.value if piece.value is not None else piece.raw
 
 
-def _fed_connect_problem(text: str) -> _HostProblem | None:
+def _fed_connect_problem(text: str, said: str) -> _HostProblem | None:
     """A database CLI fed on stdin (a pipe, a here-string or a heredoc) on a line that holds a
-    connect meta-command and a `$`: the input may connect to a host the line does not show."""
-    if "$" not in text:
+    connect meta-command and a `$`: the input may connect to a host the line does not show. `said` is
+    the text with its words as written."""
+    if "$" not in said:
         return None
     for segment, fed in _fed_segments(text):
         words = _unquoted(segment).split()
@@ -2590,7 +2686,7 @@ def _fed_connect_problem(text: str) -> _HostProblem | None:
             name = _basename(words[index])
             syntax = CLI_SYNTAX.get(name)
             connect = syntax.connect if syntax else None
-            if connect and (fed or "<<" in segment) and connect.search(text):
+            if connect and (fed or "<<" in segment) and connect.search(said):
                 return _HostProblem(name, "its input may connect to a host that may expand")
     return None
 
@@ -2634,13 +2730,14 @@ def _cli_host_problem(
     return None if why is None else _HostProblem(name, why)
 
 
-def _unfollowed_problem(text: str) -> _HostProblem | None:
+def _unfollowed_problem(text: str, said: str) -> _HostProblem | None:
     """For a text the scanner cannot follow: a remote CLI the wrapper walk finds in command
     position, quotes dropped, or one named anywhere in a text that defines an alias (`alias
     s='TERM=x ssh $h'`, `builtin alias`, `BASH_ALIASES[s]=`), whose value runs as a command. A
-    remote CLI named elsewhere (a commit message) is no problem."""
+    remote CLI named elsewhere (a commit message) is no problem. `said` is the text with its words as
+    written."""
     commands = [segment.split() for segment in COMMAND_SPLIT.split(_unquoted(text))]
-    named = REMOTE_WORD.search(_unquoted(text))
+    named = REMOTE_WORD.search(_unquoted(said))
     if named and any(_defines_alias(words) for words in commands):
         return _HostProblem(named[0], "an alias may run it with any host")
     for words in commands:
@@ -2674,9 +2771,10 @@ def _quote_delimiter(match: re.Match[str]) -> str:
     return match[0][: match.start(1) - match.start(0)] + f"'{delimiter}'"
 
 
-def _stdin_problem(text: str) -> _HostProblem | None:
-    """A remote CLI named in a text where a shell runs what stdin holds (`echo "ssh $h" | sh`)."""
-    named = REMOTE_WORD.search(_unquoted(text))
+def _stdin_problem(text: str, said: str) -> _HostProblem | None:
+    """A remote CLI named in `said`, the text with its words as written, where a shell runs what stdin
+    holds (`echo "ssh $h" | sh`)."""
+    named = REMOTE_WORD.search(_unquoted(said))
     if named and any(_runs_stdin(segment, fed) for segment, fed in _fed_segments(text)):
         return _HostProblem(named[0], "a shell runs what its input holds")
     return None
@@ -2740,7 +2838,7 @@ def _nested_problem(runner: str, word: _Written, depth: int) -> _HostProblem | N
     """The host problem of a command string `runner` runs; one whose value may expand is read
     as text the scanner cannot follow."""
     if word.value is None:
-        return _unfollowed_problem(word.raw)
+        return _unfollowed_problem(word.raw, word.raw)
     if depth >= MAX_SHELL_DEPTH:
         return _HostProblem(runner, f"command strings nested more than {MAX_SHELL_DEPTH} deep")
     return _host_problem(word.value, depth + 1)
@@ -2911,7 +3009,7 @@ def _line_problem(
     return None
 
 
-def _host_problem(command: str, depth: int = 0) -> _HostProblem | None:
+def _host_problem(command: str, depth: int = 0, *, said: str | None = None) -> _HostProblem | None:
     """Why a remote CLI's host in `command` is not written out in it, or None.
 
     A command the scanner cannot follow is a problem only where the wrapper walk finds a remote
@@ -2919,13 +3017,16 @@ def _host_problem(command: str, depth: int = 0) -> _HostProblem | None:
     assignment-only command binds a name to a literal when its value is known, and so does `for
     NAME in` words that are all known; `read`, `mapfile`, `select` and the like bind theirs to
     input. A host is written out when its value is known, or when it is exactly `$NAME` with NAME
-    bound to a literal; for `host:path`, `user@host` and `scheme://host/` only the host counts."""
-    found = _stdin_problem(command) or _fed_connect_problem(command)
+    bound to a literal; for `host:path`, `user@host` and `scheme://host/` only the host counts.
+    `said` is the command as written when `command` is its `_shell_cut`."""
+    split = command if said is None else _braces_joined(command)
+    said = said or command
+    found = _stdin_problem(split, said) or _fed_connect_problem(split, said)
     if found:
         return found
     commands = _shell_words().simple_commands(command)
     if commands is None:
-        return _unfollowed_problem(command)
+        return _unfollowed_problem(split, said)
     return _line_problem(command, [command.words for command in commands], depth)
 
 
@@ -4226,10 +4327,17 @@ def _replaced_operands(words: Sequence[str], index: int) -> list[str]:
 def _command_targets(words: Sequence[str], index: int) -> list[str]:
     """The words a command at `index` changes or replaces: what it deletes, moves, links or
     changes the mode of (`_replaced_operands`), the destination of a copy, the folder an archive
-    unpacks into."""
+    unpacks into. A destination is told by its place, so the words are read without the redirects too:
+    with their quotes dropped, one may be a name as well (`'>x'`)."""
     name, args = _basename(words[index]), words[index + 1 :]
     if name in CHANGES_OPERANDS or name == "find":
         return _replaced_operands(words, index)
+    readings = dict.fromkeys((tuple(args), tuple(_without_redirects(args))))
+    return [target for each in readings for target in _destinations(name, each)]
+
+
+def _destinations(name: str, args: Sequence[str]) -> list[str]:
+    """Where a copy or an archive command `name` with the words `args` writes."""
     if name in CHANGES_DESTINATION:
         return _target_directory(args) or _operands(args)[-1:]
     if name == "tar":
@@ -5205,6 +5313,12 @@ def _expanded_text_reaches(text: str, where: _Where, zone: _Zone, *, glob_text: 
         return True
     if _counts_links(zone) and _joined_by_process(text, cwd, zone):
         return True
+    return _commands_reach(text, cwd, zone)
+
+
+def _commands_reach(text: str, cwd: str, zone: _Zone) -> bool:
+    """Whether a command of the text changes or replaces the zone or a folder that holds it
+    (`_changes_zone_holder`)."""
     if _changes_zone_holder(text, cwd, zone):
         return True
     # a path that a backtick cuts, read as its `$(...)` twin is
@@ -5759,6 +5873,7 @@ class _Words:
         self._text = found.text
         self.apart: list[_Apart] = []
         self.command = self._word = at
+        self.starts = [at]  # of each command
         self._groups: list[int] = []
         self._function = -1  # where the `()` after a function's name ends
         self._held: list[_Apart] = []  # the words of a test, noted when nothing closes it
@@ -5778,6 +5893,7 @@ class _Words:
         """A command starts at `at`."""
         self.finish()
         self.command = self._word = at
+        self.starts.append(at)
         self._in_test, self._loop_words = False, -1
 
     def finish(self) -> None:
@@ -5961,13 +6077,52 @@ class _Level:
     heredocs: list[tuple[re.Match[str], int]] = field(default_factory=list)
 
 
+class _ReadText(NamedTuple):
+    """A text or a `$(...)` that `_LiveCode` followed, and where each command in it starts."""
+
+    start: int
+    end: int
+    commands: list[int]
+
+
+class _Handed(NamedTuple):
+    """A text a shell reads that `_LiveCode` does not: where it stands, and which characters a
+    backslash escapes in it before that shell gets it (None: none)."""
+
+    start: int
+    end: int
+    escape: re.Pattern[str] | None
+
+
+@dataclass
+class _WordParts:
+    """What `_LiveCode` has met of the words of a text, for `_shell_cut`: the texts it followed; the
+    quotes, escapes and expansions, in which a shell cuts no word; the `$(...)`, backticks and
+    `<(...)`, delimiters and all; and the texts a shell reads that it does not."""
+
+    texts: list[_ReadText] = field(default_factory=list)
+    whole: list[tuple[int, int]] = field(default_factory=list)
+    inner: list[tuple[int, int]] = field(default_factory=list)
+    handed: list[_Handed] = field(default_factory=list)
+
+    def counts(self) -> tuple[int, int, int, int]:
+        """How much is noted so far, for `cut_back`."""
+        return len(self.texts), len(self.whole), len(self.inner), len(self.handed)
+
+    def cut_back(self, counts: tuple[int, int, int, int]) -> None:
+        """Forget what was noted since `counts`: of a text that could not be followed to its end."""
+        texts, whole, inner, handed = counts
+        del self.texts[texts:], self.whole[whole:], self.inner[inner:], self.handed[handed:]
+
+
 class _LiveCode:
     """Where a shell text starts a command that the shell runs: in the text itself, inside its
     `$(...)`, backticks and unquoted heredoc bodies, and in the text of a shell's `-c`, which is
     read as a text of its own, with its own quotes. Nowhere else: not in a quoted text, a comment or
     a quoted heredoc. A text that it cannot follow to its end starts none.
 
-    On the way it notes the words that bash and zsh read differently (`apart`)."""
+    On the way it notes the words that bash and zsh read differently (`apart`) and what the words are
+    made of (`parts`)."""
 
     def __init__(self, text: str, *, followed: bool = True) -> None:
         self._text = text
@@ -5975,6 +6130,7 @@ class _LiveCode:
         self._map = _TextMap(text, followed=followed)
         self._apart: list[_Apart] = []
         self._texts: list[str] = []
+        self.parts = _WordParts()
 
     def starts(self) -> list[tuple[int, int]]:
         self._own_text(0, len(self._text))
@@ -5996,6 +6152,7 @@ class _LiveCode:
         """Read text[start:end] as a text of its own, up to `until` when what follows is not known.
         `given` is that text as the shell gets it, when it is another."""
         known = len(self._starts), len(self._apart), len(self._texts)
+        noted = self.parts.counts()
         try:
             self._code(start, end if until is None else until, within=end)
             followed = given is None
@@ -6004,7 +6161,9 @@ class _LiveCode:
             followed = False
         if not followed:
             del self._apart[known[1] :], self._texts[known[2] :]
+            self.parts.cut_back(noted)
             self._texts.append(self._text[start:end] if given is None else given)
+            self.parts.handed.append(_Handed(start, end, None))
 
     def _code(self, at: int, end: int, *, closes: str = "", within: int = 0) -> int:
         """Read code from `at` up to `end`, or to the `)` that `closes` a `$(`; gives where it ends.
@@ -6033,6 +6192,8 @@ class _LiveCode:
         if at > end or (closes and at == end) or (open_yet and within <= end):
             raise _UnreadError
         self._starts += [(start, max(at, within)) for start in level.starts]
+        starts = sorted({*level.starts, *level.words.starts})
+        self.parts.texts.append(_ReadText(start, max(at, within), starts))
         level.words.finish()
         self._apart += [each._replace(text=(start, at)) for each in level.words.apart]
         return at
@@ -6100,6 +6261,7 @@ class _LiveCode:
         range as zsh reads it."""
         if self._text.startswith("(", at + 1):
             after = self._code(at + 2, end, closes=")") + 1
+            self.parts.inner.append((at, after))
             level.words.glued(at + 1, after)
             return after
         if numbers := NUMBER_RANGE.match(self._text, at, end):
@@ -6145,6 +6307,8 @@ class _LiveCode:
                 self._expanded(start, at, closes="")
             if self._map.feeds_shell(command, heredoc.span(), line):
                 self._texts.append(_script(self._text[start:at], heredoc))
+                escape = None if heredoc["quote"] else IN_BODY
+                self.parts.handed.append(_Handed(start, at, escape))
             at = stop + 1
         return stop
 
@@ -6156,18 +6320,27 @@ class _LiveCode:
         if char == "\\":
             if text[at + 1 : at + 2] == "\n" and text[at - 1] not in " \t":
                 raise _UnreadError  # two lines joined inside a word
+            if not text.startswith(LINE_CONTINUATION, at):
+                self.parts.whole.append((at, at + 2))
             return at + 2
         if found := PLAIN_EXPANSION.match(text, at, end):
+            self.parts.whole.append(found.span())
             return found.end()
-        if char == "`":
-            return self._backticks(at, end)
-        if text.startswith("$(", at):
-            return self._code(at + 2, end, closes=")") + 1
+        if char == "`" or text.startswith("$(", at):
+            after = self._substitution(at, end)
+            self.parts.inner.append((at, after))
+            return after
         if text.startswith('$"', at):
             return at + 1
         if char not in ("'", '"'):
             raise _UnreadError
         return self._quoted(at, end, start)
+
+    def _substitution(self, at: int, end: int) -> int:
+        """Read past the `$(...)` or the backticks at `at`."""
+        if self._text[at] == "`":
+            return self._backticks(at, end)
+        return self._code(at + 2, end, closes=")") + 1
 
     def _quoted(self, at: int, end: int, start: int) -> int:
         """Read past the quoted string at `at`, which may be the text of a shell's `-c`."""
@@ -6178,6 +6351,7 @@ class _LiveCode:
         )
         if close < 0:
             raise _UnreadError
+        self.parts.whole.append((at, close + 1))
         if SHELL_TEXT_OPTION.fullmatch(text, start, at):
             # in double quotes the text is known only up to its first expansion or escape
             known = QUOTED_RUN.match(text, at + 1, close) if char == '"' else None
@@ -6225,7 +6399,296 @@ class _LiveCode:
             self._own_text(at + 1, stop)
         else:
             self._texts.append(_unescaped(self._text[at + 1 : stop], IN_BODY))
+            self.parts.handed.append(_Handed(at + 1, stop, IN_BODY))
         return stop + 1
+
+
+@functools.lru_cache(maxsize=16)  # each rule and each zone asks for a call's text again
+def _shell_cut(text: str, depth: int = 0, *, operands: bool = False) -> str:
+    """`text`, equally long, with `_` for each blank and separator at which the shell cuts no word: in
+    live code (`_LiveCode`) those in quotes, in an expansion or behind a backslash. A reader that drops
+    the quotes and splits at blanks then finds the program behind any word that may stand in front of
+    one. A text a shell runs in it (`sh -c '...'`, `eval`, a heredoc for a shell) is read with its own
+    quotes, and what is no code is left as it is. In front of a program an assignment is written as a
+    plain one (`A[0]=`, `A+=`), and what follows a `$(...)` in its word as blanks, since such a reader
+    cuts there. The braces of a `${NAME}` or `${NAME:-word}` stay where no program follows: some readers
+    know a variable by them, and `_braces_joined` writes them over for the others.
+
+    An option in front may take no value, so that the word after it is the program (`sudo -E rm`): with
+    `operands`, what stands behind the first word that names one of CHANGES_FILES stays as it is.
+
+    A text that cannot be followed is taken for live code everywhere (`_cut_anywhere`)."""
+    if not MAY_HOLD_A_CUT.search(text):
+        return text
+    for spelling in _plain_spellings(text) if depth < MOST_CUTS else ():
+        code = _LiveCode(spelling)
+        if code.apart() is not None:
+            return _CutWords(text, spelling, code.parts, depth, operands=operands).written()
+    return _cut_anywhere(text)
+
+
+def _plain_spellings(text: str) -> Iterator[str]:
+    """`text`, and equally long with what `_LiveCode` does not follow in a word written as what it does:
+    a `$'...'` as a `'...'` with no quote in it, and a line end behind a backslash as letters where it
+    joins two parts of a word, else as blanks. Outside its quoted strings first, then anywhere: a
+    `"$(...)"` holds code too."""
+
+    def plain(found: re.Match[str]) -> str:
+        whole = found[0]
+        if whole.startswith("$'"):
+            return "_'" + re.sub(r"[\\']", "_", whole[2:-1]) + "'"
+        if whole != LINE_CONTINUATION:
+            return whole
+        before, after = text[: found.start()][-1:], text[found.end() :][:1]
+        inside = before and after and not CUTS_A_WORD.search(before + after)
+        return "__" if inside else "  "
+
+    yield text
+    yield from dict.fromkeys(each.sub(plain, text) for each in (OPAQUE, UNFOLLOWED_IN_A_WORD))
+
+
+def _cut_anywhere(text: str) -> str:
+    """`_shell_cut` of a text whose code is not known: every value that may stand in front of a
+    program is one word, wherever it is."""
+
+    def whole(found: re.Match[str]) -> str:
+        name = NOT_IN_A_VARIABLE.sub("_", found["name"] or "")
+        before = found[0][len(name) : found.start("value") - found.start()]
+        if found["option"]:  # or an argument of the program (`rm -rf "${HOME}"`)
+            value = CUTS_IN_QUOTES.sub(lambda cut: "_" if cut["cut"] else cut[0], found["value"])
+        else:
+            value = CUTS_A_FRONT_WORD.sub("_", found["value"])
+        return name + before + value
+
+    return FRONT_WORD.sub(whole, text)
+
+
+class _CutWords:
+    """`_shell_cut` of a text that `_LiveCode` followed in some `spelling` of it, equally long."""
+
+    def __init__(
+        self, text: str, spelling: str, parts: _WordParts, depth: int, *, operands: bool
+    ) -> None:
+        self._text, self._depth, self._parts, self._operands = text, depth, parts, operands
+        self._inner = frozenset(parts.inner)
+        self._spelling = spelling.replace(LINE_CONTINUATION, "  ")  # between two words
+        self._written = list(text)
+        # the words a shell reads as a text of its own: where, and where each character it gets is
+        self._quoted: list[tuple[int, int, list[int]]] = []
+
+    def written(self) -> str:
+        self._join_whole()
+        for read, spans in self._by_text():
+            flat = self._flat(read, spans)
+            inner = [span for span in spans if span in self._inner]
+            for command, following in itertools.pairwise((*read.commands, read.end)):
+                start, end = command - read.start, max(command, following) - read.start
+                line_end = flat.find("\n", start, end)
+                words = FLAT_WORD.finditer(flat, start, end if line_end < 0 else line_end)
+                self._command([(read.start + each.start(), each[0]) for each in words], inner)
+        self._read_handed()
+        return "".join(self._written)
+
+    def _join_whole(self) -> None:
+        """Write `_` for each cut in the quotes, but not in the `$(...)` in them."""
+        whole = bytearray(len(self._text))
+        spans = [(start, -end, 1) for start, end in self._parts.whole]
+        spans += [(start, -end, 0) for start, end in self._parts.inner]
+        spans += [(read.start, -read.end, 0) for read in self._parts.texts]
+        for start, back, joins in sorted(spans):
+            whole[start:-back] = bytes([joins]) * (-back - start)
+        for found in CUTS_IN_QUOTES.finditer(self._text):
+            if found["cut"] and whole[found.start()]:
+                self._written[found.start()] = "_"
+
+    def _by_text(self) -> list[tuple[_ReadText, list[tuple[int, int]]]]:
+        """Each text that was followed, with the quotes and expansions of its own words in order: not
+        those of a text in it."""
+        texts = sorted(self._parts.texts, key=lambda read: (read.start, -read.end))
+        found: list[tuple[_ReadText, list[tuple[int, int]]]] = [(read, []) for read in texts]
+        opened: list[int] = []
+        following = 0
+        spans = sorted((*self._parts.whole, *self._inner), key=lambda span: (span[0], -span[1]))
+        for span in spans:
+            while following < len(texts) and texts[following].start <= span[0]:
+                opened.append(following)
+                following += 1
+            while opened and texts[opened[-1]].end <= span[0]:
+                opened.pop()
+            if opened:
+                found[opened[-1]][1].append(span)
+        return found
+
+    def _flat(self, read: _ReadText, spans: Iterable[tuple[int, int]]) -> str:
+        """The text, equally long, with nothing in it that cuts a word where the shell cuts none."""
+        parts, at = [], read.start
+        for start, end in spans:
+            if start >= at:
+                piece = self._spelling[start:end]
+                parts += [self._spelling[at:start], CUTS_A_FLAT_WORD.sub("_", piece)]
+                at = end
+        return "".join([*parts, self._spelling[at : read.end]])
+
+    def _command(self, flat: Sequence[tuple[int, str]], inner: Sequence[tuple[int, int]]) -> None:
+        """Write the words in front of the program of a command, and take note of those a shell reads
+        as a text. `flat` are its words (`_flat`) with where each stands, `inner` the `$(...)` and the
+        like of the text's own words."""
+        if flat and flat[0][1] == "function":
+            flat = flat[2:]  # its name: what follows opens its body
+        words = [_plainly_named(_unquoted(word)) for _, word in flat]
+        places = [(start, start + len(word)) for start, word in flat]
+        head = _command_head(words)
+        texts = set(_handed_words(words, head))
+        for index in texts:
+            start, end = places[index]
+            given = _given_places(self._text, start, _inner_of(inner, start, end))
+            self._quoted.append((start, end, given))
+        changes = (index for index in head.indices if _basename(words[index]) in CHANGES_FILES)
+        program = next(changes, len(words)) if self._operands else len(words)
+        for index in head.indices if head.open else head.indices[:-1]:
+            if index not in texts and index < program:
+                start, end = places[index]
+                self._front_word(start, end, _inner_of(inner, start, end))
+
+    def _front_word(self, start: int, end: int, inner: Sequence[tuple[int, int]]) -> None:
+        """Write a word in front of a program so that no part of it is read as one."""
+        if assigned := FRONT_ASSIGNMENT.match(self._text, start, end):
+            name = NOT_IN_A_VARIABLE.sub("_", assigned[1])
+            self._written[start : start + len(name)] = name
+        if end - start > 1:  # not the `{` that opens a group
+            for index in range(start, inner[0][0]):
+                if self._text[index] in "{}`":
+                    self._written[index] = "_"
+        for (_, at), (following, _) in itertools.pairwise(inner):
+            for index in range(at, following):
+                if self._text[index] not in "'\"":
+                    self._written[index] = " " if following == end else "_"
+
+    def _read_handed(self) -> None:
+        """Write each text a shell reads as `_shell_cut` reads it on its own."""
+        handed = [
+            (start, end, _unescaped_places(self._text, start, end, escape))
+            for start, end, escape in self._parts.handed
+        ]
+        read_to = 0
+        for start, end, places in sorted(
+            (*self._quoted, *handed), key=lambda each: (each[0], -each[1])
+        ):
+            if start < read_to:
+                continue
+            read_to = end
+            given = "".join(self._text[at] for at in places)
+            self._written[start:end] = self._text[start:end]
+            read = _shell_cut(given, self._depth + 1, operands=self._operands)
+            for at, was, cut in zip(places, given, read, strict=True):
+                if cut != was:
+                    self._written[at] = cut
+
+
+def _inner_of(inner: Sequence[tuple[int, int]], start: int, end: int) -> list[tuple[int, int]]:
+    """Those of the sorted spans `inner` that stand in the word text[start:end] and in no other of
+    them, and the word's end as an empty one."""
+    found, at = [], start
+    for index in range(bisect.bisect_left(inner, (start, start)), len(inner)):
+        opened, closed = inner[index]
+        if opened >= end:
+            break
+        if opened >= at:
+            found.append((opened, closed))
+            at = closed
+    return [*found, (end, end)]
+
+
+def _plainly_named(word: str) -> str:
+    """`word` with the name of an assignment to an item, or of one that adds, as a plain name."""
+    assigned = FRONT_ASSIGNMENT.match(word)
+    if assigned is None:
+        return word
+    return NOT_IN_A_VARIABLE.sub("_", assigned[1]) + word[assigned.end(1) :]
+
+
+def _unescaped_places(text: str, start: int, end: int, escape: re.Pattern[str] | None) -> list[int]:
+    """Where the characters of text[start:end] stand that are left once each `escape` is undone, a
+    continued line joined (`_unescaped`)."""
+    dropped: set[int] = set()
+    for found in escape.finditer(text, start, end) if escape else ():
+        dropped.update(range(found.start(), found.end() if found[1] == "\n" else found.start(1)))
+    return [at for at in range(start, end) if at not in dropped]
+
+
+def _given_places(text: str, start: int, inner: Iterable[tuple[int, int]]) -> list[int]:
+    """Where the characters stand that a command gets of the word at `start`: no quote of it, no
+    backslash that escapes, no line end that one joins. The spans `inner` (`_inner_of`) are kept as
+    they are."""
+    places: list[int] = []
+    at, quote = start, ""  # the quote that is open: `'`, `"`, `$'` or `$"`
+    for opened, closed in inner:
+        while at < opened:
+            escapes = IN_DOUBLE_QUOTES if quote.endswith('"') else ANY_ESCAPE
+            opens = None if quote else OPENS_A_QUOTE.match(text, at)
+            if opens:
+                at, quote = opens.end(), opens[0]
+            elif quote and text[at] == quote[-1]:
+                at, quote = at + 1, ""
+            elif quote != "'" and escapes.match(text, at):
+                places += [] if text[at + 1] == "\n" else [at + 1]
+                at += 2
+            else:
+                places.append(at)
+                at += 1
+        places += range(opened, closed)
+        at = closed
+    return places
+
+
+def _handed_words(words: Sequence[str], head: _Head) -> Iterator[int]:
+    """The indices of the words of one simple command that a shell reads as a text of its own: the
+    string of a `sh -c`, `su -c` and the like and a shell's here-string, wherever that stands, the
+    string of an `env -S`, and what is given to a wrapper that runs its words as a text
+    (RUNS_WORDS_AS_TEXT), but the value of an option."""
+    in_head = set(head.indices)
+    strings = splits = shell = False
+    valued: frozenset[str] | None = None  # the options of the last wrapper of RUNS_WORDS_AS_TEXT
+    for index, word in enumerate(words):
+        before = words[index - 1] if index else ""
+        if (
+            ((shell or strings) and (_holds_c(before) or before in COMMAND_OPTIONS))
+            or (shell and (word.startswith(HERE_STRING) or before.endswith(HERE_STRING)))
+            or (splits and (_after_split_option(word) or _wants_split_string(before)))
+            or (valued is not None and before not in valued)
+        ):
+            yield index
+        name = _basename(word)
+        shell = shell or name in SHELLS
+        strings = strings or (index in in_head and name in STRING_OPTION_RUNNERS)
+        splits = splits or (index in in_head and name == ENV)
+        if index in in_head and name in RUNS_WORDS_AS_TEXT:
+            syntax = _WRAPPER_COMMANDS.WRAPPER_SYNTAX.get(name)
+            valued = syntax.valued if syntax else frozenset()
+
+
+def _wants_split_string(option: str) -> bool:
+    """Whether env's `option` takes the next word as its split string (`-S`, `-iS`, `--split`)."""
+    if option.startswith("--"):
+        return len(option) > 2 and SPLIT_STRING.startswith(option[2:])
+    return _after_split_option(option) == ""
+
+
+def _braces_joined(cut: str) -> str:
+    """A `_shell_cut`, equally long, for a reader that splits at braces too: those of a `${...}` as
+    `_`. The other readers know a variable by them."""
+    return BRACED.sub(r"$_\1_", cut)
+
+
+def _judged_cut(text: str, command: str, *, operands: bool = False) -> str:
+    """`_shell_cut` for `text`, what the guard judges of `command`: where that is the command with parts
+    of it written over, what the whole command tells of the rest."""
+    if len(text) != len(command):
+        return _shell_cut(text, operands=operands)
+    cuts = _shell_cut(command, operands=operands)
+    return "".join(
+        cut if own == was else own for own, was, cut in zip(text, command, cuts, strict=True)
+    )
 
 
 class _UnreadWord(NamedTuple):
@@ -8201,7 +8664,10 @@ def _bash_touches(call: Call, zone: _Zone, *, follow_cds: bool = False) -> bool:
     (`writes_only`), every word that only reads or runs a file is blanked first
     (`_read_spans`): what is left reaches it only by a write. With `follow_cds`, every `cd` of
     the text counts as one the guard can follow, from a start folder that is clear of the zone: what
-    is asked is whether a `cd` it cannot follow is the only reason for a touch."""
+    is asked is whether a `cd` it cannot follow is the only reason for a touch.
+
+    A call with `cut` is judged by what its commands change alone (`_commands_reach`): how its words
+    are cut tells where a program stands, and nothing about the names and paths in the text."""
     cwd = os.path.realpath(call.cwd)
     bash = _bash(call)
     if zone.writes_only and _only_reads_text(bash.command, zone, call.cwd):
@@ -8231,6 +8697,13 @@ def _bash_touches(call: Call, zone: _Zone, *, follow_cds: bool = False) -> bool:
             (_blank(code, blanked), _blank(glob_code, blanked)) if blanked else (code, glob_code)
         )
         variants = (_loop_variants(bash.command, *texts) if zone.writes_inside else []) or [texts]
+        if call.cut:
+            views = (
+                _judged_cut(text, bash.command, operands=operands)
+                for text, _ in variants
+                for operands in (False, True)
+            )
+            return any(_cut_reaches(view, call.cwd, judged) for view in dict.fromkeys(views))
         # as the shell joins a line that a backslash ends to the next: besides the text as written,
         # since it joins none in a comment, in single quotes or in a quoted heredoc. A line that
         # ends in an even number of backslashes is joined here too, though the shell joins none:
@@ -8246,6 +8719,16 @@ def _bash_touches(call: Call, zone: _Zone, *, follow_cds: bool = False) -> bool:
         )
 
     return _reaches_unread(bash.command, zone, reaches)
+
+
+def _cut_reaches(text: str, cwd: str, zone: _Zone) -> bool:
+    """`_commands_reach` for a `_shell_cut`, as written and with its lines joined, with its variables
+    expanded each way (`_expansions`)."""
+    return any(
+        _commands_reach(view, cwd, zone)
+        for each in dict.fromkeys((text, text.replace(LINE_CONTINUATION, "")))
+        for view, _ in _expansions(each, each)
+    )
 
 
 def _reaches_unread(
@@ -8867,10 +9350,15 @@ def _start_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused 
     if _is_version_query(bash.command):
         return None
     for program in STARTED_PROGRAMS:
-        code = bash.code
+        said = bash.code
         if program == "claude":
-            code = _without_plugin_checks(bash.command, code)
-        if _starts(code, program):
+            said = _without_plugin_checks(bash.command, said)
+        found = (
+            _starts(_braces_joined(_judged_cut(said, bash.command)), program, said)
+            if call.cut
+            else _starts(said, program)
+        )
+        if found:
             return Refused(
                 f"{PREFIX} a '{role}' session cannot start {program} sessions;"
                 " ask the GM to start one",
@@ -8882,7 +9370,10 @@ def _start_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused 
 def _remote_host_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
     """A remote CLI whose host is not written out in the command. No approval lifts it: a target
     pattern cannot see a host the command does not name."""
-    problem = _host_problem(_bash(call).command)
+    command = _bash(call).command
+    problem = (
+        _host_problem(_shell_cut(command), said=command) if call.cut else _host_problem(command)
+    )
     if problem is None:
         return None
     return Refused(
@@ -9025,11 +9516,11 @@ def _candidate_expands(text: str) -> bool:
     return False
 
 
-def _line_writer(text: str) -> str | None:
-    """A refused subcommand named in `text` with coven, where the line may assemble the
-    call from what it names: a command candidate holds `$` (`g=coven s=setup; $g $s`), or a
-    shell runs what stdin holds (`echo 'coven setup' | sh`)."""
-    named = _named_writer(text)
+def _line_writer(text: str, said: str) -> str | None:
+    """A refused subcommand named in `said`, the text with its words as written, with coven, where
+    the line may assemble the call from what it names: a command candidate holds `$`
+    (`g=coven s=setup; $g $s`), or a shell runs what stdin holds (`echo 'coven setup' | sh`)."""
+    named = _named_writer(said)
     if named is None:
         return None
     if _candidate_expands(text):
@@ -9039,19 +9530,21 @@ def _line_writer(text: str) -> str | None:
     return None
 
 
-def _view_writer(text: str) -> str | None:
+def _view_writer(text: str, said: str) -> str | None:
     found = (
         _segment_writer(segment, continued=continued, cut=cut)
         for reading in _number_readings(text)
         for segment, continued, cut in _writer_segments(reading)
     )
-    return next(filter(None, found), None) or _line_writer(text)
+    return next(filter(None, found), None) or _line_writer(text, said)
 
 
-def _coven_writer(code: str) -> str | None:
+def _coven_writer(code: str, said: str | None = None) -> str | None:
     """The refused coven subcommand `code` runs (UNTOLD_SUBCOMMAND when it runs coven with one
-    it does not show), or None, in any view of it (`_command_views`)."""
-    return next(filter(None, map(_view_writer, _command_views(code))), None)
+    it does not show), or None, in any view of it (`_command_views`). `said` is the code as written
+    when `code` is its `_shell_cut`."""
+    found = (_view_writer(view, said or view) for view in _command_views(code))
+    return next(filter(None, found), None)
 
 
 def _written_by(sub: str) -> str:
@@ -9066,7 +9559,12 @@ def _written_by(sub: str) -> str:
 def _coven_writer_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
     """coven approve, setup and memory adopt|init|save|sync, which change the memory store or
     coven's config, and coven codex setup, which changes the Codex home, in a code position."""
-    sub = _coven_writer(_bash(call).code)
+    bash = _bash(call)
+    sub = (
+        _coven_writer(_braces_joined(_judged_cut(bash.code, bash.command)), bash.code)
+        if call.cut
+        else _coven_writer(bash.code)
+    )
     if sub is None:
         return None
     return Refused(
@@ -9129,6 +9627,335 @@ def _unread_word_rule(call: Call, _store: Path, role: str, _now: datetime) -> Re
     return Refused(message, "unread-word")
 
 
+def _given_word(text: str, at: int) -> tuple[str | None, int]:
+    """The word at `at` as its command gets it but for the expansions in it, and where it ends; None
+    where no word stands, or only a quote that ends a string opened before."""
+    parts: list[str] = []
+    while part := GIVEN_PART.match(text, at):
+        kind, at = part.lastgroup or "", part.end()
+        if kind == "ansi":
+            parts.append(_shell_words().ansi_c_text(part[kind]))
+        elif kind == "double":
+            parts.append(_unescaped(part[kind], IN_DOUBLE_QUOTES))
+        elif kind != "closes":
+            parts.append(part[kind])
+    return ("".join(parts) if parts else None), at
+
+
+def _given_words(text: str, at: int) -> Iterator[tuple[str, int]]:
+    """The words from `at` to the end of the command, each as `_given_word` reads it and with where it
+    ends. A redirect is one word with its file."""
+    while True:
+        blanks = WORD_BLANKS.match(text, at)
+        start = blanks.end() if blanks else at
+        operator = READ_PAST_OPERATOR.match(text, start)
+        word, end = _given_word(text, operator.end() if operator else start)
+        if operator:
+            yield operator[0].strip() + (word or ""), end
+        elif word is not None:
+            yield word, end
+        elif end == start:
+            return
+        at = end
+
+
+def _given_commands(text: str) -> Iterator[list[str]]:
+    """The words of each command of a text that a shell runs, its redirects left out: read with the
+    quotes, and again cut at every separator, which also finds what stands in a `$(...)`."""
+    at = 0
+    while at < len(text):
+        words: list[str] = []
+        for word, end in _given_words(text, at):
+            words.append(word)
+            at = end
+        yield [word for word in words if not REDIRECT.match(word)]
+        between = BETWEEN_COMMANDS.match(text, at)
+        at = between.end() if between else at + 1
+    for segment in COMMAND_SPLIT.split(text):
+        yield _without_redirects(_unquoted(segment).split())
+
+
+def _seen_program(word: str) -> str | None:
+    """`coven` or `claude` when `word` names it as a program: by name, by path, as a module or as a
+    runner's spec. In a word with an expansion any name in it counts (`$(command -v coven)`)."""
+    names = [name for name in SHELL_SPLIT.split(word.replace(":-", " ")) if name]  # `${X:-coven}`
+    for name in names if _holds_expansion(word) else names[:1]:
+        if _names_coven(name):
+            return "coven"
+        if _basename(name).partition("@")[0] == "claude":
+            return "claude"
+    return None
+
+
+def _named_in(text: str) -> str | None:
+    """The first of coven and claude that `text` names in any word, quotes dropped."""
+    names = (_seen_program(word) for word in SHELL_SPLIT.split(_unquoted(text)))
+    return next(filter(None, names), None)
+
+
+def _after_python(words: Sequence[str]) -> Sequence[str]:
+    """What python runs, given the words after its name: its module or its script, with the words after
+    it. Nothing for a `-c`."""
+    at = 0
+    while at < len(words) and words[at].startswith("-"):
+        if module := PYTHON_MODULE.fullmatch(words[at]):
+            glued = module["module"]
+            return [glued, *words[at + 1 :]] if glued else words[at + 1 :]
+        if _holds_c(words[at]):
+            return ()
+        at += 2 if PYTHON_VALUED.fullmatch(words[at]) else 1
+    return words[at:]
+
+
+def _unread_program(word: str) -> bool:
+    """Whether only the shell knows what stands at `word`, where a program may: variables for env, or
+    the program."""
+    return (
+        _holds_expansion(word)
+        and "=" not in word
+        and not word.startswith("-")
+        and _seen_program(word) is None
+    )
+
+
+def _past_unread(words: Sequence[str]) -> tuple[Sequence[str], bool]:
+    """The words after the assignments and the unread words in front, and whether one was unread."""
+    unread = False
+    for at, word in enumerate(words):
+        if _unread_program(word):
+            unread = True
+        elif "=" not in word or (unread and word.startswith("-")):  # as env reads them
+            return words[at:], unread
+    return (), unread
+
+
+def _given_to_unread(words: Sequence[str]) -> Sequence[str]:
+    """What an unread program runs, given the words after it: python's module or a shell's string behind
+    its options, each of which may have a value. Nothing when neither is there."""
+    for at, word in enumerate(words):
+        if word.startswith("-"):
+            if module := PYTHON_MODULE.fullmatch(word):
+                glued = module["module"]
+                return [glued, *words[at + 1 :]] if glued else words[at + 1 :]
+            if _holds_c(word):
+                return ["sh", *words[at:]]
+        elif at == 0 or not words[at - 1].startswith("-"):
+            break
+    return ()
+
+
+def _is_plain_argument(word: str) -> bool:
+    """Whether a word after an unread one is taken for its argument: an option, or a path from the
+    working folder that is neither in a `bin` folder nor a `__main__`."""
+    folder, slash, name = word.rpartition("/")
+    from_here = bool(slash) and not word.startswith(("/", "~", "$", "./", "../"))
+    return word.startswith("-") or (
+        from_here and _basename(folder) != "bin" and not name.startswith("__main__")
+    )
+
+
+def _program_started(words: Sequence[str], depth: int = 0) -> str | None:
+    """`coven` or `claude` when a command with `words` may start it: as its program behind any wrapper,
+    through a runner, or in a text that it hands to a shell. A word that is only an argument of
+    another program starts nothing. Behind a word that only the shell can read, both are asked: it may
+    hold variables for env, or be the program."""
+    script = False  # whether the words are python's: an unread one is its script or its options
+    for _ in range(MOST_CUTS):
+        words, unread = _past_unread(words)
+        found = _handed_start(words, depth)
+        if unread and (script or _is_plain_argument(next(iter(words), ""))):
+            words = _given_to_unread(words)
+            found = found or _handed_start(words, depth)
+        head = _command_head(words)
+        python = next((i for i in head.indices if PYTHON.fullmatch(_basename(words[i]))), None)
+        under = _WRAPPER_COMMANDS.unwrapped(words)
+        # what is known to be an option's value is no program
+        first = len(words) - len(under.command) if under.followed else 0
+        programs = [
+            index
+            for index in _command_candidates(words)
+            if index >= first
+            and (python is None or index < python)
+            and not words[index].startswith("-")
+            and words[index - 1 : index] not in PROJECT_OPTIONS
+            and not ASSIGNMENT.match(words[index])
+        ]
+        # a text handed to a shell names more than what it starts: `_handed_start` has read it
+        texts = set(_handed_words(words, head))
+        started = (_seen_program(words[index]) for index in programs if index not in texts)
+        found = next(filter(None, started), None) or found
+        behind = next((index for index in programs if _unread_program(words[index])), None)
+        if found or (python is None and behind is None):
+            return found
+        script = python is not None
+        words = words[behind:] if python is None else _after_python(words[python + 1 :])
+    return _named_in(" ".join(words))
+
+
+def _handed_start(words: Sequence[str], depth: int) -> str | None:
+    """What a text that a command with `words` hands to a shell may start."""
+    texts = (words[index] for index in _handed_words(words, _command_head(words)))
+    return next(filter(None, (_text_starts(text, depth) for text in texts)), None)
+
+
+def _text_starts(text: str, depth: int) -> str | None:
+    """`_program_started` for each command of a text handed to a shell `depth` texts deep."""
+    named = _named_in(text)
+    if named is None or depth >= MOST_CUTS:
+        return named
+    found = (_program_started(words, depth + 1) for words in _given_commands(text))
+    return next(filter(None, found), None)
+
+
+def _takes_the_environment(option: str) -> bool:
+    """Whether an option of env takes the environment away: `i` in a cluster, not as a value (`-ui`),
+    or `--ignore-environment` or its start, which the versions of env accept from different lengths."""
+    if option.startswith("--"):
+        return IGNORE_ENVIRONMENT.startswith(option)
+    return "i" in itertools.takewhile(lambda letter: f"-{letter}" not in ENV_VALUED, option[1:])
+
+
+def _takes_next_word(option: str) -> bool:
+    """Whether an option of env has its value in the next word (`-u X`, `--uns X`, `-iu X`)."""
+    if option.startswith("--"):
+        return any(name.startswith(option) for name in ENV_VALUED)
+    valued = next((at for at, letter in enumerate(option) if f"-{letter}" in ENV_VALUED), None)
+    return valued == len(option) - 1
+
+
+class _EnvWords:
+    """The words after an `env` that ends at `at`, in order, without the redirects; those of a `-S`
+    string are put in front of the rest. `read_to` is how far the text was read."""
+
+    def __init__(self, text: str, at: int) -> None:
+        self._rest = _given_words(text, at)
+        self._first: list[str] = []  # last one first
+        self.redirects: list[str] = []
+        self.read_to = at
+
+    def next(self) -> str | None:
+        if self._first:
+            return self._first.pop()
+        for word, end in self._rest:
+            self.read_to = end
+            if not REDIRECT.match(word):
+                return word
+            self.redirects.append(word)
+        return None
+
+    def put(self, *words: str) -> None:
+        self._first.extend(reversed(words))
+
+    def left_bare(self) -> list[str] | None:
+        """What env is given to run, its assignments included; None when it keeps the environment. The
+        options are read here, not by `option_words`: that one gives up at an option its table does not
+        know, and what follows it may still take the environment away."""
+        bare = False
+        while (word := self.next()) is not None:
+            if self._splits(word):
+                continue
+            if word == "--":
+                word = self.next() or ""
+                bare = bare or word == "-"
+                self.put(*([] if word == "-" else [word]))
+                break
+            if word == "-":
+                bare = True
+                break
+            if not word.startswith("-"):
+                self.put(word)
+                break
+            bare = bare or _takes_the_environment(word)
+            if _takes_next_word(word):
+                self.next()
+        return list(iter(self.next, None)) if bare else None
+
+    def _splits(self, word: str) -> bool:
+        """Put the words of the split string `word` starts, if it starts one."""
+        split = _SPLIT_ENV_STRING([word, ""], 0)
+        if split and split[1] > 1:
+            split = _SPLIT_ENV_STRING([word, self.next() or ""], 0)
+        self.put(*(split[0] if split else ()))
+        return split is not None
+
+
+def _quoting_views(text: str) -> Iterator[str]:
+    """`text` as written and as a shell in a shell gets it, one level of its quoting after another, each
+    with its continued lines and with them joined."""
+    for _ in range(MOST_CUTS):
+        yield from dict.fromkeys((text, text.replace(LINE_CONTINUATION, "")))
+        inner = QUOTED_ONCE_MORE.sub(
+            lambda found: found["escaped"] or (" " if found["blank"] else "'"), text
+        )
+        if inner == text:
+            return
+        text = inner
+
+
+def _lost_start(code: str) -> str | None:
+    """`coven` or `claude` when an `env` in `code` takes the environment away and may start it. Each `env`
+    is read from where it stands, whatever is around it: what stands in front of it, and which word is
+    the program of its command, is not asked."""
+    unread = "coven" if ANSI_C_QUOTE in code else None  # its escapes may build either name
+    mentioned = next((name for name in LOST_PROGRAMS if name in _unquoted(code)), unread)
+    if mentioned is None:
+        return None
+    for text in _quoting_views(code):
+        ends = [(end.start(), bool(end["pipe"])) for end in COMMAND_ENDS.finditer(text)]
+        read = 0
+        for env in ENV_WORD.finditer(text):
+            if read > MOST_READ_AGAIN:
+                return mentioned
+            words = _EnvWords(text, env.end())
+            given = words.left_bare()
+            read += words.read_to - env.end()
+            if given is None:
+                continue
+            found = _program_started(given)
+            before = bisect.bisect_left(ends, (env.start(), False))
+            piped = before > 0 and ends[before - 1][1]
+            if found is None and _words_run_stdin([*given, *words.redirects], piped):
+                found = _named_in(text)  # it runs its input: a pipe's, a heredoc's
+            if found:
+                return found
+    return None
+
+
+def _without_messages(bash: Bash) -> str:
+    """The code text without its comments and, where the scanner follows the command, without its
+    commit messages and search patterns (`_without_data`): also beside a command that is not inert or
+    behind an assignment, for which the code text keeps them. A heredoc that is no message stays: a
+    later command may run the file it is written to."""
+    command, code = bash
+    assigned: list[tuple[int, int]] = []
+    written: list[tuple[int, int]] = []
+    for each in _scanned_commands(command) or ():
+        front = list(itertools.takewhile(lambda word: ASSIGNMENT.match(word.raw), each.words))
+        assigned += [(word.start, word.end) for word in front]
+        if any(word.value in _shell_words().DATA_SINKS for word in each.words[len(front) :][:1]):
+            written += [heredoc.body for heredoc in each.heredocs]
+    plain = _blank(command, [*assigned, *written])
+    kept = (
+        char if was == now else " "
+        for char, was, now in zip(code, plain, _without_data(plain), strict=True)
+    )
+    return _blank("".join(kept), _shell_words().comment_spans(code) or ())
+
+
+def _role_lost_rule(call: Call, _store: Path, role: str, _now: datetime) -> Refused | None:
+    """A start of coven or claude by an `env` that takes the environment away: this guard is off where
+    the role is not seen. It looks at the words of the code text alone, so that it holds where the
+    rules that look for the program of a command miss it."""
+    program = _lost_start(_without_messages(_bash(call)))
+    if program is None:
+        return None
+    return Refused(
+        f"{PREFIX} a '{role}' session cannot start {program} without its environment: its role is"
+        " not seen there; ask the GM",
+        "role-lost",
+    )
+
+
 # A restricted session's Bash checks, in order: the first refusal wins. New checks are new rules.
 # The coven writer rule stands before the start rule, which reads the `codex` of `coven codex setup`
 # as a start in several forms (`env -i coven codex setup`): the writer rule says what it does.
@@ -9143,15 +9970,23 @@ BASH_RULES: tuple[Rule, ...] = (
 )
 
 
+# The rules that look for the program of a command. Once every rule has passed a call, they judge it
+# again with its words cut as the shell cuts them (`Call.cut`): that only adds refusals, and a call
+# refused without it keeps its message.
+CUT_RULES: tuple[Rule, ...] = (_coven_writer_rule, _start_rule, _remote_host_rule, _zone_rule)
+
+
 def _bash_refusal(call: Call, store: Path, role: str, now: datetime) -> Refused | None:
-    """Why a restricted session may not run this Bash command: the first rule that refuses it."""
+    """Why a restricted session may not run this Bash command: the first rule that refuses it. The
+    second lock on the role is asked last, so that no other refusal changes its message."""
     if call.bash is None:
         return None
-    for rule in BASH_RULES:
-        refusal = rule(call, store, role, now)
-        if refusal:
-            return refusal
-    return None
+    refusals = (rule(call, store, role, now) for rule in BASH_RULES)
+    found = next(filter(None, refusals), None)
+    if found is None and _shell_cut(call.bash.command) != call.bash.command:
+        cut = replace(call, cut=True)
+        found = next(filter(None, (rule(cut, store, role, now) for rule in CUT_RULES)), None)
+    return found or _role_lost_rule(call, store, role, now)
 
 
 def _tool_refusal(call: Call, store: Path, role: str, _now: datetime) -> Refused | None:

@@ -158,7 +158,11 @@ runs with.
     or interpreter code (`python3 -c`, `perl -e`) with a literal path to a folder that holds a
     guarded zone (`~`, `~/.config`, `~/.claude`, the store's parents); for Claude Code's user
     folder, a written word with such an expansion fails closed when it may lead there (see below);
-  - a session start, a coven change or another guarded command behind some assignments;
+  - other ways to start a program without the session's environment: a login shell, another user, a
+    service manager, or a shell builtin's own option;
+  - a program that is held in a variable, or started by a launcher or runner that the guard does not
+    know, or, in some forms, by an interpreter's own option;
+  - a command behind words that only zsh lets stand in front of one;
   - a script written in one call and run in a later one;
   - plugins loaded with `--plugin-dir`;
   - `git clean` or `git mv` in `~`, when `~` is a git repo;
@@ -213,8 +217,8 @@ runs with.
     `nsenter` and `aria2c` are some); this also holds for a folder above a protected one;
   - a word that bash and zsh read differently, where the guard does not see it as a written operand:
     when it arrives through a variable, a list, or a script handed on in another way;
-  - some paths that hold an expansion, when the guard does not know the program or cannot follow the
-    text around them;
+  - some paths that hold an expansion, more so when the guard does not know the program or cannot
+    follow the text around them;
   - a path by a process's own link that a reader prints into a program that takes file names from
     its input (`tar`, `cpio`, `rsync`): the guard knows only `xargs` and `parallel` as such;
   - another command on the same line that puts a program where `claude` is found on `PATH`
@@ -254,6 +258,9 @@ runs with.
   `${CODEX_HOME:-...}` (`cat "${CODEX_HOME:-$HOME/.codex}/config.toml"`, also `ls` and `grep`), as
   through `${CLAUDE_CONFIG_DIR:-...}`; so is a write of any other file there
   (`${CODEX_HOME:-$HOME/.codex}/notes.md`).
+- Harmless lines that may be refused: a command that takes its environment away and only names coven
+  or claude as data (a search pattern, a printed note, a package option). Run it with the
+  environment it has.
 - Harmless lines refused because bash and zsh read a word differently: a name with a pattern in
   parentheses, a number range or an unknown `~name` where a file is written, also when it could match
   only harmless files: write the path out. So is a line whose quotes the guard cannot follow that
@@ -874,6 +881,8 @@ What `coven opencode` does not do, or does not know. The install steps are in
   its name, or that goes through a folder with parentheses; a glob that climbs by matching `..`; and
   a last name made of a bracket set and `*`, when it matches a link to a closed place. It also
   misses some redirects in a command of several lines.
+- The server guard can miss a program that is looked up at run time, when a line it cannot read
+  follows in the same command.
 - The server guard refuses any path that goes by a process's own link, a harmless read included
   (`ls -l /proc/123/cwd`, `readlink`, the Read tool). Write the folder's own path.
 - Approvals and the guard-on flow are not on OpenCode; they are planned for M3. Until then the
