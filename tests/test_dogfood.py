@@ -91,6 +91,6 @@ def test_workflow_installs_claude_code_after_node_and_before_the_dependencies():
 def test_workflow_sets_node_up_for_a_package_or_a_plugin_manifest():
     node = next(step for step in workflow_steps() if "actions/setup-node@" in step)
     assert (
-        "if: hashFiles('**/package.json') != '' || hashFiles('**/.claude-plugin/plugin.json') != ''"
+        "if: (hashFiles('**/package.json') != '' || hashFiles('**/.claude-plugin/plugin.json') != '')"
         in node
     )
