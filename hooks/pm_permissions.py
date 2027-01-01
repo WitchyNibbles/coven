@@ -383,7 +383,7 @@ QUOTED_TEXT = re.compile(r"""\\.|'[^']*'|"(?:[^"\\]|\\.)*\"""", re.DOTALL)
 REMADE_TEXT = re.compile(r"[{*?\[]|(?<![^\s;&|()<>])#")
 # Where a redirect of a command that is refused for its form may go: nowhere, a descriptor, or a
 # plain file, relative or below /tmp, with no part that starts with a dot.
-DESCRIPTOR = re.compile(r"[0-9]+|-")
+PLAIN_DESCRIPTOR = re.compile(r"[0-9]+|-")
 PLAIN_FILE = re.compile(r"(?P<temp>/tmp/)?\w[\w.@%+,:=-]*(?:/\w[\w.@%+,:=-]*)*", re.ASCII)
 SAME_SEPARATORS = {"\n": ";", "&": ";", "|&": "|"}
 
@@ -2320,7 +2320,7 @@ def _check_target(redirect: str, target: "Token", *, moved: bool) -> None:
     """Unsupported when a redirect may write to, or read, a place that another hook protects. A
     relative file counts as plain only in a text that changes no folder (`moved`)."""
     if target.kind is TokenKind.WORD and not target.quoted:
-        if redirect in {">&", "<&"} and DESCRIPTOR.fullmatch(target.text):
+        if redirect in {">&", "<&"} and PLAIN_DESCRIPTOR.fullmatch(target.text):
             return
         plain = PLAIN_FILE.fullmatch(target.text)
         if target.text == os.devnull or (plain and (plain["temp"] or not moved)):

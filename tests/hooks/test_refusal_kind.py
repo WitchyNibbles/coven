@@ -339,6 +339,7 @@ def test_a_plain_push_in_any_writing_is_about_the_form(repo: Path, way: str) -> 
             for mark in (";", "&", "&&", "|")
         ),
         "(git push -u origin \"feature\")#'\ngh pr view 13 --{web,comments};#'",
+        "git push -u origin \"feature\" ;(#'\ngh pr view 13 --{web,comments};#'\ngit status)",
         "gh pr view 12 --$X",
         'gh pr view 12 "--$X"',
         "git push -$X origin feature",
@@ -371,6 +372,12 @@ def test_a_redirect_to_a_plain_file_is_about_the_form(repo: Path, target: str) -
         message = told_by_pm(f"{PUSH} {redirect} {target}", repo)
         assert message is not None
         assert message.endswith(kinds.FORM), redirect
+
+
+def test_a_closed_descriptor_is_about_the_form(repo: Path) -> None:
+    message = told_by_pm('git push -u origin "feature" >&-', repo)
+    assert message is not None
+    assert message.endswith(kinds.FORM)
 
 
 @pytest.mark.parametrize(
