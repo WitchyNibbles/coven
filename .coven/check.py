@@ -885,7 +885,7 @@ def _refuse_removed_mode(cwd: Path, mode: str) -> int:
         receipt = found
     else:
         state = check_repo.git_state(found)
-        error = f"{mode} mode does not exist (modes: fast, full, install)"
+        error = f"{mode} mode does not exist (modes: fast, full, part, install)"
         receipt = Receipt.setup_error(mode, state.sha, state.dirty, error)
     print(receipt.line())
     return receipt.exit
