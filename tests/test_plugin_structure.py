@@ -83,7 +83,7 @@ def test_manifests_parse_and_match_docs_fields() -> None:
     plugin = load(PLUGIN_JSON)
     assert set(plugin) <= PLUGIN_KEYS
     assert plugin["name"] == "coven"
-    assert plugin["version"] == "0.4.0"
+    assert plugin["version"] == "0.5.0"
     assert plugin["description"].strip()
     assert plugin["author"] == {"name": "WitchyNibbles"}
     assert plugin["license"] == "MIT"
@@ -190,6 +190,20 @@ def test_every_hook_has_an_explicit_timeout() -> None:
         "PreToolUse": {30, 15},
         "PermissionRequest": {15},
         "SessionStart": {30},
+    }
+
+
+def test_a_guard_hook_that_fails_blocks_the_call() -> None:
+    """Claude Code lets a call through when its hook runs out of time or cannot start, unless the
+    entry says otherwise. A session start guards nothing: a failure there must not stop it."""
+    on_failure = {
+        event: [hook.get("onFailure") for group in groups for hook in group["hooks"]]
+        for event, groups in load(HOOKS_JSON)["hooks"].items()
+    }
+    assert on_failure == {
+        "PreToolUse": ["block", "block", "block"],
+        "PermissionRequest": ["block"],
+        "SessionStart": [None, None],
     }
 
 
