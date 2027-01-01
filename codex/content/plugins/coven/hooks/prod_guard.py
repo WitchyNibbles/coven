@@ -581,8 +581,30 @@ PROGRAM_WORDS = {
     # Before a `/` it is a folder (`src/codex/a.py`). Claude Code's own program is in such a folder.
     "codex": re.compile(r"(?<![\w.-])codex(?![\w./-])"),
 }
-# A folder of tests for codex, which is no program: `python -m pytest tests/codex`.
-CODEX_TESTS = re.compile(r"(?:^|[/=])tests?/codex$")
+# In an address (`https://...`) that folder counts again: a shell may be given what it serves. Each
+# address is one match up to the next blank, so that a text with many of them is read once.
+ADDRESS = re.compile(r"://\S*")
+CODEX_IN_ADDRESS = re.compile(r"(?<![\w.-])codex/")
+# A folder of tests for codex is no program where pytest is the program and the folder one of its
+# plain operands (`python -m pytest tests/codex`). The ways to start pytest are this short list:
+# any other word before it may take `pytest` as a value and run the word after. (The walk over a
+# command's head ends at a `pytest` with no option before it: that one needs no exception.) No
+# quote, backslash or expansion may stand before the folder: the words are the ones the shell reads.
+CODEX_TESTS = re.compile(r"(?<=[ \t])(?:[\w.~-]*/)*tests?/codex(?=[ \t]|$)", re.ASCII)
+PYTEST_CALL = re.compile(
+    r"[ \t]*(?:env[ \t]+)?(?:[A-Za-z_]\w*=[\w.,:/-]*[ \t]+)*(?:timeout[ \t]+\d+[ \t]+)?"
+    r"(?:uv[ \t]+run[ \t]+--frozen|(?:uv[ \t]+run[ \t]+)?(?:[\w./-]*/)?python[\d.]*[ \t]+-m)"
+    r"[ \t]+pytest(?:[ \t]+[\w.,:=/~-]+)+(?=[ \t]|$)",
+    re.ASCII,
+)
+# Something else on the line may redefine what runs the tests, or read their words back and run them.
+# So no folder is set aside on a line that is not plain: one with a group, an expansion other than
+# `$?`, a heredoc, a `~name`, a name with a subscript, or a word that can do either.
+NOT_PLAIN = re.compile(
+    r"[(){}`]|\$(?!\?)|<<|~(?![/\s]|$)|\w\["
+    r"|alias|function|hash|trap|eval|source|xargs|coproc|enable",
+    re.IGNORECASE,
+)
 # `npx @anthropic-ai/claude-code`. Searched in the command without its data parts (a commit message,
 # a PR body, a search pattern), so that `--body "... https://claude.com/claude-code"` passes.
 CLAUDE_PACKAGE = "claude-code"
@@ -1828,10 +1850,16 @@ def _runs_command(segment: str, program: str) -> bool:
     """Whether one simple command runs `program`, maybe through wrappers such as `sudo -u me`.
     Quotes and backslashes are dropped as the shell drops them."""
     words = _split_env_strings(_unquoted(segment).split())
-    return any(
-        _basename(words[index]) == program and not CODEX_TESTS.search(words[index])
-        for index in _command_candidates(words)
-    )
+    return any(_basename(words[index]) == program for index in _command_candidates(words))
+
+
+def _without_tests_folder(segment: str) -> str:
+    """One simple command with each folder of tests for codex that pytest is given as an operand
+    (`PYTEST_CALL`) under another name; unchanged when pytest is not its program."""
+    call = PYTEST_CALL.match(segment)
+    if call is None:
+        return segment
+    return CODEX_TESTS.sub("tests", call[0]) + segment[call.end() :]
 
 
 def _backtick_segment(before: str, fed: bool, run: str, inside: bool) -> tuple[str, bool]:
@@ -2044,7 +2072,15 @@ def _reads_stdin_at(words: Sequence[str], head: _Head, fed: bool) -> bool:
 def _names_program(text: str, program: str) -> bool:
     """Whether `program` is a whole word in `text`, quotes dropped or not."""
     word = PROGRAM_WORDS[program]
-    return bool(word.search(text) or word.search(_unquoted(text)))
+    return any(
+        word.search(view) or (program == "codex" and _has_codex_address(view))
+        for view in (text, _unquoted(text))
+    )
+
+
+def _has_codex_address(text: str) -> bool:
+    """Whether an address in `text` holds a folder named codex."""
+    return any(CODEX_IN_ADDRESS.search(address) for address in ADDRESS.findall(text))
 
 
 def _looks_up(segment: str, program: str) -> bool:
@@ -2054,13 +2090,22 @@ def _looks_up(segment: str, program: str) -> bool:
     return lookup is not None and program in names[lookup + 1 :]
 
 
-def _view_starts(text: str, program: str, said: str) -> bool:
-    """Whether a simple command in `text` runs `program`; or a lookup of it sits next to a
-    substitution, which can put its path in command position (`$(which claude) -p`, or through a
-    variable), while a bare lookup passes; or `program` is a word of `said`, the text with its words
-    as written, where a shell runs what stdin holds (`echo 'codex exec hi' | sh`)."""
+def _is_plain_line(command: str) -> bool:
+    """Whether `command`, as written and with its quotes dropped and its lines joined, holds nothing
+    that may run the words of another command on it (`NOT_PLAIN`)."""
+    joined = _unquoted(command.replace(LINE_CONTINUATION, ""))
+    return not (NOT_PLAIN.search(command) or NOT_PLAIN.search(joined))
+
+
+def _view_starts(text: str, program: str, said: str, *, plain: bool) -> bool:
+    """Whether a simple command in `text` runs `program`, but for a folder of tests on a `plain`
+    line (`_without_tests_folder`); or a lookup of it sits next to a substitution, which can put its
+    path in command position (`$(which claude) -p`, or through a variable), while a bare lookup
+    passes; or `program` is a word of `said`, the text with its words as written, where a shell runs
+    what stdin holds (`echo 'codex exec hi' | sh`)."""
     segments = COMMAND_SPLIT.split(text)
-    if any(_runs_command(segment, program) for segment in segments):
+    commands = [_without_tests_folder(segment) for segment in segments] if plain else segments
+    if any(_runs_command(command, program) for command in commands):
         return True
     substitutes = any(opener in text for opener in SUBSTITUTIONS)
     if substitutes and any(_looks_up(segment, program) for segment in segments):
@@ -2091,7 +2136,10 @@ def _command_views(command: str) -> tuple[str, ...]:
 def _starts(command: str, program: str, said: str | None = None) -> bool:
     """Whether `command` starts `program` in any of its views (`_command_views`). `said` is the
     command as written when `command` is its `_shell_cut`."""
-    return any(_view_starts(view, program, said or view) for view in _command_views(command))
+    plain = _is_plain_line(said or command)
+    return any(
+        _view_starts(view, program, said or view, plain=plain) for view in _command_views(command)
+    )
 
 
 def programs(command: str) -> Iterator[tuple[str, ...]]:

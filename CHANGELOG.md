@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1 (2027-01-01)
+
+- The production guard reads more of the operands of a command that deletes, copies or moves.
+- A project manager may run the tests in a folder named `codex` again on a plain line. 0.5.0 took the
+  folder for the program.
+- A search of the process list that names a guarded program is no longer refused.
+
 ## 0.5.0 (2027-01-01)
 
 - No session reads Claude Code's `.credentials.json` or Codex's `auth.json` any more, yours
@@ -27,7 +34,6 @@
   [What still gets through](docs/known-gaps.md#production-guard).
 - The push check for project managers, the check on approvals and OpenCode's server guard read a command
   behind more kinds of words in front of it.
-- The production guard reads more of the operands of a command that deletes, copies or moves.
 - The production guard answers a command with a run of 30,000 unclosed brackets in under 2 s, not 13
   to 16 s. A regular expression with some twenty or more negated sets (`[^a]*`) is no longer slow or
   refused as too slow. A glob over thousands of folders (`rm -rf many/*/.x*`) is judged about
