@@ -89,7 +89,8 @@ Two events with the same dataset and id:
 - A last line without a line end is left out and reported.
 - Events with a time are kept for 90 days, and an older one is not imported, so it does not come back. Events
   without a time stay until `clear`. The store holds at most a million events; an import that would go over
-  it is refused whole.
+  it is refused whole. Only an import removes the old events, so a summary long after the last one still counts
+  them.
 
 ## From transcripts
 
@@ -126,6 +127,7 @@ the same numbers.
 - `script` and, added, `check`: per op `count`, `total_ms`; added: `without_time`.
 - `completed_task_durations_ms`: of the passed tasks, sorted, without the unknown ones.
 - Added `projects`: the same block for each project, by its hash, so that two projects with the same op stay apart.
+  There are no numbers per dataset: a project that is in two datasets shows their sum.
 - Added `completeness`: events with no task, no label, no time or an unknown result.
 
 A rate with an empty base is "not available", never 0.
