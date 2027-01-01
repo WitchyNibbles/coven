@@ -22,7 +22,7 @@ from types import FrameType
 from typing import IO, NamedTuple
 
 # The standard's version: the same in every module of it (check.py refuses a mismatch).
-STANDARD_VERSION = 7
+STANDARD_VERSION = 8
 
 COVERAGE_FLOOR: int = 80
 TAIL_LINES: int = 20

@@ -7,7 +7,14 @@ from support import REPO
 
 # The modules a Python or TypeScript repo's fast and full runs load. `check_mod.py` is loaded only
 # for a repo that has a mod (a `.claude-plugin/plugin.json`), whose own tests need `claude`.
-RUN_MODULES = ("check.py", "check_python.py", "check_repo.py", "check_stages.py", "check_ts.py")
+RUN_MODULES = (
+    "check.py",
+    "check_parts.py",
+    "check_python.py",
+    "check_repo.py",
+    "check_stages.py",
+    "check_ts.py",
+)
 SPAWNERS = {"run", "Popen", "call", "check_call", "check_output", "system"}
 
 

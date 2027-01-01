@@ -20,7 +20,7 @@ MINIMUM_PYTHON = (3, 11)
 
 # The standard's version, the same literal in every module of it. It goes up whenever a name one
 # module uses from another is added, removed, or changes meaning or signature.
-STANDARD_VERSION = 7
+STANDARD_VERSION = 8
 # The siblings loaded when the check starts, in dependency order. check_ts.py loads only when a
 # TypeScript project needs it, and check_mod.py (which builds on it) only when a mod does.
 EAGER = ("check_stages", "check_repo", "check_python")

@@ -11,6 +11,7 @@ STANDARD = REPO / "standard"
 INSTALLED = {
     "check.py": "",
     "check_mod.py": "",
+    "check_parts.py": "",
     "check_python.py": "",
     "check_repo.py": "",
     "check_stages.py": "",
