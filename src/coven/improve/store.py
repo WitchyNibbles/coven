@@ -326,6 +326,16 @@ def _as_store_errors() -> Iterator[None]:
         raise StoreError(SQLITE_REASONS.get(code, "the database failed")) from None
 
 
+def _exists(place: Path) -> bool:
+    """False only when nothing is there, also no link. `os.path.lexists` says False as well when it
+    may not look."""
+    try:
+        os.lstat(place)
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def _require_private(place: Path, *, folder: bool) -> None:
     """Refuse a link, another user's folder or file, and one that other users may use."""
     what = "the store's folder" if folder else "the store's file"
@@ -415,7 +425,7 @@ class Store:
             with _as_store_errors():
                 if create:
                     path.parent.mkdir(mode=PRIVATE_FOLDER, parents=True, exist_ok=True)
-                elif not os.path.lexists(path):
+                elif not _exists(path):
                     raise StoreError("nothing was imported yet")
                 _require_private(path.parent, folder=True)
                 if create:
@@ -448,16 +458,16 @@ class Store:
     @staticmethod
     def clear(path: Path) -> bool:
         """Delete the store with its key, also one that cannot be read; False when there is none."""
-        if not os.path.lexists(path.parent):
-            return False
         with _as_store_errors():
+            if not _exists(path.parent):
+                return False
             _require_private(path.parent, folder=True)
             lock = _lock(path)
             try:
                 # Before the store: a journal without it would be played into the next one.
                 for suffix in SIDE_FILES:
                     path.with_name(path.name + suffix).unlink(missing_ok=True)
-                existed = os.path.lexists(path)
+                existed = _exists(path)
                 path.unlink(missing_ok=True)
                 return existed
             finally:

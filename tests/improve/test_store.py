@@ -577,6 +577,24 @@ def test_a_folder_that_cannot_be_written_is_a_store_error(path: Path, place: str
     assert str(folder) not in str(caught.value)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a locked folder")
+@pytest.mark.parametrize("place", ["cache", "improve"])
+@pytest.mark.parametrize("command", ["summary", "clear"])
+def test_a_store_behind_a_locked_folder_is_not_a_missing_one(
+    path: Path, place: str, command: str
+) -> None:
+    add(path, line())
+    folder = {"cache": path.parent.parent, "improve": path.parent}[place]
+    folder.chmod(0o000)
+    try:
+        with pytest.raises(StoreError) as caught:
+            summary(path) if command == "summary" else Store.clear(path)
+    finally:
+        folder.chmod(0o700)
+    assert "nothing was imported" not in str(caught.value)
+    assert summary(path).unique_events == 1
+
+
 def test_clear_deletes_the_events_and_the_key(path: Path) -> None:
     add(path, line())
     before = set(summary(path).projects)
