@@ -31,18 +31,27 @@ Each second between the first and the last record of a session is in exactly one
 | polling | inside a command that only waits, such as `sleep` or `--watch` |
 | person | inside a question dialog that the user answered |
 | refused | inside a call that a hook refused |
+| between turns | from the end of a turn to the prompt or message that starts the next one |
 | unknown | everything else |
 
 Calls can run side by side in one session. A second then goes to the first open kind in this order:
-model, work, checks, repeated, polling, person, refused. A wait is counted only when nothing useful
-ran next to it. The kinds of a session add up to its time. In the printed table the column "checks"
-includes "repeated", so do not add both.
+model, work, checks, repeated, polling, person, refused, between turns. A wait is counted only when
+nothing useful ran next to it. The kinds of a session add up to its time. In the printed table the
+column "checks" includes "repeated", so do not add both.
 
-Unknown is never guessed into another kind. It holds:
+Between turns is the time in which a session has nothing to do. A subagent waits until its parent
+writes again. A manager waits for an answer, a background task or the user. An idle session costs no
+tokens, so this row is not a loss by itself.
 
-- the time from the end of a turn to the next prompt, which includes a project manager's wait for the
-  general manager's answer
+A turn has ended when its last message makes no call and every call of the turn has its result. When
+the next turn starts without a prompt, the last message must also say that it ended the turn. If the
+transcript does not show the end clearly, the time stays unknown.
+
+Unknown is never guessed into another kind. The report splits it by reason into unclear commands,
+waits over two hours, calls with no result, and other. It holds:
+
 - a call with no result, and a dialog with no answer
+- the time from the end of the last turn to the last record of the file
 - a wait of more than two hours, because the machine probably slept
 - a command that waits and also does something else, such as `make build && sleep 2`, because its
   text does not say how long each part took; a quick look such as `tail` or `grep` next to the wait
@@ -129,25 +138,27 @@ Time
   not seen: the sessions of Codex and OpenCode (only Claude Code's transcripts are read)
 
   role             sessions   session s   elapsed s
-  pm                      1        1810        1810
+  pm                      1        1890        1890
   implementer             2         670         370
-  reviewer                1         100         100
-  total                   4        2580        1810
+  reviewer                1         130         130
+  total                   4        2690        1890
   session s adds up every session; elapsed s counts the time that sessions share once, so the first may be larger
 
 Time by kind (session seconds; checks holds the repeated ones)
-  role                 model      work    checks  repeated   polling   refused    person   unknown
-  pm                     137         1         0         0       900         2       240       530
-  implementer            429         1       240       120         0         0         0         0
-  reviewer               100         0         0         0         0         0         0         0
-  total                  666         2       240       120       900         2       240       530
+  role                 model      work    checks  repeated   polling   refused    person  between turns   unknown
+  pm                     147         1         0         0       900         2       240            530        70
+  implementer            429         1       240       120         0         0         0              0         0
+  reviewer               100         0         0         0         0         0         0              0        30
+  total                  676         2       240       120       900         2       240            530       100
+  unknown by reason: unclear commands 70, waits over two hours 0, calls with no result 30, other 0
   refused calls: 1
 
 Time that a change could save, at most (session hours, share of session time)
-  polling               0.25   34.9%
-  unknown               0.15   20.5%
-  person                0.07    9.3%
-  repeated checks       0.03    4.7%
+  polling               0.25   33.5%
+  between turns         0.15   19.7%
+  person                0.07    8.9%
+  repeated checks       0.03    4.5%
+  unknown               0.03    3.7%
   refused calls         0.00    0.1%
   do nothing            0.00    0.0%
 ```
