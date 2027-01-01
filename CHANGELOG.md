@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The text that every session gets at its start is 13% shorter. No rule went: the full rule of the
+  adaptive route stands in the project manager's text and in the skill.
+
 ## 0.5.1 (2027-01-01)
 
 - The production guard reads more of the operands of a command that deletes, copies or moves.
