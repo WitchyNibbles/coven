@@ -27,8 +27,9 @@ Rule 1 is left out; its reason is under "Left out". The others keep their number
 For coven's config and Claude Code's settings files, a relative glob no longer counts when the whole
 text only reads, and both of these hold:
 
-- every `cd` goes to a literal folder that cannot hold the zone (`_cds_clear`). A folder with the name
-  of the zone's own holder (`.claude`, `coven`) is not clear, wherever it is;
+- every `cd` goes to a literal folder that cannot hold the zone (`_cds_clear`): `/...`, `~` or
+  `~/...`, and no other word with a `~`. A folder with the name of the zone's own holder (`.claude`,
+  `coven`) is not clear, wherever it is;
 - no part of the glob word can itself name the holder: `.claude/s*.json` and `.c*/s*.json` still count,
   and so does every glob in a text with a brace in it.
 
@@ -59,7 +60,8 @@ values needs them, and an existing case covers the refusal.
   filter of these two meets this one list, quoted or not.
 - An operator character inside the quotes splits nothing.
 - The output of these commands may go through `head` and then `tail`, or the other way round: one
-  of each, with one count. After any other command one of the two is allowed, as before.
+  of each, with one count. After a group in parentheses this holds when every command of the group only
+  reads (a `cd` may stand there). After any other command one of the two is allowed, as before.
 
 ### 4. A quoted search pattern is no program
 

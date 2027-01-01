@@ -1080,6 +1080,11 @@ PLUMBING_APPROVED = [
     "git branch -a | tail -20 | head -5",
     "cd {repo} && git --no-pager log --oneline -3 | head -n 2 | tail -n 1",
     "git push origin feature && git log --oneline | head -n 5 | tail -n 3",
+    "(git log; git status) | head -n 5 | tail -n 3",
+    "( (git log) ; git status) | tail | head",
+    "(cd {repo} && git log) | head -n 5 | tail -n 3",
+    "git push origin feature; (git log; git status) | head -n 5 | tail -n 3",
+    "(git push origin feature; git log) | tail -n 3",
 ]
 # Both after a read, with more than one of each or more than the one count.
 TRIMMED_TWICE_REFUSED = [
@@ -1111,6 +1116,15 @@ TRIMMED_TWICE_REFUSED = [
     "git fetch origin | head -n 5 | tail -n 3",
     "git merge --no-edit origin/main | head -n 5 | tail -n 3",
     "gh pr create --fill | head -n 5 | tail -n 3",
+    # every command of a group
+    "(git push origin feature; git log) | head | tail",
+    "(git push origin feature && git log) | tail -n 5 | head -n 3",
+    "(git log; git push origin feature; git status) | head | tail",
+    "( (git push origin feature) ; git log) | head | tail",
+    "( (git push origin feature; git log) ) | head | tail",
+    "(git fetch origin; (git log)) | head | tail",
+    "(git push origin feature; git log | head) | tail",
+    "(git push origin feature; git log) ) | head | tail",
 ]
 
 

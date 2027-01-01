@@ -27,8 +27,9 @@ braces, backslash) refuses it, and so does a word with a `~` other than `~` or `
 expands `~-`, `~+`, `~N`). The one redirect accepted is the word `2>&1` (stderr into stdout, set
 off by spaces or tabs) as the last word of a git or gh segment; the one pipe accepted is the last
 segment, `tail` or `head` with no option, `-n <N>` or `-<N>`, fed by a git or gh segment; after a
-command that only reads, the last two may be one of each. The rest is tokenised like a shell would,
-split on `&&`, `||`, `;`, `|` and parentheses, and every segment must be `cd` with one directory,
+command that only reads, or a group of them in parentheses, the last two may be one of each. The
+rest is tokenised like a shell would, split on `&&`, `||`, `;`, `|` and parentheses, and every
+segment must be `cd` with one directory,
 `gh pr create|view|checks ...` or `gh run view|list ...` (options as below), the one `gh api` call
 below, or `git [-C dir] [--no-pager] <push|fetch|merge|read-only command> ...`.
 
@@ -860,10 +861,12 @@ class Call:
 class Segment:
     """The words of one command and the last separator token before it (`&&`, `||`, `;`, `|`, `(`
     or `)`; "" for the first segment). An empty part between two separators is skipped: in
-    `(a) && b`, `b` follows `&&`, not `)`, and in `a | (b)`, `b` follows `(`, not `|`."""
+    `(a) && b`, `b` follows `&&`, not `)`, and in `a | (b)`, `b` follows `(`, not `|`. Right after
+    a group, `group` is where that starts among the segments: a pipe takes the text of all of it."""
 
     words: list[str]
     after: str
+    group: int | None = None
 
     @property
     def piped(self) -> bool:
@@ -1030,6 +1033,23 @@ def _is_operator(token: str) -> bool:
     return bool(token) and all(char in OPERATOR_CHARS for char in token)
 
 
+def _joined(parts: Sequence[list[str]], breaks: Sequence[str]) -> list[Segment]:
+    """The segments of the parts that are not empty, with the separators that stand between the
+    parts. A `)` that closes no group counts as the end of one that holds all before it."""
+    segments: list[Segment] = []
+    opened: list[int] = []
+    group: int | None = None
+    for part, before, after in zip(parts, ["", *breaks], [*breaks, ""], strict=True):
+        if part:
+            segments.append(Segment(part, before, group))
+            group = None
+        if after == "(":
+            opened.append(len(segments))
+        elif after == ")":
+            group = opened.pop() if opened else 0
+    return segments
+
+
 def _segments(tokens: Iterable[str]) -> list[Segment]:
     """The non-empty command segments. Parentheses only split: whatever bash would run is one of
     the segments, and an unbalanced pair is a syntax error that runs nothing. Any other operator is
@@ -1049,14 +1069,7 @@ def _segments(tokens: Iterable[str]) -> list[Segment]:
         closes_before = index > 0 and breaks[index - 1] == ")"
         if not part and not (opens_after or closes_before):
             raise Unread("the command has an empty part next to an operator")
-    return [
-        Segment(
-            part,
-            after=breaks[index - 1] if index > 0 else "",
-        )
-        for index, part in enumerate(parts)
-        if part
-    ]
+    return _joined(parts, breaks)
 
 
 def _first_argument(words: Sequence[str]) -> int | None:
@@ -1275,6 +1288,10 @@ def _without_merge(words: list[str]) -> tuple[list[str], bool]:
     return body, merged
 
 
+def _trims(segment: Segment) -> bool:
+    return segment.words[0] in TRIMMERS
+
+
 def _only_reads(words: Sequence[str]) -> bool:
     """Whether these are the words of a git or gh command that reads; its options are checked apart."""
     if words[0] == "gh":
@@ -1282,18 +1299,33 @@ def _only_reads(words: Sequence[str]) -> bool:
     return words[0] == "git" and _git_subcommand(words[1:]) in {"branch", *READ_ONLY_OPTIONS}
 
 
+def _groups_only_read(segments: Sequence[Segment], first: int) -> bool:
+    """Whether the source of a pipe at `first` only reads, and so does every command of each group
+    that a later part of the pipe takes its text from. A `cd` there is no command that prints, and a
+    `tail` or `head` in a pipe passes on what it gets."""
+    starts = [each.group for each in segments[first + 1 :] if each.group is not None]
+    return all(
+        _only_reads(each.words) or each.words[0] == "cd" or (each.piped and _trims(each))
+        for each in segments[min([first, *starts]) :]
+    )
+
+
 def _ends_in_trimmers(segments: Sequence[Segment], index: int) -> bool:
     """Whether the `tail` or `head` at `index` is the last part of a pipe from a git or gh segment,
-    or one of the last two parts, one of each, of a pipe from one that only reads."""
+    or one of the last two parts, one of each, of a pipe from one that only reads, or from a group
+    of such ones (`_groups_only_read`)."""
     first = index
-    while first and segments[first].piped and segments[first].words[0] in TRIMMERS:
+    while first and segments[first].piped and _trims(segments[first]):
         first -= 1
-    source = segments[first].words
     trimmers = segments[first + 1 :]
-    if len(trimmers) == 1:
-        return source[0] in PIPE_SOURCES
+    if segments[first].words[0] not in PIPE_SOURCES or len(trimmers) == 1:
+        return segments[first].words[0] in PIPE_SOURCES
     names = [segment.words[0] for segment in trimmers if segment.piped]
-    return sorted(names) == sorted(TRIMMERS) and len(trimmers) == 2 and _only_reads(source)
+    return (
+        len(trimmers) == 2
+        and sorted(names) == sorted(TRIMMERS)
+        and _groups_only_read(segments, first)
+    )
 
 
 def _check_trim(segments: Sequence[Segment], index: int) -> None:
@@ -2342,9 +2374,9 @@ def _plain_segments(command: str) -> list[Segment]:
         raise Unsupported("a character the hook marks words with")
     tokens = [*scanned.tokens, Token(TokenKind.SEPARATOR, ";")]
     _check_targets(tokens)
-    segments: list[Segment] = []
+    parts: list[list[str]] = []
+    breaks: list[str] = []
     part: list[Token] = []
-    after = ""
     for token in tokens:
         if token.kind is not TokenKind.SEPARATOR:
             part.append(token)
@@ -2352,12 +2384,11 @@ def _plain_segments(command: str) -> list[Segment]:
         separator = SAME_SEPARATORS.get(token.text, token.text)
         if separator not in SEPARATORS | PARENS:
             raise Unsupported(f"the operator {token.text}")
-        if part:
-            segments.append(Segment(_plain_words(part), after))
         if part or separator != ";":  # a line end after `&&` goes on with the list
-            after = separator
+            parts.append(_plain_words(part) if part else [])
+            breaks.append(separator)
         part = []
-    return segments
+    return _joined(parts, breaks[:-1]) if parts else []
 
 
 def _approved_when_plain(command: str, cwd: str) -> bool:

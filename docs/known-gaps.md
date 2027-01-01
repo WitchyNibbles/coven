@@ -94,7 +94,8 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
     guard has a degraded mode there: the fallback refuses Bash and MCP tool calls while the guard
     is on, ignoring role and config validity. Install Python 3.12 or later;
   - a read-only git command whose output format, in some spellings, makes git start a program that its
-    own config names.
+    own config names;
+  - a read of a pull request in another repository, when it is named in full. It only reads.
 
   Some harmless commands are still refused to a PM:
   - some forms of a repo script that gets the output of a git command, and of a loop that runs a script

@@ -540,12 +540,16 @@ OWN_COMMAND = frozenset({"command", "builtin", "-p", "--"})
 # A `cd` or `pushd` word of a text, quotes and all, bounded as SHELL_SPLIT bounds a word ...
 CD_WORD = re.compile(r"(?<![^\s;&|<>()`'\"=,{}])(?:cd|pushd)(?![^\s;&|<>()`'\"=,{}])")
 # ... and the one operand it may have for `_written_cds_clear`: a literal path from `/` or `~/`
-# (a quoted `~` is literal: not from `~/`), maybe in quotes, that no other text goes on with and
-# no other operand follows (zsh's `cd old new` swaps a part of the folder) before the command ends.
+# (a quoted `~` is literal: not from `~/`; for a `~name` see CD_LITERAL), maybe in quotes, that no
+# other text goes on with and no other operand follows (zsh's `cd old new` swaps a part of the
+# folder) before the command ends.
 CD_OPERAND = re.compile(
     r"[ \t]+(?:--[ \t]+)?(?:(?P<q>['\"])(?P<quoted>/[\w./@+%:,=-]*)(?P=q)"
-    r"|(?P<bare>[/~][\w./@+%:,=-]*))(?=['\"`]?[ \t]*(?:$|[\n;&|)]))"
+    r"|(?P<bare>(?:/|~(?![\w.@+%:,=-]))[\w./@+%:,=-]*))(?=['\"`]?[ \t]*(?:$|[\n;&|)]))"
 )
+# The start of a literal operand of `cd` for `_clear_cd`: what stands after a `~` before the first `/`
+# names a user's folder or one the shell remembers.
+CD_LITERAL = re.compile(r"/|~(?:/|\Z)")
 # Characters that continue a name: the store's name counts only as a whole token without them.
 NAME_CHARS = "A-Za-z0-9_.-"
 LOOKUP_OPTIONS = frozenset({"-v", "-V"})  # `command -v claude` only looks claude up
@@ -8665,12 +8669,12 @@ def _clear_folder(path: str | None, zone: _Zone) -> bool:
 
 
 def _clear_cd(each: _SimpleCommand, cwd: str, zone: _Zone) -> bool:
-    """Whether a `cd` or `pushd` has one literal operand from `/` or `~` (after a `--`) that is a
-    folder clear of the zone (`_clear_folder`)."""
+    """Whether a `cd` or `pushd` has one literal operand, from `/` or `~/` or a lone `~` (after a
+    `--`), that is a folder clear of the zone (`_clear_folder`)."""
     operands = [word for word in _proper_words(each.words)[1:] if word.value != "--"]
     if len(operands) != 1 or operands[0].value is None:
         return False
-    return operands[0].value.startswith(("/", "~")) and _clear_folder(
+    return CD_LITERAL.match(operands[0].value) is not None and _clear_folder(
         _resolve(operands[0].value, cwd), zone
     )
 

@@ -85,6 +85,12 @@ NEAR_GLOBS: Mapping[str, str] = {
     "cd-to-a-relative-folder": f"cd {TREE} && cd src && ls s*",
     "cd-up": f"cd {TREE} && cd ../.. && ls s*",
     "cd-up-in-the-path": f"cd {TREE}/../.. && ls s*",
+    "cd-back": f"cd {TREE} && cd ~-; ls s*",
+    "cd-to-the-same": f"cd {TREE} && cd ~+; ls s*",
+    "cd-by-the-stack": f"cd {TREE} && cd ~1; ls s*",
+    "cd-to-a-users-folder": f"cd {TREE} && cd ~nobody; ls s*",
+    "cd-below-the-last": f"cd {TREE} && cd ~-/src; ls s*",
+    "pushd-back": f"cd {TREE} && pushd ~-; ls s*",
 }
 
 WRITES_BY_A_GLOB: Mapping[str, str] = {
