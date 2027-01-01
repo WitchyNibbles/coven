@@ -317,3 +317,29 @@ def test_the_experiment_can_be_found(name: str) -> None:
     before, link, _ = text.partition("](docs/adaptive-workflow.md)")
     assert link
     assert "experimental" in before[-600:].lower()
+
+
+# --- the choices an implementer lists -----------------------------------------------------------
+
+
+def test_the_pm_rules_on_the_implementers_choices_before_the_review(runtime: Runtime) -> None:
+    assert (
+        "Before the review, read the choices an implementer's report lists: one about behaviour, "
+        "permissions, security or secrets, and any question, goes through the `Decisions` steps of "
+        "the PM role."
+    ) in words(runtime.skill)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "codex/overrides/skills/native-development/SKILL.md",
+        "codex/content/plugins/coven/skills/native-development/SKILL.md",
+    ],
+)
+def test_native_development_rules_on_the_choices_before_the_review(path: str) -> None:
+    assert (
+        "Before the review, read the choices an implementer's report lists: one about behavior, "
+        "permissions, security or secrets, and any question, is decided by the same rules as your "
+        "own, by the user or the parent agent where you may not decide it."
+    ) in words(REPO / path)
