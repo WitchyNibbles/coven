@@ -86,6 +86,7 @@ Two events with the same dataset and id:
 
 - The numbers of lines, invalid lines and dropped fields are kept per dataset and file name and replaced when that
   file is read again. So reading the same file twice does not double them.
+- An import says how many conflicts are new, and how to start over.
 - A last line without a line end is left out and reported.
 - Events with a time are kept for 90 days, and an older one is not imported, so it does not come back. Events
   without a time stay until `clear`. The store holds at most a million events; an import that would go over

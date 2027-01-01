@@ -108,6 +108,7 @@ class Added:
 
     input_rows: int = 0
     new_events: int = 0
+    new_conflicts: int = 0  # the ids that this import took out of every count
     invalid_rows: int = 0
     dropped_fields: int = 0
     cut_lines: int = 0
@@ -625,6 +626,7 @@ class _Import:
             database.execute("DELETE FROM events WHERE n = ?", (number,))
             database.execute("INSERT INTO conflicts VALUES (?, ?)", key)
             self._stored -= 1
+            self._added.new_conflicts += 1
             return
         if stored.result == UNKNOWN and new.result != UNKNOWN:
             database.execute(

@@ -26,6 +26,11 @@ from coven.improve.store import KEPT, Block, Store, Summary
 STORE_FILE: Final = "events.sqlite3"
 STANDARD_INPUT: Final = "-"
 NOT_AVAILABLE: Final = "not available"
+CONFLICT_HINT: Final = (
+    "an id came back with other values, and it is out of every count for good. To start over:"
+    " coven improve clear, then import again; that also deletes the events whose transcripts are"
+    " gone."
+)
 TIME_NOTE: Final = "The time of a call holds the wait for a permission, if there was one."
 
 
@@ -75,6 +80,8 @@ def run_import(args: argparse.Namespace) -> int:
     for problem in added.problems:
         warn(f"line {problem.line}: {InvalidEvent(problem.field)}")
     print(f"{added.new_events} new events from {added.input_rows} lines")
+    if added.new_conflicts:
+        print(f"{added.new_conflicts} new conflicts: {CONFLICT_HINT}")
     if added.invalid_rows:
         print(f"{added.invalid_rows} invalid lines left out")
     if added.dropped_fields:

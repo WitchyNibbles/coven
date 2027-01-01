@@ -143,6 +143,23 @@ def test_bytes_that_are_not_utf_8_make_only_their_line_invalid(
     assert "line 1: json" in err
 
 
+def test_an_import_says_which_conflicts_are_new(coven: Coven) -> None:
+    """A conflict that an import before this one found is counted by the summary."""
+    assert coven.load(line("e1"), line("e2"), line("e3"))[1] == "3 new events from 3 lines\n"
+
+    first = coven.load(line("e1", op="other"), line("e2", op="other"), line("e1"), line("e3"))
+    again = coven.load(line("e1", op="other"), line("e1"), line("e3"))
+
+    hint = (
+        "2 new conflicts: an id came back with other values, and it is out of every count for"
+        " good. To start over: coven improve clear, then import again; that also deletes the events"
+        " whose transcripts are gone.\n"
+    )
+    assert first == (0, f"0 new events from 4 lines\n{hint}", "")
+    assert again == (0, "0 new events from 3 lines\n", "")
+    assert coven.summary()["conflicts"] == 2
+
+
 def test_what_is_left_out_is_reported(coven: Coven) -> None:
     old = line("old", at="2001-01-01T00:00:00Z")
     code, out, err = coven.load(line(note=1), old, line("cut")[:-5])
