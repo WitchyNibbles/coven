@@ -2,15 +2,17 @@
 
 A transcript is a file of JSON lines, one file per session. `read_sessions` streams every file
 under a projects folder, one at a time, and keeps only what `Session` holds: tool inputs and
-results are read, then dropped. A line that cannot be used is skipped and counted in
+results are read, then dropped. Its `Timeline` says when the file has records and when the model
+wrote. A line that cannot be used is skipped and counted in
 `Session.unread_lines`. The readers of one line's values are public: evals/ reads transcripts
 with them too.
 """
 
 import importlib.util
+import re
 from collections.abc import Callable, Iterator, KeysView, Mapping, Set
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 
@@ -53,6 +55,14 @@ TEXT_FIELDS = {
 }
 RECOMMENDED = "recom"
 MANAGER_COMMAND = "coven pm "
+# What a failed result starts with when a hook refused the call: Claude Code's words, or coven's own
+# for a refused permission.
+REFUSAL = re.compile(
+    r"\s*(?:PreToolUse:\S+ hook error\b|Hook PreToolUse:\S+ denied\b|coven [a-z-]+: )"
+)
+INTERRUPTED = "[Request interrupted by user"
+# The model of a message that Claude Code wrote itself (an API error, a resumed session).
+ENGINE_MODEL = "<synthetic>"
 
 
 @dataclass(frozen=True)
@@ -78,6 +88,19 @@ class Call:
     failed: bool
     text: str
     dialogs: tuple[Dialog, ...]
+    refused: bool = False  # by a hook: the call never ran
+
+
+@dataclass(frozen=True)
+class Timeline:
+    """When a session's file has records, without the history that a resumed session copies."""
+
+    first: datetime
+    last: datetime
+    days: frozenset[date]  # in UTC, each day with a record
+    # From a prompt or a tool result to the end of the message that answers it.
+    model: tuple[tuple[datetime, datetime], ...]
+    ends_in_call: bool  # no result, message or prompt follows the last call
 
 
 @dataclass(frozen=True)
@@ -86,6 +109,7 @@ class Session:
     messages: tuple[Message, ...]
     calls: tuple[Call, ...]
     unread_lines: int
+    timeline: Timeline | None = None  # None: no record of its own with a time
 
 
 @dataclass(frozen=True)
@@ -118,9 +142,11 @@ def timestamp(value: object) -> datetime | None:
         return None
     try:
         moment = datetime.fromisoformat(value)
-    except ValueError:
+        moment = moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+        moment.astimezone(UTC)
+    except (ValueError, OverflowError):  # the second: no day of the calendar in UTC
         return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+    return moment
 
 
 def _role(name: str) -> str:
@@ -168,6 +194,94 @@ def _runs_manager(tool: str, tool_input: Mapping[str, object], text: str) -> boo
     return tool == "Bash" and MANAGER_COMMAND in text
 
 
+def _first_text(content: object) -> str:
+    """The text of a message or a tool result: a string, or its first text block."""
+    if isinstance(content, str):
+        return content
+    texts = (block.get("text") for block in blocks(content))
+    return next((text for text in texts if isinstance(text, str)), "")
+
+
+class _Clock:
+    """Builds a `Timeline` from the records of one file, in the file's order.
+
+    A span of the model is kept only when its start is known: an interruption, a line that cannot
+    be read or a call whose result is missing leaves the time before the next message out.
+    """
+
+    def __init__(self) -> None:
+        self._forget()
+        self._after_history = False
+
+    def _forget(self) -> None:
+        self._first: datetime | None = None
+        self._last: datetime | None = None
+        self._days: set[date] = set()
+        self._model: list[tuple[datetime, datetime]] = []
+        self._message_id: str | None = None
+        self._asked: datetime | None = None
+        self._open_calls: set[str] = set()
+
+    def copied_message(self) -> None:
+        """A message of an earlier file: what came before it in this file is a copy too."""
+        self._forget()
+        self._after_history = True
+
+    def record(self, at: datetime) -> None:
+        if self._after_history:
+            return  # may still be a copy; the next prompt or new message is not
+        self._first = at if self._first is None else min(self._first, at)
+        self._last = at if self._last is None else max(self._last, at)
+        self._days.add(at.astimezone(UTC).date())
+
+    def prompt(self, at: datetime) -> None:
+        self._after_history = False
+        self.record(at)
+        self._asked = at
+        self._open_calls.clear()
+
+    def interrupted(self, at: datetime) -> None:
+        self.record(at)
+        self.lost_track()
+        self._open_calls.clear()
+
+    def result(self, call_id: object, at: datetime) -> None:
+        self.record(at)
+        if isinstance(call_id, str):
+            self._open_calls.discard(call_id)
+        self._asked = None if self._after_history or self._open_calls else at
+
+    def message(self, message_id: str, at: datetime, *, by_model: bool) -> None:
+        self._after_history = False
+        self.record(at)
+        if message_id != self._message_id:
+            self._message_id = message_id
+            asked = at if self._asked is None else min(self._asked, at)
+            self._model.append((asked if by_model else at, at))
+            self._asked = None
+            self._open_calls.clear()
+        elif by_model:
+            start, end = self._model[-1]
+            self._model[-1] = (start, max(end, at))
+
+    def call(self, call_id: str) -> None:
+        self._open_calls.add(call_id)
+
+    def lost_track(self) -> None:
+        self._asked = None
+
+    def timeline(self) -> Timeline | None:
+        if self._first is None or self._last is None:
+            return None
+        return Timeline(
+            self._first,
+            self._last,
+            frozenset(self._days),
+            tuple(span for span in self._model if span[0] < span[1]),
+            bool(self._open_calls),
+        )
+
+
 class _Transcript:
     """What one file adds up to. Lines go in one at a time; `session` reads the result."""
 
@@ -177,6 +291,7 @@ class _Transcript:
         self._calls: dict[str, Call] = {}
         self._questions: dict[str, tuple[_Question, ...]] = {}
         self._unread_lines = 0
+        self._clock = _Clock()
         self.agent_setting: str | None = None
         self.runs_manager = False
 
@@ -199,16 +314,28 @@ class _Transcript:
             case "agent-setting":
                 setting = record.get("agentSetting")
                 self.agent_setting = setting if isinstance(setting, str) else ""
+                self._add_other(record)
             case _:
-                pass  # a line of another type holds nothing the interface keeps
+                self._add_other(record)
 
     def add_unread_line(self) -> None:
         self._unread_lines += 1
+        self._clock.lost_track()
 
     def session(self, role: str) -> Session:
         return Session(
-            role, tuple(self._messages.values()), tuple(self._calls.values()), self._unread_lines
+            role,
+            tuple(self._messages.values()),
+            tuple(self._calls.values()),
+            self._unread_lines,
+            self._clock.timeline(),
         )
+
+    def _add_other(self, record: Mapping[str, object]) -> None:
+        """A line of another type: only its time is kept."""
+        at = timestamp(record.get("timestamp"))
+        if at is not None:
+            self._clock.record(at)
 
     def _add_assistant(self, record: Mapping[str, object]) -> None:
         at = timestamp(record.get("timestamp"))
@@ -218,8 +345,10 @@ class _Transcript:
             self.add_unread_line()
             return
         if message_id in self._earlier_ids:
+            self._clock.copied_message()
             return
         model = message.get("model")
+        self._clock.message(message_id, at, by_model=model != ENGINE_MODEL)
         known = self._messages.get(message_id)
         self._messages[message_id] = (
             Message(message_id, at, model if isinstance(model, str) else "", usage)
@@ -239,25 +368,35 @@ class _Transcript:
         questions = _questions(tool_input) if tool == "AskUserQuestion" else ()
         dialogs = tuple(_dialog(question, {}) for question in questions)
         self._calls[call_id] = Call(tool, at, None, False, text, dialogs)
+        self._clock.call(call_id)
         if questions:
             self._questions[call_id] = questions
         self.runs_manager = self.runs_manager or _runs_manager(tool, tool_input, text)
 
     def _add_user(self, record: Mapping[str, object]) -> None:
         at = timestamp(record.get("timestamp"))
-        results = [
-            block
-            for block in blocks(as_object(record.get("message")).get("content"))
-            if block.get("type") == "tool_result"
-        ]
+        content = as_object(record.get("message")).get("content")
+        results = [block for block in blocks(content) if block.get("type") == "tool_result"]
         if at is None:
             # Without a time the result cannot end its call: that is a line lost, not a line of no use.
             if results:
                 self.add_unread_line()
             return
+        if not results:
+            self._add_prompt(at, content, is_meta=record.get("isMeta") is True)
+            return
         answers = as_object(as_object(record.get("toolUseResult")).get("answers"))
         for block in results:
             self._close_call(block, at, answers)
+            self._clock.result(block.get("tool_use_id"), at)
+
+    def _add_prompt(self, at: datetime, content: object, *, is_meta: bool) -> None:
+        if _first_text(content).startswith(INTERRUPTED):
+            self._clock.interrupted(at)
+        elif is_meta:
+            self._clock.record(at)  # a note of Claude Code, not a prompt
+        else:
+            self._clock.prompt(at)
 
     def _close_call(
         self, result: Mapping[str, object], at: datetime, answers: Mapping[str, object]
@@ -268,8 +407,10 @@ class _Transcript:
         call = self._calls[call_id]
         questions = self._questions.pop(call_id, ())
         dialogs = tuple(_dialog(question, answers) for question in questions) or call.dialogs
+        failed = result.get("is_error") is True
+        refused = failed and REFUSAL.match(_first_text(result.get("content"))) is not None
         self._calls[call_id] = replace(
-            call, ended=at, failed=result.get("is_error") is True, dialogs=dialogs
+            call, ended=at, failed=failed, dialogs=dialogs, refused=refused
         )
 
 

@@ -37,13 +37,27 @@ def assistant(
 
 
 def tool_result(
-    at: str, call_id: str, *, is_error: bool = False, answers: Mapping[str, str] | None = None
+    at: str,
+    call_id: str,
+    *,
+    is_error: bool = False,
+    answers: Mapping[str, str] | None = None,
+    content: object = "",
 ) -> dict[str, object]:
-    block = {"type": "tool_result", "tool_use_id": call_id, "is_error": is_error}
+    block = {
+        "type": "tool_result",
+        "tool_use_id": call_id,
+        "is_error": is_error,
+        "content": content,
+    }
     fields: dict[str, object] = {"message": {"role": "user", "content": [block]}}
     if answers is not None:
         fields["toolUseResult"] = {"answers": dict(answers)}
     return line("user", at, **fields)
+
+
+def prompt(at: str, text: str = "go on", **fields: object) -> dict[str, object]:
+    return line("user", at, message={"role": "user", "content": text}, **fields)
 
 
 def write_lines(path: Path, *lines: object) -> Path:

@@ -13,7 +13,16 @@ from types import ModuleType
 
 import pytest
 from support import REPO, load_module
-from transcript_lines import OPUS, assistant, line, tool_use, usage_of, write_lines
+from transcript_lines import (
+    OPUS,
+    assistant,
+    line,
+    prompt,
+    tool_result,
+    tool_use,
+    usage_of,
+    write_lines,
+)
 
 BENCH = REPO / "bench"
 MILLION = 1_000_000
@@ -633,6 +642,23 @@ def test_the_flag_no_amounts_takes_the_money_out_of_the_output(
     assert "  finished tasks: 1" in without
 
 
+def test_the_time_section_stands_before_the_last_line_and_holds_no_money(
+    report: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_main(report, tmp_path)
+    with_money = capsys.readouterr().out
+    run_main(report, tmp_path, "--no-amounts")
+    without = capsys.readouterr().out
+
+    sections = [text[text.index("\nTime\n") :] for text in (with_money, without)]
+    assert sections[0] == sections[1]
+    assert "  sessions attempted: 1, of them incomplete: 1" in sections[0]
+    # Only the last line of the report follows the section, and it names the date of the prices.
+    section, _, last_line = sections[0].rstrip("\n").rpartition("\n\n")
+    assert last_line.startswith("window ")
+    assert not any(word in section for word in (*MONEY_WORDS, "price", "cost"))
+
+
 # --- reading real files ---------------------------------------------------------------------------
 
 
@@ -687,6 +713,46 @@ def test_output_holds_no_transcript_text(
     assert "  questions that are a chore: 1 of 1 (100.0%)" in out
 
 
+def test_the_time_section_holds_no_transcript_text(
+    report: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    secret = "SECRETWORD"
+    refusal = f"PreToolUse:Bash hook error: [{secret}]: {secret}"
+    ask_user = {"questions": [{"question": secret, "options": [{"label": secret}]}]}
+    calls = [
+        (tool_use("t1", "Bash", command=f"pytest /{secret}"), {}),
+        (tool_use("t2", "Bash", command=f"pytest /{secret}"), {}),
+        (tool_use("t3", "Bash", command=f"sleep 9; cat {secret}"), {}),
+        (tool_use("t4", "Bash", command=secret), {"is_error": True, "content": refusal}),
+        (tool_use("t5", "AskUserQuestion", **ask_user), {"answers": {secret: secret}}),
+        (tool_use("t6", secret, text=secret), {"content": secret}),
+    ]
+    lines = [
+        line("agent-setting", "2026-12-10T10:00:00Z", agentSetting=f"coven:{secret}"),
+        prompt("2026-12-10T10:00:00Z", secret, cwd=f"/{secret}", gitBranch=secret),
+    ]
+    for minute, (block, result) in enumerate(calls, start=1):
+        begun, ended = (f"2026-12-10T10:{minute:02d}:{second}Z" for second in ("10", "40"))
+        lines.append(assistant(begun, f"m{minute}", block, model=secret))
+        lines.append(tool_result(ended, str(block["id"]), **result))
+    lines.append(line("system", "2026-12-10T10:09:00Z", content=secret))
+    path = write_lines(tmp_path / "projects" / f"-{secret}" / f"{secret}.jsonl", *lines)
+    with path.open("a", encoding="utf-8") as file:
+        file.write(f'{{"torn": "{secret}')
+
+    day = ["--since", "2026-12-10", "--until", "2026-12-10"]
+    folders = ["--projects", str(tmp_path / "projects"), "--store", str(tmp_path / secret)]
+    code = report.main([*day, *folders])
+
+    out, err = capsys.readouterr()
+    assert code == 0
+    assert secret not in out + err
+    # Every kind was measured, so each row had the chance to name something.
+    total = out.split("Time by kind")[1].split("  total ")[1].splitlines()[0].split()
+    assert "0" not in total
+    assert "  refused calls: 1" in out
+
+
 # --- what the user types --------------------------------------------------------------------------
 
 
@@ -727,7 +793,9 @@ def test_the_error_names_the_folder_the_user_typed(
 
     report.main(["--since", "2026-11-23", "--until", "2026-12-18", "--projects", str(missing)])
 
-    assert str(missing) in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert str(missing) in err
+    assert "no session was read" in err
 
 
 def test_defaults_come_from_claude_config_dir_and_the_coven_config(

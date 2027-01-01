@@ -12,6 +12,8 @@ else `~/coven-memory`. Sessions are counted as they are read, none is kept.
 The report holds numbers and the fixed role names only: no transcript text, project name, path,
 model name or agent name that is not one of `ROLES`.
 
+The section "Time" says where the elapsed time goes; `usage_time.py` measures and prints it.
+
 `--no-amounts` is for output that goes into a public file: it prints no money (no USD column, no
 cost per finished task) and the heading says the shares are of cost at list prices. Everything else
 stays.
@@ -26,18 +28,17 @@ import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import NoReturn
 
 from prices import LONG_CONTEXT_TOKENS, READ_ON, context_tokens, message_cost
+from usage_time import SECONDS_PER_HOUR, TimeReport, TimeTally, Window, render_time, waited
 from usage_transcripts import ROLES, Call, Session, read_sessions
 
 SENT_MESSAGE_HEAD = 200
 QUESTION_LENGTH = 300
-MAX_WAIT = timedelta(hours=2)
-SECONDS_PER_HOUR = 3600
 QUESTION = "QUESTION"
 PROD_STEP = "PROD-STEP"
 # `DONE ` and what follows it up to the first colon or line end: the task ids are at its start.
@@ -45,7 +46,6 @@ DONE = re.compile(r"\bDONE (?P<rest>[^:\n]*)")
 # An id ends on a word character; a dot inside it stays (`shop/26.2`), one after it does not.
 TASK_ID = r"[\w-]+/[\w-]+(?:\.[\w-]+)*"
 TASK_LIST = re.compile(rf"{TASK_ID}(?:\s*(?:,|&|\+|\band\b)\s*{TASK_ID})*")
-WAIT = re.compile(r"\bsleep \d|--watch\b|\btail -f\b|\buntil\b.*\bdo\b")
 SEARCH_COMMAND = re.compile(r"\b(?:rg|grep)\b")
 COVEN_SEARCH = "coven memory search"
 SEARCH_TOOLS = ("Grep", "Glob")
@@ -70,17 +70,6 @@ CHORES = (
     re.compile(r"CI logs?", re.IGNORECASE),  # CI
     re.compile(r"pm-permissions", re.IGNORECASE),  # a refusal by the hook
 )
-
-
-@dataclass(frozen=True)
-class Window:
-    """From the first day to the last, both in full, in UTC."""
-
-    since: date
-    until: date
-
-    def contains(self, moment: datetime) -> bool:
-        return self.since <= moment.astimezone(UTC).date() <= self.until
 
 
 @dataclass(frozen=True)
@@ -126,6 +115,7 @@ class Report:
     dialogs_with_recommendation: int
     recommendations_taken: int
     unread_lines: int
+    time: TimeReport
 
     @property
     def dollars(self) -> float:
@@ -175,13 +165,6 @@ def _lookup(call: Call, store: re.Pattern[str]) -> Lookup | None:
         call.tool == "Bash" and SEARCH_COMMAND.search(call.text) is not None
     )
     return Lookup.SEARCH if searches else Lookup.OTHER
-
-
-def _waited(call: Call) -> timedelta | None:
-    if call.tool != "Bash" or call.ended is None or not WAIT.search(call.text):
-        return None
-    waited = call.ended - call.at
-    return waited if timedelta(0) <= waited <= MAX_WAIT else None
 
 
 def _head(call: Call) -> str:
@@ -238,9 +221,11 @@ class _Tally:
         self._dialogs_recommended = 0
         self._recommendations_taken = 0
         self._unread = 0
+        self._time = TimeTally(window)
 
     def add(self, session: Session) -> None:
         self._unread += session.unread_lines
+        self._time.add(session)
         messages = self._add_messages(session)
         calls = self._add_calls(session)
         if not (messages or calls.in_window):
@@ -277,6 +262,7 @@ class _Tally:
             self._dialogs_recommended,
             self._recommendations_taken,
             self._unread,
+            self._time.report(),
         )
 
     def _memory_of(self, role: str) -> RoleMemory:
@@ -325,9 +311,9 @@ class _Tally:
     def _add_call(
         self, role: str, call: Call, lookup: Lookup | None, reads_after_search: bool
     ) -> None:
-        waited = _waited(call)
-        if waited is not None:
-            self._waited[role] += waited
+        wait = waited(call)
+        if wait is not None:
+            self._waited[role] += wait
         if lookup is not None:
             self._lookups[(role, lookup, call.failed)] += 1
         self._reads_after_search[role] += reads_after_search
@@ -445,6 +431,8 @@ def render(report: Report, *, amounts: bool = True) -> str:
         f"with a recommendation {report.dialogs_with_recommendation}, "
         f"recommendation taken {report.recommendations_taken}",
         "",
+        *render_time(report.time),
+        "",
         f"window {report.window.since} to {report.window.until} (UTC), prices read {READ_ON}, "
         f"unread lines {report.unread_lines}",
     ]
@@ -509,7 +497,7 @@ def _arguments(argv: Sequence[str] | None) -> _Arguments:
         raise _UsageError(f"--since {args.since} is after --until {args.until}")
     projects = args.projects or default_projects()
     if not projects.is_dir():
-        raise _UsageError(f"projects folder not found: {projects}")
+        raise _UsageError(f"projects folder not found, so no session was read: {projects}")
     store = (args.store or default_store()).absolute()
     return _Arguments(Window(args.since, args.until), projects, store, args.amounts)
 
