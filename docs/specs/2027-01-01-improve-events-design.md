@@ -132,7 +132,9 @@ the same numbers.
 - `completed_task_durations_ms`: of the passed tasks, sorted, without the unknown ones.
 - Added `projects`: the same block for each project, by its hash, so that two projects with the same op stay apart.
   There are no numbers per dataset: a project that is in two datasets shows their sum.
-- Added `completeness`: events with no task, no label, no time or an unknown result.
+- Added `completeness`: events with no task, no label, no time, no date (`without_date`) or an unknown result.
+- Added `note`, only in `--json`: the sentence that the time of a call holds the wait for a permission. The
+  text form ends with the same sentence.
 
 A rate with an empty base is "not available", never 0.
 
