@@ -99,9 +99,10 @@ def test_workflow_installs_the_locked_dependencies_with_the_installed_check(name
     assert "        run: python3 .coven/check.py install\n" in install
 
 
-@pytest.mark.parametrize(("name", "job"), CHECKING_JOBS)
+@pytest.mark.parametrize(("name", "job"), [*CHECKING_JOBS, (IN_PARTS, "tested")])
 def test_workflow_checks_out_the_whole_history(name, job):
-    # The check looks for the base commit, and a repo's tests may read the history.
+    # The check looks for the base commit, a repo's tests may read the history, and the look-up of a
+    # tested run reads the parents of a merge.
     assert "          fetch-depth: 0\n" in step_with(name, job, "actions/checkout@")
 
 
