@@ -64,15 +64,20 @@ def check_stages(check: ModuleType) -> ModuleType:
 
 
 @pytest.fixture
-def check_env() -> dict[str, str | None]:
+def check_env(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str | None]:
     """The environment overrides `run_check` applies; a module overrides this fixture to change them.
 
     The default runs the checks in-process, so a test needs no installed tools or package.
     A test of the real runner returns `REAL_RUNNER` instead.
+
+    A test's nested pytest runs keep their temporary folders in a folder of their own. In the shared
+    one, two runs that clear the same old folder at once get in each other's way: pytest warns, and
+    the fixture project makes an error of every warning.
     """
     return {
         "COVEN_CHECK_RUNNER": f"{sys.executable} -m",
         "PYTHONPATH": "src",  # the fixture project's package is not installed
+        "PYTEST_DEBUG_TEMPROOT": str(tmp_path_factory.mktemp("nested")),
     }
 
 

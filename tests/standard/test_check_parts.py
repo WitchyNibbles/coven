@@ -38,16 +38,10 @@ def check_parts() -> ModuleType:
     return load_module(CHECK_PARTS, "coven_check_parts_under_test", register=True)
 
 
-@pytest.fixture
-def check_env(
-    check_env: dict[str, str | None], tmp_path_factory: pytest.TempPathFactory
-) -> dict[str, str | None]:
-    """The nested pytest runs of a test keep their temporary folders in a folder of their own.
-
-    In the shared one, two runs that clear the same old folder at once get in each other's way:
-    pytest warns, and the fixture project makes an error of every warning.
-    """
-    return {**check_env, "PYTEST_DEBUG_TEMPROOT": str(tmp_path_factory.mktemp("nested"))}
+def test_nested_runs_keep_their_temporary_folders_to_themselves(check_env, tmp_path_factory):
+    folder = Path(check_env["PYTEST_DEBUG_TEMPROOT"])
+    assert folder.is_relative_to(tmp_path_factory.getbasetemp())
+    assert list(folder.iterdir()) == []
 
 
 # --- the split --------------------------------------------------------------------
@@ -452,7 +446,7 @@ def test_a_failing_test_fails_its_part_and_leaves_no_record(run_check, check_par
 
 
 @pytest.mark.parametrize(
-    ("mark", "body"),
+    "marked",
     [
         ('skip(reason="no")', "pass"),
         ("xfail", "raise ValueError"),
@@ -461,8 +455,9 @@ def test_a_failing_test_fails_its_part_and_leaves_no_record(run_check, check_par
     ids=["skipped", "xfailed", "xpassed"],
 )
 def test_a_part_in_which_no_test_passes_or_fails_ran_none(
-    run_check, py_project, check_parts, tmp_path, mark, body
+    run_check, py_project, check_parts, tmp_path, marked
 ):
+    mark, body = marked
     here, other = name_in(check_parts, 1), name_in(check_parts, 2)
     (py_project / "tests/test_core.py").write_text(
         f"import pytest\n\n\n@pytest.mark.{mark}\ndef {here}():\n    {body}\n\n\n"
