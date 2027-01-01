@@ -29,7 +29,7 @@ Each second between the first and the last record of a session is in exactly one
 | model | from a prompt or a tool result to the end of the next message of the model |
 | work | inside any call that is not in a row below |
 | checks | inside a command that runs tests or coven's check |
-| repeated | a check with the same command as an earlier one in the session, with no edit seen in between |
+| repeated | a check with the same command as an earlier one in the session, with no possible edit or change of folder seen in between |
 | polling | inside a command that only waits, such as `sleep` or `--watch` |
 | person | inside a question dialog that the user answered |
 | refused | inside a call that a hook refused |
@@ -46,7 +46,10 @@ Unknown is never guessed into another kind. It holds:
   general manager's answer
 - a call with no result, and a dialog with no answer
 - a wait of more than two hours, because the machine probably slept
-- a command that both waits and runs a check, or whose quotes never end
+- a command that waits and also does something else, such as `make build && sleep 2`, because its
+  text does not say how long each part took; a quick look such as `tail` or `grep` next to the wait
+  does not count as something else
+- a command that names a wait or a check and whose quotes never end
 - the time before a message after an interruption or a line that cannot be read, or before a message
   that Claude Code wrote itself
 
@@ -59,6 +62,13 @@ An incomplete session stays in the count of attempted sessions. It is one whose 
 result, or whose file has a line that cannot be read. The report also gives the number of days with
 no record. It does not see the sessions of Codex and OpenCode.
 
+## Polling and the older waiting figure
+
+The report also has an older block on waiting, and it did not change. The two figures can differ. The
+older one takes the whole time of every command whose text names a wait, also when the command does
+other work or only names the wait in a quoted text. Polling takes only commands that do nothing but
+wait. It also leaves out the seconds in which something more useful ran side by side.
+
 ## Limits
 
 - **Refused calls are a lower bound.** A call counts as refused when its result is an error that
@@ -66,8 +76,21 @@ no record. It does not see the sessions of Codex and OpenCode.
   [Claude Code's hooks reference](https://code.claude.com/docs/en/hooks) shows, or the prefix of
   coven's own hooks, such as `coven prod-guard:`. A refusal in other words is counted as the kind
   of call it was.
-- Repeated checks can be too high: an edit made inside a script is not seen. They can also be too
-  low: a check that writes its output to a file outside `/tmp` counts as an edit.
+- **Checks are a lower bound.** The code knows the usual ways to run tests, also behind `timeout`,
+  `env`, `uv run`, `poetry run`, `npx` or `bash -c`. Any other form, such as a script of the project
+  that runs the tests, counts as work.
+- Repeated checks can be too low. Every tool that is not known to be read-only counts as a possible
+  edit, and so does a command that may write a file outside `/tmp`. A check that writes its own output
+  there counts as an edit too. A `cd` to another folder, or to one that the text does not make clear,
+  also starts the count again. The same check written in another way is not seen as the same.
+- Repeated checks can also be too high. An edit made inside a script is not seen, and neither is an
+  edit by an agent in the background that started before the first of the two checks.
+- Only waits have the two-hour cut. If the machine slept during any other call, or while the model
+  wrote, that time stays in its kind.
+- The lines of a transcript are read in the order of the file. Lines out of time order can lose a
+  call, and its time is then unknown or in another kind.
+- A session counts in a window only when it has a record inside it. A call that spans the whole window
+  leaves none, so that time is missing and its days are reported as days with no record.
 - A command that runs in the background ends at once in the transcript, so its run time is not seen.
 - Time at a permission prompt is inside the call, so it is not in "person".
 - A subagent has its own transcript. While its parent waits for it, the parent's time is work.
