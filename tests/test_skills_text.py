@@ -2890,7 +2890,11 @@ def test_a_resume_brief_says_which_approved_steps_ran() -> None:
 
 # Each moment that names a file read on demand, and each step that stands there, by file.
 MANAGER_ON_DEMAND = (
-    ("claude", "SKILL.md", "If the command fails, read [resume.md](resume.md) for the way without it."),
+    (
+        "claude",
+        "SKILL.md",
+        "If the command fails, read [resume.md](resume.md) for the way without it.",
+    ),
     ("claude", "SKILL.md", "If the command fails, read resume.md for another way."),
     ("claude", "SKILL.md", "A resume brief adds the fields that resume.md lists"),
     ("opencode", "SKILL.md", "A resume brief adds the fields that resume.md lists"),
