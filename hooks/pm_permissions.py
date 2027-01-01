@@ -26,11 +26,11 @@ A command is approved only when the whole text is understood. Any of the charact
 braces, backslash) refuses it, and so does a word with a `~` other than `~` or `~/...` (bash
 expands `~-`, `~+`, `~N`). The one redirect accepted is the word `2>&1` (stderr into stdout, set
 off by spaces or tabs) as the last word of a git or gh segment; the one pipe accepted is the last
-segment, `tail` or `head` with no option, `-n <N>` or `-<N>`, fed by a git or gh segment. The rest
-is tokenised like a shell would, split on `&&`, `||`, `;`, `|` and parentheses, and every segment
-must be `cd` with one directory, `gh pr create|view|checks ...` or `gh run view|list ...` (options
-as below), the one `gh api` call below, or
-`git [-C dir] [--no-pager] <push|fetch|merge|read-only command> ...`.
+segment, `tail` or `head` with no option, `-n <N>` or `-<N>`, fed by a git or gh segment; after a
+command that only reads, the last two may be one of each. The rest is tokenised like a shell would,
+split on `&&`, `||`, `;`, `|` and parentheses, and every segment must be `cd` with one directory,
+`gh pr create|view|checks ...` or `gh run view|list ...` (options as below), the one `gh api` call
+below, or `git [-C dir] [--no-pager] <push|fetch|merge|read-only command> ...`.
 
 Quotes are refused everywhere but in two places. The first is a quoted argument of a read-only git
 command (not `git branch`), of `gh pr view`, `gh pr checks` or `gh run view`: a word in one pair of
@@ -452,6 +452,8 @@ COPROC = frozenset({"coproc"})
 QUOTE_CHARS = re.compile(r"['\"\\]")
 GH_PR_COMMANDS = frozenset({"create", "view", "checks"})
 PIPE_SOURCES = frozenset({"git", "gh"})
+# The gh commands that only read.
+GH_READS = (["pr", "view"], ["pr", "checks"], ["run", "view"], ["run", "list"])
 # The two `gh run` commands that are approved: the options that take no value, and those whose value
 # is the next word, with what that word may be. `--repo` is read on its own, as for gh pr.
 RUN_ID = re.compile(r"[0-9]+")
@@ -1261,9 +1263,31 @@ def _without_merge(words: list[str]) -> tuple[list[str], bool]:
     return body, merged
 
 
-def _check_trim(words: Sequence[str], follows_source: bool, is_last: bool) -> None:
-    """`tail` or `head` fed by a git or gh segment, as the last part, with no option, -n N or -N."""
-    if not (follows_source and is_last):
+def _only_reads(words: Sequence[str]) -> bool:
+    """Whether these are the words of a git or gh command that reads; its options are checked apart."""
+    if words[0] == "gh":
+        return list(words[1:3]) in GH_READS
+    return words[0] == "git" and _git_subcommand(words[1:]) in {"branch", *READ_ONLY_OPTIONS}
+
+
+def _ends_in_trimmers(segments: Sequence[Segment], index: int) -> bool:
+    """Whether the `tail` or `head` at `index` is the last part of a pipe from a git or gh segment,
+    or one of the last two parts, one of each, of a pipe from one that only reads."""
+    first = index
+    while first and segments[first].piped and segments[first].words[0] in TRIMMERS:
+        first -= 1
+    source = segments[first].words
+    trimmers = segments[first + 1 :]
+    if len(trimmers) == 1:
+        return source[0] in PIPE_SOURCES
+    names = [segment.words[0] for segment in trimmers if segment.piped]
+    return sorted(names) == sorted(TRIMMERS) and len(trimmers) == 2 and _only_reads(source)
+
+
+def _check_trim(segments: Sequence[Segment], index: int) -> None:
+    """`tail` or `head` where `_ends_in_trimmers` lets it stand, with no option, -n N or -N."""
+    words = segments[index].words
+    if not _ends_in_trimmers(segments, index):
         raise Unsupported(f"{words[0]} is approved only as the last part of a pipe from git or gh")
     if not TRIM_OPTIONS.fullmatch(" ".join(words[1:])):
         raise Unsupported(f"{words[0]} is approved only with no option, -n <N> or -<N>")
@@ -1643,19 +1667,18 @@ def _is_merge(words: Sequence[str]) -> bool:
 def _refuse_company(segments: Sequence[Segment]) -> None:
     """A `gh run` command and a git merge are approved only as their own command, after any `cd`: a
     fetch before a merge may bring a tag that git then reads for `<remote>/<base>`, after the hook
-    has looked. A final `tail` or `head` may follow a gh run, but not a merge, which a closed pipe
-    could stop halfway."""
+    has looked. A final `tail` or `head`, or both, may follow a gh run, but not a merge, which a
+    closed pipe could stop halfway."""
     commands = [segment.words for segment in segments if segment.words[0] != "cd"]
     if len(commands) > 1 and any(_is_merge(words) for words in commands):
         raise Escalate(f"git merge next to another command or a pipe is refused; {MERGE_FORMS}")
-    if commands and segments[-1].piped:
-        commands.pop()
+    commands = [words for words in commands if words[0] not in TRIMMERS]
     if len(commands) > 1 and any(words[:2] == ["gh", "run"] for words in commands):
         _refuse_run("gh run next to another command is not approved automatically")
 
 
 def _plan(command: str, cwd: str) -> list[GitStep]:
-    """The git steps of a command made only of `cd`, gh pr segments, git segments and a last
+    """The git steps of a command made only of `cd`, gh pr segments, git segments and the last
     `| tail`/`| head`. Every cd and gh segment is checked here; the git steps are returned."""
     # Every folder a segment so far may have run in or moved to, once each, in order.
     possible = {_start_folder(cwd): None}
@@ -1672,9 +1695,8 @@ def _plan(command: str, cwd: str) -> list[GitStep]:
         words, _ = _without_merge(segment.words)
         if words[0] != "gh" and any(TITLE_WORD in word for word in words):
             raise Unread(TITLE_REASON)
-        previous = segments[index - 1].words[0] if index else ""
         if words[0] in TRIMMERS and segment.piped:
-            _check_trim(words, previous in PIPE_SOURCES, is_last=index == len(segments) - 1)
+            _check_trim(segments, index)
         elif segment.piped:
             raise Unsupported(f"a pipe into {words[0]} is not approved automatically")
         elif words[0] == "cd":

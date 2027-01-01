@@ -57,8 +57,8 @@ values needs them, and an existing case covers the refusal.
 - `--jq` of `gh pr view` and `gh pr checks` takes a quoted filter of letters, digits, spaces and
   `._,:|()[]{}"-`, without the letters `env` in any case: jq can print the environment.
 - An operator character inside the quotes splits nothing.
-- The output of these commands may go through `head` and then `tail`, or the other way round. Today
-  one of the two is allowed.
+- The output of these commands may go through `head` and then `tail`, or the other way round: one
+  of each, with one count. After any other command one of the two is allowed, as before.
 
 ### 4. A quoted search pattern is no program
 

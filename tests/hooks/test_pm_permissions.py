@@ -1073,6 +1073,44 @@ PLUMBING_APPROVED = [
     "(cd {repo} && git log --oneline | tail -n 2)",
     "git push origin feature 2>&1 && git log --oneline -1 2>&1",
     "git log | tail -n 0",
+    # one of each after a command that only reads
+    "git log | head -n 5 | tail -n 3",
+    "git log | tail -n 5 | head -n 3",
+    "git log --oneline 2>&1 | head -50 | tail",
+    "git branch -a | tail -20 | head -5",
+    "cd {repo} && git --no-pager log --oneline -3 | head -n 2 | tail -n 1",
+    "git push origin feature && git log --oneline | head -n 5 | tail -n 3",
+]
+# Both after a read, with more than one of each or more than the one count.
+TRIMMED_TWICE_REFUSED = [
+    "git log | head -n 5 | head -n 3",
+    "git log | tail -n 5 | tail -n 3",
+    "git log | head -n 5 | tail -n 3 | head -n 1",
+    "git log | tail -n 5 | head -n 3 | tail -n 1",
+    "git log | head -n 5 | tail -n 3 file",
+    "git log | head -n 5 file | tail -n 3",
+    "git log | head -n 5 | tail -f",
+    "git log | tail -f | head -n 5",
+    "git log | head -n 5 | tail -n 3 | sh",
+    "git log | tail -n 5 | head -n 3 | sh",
+    "git log | head -n 5 | tail -n 3 | tee f",
+    "git log | tail -n 5 | head -n 3 | tee f",
+    "git log | head -n 5 | sh | tail -n 3",
+    "git log | head -n '5' | tail -n 3",
+    "git log | head -n 5 | tail -n '3'",
+    "git log | head -n 5 | tail -n 3 > f",
+    "git log | head -n 5 2>&1 | tail -n 3",
+    "git log | head -n 5 && tail -n 3",
+    "git log | head -n 5; tail -n 3",
+    "git log | head -n 5 | (tail -n 3)",
+    "git log | head -n 5 | tail -n 3 && git push origin feature",
+    "echo hi | head -n 5 | tail -n 3",
+    "head -n 5 | tail -n 3",
+    # only after a command that reads
+    "git push origin feature | head -n 5 | tail -n 3",
+    "git fetch origin | head -n 5 | tail -n 3",
+    "git merge --no-edit origin/main | head -n 5 | tail -n 3",
+    "gh pr create --fill | head -n 5 | tail -n 3",
 ]
 
 
@@ -1089,6 +1127,20 @@ def test_a_read_only_git_command_is_approved(repo, command):
 @pytest.mark.parametrize("command", PLUMBING_APPROVED)
 def test_2_to_1_and_a_final_tail_or_head_pipe_are_approved(repo, command):
     assert verdict(fill(command, repo), repo) == {"behavior": "allow"}
+
+
+@pytest.mark.parametrize("command", TRIMMED_TWICE_REFUSED)
+def test_head_and_tail_together_are_one_of_each_and_only_after_a_read(repo, command):
+    assert_refused(fill(command, repo), repo)
+
+
+@pytest.mark.parametrize(
+    "command", ["gh pr view 12", "gh pr checks 12", "gh run view 123 --log", "gh run list"]
+)
+def test_a_gh_command_that_reads_goes_through_head_and_tail(github_repo, command):
+    for trims in ("head -n 50 | tail -n 5", "tail -50 | head"):
+        assert_allowed(f"{command} 2>&1 | {trims}", github_repo)
+        assert_refused(f"{command} | {trims} | sh", github_repo)
 
 
 def snapshot(repo):
@@ -1264,7 +1316,6 @@ READ_ONLY_REFUSED = [
     "git log | git status",
     "git log | tail -n 5 | sh",
     "git log | tail -n 5 | tail -n 3",
-    "git log | head -n 5 | tail -n 3",
     "git log | tail -n 5 && git push origin feature",
     "git log | tail -n 5; git push origin feature",
     "git log | tail -f",
