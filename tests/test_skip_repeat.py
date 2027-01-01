@@ -272,6 +272,12 @@ def test_an_older_run_that_was_started_again_and_failed_runs_the_check(push: Pus
     assert_check_runs(push)
 
 
+def test_an_older_run_that_was_started_again_and_passed_does_not_hide_a_newer_failure(push: Push):
+    newer = run_entry(push, run_number=8, conclusion="failure")
+    set_runs(push, run_entry(push, run_started_at="2027-01-01T07:30:00Z"), newer)
+    assert_check_runs(push)
+
+
 def test_runs_beyond_the_first_page_run_the_check(push: Push):
     push.runs["total_count"] = 101
     assert_check_runs(push)
