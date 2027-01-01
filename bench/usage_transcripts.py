@@ -265,6 +265,7 @@ class _Clock:
 
     def call(self, call_id: str) -> None:
         self._open_calls.add(call_id)
+        self._asked = None  # the message goes on after an earlier result: this call is open now
 
     def lost_track(self) -> None:
         self._asked = None
