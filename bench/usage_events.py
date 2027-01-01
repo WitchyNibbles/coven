@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from usage_commands import COVEN_CHECK, Does, what_it_does
+from usage_commands import Does, what_it_does
 from usage_report import QUESTION, default_projects
 from usage_transcripts import (
     INTERRUPTED,
@@ -105,7 +105,8 @@ VERSION = re.compile(r"/([0-9]{1,4}(?:\.[0-9]{1,4}){1,3})/hooks/")
 # A refusal says which hook and why at its start.
 REFUSAL_HEAD = 4_000
 
-CHECK_MODE = re.compile(COVEN_CHECK.pattern + r"[\"']?\s+(fast|full)\b")
+# Only the end of `COVEN_CHECK`: with its free start, a search reads a long word again from each letter.
+CHECK_MODE = re.compile(r"(?:\.coven|standard)/check\.py[\"']?\s+(fast|full)\b")
 # How the result of a call starts that the person turned down.
 TURNED_DOWN = ("The user doesn't want to proceed with this tool use", INTERRUPTED)
 # The folder of a worktree that Claude Code or a person made inside the project's own folder.

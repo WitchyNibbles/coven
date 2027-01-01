@@ -652,7 +652,31 @@ NEARLY = {
     "long tail": ("a", "tail -"),
     "brackets": ("(", ""),
     "watch": ("--watc ", ""),
+    "one word": ("a", ""),
+    "slashes": ("/", ""),
+    "checks": ("standard/check.py ", ""),
+    "blanks after a check": (" ", "standard/check.py"),
 }
+
+
+@pytest.mark.parametrize("name", NEARLY)
+def test_a_check_just_below_the_longest_text_that_is_read_takes_no_longer(
+    exporter: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Only a text below that length can be a check. `what_it_does` is left out: some of its own
+    patterns take time with the square of the text, which is why it has a longest one."""
+    monkeypatch.setattr(exporter, "what_it_does", lambda _text: exporter.Does.CHECK)
+    again, before = NEARLY[name]
+
+    def seconds(length: int) -> float:
+        folder = tmp_path / str(length)
+        text = before + again * ((length - len(before)) // len(again))
+        write_lines(folder / "-shop" / "main.jsonl", *ran(at(0), "m1", bash(text)))
+        return best_time(lambda: list(exporter.events(folder)))
+
+    small, large = seconds(990), seconds(9_900)
+
+    assert large < 30 * small + 0.02
 
 
 @pytest.mark.parametrize("name", NEARLY)
