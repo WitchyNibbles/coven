@@ -720,26 +720,28 @@ def test_health_output_never_holds_canaries(env: PmEnv, capsys: pytest.CaptureFi
         assert canary not in "\n".join(lines)
 
 
+MANAGER_SKILL = Path(__file__).resolve().parents[2] / "skills" / "manager"
+
+
 def test_the_manager_skill_pins_the_record_lines_and_runs_health_at_start() -> None:
-    skill = Path(__file__).resolve().parents[2] / "skills" / "manager" / "SKILL.md"
-    prose = " ".join(skill.read_text().split())
-    assert "`Project status: <running|idle|waiting for a slot|done>`" in prose
-    assert "`sessionId <uuid>`" in prose
+    layout = (MANAGER_SKILL / "state-record.md").read_text().splitlines()
+    assert "Project status: <running|idle|waiting for a slot|done>" in layout
+    assert "sessionId <uuid>" in layout
+    prose = " ".join((MANAGER_SKILL / "SKILL.md").read_text().split())
+    assert "[state-record.md](state-record.md)" in prose
     assert "run `coven pm health --gm <your name>`" in prose
     assert "`since GM: ?` means unknown" in prose
 
 
-def test_the_manager_skill_says_health_finds_the_record_by_key_and_derives_the_code() -> None:
-    skill = Path(__file__).resolve().parents[2] / "skills" / "manager" / "SKILL.md"
-    prose = " ".join(skill.read_text().split())
+def test_the_record_layout_says_health_finds_the_record_by_key_and_derives_the_code() -> None:
+    prose = " ".join((MANAGER_SKILL / "state-record.md").read_text().split())
     assert (
         "`coven pm health` finds the record by `<key>` and derives `<code>` this same way" in prose
     )
 
 
-def test_the_manager_skill_states_the_rule_code_for_key_applies() -> None:
-    skill = Path(__file__).resolve().parents[2] / "skills" / "manager" / "SKILL.md"
-    prose = " ".join(skill.read_text().split())
+def test_the_record_layout_states_the_rule_code_for_key_applies() -> None:
+    prose = " ".join((MANAGER_SKILL / "state-record.md").read_text().split())
     assert (
         "every character other than A-Z, a-z, 0-9 and `-` turned into `-`, then lower-cased, "
         "so a non-ASCII letter always becomes `-`" in prose
