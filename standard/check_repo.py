@@ -22,7 +22,7 @@ else:
     check_stages = importlib.import_module("coven_check_stages")
 
 # The standard's version: the same in every module of it (check.py refuses a mismatch).
-STANDARD_VERSION = 7
+STANDARD_VERSION = 8
 
 
 class GitStopped(RuntimeError):
@@ -149,6 +149,7 @@ STANDARD_DIR = ".coven"
 STANDARD_FILES = (
     "check.py",
     "check_mod.py",
+    "check_parts.py",
     "check_python.py",
     "check_repo.py",
     "check_stages.py",

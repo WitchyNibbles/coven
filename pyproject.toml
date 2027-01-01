@@ -28,6 +28,10 @@ build-backend = "hatchling.build"
 sources = ["src"]
 only-include = ["src"]
 
+[tool.coven]
+# CI runs the Python tests in this many jobs, and the job `check` joins them.
+check-parts = 4
+
 [tool.ruff]
 extend = ".coven/ruff.toml"
 

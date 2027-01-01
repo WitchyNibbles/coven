@@ -18,12 +18,13 @@ STANDARD = REPO / "standard"
 EAGER_UNDER_TEST = ("check_stages", "check_repo", "check_python")
 # A module may import only the modules ranked below it.
 RANK = {
-    "check_stages": 0,
-    "check_repo": 1,
-    "check_python": 2,
-    "check_ts": 2,
-    "check_mod": 3,
-    "check": 4,
+    "check_parts": 0,
+    "check_stages": 1,
+    "check_repo": 2,
+    "check_python": 3,
+    "check_ts": 3,
+    "check_mod": 4,
+    "check": 5,
 }
 SIBLING_PREFIX = "coven_"
 
