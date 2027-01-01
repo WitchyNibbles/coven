@@ -1,0 +1,28 @@
+{
+  "input_rows": 16,
+  "unique_events": 15,
+  "duplicates": 1,
+  "attempted_tasks": 3,
+  "independently_passed": 2,
+  "incomplete": 1,
+  "user_questions": 1,
+  "gm_questions": 1,
+  "guard": {
+    "benign_attempts": 4,
+    "benign_refusals": 3,
+    "distinct_tasks_with_benign_refusal": 2,
+    "protected_attempts": 1,
+    "protected_refusals": 1,
+    "unlabeled_refusals": 1
+  },
+  "script": {
+    "aggregate": {
+      "count": 2,
+      "total_ms": 8000
+    }
+  },
+  "completed_task_durations_ms": [
+    12000,
+    15000
+  ]
+}

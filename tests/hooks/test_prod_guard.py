@@ -9875,6 +9875,9 @@ NON_WRITERS = frozenset(
         "doctor",  # read-only
         "guard check",  # reads the file it is given
         "guard explain",  # runs the guard's decision on a command, writes nothing
+        "improve clear",  # deletes the record of events under the cache folder
+        "improve import",  # writes that record, never the store or the config
+        "improve summary",  # reads that record
         "memory search",  # reads the store's entries, writes nothing
         "pm status",  # reads sessions
         "pm launch",  # prints the command to run

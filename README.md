@@ -213,6 +213,18 @@ and reviewers use opus too. The more PMs run at once, the faster you spend. The 
 `pm_cap`, with default 2; setup asks for it and the manager skill reads it. The hierarchy was
 designed for at most 4. coven does not show what a PM has cost yet.
 
+**What slows the work down.** coven can count the refusals, checks, scripts and questions in your
+local Claude Code transcripts. From a clone of this repo, run:
+
+```sh
+python3 bench/usage_events.py | coven improve import --dataset claude -
+```
+
+`coven improve import` stores each event once, with its names hashed, in a private file in coven's
+cache folder. `coven improve summary` shows the counts and `coven improve clear` deletes the file.
+Nothing runs these but you. Events are kept for 90 days, a call without a result is not counted, and
+an event's kind and cause are guessed from words in the text, so some are wrong.
+
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/section-dark.svg"><source media="(prefers-color-scheme: light)" srcset="docs/assets/section-light.svg"><img src="docs/assets/section-light.svg" alt="" width="120"></picture></p>
 
 ## The code standard

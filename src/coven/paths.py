@@ -41,6 +41,10 @@ def briefs_dir() -> Path:
     return cache_dir() / "briefs"
 
 
+def improve_dir() -> Path:
+    return cache_dir() / "improve"
+
+
 def installed_plugins_file() -> Path:
     """Claude Code's list of installed plugins; its folder moves with CLAUDE_CODE_PLUGIN_CACHE_DIR."""
     # shortcut: reads CLAUDE_CODE_PLUGIN_CACHE_DIR as the plugins root holding the file, the acceptance run confirms it.

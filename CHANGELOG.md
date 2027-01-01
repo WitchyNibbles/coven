@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New: `coven improve import`, `summary` and `clear` keep a local record of what slows the work down:
+  refusals, checks, scripts and questions, one event per line of a file you give.
+  `bench/usage_events.py` in this repo writes such lines from your local Claude Code transcripts.
+  Names are stored only as hashes and no other text is stored. The record stays on your machine, and
+  no hook or session writes to it.
 - The CI workflow no longer repeats the full check on main after a merge that leaves exactly the
   files its pull request's run tested: the job ends green and names that run. In any doubt it checks.
   Run `coven project --force` to take the new workflow; it now also reads runs and pull requests.
