@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
@@ -81,8 +82,20 @@ pg = harness.pg
 opencode_guard = harness.opencode_guard
 
 
+def fixed_path(scratch: Path) -> str:
+    """A PATH whose first folder is in the scratch folder and holds git. A guard reads `PATH=$PATH` as
+    one path that starts with the first folder, so this machine's own PATH would decide a verdict."""
+    git = shutil.which("git")
+    assert git is not None
+    programs = scratch / "programs"
+    programs.mkdir()
+    (programs / "git").symlink_to(git)
+    return f"{programs}:/usr/bin:/bin"
+
+
 @pytest.fixture
 def runners(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     world,
     store: Path,
@@ -90,6 +103,7 @@ def runners(
 ) -> dict[str, harness.Runner]:
     """One runner per guard: (command, cwd) -> Result, in this process, each as its hook runs it."""
     monkeypatch.setenv(harness.ROLE, "pm")
+    monkeypatch.setenv("PATH", fixed_path(tmp_path))
     # pm's guard refuses a push while GIT_* variables are set (pm's own `isolated_git` fixture
     # clears them, but it is autouse and would run before `store` commits): clear them now.
     # `GIT_CONFIG_NOSYSTEM` (the conftest's, which keeps the machine's git config out) stays; only
