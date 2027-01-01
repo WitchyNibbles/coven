@@ -44,8 +44,12 @@ def test_dogfood_coven_dir_matches_standard():
         ).read_bytes(), name
 
 
-def test_dogfood_workflow_matches_standard():
-    assert (REPO / ".github/workflows/coven-check.yml").read_text() == template(ONE_JOB)
+def test_dogfood_workflow_is_the_standards_with_the_repos_own_number_of_parts():
+    pyproject = tomllib.loads((REPO / "pyproject.toml").read_text())
+    parts = pyproject["tool"]["coven"]["check-parts"]
+    listed = ", ".join(str(part) for part in range(1, parts + 1))
+    rendered = template(IN_PARTS).replace("@PART_LIST@", listed).replace("@PARTS@", str(parts))
+    assert (REPO / ".github/workflows/coven-check.yml").read_text() == rendered
 
 
 def test_dogfood_repo_has_no_drift():
