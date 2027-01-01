@@ -56,7 +56,7 @@ APART_GLOBS: Mapping[str, str] = {
     "worktree-pipe": f"cd {TREE} && grep -n 'retry$' s*/*.py | head -5",
     "worktree-discard": f"cd {TREE} && ls s* 2>/dev/null",
     "worktree-to-a-file": f"cd {TREE} && cat s*/a.py > /tmp/out.txt",
-    "find-by-name": f"cd {TREE} && find src -name '*.py' | head",
+    "find-by-name": f"cd {TREE} && ls s* && find src -name '*.py' | head",
 }
 
 NEAR_GLOBS: Mapping[str, str] = {
@@ -121,8 +121,8 @@ NO_SURE_READS: Mapping[str, str] = {
     "a-reader-behind-a-wrapper": f"cd {TREE} && timeout 5 cat s*",
     "grep-option-not-listed": f"cd {TREE} && grep --frob retry s*",
     "grep-short-option-not-listed": f"cd {TREE} && grep -nK retry s*",
-    "grep-glob-that-may-be-an-option": f"cd {TREE} && grep retry *",
-    "find-test-not-listed": f"cd {TREE} && find src -name 's*' -frob",
+    "grep-glob-that-may-be-an-option": f"cd {TREE} && ls s* && grep retry *",
+    "find-test-not-listed": f"cd {TREE} && ls s* && find src -frob",
     "a-loop-over-a-glob": f'cd {TREE} && for f in s*; do cat "$f"; done',
     "a-variable-from-a-file": f"cd {TREE} && cat s* < $X",
     "sed-unset-variable": f"cd {TREE} && sed -n 1p $CM/x s*",
