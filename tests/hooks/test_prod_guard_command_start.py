@@ -329,6 +329,111 @@ def test_a_free_place_with_an_operator_passes_behind_a_quoted_word(
     assert [refusal(f"{front} {command}") for front in fronts] == [None] * len(fronts)
 
 
+# A command of each of CHANGES_FILES that changes a protected place, with `{}` for another operand.
+CHANGED_BEHIND: dict[str, str] = {
+    "rm": "rm -rf {} ~",
+    "rmdir": "rmdir {} ~/.config",
+    "unlink": "unlink {} ~/.config",
+    "mv": "mv {} ~",
+    "ln": "ln -sfn {} ~/.config",
+    "chmod": "chmod -R 700 {} ~",
+    "chown": "chown -R me {} ~",
+    "chgrp": "chgrp -R me {} ~",
+    "truncate": "truncate -s 0 {} ~/.config",
+    "shred": "shred {} ~/.config",
+    "tee": "tee {} ~/.config",
+    "cp": "cp -r {} ~",
+    "install": "install {} ~/.config",
+    "rsync": "rsync -a --delete {} ~/.config",
+    "find": "find {} ~ -delete",
+    "tar": "tar -xf {} -C ~",
+    "unzip": "unzip {} -d ~",
+}
+CHANGED_IN_PLACES: dict[str, str] = {
+    "by-name": 'cp -r {} "$HOME/.config"',
+    "by-name-in-braces": 'rm -rf {} "${HOME}"',
+    "config-file": "cp {} ~/.config/coven/config.json",
+    "settings": "cp {} ~/.claude/settings.json",
+    "store": "mv {} ~/coven-memory",
+    "above-home": "rm -rf {} /home ~",
+    "two": "rm -rf {} {} ~",
+    "redirect": "rm -rf {} ~ 2>/dev/null",
+    "redirect-first": "rm -rf 2>/dev/null {} ~",
+    "redirect-copy": "cp -r {} ~ >/tmp/out 2>&1",
+    "after-cd": "cd ~ && rm -rf {} .config",
+    "list": "rm -rf {a,b} {} ~",
+    "group": "{ rm -rf {} ~; }",
+}
+# A variable in braces as an operand, each with the same one without.
+IN_BRACES: dict[str, tuple[str, str]] = {
+    "quoted": ('"${B}"', '"$B"'),
+    "plain": ("${B}", "$B"),
+    "default": ('"${B:-x}"', '"$B"'),
+    "default-plain": ("${B:-x}", "$B"),
+    "default-blank": ('"${B:-x y}"', '"$B"'),
+    "default-nested": ('"${B:-${C:-${D}}}"', '"$B"'),
+    "goes-on": ('"${B}/a"', '"$B/a"'),
+}
+# The same commands with nothing protected among the operands.
+FREE_BEHIND: dict[str, str] = {
+    "remove": "rm -rf {} ./dist",
+    "remove-list": "rm -rf {} build/{a,b}",
+    "remove-in-group": "{ rm -rf {} ./dist; }",
+    "remove-after-cd": "cd {} && rm -rf dist",
+    "copy": "cp -r {} /tmp/out",
+    "copy-from-home": "cp -r ~/a {} /tmp/out",
+    "move": 'mv {} "${A}"',
+    "archive": "tar -czf {} ~",
+    "find": "find {} ~ -name x",
+    "print": "echo {} ~ > out.log",
+}
+
+
+def test_each_program_that_changes_files_has_a_command() -> None:
+    assert set(CHANGED_BEHIND) == pg.CHANGES_FILES
+
+
+@pytest.mark.parametrize("role", sorted({"pm", "implementer", "reviewer"}))
+@pytest.mark.parametrize(("braced", "plain"), IN_BRACES.values(), ids=IN_BRACES)
+def test_the_operands_behind_a_variable_in_braces_are_read(
+    store: Path, braced: str, plain: str, role: str
+) -> None:
+    def verdicts(operand: str) -> dict[str, str | None]:
+        return {
+            name: pg.explain(
+                bash(text.replace("{}", operand), str(home() / "work")),
+                store,
+                role,
+                NOW,
+                use_approvals=False,
+            ).message
+            for name, text in (CHANGED_BEHIND | CHANGED_IN_PLACES).items()
+        }
+
+    expected, found = verdicts(plain), verdicts(braced)
+    # the rule on remote hosts is asked before the one on places, and refuses rsync for the variable
+    assert expected.pop("rsync") and found.pop("rsync")
+    assert None not in expected.values()
+    assert found == expected
+
+
+@pytest.mark.parametrize(("braced", "plain"), IN_BRACES.values(), ids=IN_BRACES)
+def test_a_command_on_free_places_passes_with_a_variable_in_braces(
+    refusal: Refusal, braced: str, plain: str
+) -> None:
+    for operand in (braced, plain):
+        refused = {name: refusal(text.replace("{}", operand)) for name, text in FREE_BEHIND.items()}
+        assert refused == dict.fromkeys(FREE_BEHIND)
+
+
+@pytest.mark.parametrize("command", ["${X}rm -rf ~", "${X} rm -rf ~", "echo ${X:-$(rm -rf ~)}"])
+def test_a_command_behind_or_in_a_variable_in_braces_is_read(
+    refusal: Refusal, command: str
+) -> None:
+    """The variable may be empty, and its default may run a command."""
+    assert _rule(refusal(command)) == "write"
+
+
 # A write whose place hangs on which words are operands, with `{}` where a redirect may stand.
 PLACED: dict[str, str] = {
     "copy": "cp -r /tmp/a ~ {}",

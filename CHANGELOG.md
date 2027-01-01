@@ -27,7 +27,7 @@
   [What still gets through](docs/known-gaps.md#production-guard).
 - The push check for project managers, the check on approvals and OpenCode's server guard read a command
   behind more kinds of words in front of it.
-- The production guard reads a known folder written with an operator in more commands.
+- The production guard reads more of the operands of a command that deletes, copies or moves.
 - The production guard answers a command with a run of 30,000 unclosed brackets in under 2 s, not 13
   to 16 s. A regular expression with some twenty or more negated sets (`[^a]*`) is no longer slow or
   refused as too slow. A glob over thousands of folders (`rm -rf many/*/.x*`) is judged about

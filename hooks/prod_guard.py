@@ -4557,11 +4557,24 @@ def _changes_zone_holder(text: str, cwd: str, zone: _Zone) -> bool:
     be followed (`cd "$X"`, `cd -`), a relative operand counts when it can name a holder. Where the
     walk of the `cd`s ends elsewhere (`_walked_cd`), each step is judged from there too, and for a
     zone with `writes_inside` a relative word written in a folder reached by a process's own link
-    counts."""
+    counts. The text is read cut at the braces of a `${...}`, whose value may be empty or run a
+    command, and with each in its word."""
+    if _steps_change_holder(_write_targets(text), cwd, zone):
+        return True
+    glued = _glued_expansions(text, variables=True) if "${" in text else text
+    if glued != text and _steps_change_holder(
+        [_restored(step) for step in _write_targets(glued)], cwd, zone
+    ):
+        return True
+    return zone.writes_inside and _writes_unpinned(text, cwd, zone)
+
+
+def _steps_change_holder(steps: Iterable[_Step], cwd: str, zone: _Zone) -> bool:
+    """`_changes_zone_holder` of the simple commands of a text, which starts in the folder `cwd`."""
     follow = _after_pinned_cd if zone.writes_inside else _after_cd
     folders = _starting(cwd)
     walked = _Walked(cwd)
-    for step in _write_targets(text):
+    for step in steps:
         if any(_step_reaches(step, folder, zone) for folder in folders.places):
             return True
         elsewhere = zone.walks and walked != _Walked(folders.real)
@@ -4575,7 +4588,7 @@ def _changes_zone_holder(text: str, cwd: str, zone: _Zone) -> bool:
         if step.moves:
             folders = folders.after(step, follow)
             walked = _walked_cd(walked, step.folder, zone)
-    return zone.writes_inside and _writes_unpinned(text, cwd, zone)
+    return False
 
 
 def _step_reaches(step: _Step, current: str | None, zone: _Zone) -> bool:
@@ -4797,14 +4810,16 @@ def _number_readings(text: str) -> list[str]:
     return list(dict.fromkeys((text, ESCAPE_OR_NUMBER.sub(written_out, text))))
 
 
-def _glued_expansions(text: str) -> str:
+def _glued_expansions(text: str, *, variables: bool = False) -> str:
     """`text` with its `$(...)`, backtick and `${...}` expansions and its brace expansions glued
     (GLUED): their blanks, separators, parentheses and braces as private characters, so that
-    COMMAND_SPLIT and a split at blanks keep each in its word (`"$(dirname ~/x)/.claude"`)."""
+    COMMAND_SPLIT and a split at blanks keep each in its word (`"$(dirname ~/x)/.claude"`). With
+    `variables`, the `${...}` alone."""
     found: list[str] = []
     index = 0
     while index < len(text):
-        end = _expansion_end(text, index)
+        skipped = variables and not text.startswith("${", index)
+        end = index if skipped else _expansion_end(text, index)
         found.append(text[index:end].translate(GLUED) if end > index else text[index])
         index = max(end, index + 1)
     return "".join(found)
