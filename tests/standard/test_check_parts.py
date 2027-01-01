@@ -503,6 +503,18 @@ def test_what_a_part_with_one_kind_of_result_ran(check_parts, check_python, word
     assert check_python.part_passed(0, f"2 {word} in 0.01s", found) == passed
 
 
+def test_a_part_that_kept_tests_and_ran_none_fails(check_parts, check_python, capsys):
+    found = check_parts.Collected(total=5, digest="", kept=2)
+    assert check_python.part_passed(0, "no tests ran in 0.01s", found) is None
+    assert "tests: the part kept 2 tests, but pytest ran none" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("code", [0, 5])
+def test_a_part_that_kept_no_test_may_run_none(check_parts, check_python, code):
+    found = check_parts.Collected(total=5, digest="", kept=0)
+    assert check_python.part_passed(code, "no tests ran in 0.01s", found) == 0
+
+
 def test_a_part_that_keeps_no_test_at_all_fails(run_check, check_parts, py_project, tmp_path):
     (py_project / "tests/test_core.py").write_text(
         TEST_CORE.replace("test_add", name_in(check_parts, 1))

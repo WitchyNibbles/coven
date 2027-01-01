@@ -946,8 +946,13 @@ def part_passed(code: int, output: str, collected: check_parts.Collected | None)
     if collected is not None and collected.total:
         if code == PYTEST_NOTHING_COLLECTED and not collected.kept:
             return 0
-        if code == 0 and not PASSED.search(output) and NONE_PASSED.search(output):
-            return 0
+        if code == 0 and not PASSED.search(output):
+            if NONE_PASSED.search(output):
+                return 0
+            if collected.kept and NO_TESTS_RAN in output:
+                print(f"tests: the part kept {collected.kept} tests, but pytest ran none")
+                _show_test_failure(output)
+                return None
     passed = _passed(code, output)
     if passed is None:
         _show_test_failure(output)
