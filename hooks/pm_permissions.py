@@ -40,7 +40,7 @@ next to them in the word stand only letters, digits and `_.,:/@%+=-`. The hook h
 from its split, so nothing in it is an operator or a blank, and then puts the word together exactly
 as a shell does: `'--output=x'` and `--out'put'=x` meet the option lists as `--output=x`, and a
 blank or a dash in a quoted value stays in the value. A quoted `--format` or `--pretty` may hold
-only the placeholders of QUOTED_FORMAT, a quoted `--jq` filter (`gh pr view` and `gh pr checks`)
+only the placeholders of QUOTED_FORMAT, a `--jq` filter, quoted or not (`gh pr view|checks`),
 only fields, strings and the functions of JQ_FILTER, with no `env` in it (jq prints the
 environment), and every other quoted word of those two is a plain name. A quote in a command name, a
 subcommand or anything before it, a push, a fetch, a merge, a branch or `gh api` is refused, and
@@ -588,7 +588,7 @@ QUOTED_GH_REASON = (
     "gh pr takes a quote only around a --jq (or -q) filter, or a plain name as an argument or as the"
     " next word after --json or --repo"
 )
-# A quoted `--jq` filter: strings, fields, numbers, punctuation and these functions. jq's others
+# A `--jq` filter, quoted or not: strings, fields, numbers, punctuation and these functions. The others
 # print the environment (`env`) or read more input; `env` is refused inside any word as well. A name
 # right behind a dot is a field and never a function: two readings of it would take exponential time.
 JQ_FILTER = re.compile(
@@ -1076,7 +1076,7 @@ def _check_quoted_format(option: str) -> None:
         )
 
 
-def _check_quoted_filter(text: str) -> None:
+def _check_filter(text: str) -> None:
     if JQ_ENVIRONMENT in text.casefold() or not JQ_FILTER.fullmatch(text):
         raise Unsupported(
             f"the --jq filter {text!r} is not approved: no env in any word (jq prints the"
@@ -1089,9 +1089,9 @@ def _check_quoted_gh_word(previous: str, word: str) -> None:
     """A quoted word of `gh pr view` or `gh pr checks`, whose other options are free: it is the
     filter, or a plain name where gh reads no option and no filter."""
     if previous in JQ_OPTIONS:
-        _check_quoted_filter(word)
+        _check_filter(word)
     elif word.startswith(JQ_VALUE):
-        _check_quoted_filter(word.removeprefix(JQ_VALUE))
+        _check_filter(word.removeprefix(JQ_VALUE))
     elif not QUOTED_GH_WORD.fullmatch(word) or (
         previous.startswith("-") and previous not in BEFORE_QUOTED_GH
     ):
@@ -1467,6 +1467,8 @@ def _check_long_option(
             _check_repo(file, directories)
         else:
             _check_file_option(name, file, cwd, directories)
+    elif name in JQ_OPTIONS:
+        _check_filter(value if equals else (pending.pop(0) if pending else ""))
     elif name in LONG_VALUED and not equals and pending and pending[0] in TITLE_OPTIONS:
         pending.pop(0)  # `--base --title`: gh reads `--title` as the base, so no title option here
     return 0
@@ -1492,6 +1494,8 @@ def _check_short_options(
             value = rest.removeprefix("=") if rest else (pending.pop(0) if pending else "")
             if letter in SHORT_FILE_OPTIONS:
                 _check_file_option(f"-{letter}", value, cwd, directories)
+            if f"-{letter}" in JQ_OPTIONS:
+                _check_filter(value)
             return int(letter == "t" and not rest and value == TITLE_WORD)
     return 0
 
@@ -1615,8 +1619,9 @@ def _check_gh(arguments: Sequence[str], cwd: str, directories: Sequence[str]) ->
     shell metacharacters were refused with the whole text, but for a quoted title, which arrives
     here as TITLE_WORD: it must be the value of `--title` or `-t` of `pr create`, and nowhere
     else. Options are free but for `--repo`/`-R` (only this directory's origin), a browser or
-    editor (`--web`, `--editor`), and the file options (`--body-file`, `--template`,
-    `--recover`, `-F`, `-T`), which read a file the PM can post."""
+    editor (`--web`, `--editor`), the filter of `--jq` and `-q` (`_check_filter`), and the file
+    options (`--body-file`, `--template`, `--recover`, `-F`, `-T`), which read a file the PM can
+    post."""
     if arguments[:1] == ["api"]:
         _check_gh_api(arguments[1:], cwd, directories)
         return

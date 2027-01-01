@@ -7559,6 +7559,38 @@ def test_a_quoted_word_that_does_more_is_refused(github_repo, command, reason):
     assert reason in denied(fill(command, github_repo), github_repo)
 
 
+# Each way to give gh a filter.
+FILTER_SPELLINGS = [
+    *("--jq {f}", "--jq={f}", "-q {f}", "-q{f}", "-q={f}", "-cq {f}", "-cq{f}", "-cq={f}"),
+    *("--jq .title --jq {f}", "--jq {f} --jq .title", "-q .title --jq={f}", "--jq .title -q{f}"),
+]
+# The filters refused in quotes that can also stand without them.
+PLAIN_TEXT = re.compile(r"[\w.,:@=/-]+")
+REFUSED_FILTERS = sorted(
+    {
+        shlex.split(command)[-1].removeprefix("--jq=")
+        for command, reason in QUOTED_REFUSED
+        if reason == FILTER
+    }
+)
+PLAIN_REFUSED_FILTERS = [text for text in REFUSED_FILTERS if PLAIN_TEXT.fullmatch(text)]
+
+
+def test_there_are_refused_filters_to_write_without_quotes():
+    assert len(PLAIN_REFUSED_FILTERS) >= 7
+
+
+@pytest.mark.parametrize("command", ["view", "checks"])
+@pytest.mark.parametrize("spelling", FILTER_SPELLINGS)
+def test_a_filter_meets_the_same_list_with_quotes_and_without(repo, command, spelling):
+    line = f"gh pr {command} 12 --json title {spelling}"
+    for text in PLAIN_REFUSED_FILTERS:
+        message = assert_refused(line.replace("{f}", text), repo)
+        assert f"{FILTER} {text!r}" in message
+    for text in (".title", ".files", ".title,.state", ".author.login", "length"):
+        assert_allowed(line.replace("{f}", text), repo)
+
+
 JQ_FUNCTIONS = (
     *("add", "all", "and", "any", "contains", "empty", "endswith", "first", "join", "keys"),
     *("last", "length", "map", "not", "or", "reverse", "select", "sort", "sort_by"),

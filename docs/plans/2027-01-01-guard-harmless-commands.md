@@ -54,6 +54,8 @@ Files: `hooks/pm_permissions.py`, `tests/hooks/test_pm_permissions.py` and the c
 - [ ] Options that an unquoted word cannot hold today are the risk here: for each option of the
   read-only lists that takes a value, a row with a quoted value that holds a space, so that the value
   never turns into an option or an operand.
+- [ ] Every `--jq` or `-q` filter of `gh pr view` and `gh pr checks` meets one list, quoted or not, in
+  every spelling of the option. Plain field names such as `--jq .title` keep passing.
 - [ ] `head` then `tail`, or `tail` then `head`, each with the one count the hook allows today. Refused: a third
   one, one with a file name, and either one followed by `sh` or `tee`.
 

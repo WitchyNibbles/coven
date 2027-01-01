@@ -55,7 +55,8 @@ values needs them, and an existing case covers the refusal.
 - Refused as today: a quote in a command name or a subcommand, in a push, fetch, merge or branch, in
   `gh api` and `gh pr create` (its title keeps its own rule), and `--template`.
 - `--jq` of `gh pr view` and `gh pr checks` takes a quoted filter of letters, digits, spaces and
-  `._,:|()[]{}"-`, without the letters `env` in any case: jq can print the environment.
+  `._,:|()[]{}"-`, without the letters `env` in any case: jq can print the environment. Every
+  filter of these two meets this one list, quoted or not.
 - An operator character inside the quotes splits nothing.
 - The output of these commands may go through `head` and then `tail`, or the other way round: one
   of each, with one count. After any other command one of the two is allowed, as before.
@@ -103,7 +104,7 @@ force, a delete, a protected branch, a merge or a `gh` command off the approved 
 | A copy into `.` after a `cd` to a variable | The folder may be a protected one. The message shows the way out. |
 | Notes that name an emptied environment and an assistant, given to python | Python may run its input. |
 | Comment marks and other glob-like text in scripts and heredocs | A comment and a command look the same there. The Write tool saves the file. |
-| A text that only reads the store or the plugins folder (rule 1) | The programs behind the usual names differ between shells, and some can write by options of their own. Three readings of this rule each found one. The Read tool covers a file. |
+| A text that only reads the store or the plugins folder (rule 1) | The programs behind the usual names differ between shells, and some can write by options of their own. Three readings of this rule each found one. The Read tool covers a file. An idea for later: a smaller version, only programs that have no option or operand to write with. |
 | git in the store, and Bash reads that name the config or settings files | `git status` writes the index, and `git log --output=` writes a file. For the files, see rule 2. |
 
 ## Tests
