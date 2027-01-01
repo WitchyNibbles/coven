@@ -60,7 +60,14 @@ Every process you start ends before you report: stdin from `/dev/null`, under `t
 left in the background. To run generated lines in a real shell in coven, use `python3
 tests/reaping.py prove FILE`; in another repo, use its helper when it has one.
 
+Run tests in the foreground with a timeout or, where your tools notify you when a background run
+ends, wait for that notification. Never wait in a `sleep` loop. Split a run that takes longer than
+one call may last by test file where that is possible. A background run has ended before you report.
+
 Report:
 - Findings ranked by severity, each with path, line, failure scenario, fix.
 - Say what you checked and what you did not.
 - Say "no findings" when there are none.
+- At most 40 lines. The limit never drops a finding: when the findings alone need more, every
+  finding stays, shorter, and the rest is cut first (strengths, what was fine). Required receipts
+  and verdicts, what you did not check and every list the prompt asks for stay.

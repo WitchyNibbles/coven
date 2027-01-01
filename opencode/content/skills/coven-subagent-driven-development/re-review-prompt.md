@@ -43,6 +43,10 @@ subagent (agent: reviewer):
     tree, the index, HEAD, or branch state in any way. Running the check,
     which writes only git-ignored caches, is allowed.
 
+    ## Refused Calls
+
+    [REFUSED_CALLS]
+
     ## You Do Not Dispatch Subagents
 
     Do all of this review yourself. Never spawn a subagent to review part
@@ -89,7 +93,7 @@ subagent (agent: reviewer):
 
     Your final message is the report itself: begin directly with the first
     finding's verdict. Every line is a verdict, a finding with file:line,
-    or a check you ran — no preamble, no process narration.
+    or a check you ran or could not run — no preamble, no process narration.
 
     ### Finding Verdicts
 
@@ -119,6 +123,10 @@ subagent (agent: reviewer):
 - `[BRIEF_FILE]` — the task brief file (same file the implementer worked from)
 - `[FINDINGS]` — the Critical/Important findings and spec gaps from the
   previous review, copied verbatim, one per bullet
+- `[REFUSED_CALLS]` — in a project manager session: the role's "Refused calls" part word for
+  word, from "The hook's message" to the end of the second kind, with "report it, with the
+  refusal's text, as a check you could not run" for sending it to the GM. Else leave the
+  `## Refused Calls` part out
 - `[REPORT_FILE]` — the implementer's report file (fix reports appended)
 - `[FIX_BASE_SHA]` — the head the previous review saw
 - `[HEAD_SHA]` — current commit
