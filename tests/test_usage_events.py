@@ -3,11 +3,14 @@
 Every transcript is made up, for an invented shop, and built under `tmp_path`. The commands in it are
 text: nothing here runs them."""
 
+import errno
 import io
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
@@ -28,6 +31,7 @@ TURNED_DOWN = (
     "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was"
     " a file edit, the new_string was NOT written to the file)."
 )
+NOT_FOUND = "usage_events: projects folder not found, so no transcript was read\n"
 CHILD_TIMEOUT = 60.0
 
 type Says = Callable[[str], str]
@@ -824,22 +828,94 @@ def test_a_missing_folder_is_an_error_that_does_not_name_it(
 ) -> None:
     assert exporter.main(["--projects", str(tmp_path / "private-name")]) == 2
 
-    out, err = capsys.readouterr()
-    assert out == ""
-    assert err == "usage_events: projects folder not found, so no transcript was read\n"
+    assert capsys.readouterr() == ("", NOT_FOUND)
 
 
 def test_a_transcript_that_cannot_be_read_is_told_and_the_rest_is_read(
     exporter: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    (tmp_path / "-shop" / "private-name.jsonl").mkdir(parents=True)
     write_lines(tmp_path / "-shop" / "s.jsonl", *ran(at(0), "m1", bash("ls")))
+    (tmp_path / "-shop" / "private-name.jsonl").symlink_to(tmp_path / "private-gone")
 
     assert exporter.main(["--projects", str(tmp_path)]) == 0
 
     out, err = capsys.readouterr()
     assert len(out.splitlines()) == 1
     assert err == "usage_events: a transcript could not be read to its end\n"
+
+
+@contextmanager
+def locked(folder: Path) -> Iterator[None]:
+    folder.chmod(0)
+    try:
+        yield
+    finally:
+        folder.chmod(0o700)
+
+
+NOT_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root may enter every folder")
+
+
+@NOT_ROOT
+def test_a_projects_folder_behind_a_locked_one_is_not_found(
+    exporter: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    projects = tmp_path / "private-parent" / "projects"
+    projects.mkdir(parents=True)
+
+    with locked(projects.parent):
+        code = exporter.main(["--projects", str(projects)])
+
+    assert code == 2
+    assert capsys.readouterr() == ("", NOT_FOUND)
+
+
+def test_a_python_that_raises_for_a_locked_folder_gives_the_same_answer(
+    exporter: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Before Python 3.14 `is_dir` raises there; later it says False.
+    def is_dir(path: Path) -> bool:
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+
+    assert exporter.main(["--projects", str(tmp_path)]) == 2
+    assert capsys.readouterr() == ("", NOT_FOUND)
+
+
+@NOT_ROOT
+def test_a_folder_that_cannot_be_read_is_told_and_the_rest_is_read(
+    exporter: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_lines(tmp_path / "-shop" / "s.jsonl", *ran(at(0), "m1", bash("ls")))
+    write_lines(tmp_path / "-private" / "s.jsonl", *ran(at(0), "m2", bash("ls")))
+
+    with locked(tmp_path / "-private"):
+        assert exporter.main(["--projects", str(tmp_path)]) == 0
+
+    out, err = capsys.readouterr()
+    assert len(out.splitlines()) == 1
+    assert err == "usage_events: a folder could not be read\n"
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="only Linux has a full device")
+def test_output_that_cannot_be_written_is_one_line(tmp_path: Path) -> None:
+    write_lines(tmp_path / "-shop" / "s.jsonl", *ran(at(0), "m1", bash("ls")))
+
+    with open("/dev/full", "wb") as full:
+        done = subprocess.run(
+            [sys.executable, str(SCRIPT), "--projects", str(tmp_path)],
+            stdin=subprocess.DEVNULL,
+            stdout=full,
+            stderr=subprocess.PIPE,
+            timeout=CHILD_TIMEOUT,
+            check=False,
+        )
+
+    assert (done.returncode, done.stderr) == (1, b"usage_events: the events cannot be written\n")
 
 
 def test_a_reader_that_stops_early_gets_no_traceback(tmp_path: Path) -> None:

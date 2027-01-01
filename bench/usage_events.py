@@ -134,6 +134,11 @@ class _Call:
     has_result: bool = False
 
 
+def _tell(what: str) -> None:
+    """One fixed line on standard error: no name, no path and not the system's own text."""
+    print(f"usage_events: {what}", file=sys.stderr)
+
+
 def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
@@ -225,7 +230,7 @@ def _records(path: Path) -> Iterator[dict[str, object]]:
                 if record is not None:
                     yield record
     except OSError:
-        print("usage_events: a transcript could not be read to its end", file=sys.stderr)
+        _tell("a transcript could not be read to its end")
 
 
 def _calls(path: Path) -> list[_Call]:
@@ -267,6 +272,13 @@ def _project_and_session(path: Path, projects: Path) -> tuple[str, str]:
     return project, name
 
 
+def _transcripts(projects: Path) -> Iterator[Path]:
+    """Every transcript. `rglob` would pass over a locked folder without a word."""
+    walk = os.walk(projects, onerror=lambda _error: _tell("a folder could not be read"))
+    for folder, _folders, names in walk:
+        yield from (Path(folder, name) for name in names if name.endswith(".jsonl"))
+
+
 def _first_time(path: Path) -> datetime:
     """When the transcript began; the end of time when it does not say."""
     try:
@@ -287,7 +299,7 @@ def events(projects: Path) -> Iterator[dict[str, object]]:
     A resumed session copies its history, and a copied call keeps its id. The store leaves a copy
     with the session it met first, which the order makes the original one.
     """
-    started = {path: _first_time(path) for path in projects.rglob("*.jsonl")}
+    started = {path: _first_time(path) for path in _transcripts(projects)}
     for path in sorted(started, key=lambda path: (started[path], str(path))):
         project, session = _project_and_session(path, projects)
         for call in _calls(path):
@@ -312,23 +324,36 @@ def events(projects: Path) -> Iterator[dict[str, object]]:
             }
 
 
+def _found(given: Path | None) -> Path | None:
+    """The projects folder, or None when there is none that can be looked at."""
+    try:
+        projects = given or default_projects()
+        return projects if projects.is_dir() else None
+    # Before Python 3.14 `is_dir` raises for a folder behind a locked one; the second is of a user
+    # without a home.
+    except (OSError, RuntimeError):
+        return None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="usage_events", description="Print the tool calls of the transcripts as events."
     )
     parser.add_argument("--projects", type=Path, help="transcripts folder")
-    projects = parser.parse_args(argv).projects or default_projects()
-    if not projects.is_dir():
-        print("usage_events: projects folder not found, so no transcript was read", file=sys.stderr)
+    projects = _found(parser.parse_args(argv).projects)
+    if projects is None:
+        _tell("projects folder not found, so no transcript was read")
         return 2
     try:
         for event in events(projects):
             print(json.dumps(event))
         sys.stdout.flush()
-    except BrokenPipeError:
-        # The reader has stopped (`| head`). What is still in the buffer has to go somewhere, or
-        # Python tries again at its exit and prints a traceback.
+    except OSError as error:  # of the output: `events` meets its own
+        # What is still in the buffer has to go somewhere, or Python tries again at its exit and
+        # prints a traceback.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        if not isinstance(error, BrokenPipeError):  # that is a reader that stopped (`| head`)
+            _tell("the events cannot be written")
         return 1
     return 0
 
