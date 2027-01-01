@@ -557,6 +557,13 @@ def test_a_pm_session_may_not_write_in_the_shell(judge: Run, command: str) -> No
 
 
 @pytest.mark.usefixtures("store")
+def test_a_pm_session_reads_the_store_in_the_shell_and_writes_nothing_with_it(judge: Run) -> None:
+    read = "cat ~/coven-memory/user/x.md"
+    assert_allowed(judge("Bash", "pm", command=read))
+    assert_refused(judge("Bash", "pm", command=f"{read} > /tmp/x"), RESTRICTED)
+
+
+@pytest.mark.usefixtures("store")
 def test_a_program_may_not_write_a_codex_home_of_another_name(judge: Run, home: Path) -> None:
     (home / "cx-home").mkdir()
     env = {"CODEX_HOME": str(home / "cx-home")}

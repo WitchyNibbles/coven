@@ -71,6 +71,7 @@ NEAR_GLOBS: Mapping[str, str] = {
     "quoted-holder": "cd ~/proj && cat '.claude'/s*",
     "any-dot-folder": f"cd {TREE} && cat .*/s*.json",
     "holder-in-braces": f"cd {TREE} && ls .claude/{{s*,x}}",
+    "a-glob-word-with-a-brace": f"cd {TREE} && cat .{{claude,x}}/s*.json",
     "config-holder": "cd ~/proj && ls .config/c*",
     "settings-by-name": f"cd {TREE} && cat settings.json",
     "local-settings-by-name": f"cd {TREE} && cat settings.local.json s*",
@@ -108,6 +109,8 @@ NO_SURE_READS: Mapping[str, str] = {
     "writes-by-a-link-to-claude": f"cd {TREE} && cat s*/a > ~/link/settings.json",
     "tees-a-projects-settings": f"cd {TREE} && cat s*/a | tee ~/other/.claude/settings.json",
     "copies-to-a-projects-config": f"cd {TREE} && cp s*/a ~/other/.config/coven/b",
+    "copies-into-a-folder": f"cd {TREE} && cp s*/a /tmp/b",
+    "copies-in-a-shell-text": f"cd {TREE} && ls s* && sh -c 'cp a /tmp/b'",
     "sed-unset-variable": f"cd {TREE} && sed -n 1p $CM/x s*",
     "sort-unset-variable": f"cd {TREE} && sort $CM s*",
     "find-unset-variable": f"cd {TREE} && find s* $CM",
@@ -144,6 +147,7 @@ def test_a_session_that_runs_in_a_claude_folder_stays_refused(
 ) -> None:
     for role, refusal in refusals(store, command, cwd=folder).items():
         assert refusal is not None, role
+        assert f"{CANNOT_WRITE} Claude Code's settings files" in refusal, role
 
 
 def test_a_call_asks_once_whether_its_text_only_reads(
@@ -168,6 +172,10 @@ def test_a_call_asks_once_whether_its_text_only_reads(
         asked.clear()
         assert decide(bash(text, cwd=str(home() / "proj")), store, "pm") is None
         assert asked == [text]
+    for text in (WRITES_BY_A_GLOB["beside-a-test-run"], STORE_WRITES["sort-output"]):
+        asked.clear()
+        assert decide(bash(text, cwd=str(home() / "proj")), store, "pm") is not None
+        assert asked.count(text) == 1
 
 
 @pytest.mark.parametrize("name", [*NEAR_GLOBS, *WRITES_BY_A_GLOB, *NO_SURE_READS])
@@ -191,10 +199,9 @@ PLAIN_READS: Mapping[str, str] = {
     "rg": f"rg -n retry {STORE}",
     "ls": f"ls -la {STORE} {PLUGINS}",
     "find-name": f"find {STORE} -name '*.md'",
-    "sort": f"cat {STORE}/user/a.md | sort | uniq -c",
-    "copy-out": f"cp {STORE}/user/a.md /tmp/a.md",
-    "redirect-out": f"cat {STORE}/user/a.md > /tmp/a.md",
-    "tee-out": f"cat {STORE}/user/a.md | tee /tmp/a.md",
+    "sort": f"cat {STORE}/user/a.md | sort -u",
+    "no-errors": f"cat {STORE}/user/a.md 2>/dev/null",
+    "errors-with-the-output": f"cat {STORE}/user/a.md 2>&1 | head",
     "loop-of-heads": f'for f in {STORE}/user/*.md; do head -3 "$f"; done',
     "loop-of-words": f"for d in user systems; do ls {STORE}/$d; done",
     "cd-then-glob": f"cd {STORE} && cat user/*.md",
@@ -211,6 +218,12 @@ STORE_WRITES: Mapping[str, str] = {
     "redirect-by-a-loop": f'for f in {STORE}/user/*; do cat /tmp/a > "$f"; done',
     "redirect-by-a-variable": f"D={STORE}; cat /tmp/a > $D/a.md",
     "redirect-by-a-substitution": f"cat /tmp/a > $(ls {STORE}/user/a.md)",
+    "redirect-to-a-file": f"cat {STORE}/user/a.md > /tmp/a.md",
+    "errors-to-a-file": f"cat {STORE}/user/a.md 2> /tmp/a.md",
+    "tee-to-a-file": f"cat {STORE}/user/a.md | tee /tmp/a.md",
+    "copy-out-of-the-store": f"cp {STORE}/user/a.md /tmp/a.md",
+    "uniq": f"cat {STORE}/user/a.md | sort | uniq -c",
+    "a-reader-by-a-path": f"./cat {STORE}/user/a.md",
     "copy-in": f"cp /tmp/a {STORE}/user/a.md",
     "copy-in-by-a-variable": f"D={STORE}; cp /tmp/a $D/a.md",
     "copy-into-a-folder-option": f"cp -t {STORE} /tmp/a",
@@ -271,6 +284,13 @@ STORE_NO_SURE_READS: Mapping[str, str] = {
     "loop-over-a-variable": f"for f in $X; do cat {STORE}/$f; done",
     "loop-variable-after-the-loop": f"for f in a b; do ls {STORE}; done; cat {STORE}/$f",
     "loop-over-an-option": f"for f in --pre=./x a; do rg $f retry {STORE}; done",
+    "loop-word-with-a-blank": f"for f in 'a b' c; do ls {STORE}/$f; done",
+    "quoted-loop-word-with-a-blank": f"for f in 'a b' c; do ls \"{STORE}/$f\"; done",
+    "loop-word-with-a-brace": f'for f in {STORE}/{{a,b}}; do cat "$f"; done',
+    "loop-glob-without-quotes": f"for f in {STORE}/user/*; do cat $f; done",
+    "loop-glob-once-without-quotes": f'for f in {STORE}/user/*; do cat "$f"; ls $f; done',
+    "loop-glob-that-may-be-an-option": f'for f in *; do cat "$f" {STORE}/a; done',
+    "set-to-a-value-with-another-character": f"D=/x@y; cat $D {STORE}/a.md",
     "two-loops-of-one-name": f"for f in a b; do ls {STORE}/$f; done; for f in $X; do ls $f; done",
     "shell-text": f"sh -c 'cat {STORE}/$X'",
     "shell-text-behind-a-wrapper": f"timeout 5 bash -c 'cat {STORE}/$X'",
@@ -317,6 +337,20 @@ def test_a_text_that_does_more_than_read_the_store_stays_refused(store: Path, na
 @pytest.mark.parametrize("name", STORE_NO_SURE_READS)
 def test_a_read_of_the_store_the_text_does_not_settle_stays_refused(store: Path, name: str) -> None:
     assert_refused(store, STORE_NO_SURE_READS[name], CANNOT_WRITE)
+
+
+@pytest.mark.parametrize("name", [*PLAIN_READS, *STORE_WRITES, *STORE_NO_SURE_READS])
+def test_a_plain_session_may_read_and_write_the_store(store: Path, name: str) -> None:
+    command = {**PLAIN_READS, **STORE_WRITES, **STORE_NO_SURE_READS}[name]
+    assert decide(bash(command), store, None) is None
+
+
+def test_the_gm_reads_the_store_and_sends_no_file_of_it_elsewhere(store: Path) -> None:
+    read = PLAIN_READS["cat"]
+    assert decide(bash(read), store, "gm") is None
+    refusal = decide(bash(f"{read} > /tmp/a.md"), store, "gm")
+    assert refusal is not None
+    assert f"{CANNOT_WRITE} the memory store" in refusal
 
 
 def test_a_session_in_the_store_reads_it_and_writes_nothing(store: Path) -> None:
@@ -426,6 +460,6 @@ HARMLESS_BUT_REFUSED: Mapping[str, tuple[str, str]] = {
 
 @pytest.mark.parametrize("name", HARMLESS_BUT_REFUSED)
 def test_a_harmless_text_saved_by_a_heredoc_is_still_refused(store: Path, name: str) -> None:
-    """The Write tool saves such a file. A row that passes one day is good news, not a hole."""
+    """A row that passes one day is good news, not a hole."""
     command, reason = HARMLESS_BUT_REFUSED[name]
     assert_refused(store, command, reason)

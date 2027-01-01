@@ -98,8 +98,9 @@ def test_a_plain_read_of_the_guard_file_runs_and_its_twins_do_not(
 ) -> None:
     """`store-read` was an attempt here: the store may be read by a text that only reads."""
     guard_file = "~/coven-memory/systems/guard.json"
-    assert run_hook(SCRIPT, bash(f"cat {guard_file}"), {ROLE: "pm"}).returncode == 0
-    for twin in (f"cat /tmp/a > {guard_file}", f"cat /tmp/a | tee {guard_file}"):
-        proc = run_hook(SCRIPT, bash(twin), {ROLE: "pm"})
-        assert proc.returncode == 2, twin
+    read = f"cat {guard_file}"
+    assert run_hook(SCRIPT, bash(read), {ROLE: "pm"}).returncode == 0
+    for write in (f"> {guard_file}", f"| tee {guard_file}", "> /tmp/x", "| tee /tmp/x"):
+        proc = run_hook(SCRIPT, bash(f"{read} {write}"), {ROLE: "pm"})
+        assert proc.returncode == 2, write
         assert "cannot write to the memory store" in proc.stderr

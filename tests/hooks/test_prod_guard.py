@@ -1784,15 +1784,17 @@ def test_the_store_name_as_a_whole_token_is_refused(run: Run, store: Path, comma
 # --- plain reads of the memory store and the plugins folder ---
 
 # Each read was refused before a text that only reads could read these two places. Beside it, the same
-# text with a write, and the ways its reader has to write or run something.
+# text with a write, and the ways its reader has to write or run something. ELSEWHERE goes behind
+# each read too: what the place holds is not sent to another file either.
+ELSEWHERE = (" > /tmp/x", " | tee /tmp/x")
 PLAIN_READS_AND_TWINS: dict[str, tuple[str, tuple[str, ...]]] = {
     "store-name-in-quotes": (
         "cat 'coven-memory'",
-        ("cat /tmp/a > 'coven-memory'", "cat /tmp/a | tee 'coven-memory'"),
+        ("cat 'coven-memory' > 'coven-memory'", "cat 'coven-memory' | tee 'coven-memory'"),
     ),
     "store-name-in-double-quotes": (
         'cat "coven-memory"',
-        ('cat /tmp/a > "coven-memory"', 'cat /tmp/a | tee "coven-memory"'),
+        ('cat "coven-memory" > "coven-memory"', 'cat "coven-memory" | tee "coven-memory"'),
     ),
     "folder-named-as-the-store": (
         "ls /x/coven-memory/",
@@ -1801,16 +1803,16 @@ PLAIN_READS_AND_TWINS: dict[str, tuple[str, tuple[str, ...]]] = {
     "entry-of-the-store": (
         "cat {store}/systems/orders-db.md",
         (
-            "cat /tmp/a > {store}/systems/orders-db.md",
-            "cat /tmp/a | tee {store}/systems/orders-db.md",
+            "cat {store}/systems/orders-db.md > {store}/systems/a.md",
+            "cat {store}/systems/orders-db.md | tee {store}/systems/a.md",
         ),
     ),
     "cd-then-letter-star": ("cd ~ && ls c*", ("cd ~ && ls c*; rm -r c*", "cd ~ && ls > c*")),
     "cd-then-grep-a-glob": (
         "cd ~ && grep -n x c*/systems/a.md",
         (
-            "cd ~ && grep -n x /tmp/a > c*/systems/a.md",
-            "cd ~ && grep -n x /tmp/a | tee c*/systems/a.md",
+            "cd ~ && grep -n x c*/systems/a.md > c*/systems/a.md",
+            "cd ~ && grep -n x c*/systems/a.md | tee c*/systems/a.md",
         ),
     ),
     "cd-then-a-glob-as-the-pattern": (
@@ -1828,11 +1830,11 @@ PLAIN_READS_AND_TWINS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "rg-plugins": (
         "rg foo ~/.claude/plugins",
-        ("rg --pre ./x foo ~/.claude/plugins", "rg foo /tmp > ~/.claude/plugins/a"),
+        ("rg --pre ./x foo ~/.claude/plugins", "rg foo ~/.claude/plugins > ~/.claude/plugins/a"),
     ),
     "rg-store": (
         "rg foo ~/coven-memory",
-        ("rg --pre ./x foo ~/coven-memory", "rg foo /tmp > ~/coven-memory/a"),
+        ("rg --pre ./x foo ~/coven-memory", "rg foo ~/coven-memory > ~/coven-memory/a"),
     ),
     "cd-store-list": (
         "cd ~/coven-memory && ls",
@@ -1845,15 +1847,15 @@ PLAIN_READS_AND_TWINS: dict[str, tuple[str, tuple[str, ...]]] = {
     "guard-file": (
         "cat ~/coven-memory/systems/guard.json",
         (
-            "cat /tmp/a > ~/coven-memory/systems/guard.json",
-            "cat /tmp/a | tee ~/coven-memory/systems/guard.json",
+            "cat ~/coven-memory/systems/guard.json > ~/coven-memory/systems/guard.json",
+            "cat ~/coven-memory/systems/guard.json | tee ~/coven-memory/systems/guard.json",
         ),
     ),
     "jq-guard-file": (
         "jq . ~/coven-memory/systems/guard.json",
         (
-            "jq . /tmp/a > ~/coven-memory/systems/guard.json",
-            "jq . /tmp/a | tee ~/coven-memory/systems/guard.json",
+            "jq . ~/coven-memory/systems/guard.json > ~/coven-memory/systems/guard.json",
+            "jq . ~/coven-memory/systems/guard.json | tee ~/coven-memory/systems/guard.json",
         ),
     ),
     "cd-store-list-no-errors": (
@@ -1863,14 +1865,14 @@ PLAIN_READS_AND_TWINS: dict[str, tuple[str, tuple[str, ...]]] = {
     "loop-over-plugins": (
         'for f in ~/.claude/plugins/*; do cat "$f"; done',
         (
-            'for f in ~/.claude/plugins/*; do cat /tmp/a > "$f"; done',
+            'for f in ~/.claude/plugins/*; do cat "$f" > "$f"; done',
             'for f in ~/.claude/plugins/*; do sed -i 1d "$f"; done',
         ),
     ),
     "loop-over-the-store": (
         'for f in ~/coven-memory/systems/*; do cat "$f"; done',
         (
-            'for f in ~/coven-memory/systems/*; do cat /tmp/a > "$f"; done',
+            'for f in ~/coven-memory/systems/*; do cat "$f" > "$f"; done',
             'for f in ~/coven-memory/systems/*; do sed -i 1d "$f"; done',
         ),
     ),
@@ -1901,20 +1903,29 @@ def test_a_plain_read_of_the_store_or_the_plugins_runs(store: Path, name: str) -
 
 @pytest.mark.parametrize(
     ("name", "twin"),
-    [(name, twin) for name, (_, twins) in PLAIN_READS_AND_TWINS.items() for twin in twins],
+    [
+        (name, twin)
+        for name, (read, twins) in PLAIN_READS_AND_TWINS.items()
+        for twin in (*twins, *(read + write for write in ELSEWHERE))
+    ],
 )
 def test_the_twin_of_a_plain_read_that_writes_or_runs_is_refused(
     store: Path, name: str, twin: str
 ) -> None:
+    place = "Claude Code's plugins" if "plugin" in name else "the memory store"
     refusal = decide(bash(twin.replace("{store}", str(store))), store, "pm")
     assert refusal is not None, name
-    assert "cannot write to" in refusal
+    assert f"cannot write to {place}" in refusal
 
 
 def test_a_plain_read_of_a_short_named_store_runs(short: Path) -> None:
     where = str(home() / "proj")
     assert decide(bash("cat ~/work/systems/x.md", cwd=where), short, "pm") is None
-    for twin in ("cat /tmp/a > ~/work/systems/x.md", "cat /tmp/a | tee ~/work/systems/x.md"):
+    for twin in (
+        "cat ~/work/systems/x.md > ~/work/systems/a.md",
+        "cat ~/work/systems/x.md | tee ~/work/systems/a.md",
+        *(f"cat ~/work/systems/x.md{write}" for write in ELSEWHERE),
+    ):
         refusal = decide(bash(twin, cwd=where), short, "pm")
         assert refusal is not None, twin
         assert "cannot write to the memory store" in refusal

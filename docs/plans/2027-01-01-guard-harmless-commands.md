@@ -26,9 +26,10 @@ Files: `hooks/prod_guard.py`, `tests/hooks/guard_corpus.py` or the file beside i
   flags of `_claude_folder_zone` (`readers`, `copy_reads`, `cd_reads`, `loop_reads`, `shell_reads`) and
   `writes_inside`, and that is used for one question only: does the whole text only read. A yes lets
   the text pass for that zone. The store's own flags stay as they are.
-  Pass: `cat`, `sed -n`, `grep -rn ... | head`, `rg`, `ls`, `find -name`, a copy out of the store, a
-  redirect to `/tmp`, a loop of `head`, a glob after a `cd` that reaches the store.
-  Refused: each write, move, link and delete; `sed -i` and sed's `w`; `tee`; `find` with an action;
+  Pass: `cat`, `sed -n`, `grep -rn ... | head`, `rg`, `ls`, `find -name`, a redirect to
+  `/dev/null`, a loop of `head`, a glob after a `cd` that reaches the store.
+  Refused: each write, move, link and delete; a redirect to any other file; `cp`, `tee` and `uniq`; a loop
+  word with a blank, a quote or a brace; `sed -i` and sed's `w`; `find` with an action;
   `xargs rm`; `sort -o`; a script in the store; a file of the store handed to a shell, in one step or
   two; git in the store; a read beside a test run; `tar` with `--remove-files` or `TAR_OPTIONS`;
   `rsync --remove-source-files`; `rg --pre`; an interpreter that opens a store file.
@@ -37,7 +38,7 @@ Files: `hooks/prod_guard.py`, `tests/hooks/guard_corpus.py` or the file beside i
   reads, `_cds_clear` holds and no part of the glob word can name the holder.
   Pass: a recursive grep over `src/coven/**/*.py`; `ls s*` after a `cd` to a worktree below `.claude`.
   Refused: the same `ls s*` in `.claude` itself, `cat .c*/s*.json`, `cat .claude/s*.json`, the files by
-  name, any write by a glob.
+  name, a glob word with a brace, a `cp` or a `sh -c` in the text, any write by a glob.
 - [ ] Rule 4. A quoted search pattern of `grep` or `rg` is set aside also when the other commands of the line
   are `git ls-files` or a `find` whose every word is on a list of tests (`-name`, `-iname`, `-path`,
   `-type`, `-maxdepth`, `-mindepth`, `-not`, `-o`, parentheses, `-print`, `-newer`, `-size`, `-mtime`).

@@ -25,13 +25,19 @@ existing refusal case changes its answer.
 
 Claude Code's user folder has this rule already: `_only_reads_text` says whether every command of a
 Bash text only reads, and refuses a read that feeds a file later code runs. The store and the plugins
-folder get the same test, with two conditions more.
+folder get the same test, with three conditions more.
 
 - The whole text must only read. One other command on the line, a test run too, and it is refused.
 - Every word a reader gets stands in the text or is surely set by it: by a plain assignment before
-  everything else, or as the variable of a loop over words that stand in the text. In doubt it is
+  everything else, or as the variable of a loop over words that stand in the text. Such a value or
+  loop word is letters, digits and `._/~-` from end to end and starts with no dash. A loop word may
+  hold a glob too, where every mention of the variable is inside double quotes. In doubt it is
   refused, and a heredoc with no command is no read.
-- The text writes no file whose path is named like the store or the plugins folder, wherever it is.
+- The text opens no file for writing: a redirect goes to `/dev/null` or to another descriptor.
+- It runs only programs of a list of its own (PLAIN_READERS), by their plain names. None of them takes
+  an output file as an operand or makes a path, so `cp`, `tee` and `uniq` are not on it. A copy out of
+  the store is refused as today. What main lets a session do with the plugins folder stays.
+- The Codex gate asks the same function, so a Codex session gets the same passes.
 - The store does not get `writes_only`. That flag also lets a session run what the folder holds.
 - Not git in the store: `git status` writes the index, and `git log --output=` writes a file.
 - The question is asked once for a call and its answer kept, because the guard has a time limit.
@@ -43,7 +49,10 @@ text only reads, and both of these hold:
 
 - every `cd` goes to a literal folder that cannot hold the zone (`_cds_clear`). A folder with the name
   of the zone's own holder (`.claude`, `coven`) is not clear, wherever it is;
-- no part of the glob word can itself name the holder: `.claude/s*.json` and `.c*/s*.json` still count.
+- no part of the glob word can itself name the holder: `.claude/s*.json` and `.c*/s*.json` still count,
+  and so does every glob word with a brace in it.
+
+A text with a `cp` or a `sh -c` does not count as one that only reads here.
 
 A text that names these files is refused as today, reads included: the Read tool covers them.
 
