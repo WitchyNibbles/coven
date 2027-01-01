@@ -460,7 +460,8 @@ def test_a_part_in_which_no_test_passes_or_fails_ran_none(
     mark, body = marked
     here, other = name_in(check_parts, 1), name_in(check_parts, 2)
     (py_project / "tests/test_core.py").write_text(
-        f"import pytest\n\n\n@pytest.mark.{mark}\ndef {here}():\n    {body}\n\n\n"
+        "import pytest\n\n\n"
+        f"@pytest.mark.{mark}\ndef {here}():\n    {body}\n\n\n"
         f"def {other}():\n    pass\n"
     )
     commit_all(py_project)
