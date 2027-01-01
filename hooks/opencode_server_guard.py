@@ -1254,10 +1254,12 @@ def _runs_stdin_as_shell(argv: Argv) -> bool:
     ls`, `A=1 doas -n ls`), or the walk leaves no command and a wrapper it walked past (`sudo -s`,
     `doas -s`, `parallel`) is one that reads its input as shell. The last rule is broader where
     this walk reads an option the shared test does not (`sudo -u x runuser -c ls`), so it stays.
-    With a command left that none reads, that command is what the line runs."""
-    if _RUNS_STDIN_AS_COMMANDS(argv.words) or _RUNS_STDIN_AS_COMMANDS(
-        _UNWRAPPED(argv.words).command
-    ):
+    With a command left that none reads, that command is what the line runs, unless env or sudo may
+    take it for a variable: then any word after it may be the program."""
+    under = _UNWRAPPED(argv.words)
+    if _RUNS_STDIN_AS_COMMANDS(argv.words) or _RUNS_STDIN_AS_COMMANDS(under.command):
+        return True
+    if under.unsure and any(_base(word) in SHELL_READERS for word in under.command):
         return True
     return not argv.command and any(_base(word) in SHELL_READERS for word in argv.prefix)
 

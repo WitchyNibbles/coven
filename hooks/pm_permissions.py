@@ -2834,6 +2834,8 @@ def _segment_is_guarded(words: Sequence[str], depth: int = 0) -> bool:
     name = os.path.basename(command[0])
     if not inner.followed:
         return _holds_a_guarded_word(command)
+    if inner.unsure and _holds_a_guarded_word(command):
+        return True  # read as the program too: a path in it may end in git
     if name == "gh":
         return True
     if name == "git":
@@ -2857,7 +2859,7 @@ def _receiver(words: Sequence[str]) -> str:
     for none or a compound command, UNKNOWN_COMMAND when it expands, a wrapper stops the reading,
     or a wrapper under xargs takes its command from stdin."""
     inner = _unwrapped(words)
-    if not inner.followed:
+    if not inner.followed or inner.unsure:
         return UNKNOWN_COMMAND
     if not inner.command:
         return UNKNOWN_COMMAND if inner.stdin_words else NO_COMMAND
