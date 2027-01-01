@@ -1,4 +1,4 @@
-<!-- opencode override of instructions/routing.md sha256:119028407b2d7bb67a759657c65092bceb28727648eea040acd4e0938a3677f9 -->
+<!-- opencode override of instructions/routing.md sha256:ef63fda1261657631ce01f9251e9811b096bdee3423f0f40942419fa830bfca5 -->
 # coven routing
 
 Project config is off in this profile: at the start of work in a repo, read its `AGENTS.md` and
@@ -40,10 +40,11 @@ The PM's own choice is only for a small, low-risk task, never for a production s
 security, saved data or a task that asks for the full pipeline. It keeps one independent review, and
 `DONE` names it.
 
-Such a task loads `coven-adaptive-development` instead of `coven-subagent-driven-development`. It
-also replaces the hand-off at the end of `superpowers-writing-plans`; the ban in step 5 on the
-superpowers skills still holds. A small, clear task on this route needs no plan file, but still uses
-that skill. With neither the mark nor that choice, never load `coven-adaptive-development`.
+A task on this route loads `coven-adaptive-development` instead of
+`coven-subagent-driven-development`. It also replaces the hand-off at the end of
+`superpowers-writing-plans`; the ban in step 5 on the superpowers skills still holds. A small, clear
+task on this route needs no plan file, but still uses that skill. With neither the mark nor that
+choice, never load `coven-adaptive-development`.
 
 ## Everything else
 

@@ -117,7 +117,7 @@ def test_the_routing_says_who_puts_a_task_on_the_route_and_what_is_a_mark(
 
 def test_only_a_marked_or_chosen_task_loads_the_adaptive_skill(runtime: Runtime) -> None:
     loads = {
-        runtime.routing: f"Such a task loads {runtime.adaptive} instead of {runtime.sdd}.",
+        runtime.routing: f"A task on this route loads {runtime.adaptive} instead of {runtime.sdd}.",
         runtime.pm: f"For a task on this route, load {runtime.adaptive} instead of {runtime.sdd}; "
         "it decides how the work is done",
     }
