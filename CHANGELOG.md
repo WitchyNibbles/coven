@@ -6,6 +6,13 @@
   files its pull request's run tested: the job ends green and names that run. In any doubt it checks.
   Run `coven project --force` to take the new workflow; it now also reads runs and pull requests.
 
+## 0.5.1 (2027-01-01)
+
+- The production guard reads more of the operands of a command that deletes, copies or moves.
+- A project manager may run the tests in a folder named `codex` again on a plain line. 0.5.0 took the
+  folder for the program.
+- A search of the process list that names a guarded program is no longer refused.
+
 ## 0.5.0 (2027-01-01)
 
 - No session reads Claude Code's `.credentials.json` or Codex's `auth.json` any more, yours

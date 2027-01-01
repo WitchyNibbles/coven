@@ -255,6 +255,191 @@ def test_a_guarded_command_named_as_data_passes_behind_a_word_in_front(
     assert refusal(f"A='x y' {AS_DATA[name]}") is None
 
 
+# Ways to write a folder the guard knows with an operator in the braces of its variable, and commands
+# that change what they are given.
+KNOWN_FOLDERS: dict[str, str] = {
+    "trimmed": "${HOME%/}",
+    "trimmed-below": "${HOME%/}/.config",
+    "trimmed-in-front": "${HOME##x}/.config",
+    "replaced": "${HOME/a/b}",
+    "nested": "${HOME:-${X}}",
+    "nested-below": "${HOME:-${X}}/.config",
+    "nested-config": "${XDG_CONFIG_HOME:-${HOME}/.config}",
+    "nested-config-file": "${XDG_CONFIG_HOME:-${HOME}/.config}/coven/config.json",
+    "nested-trimmed": "${XDG_CONFIG_HOME:-${HOME%/}/.config}",
+    "job-folder": "${CLAUDE_JOB_DIR%/}",
+    "nested-deeper": "${HOME:-${X:-${Y}}}",
+    "blank": "${HOME:-a b}",
+    "blank-replaced": "${HOME/ /b}/.config",
+    "separator": "${HOME%;*}",
+    "quoted": "${HOME%'/'}",
+}
+WRITERS: dict[str, str] = {
+    "remove": 'rm -rf "{}"',
+    "remove-unquoted": "rm -rf {}",
+    "copy": 'cp -r /tmp/a "{}"',
+    "tee": 'tee "{}"',
+}
+QUOTED_FRONTS = ("single-blank", "double-expansion", "redirect-out", "sudo-prompt", "ansi-escaped")
+
+
+@pytest.mark.parametrize("handed", HANDED.values(), ids=HANDED)
+@pytest.mark.parametrize("front", QUOTED_FRONTS)
+def test_a_known_folder_with_an_operator_is_refused_behind_a_quoted_word(
+    refusal: Refusal, front: str, handed: Callable[[str], str]
+) -> None:
+    commands = {
+        f"{writer} {folder}": text.replace("{}", KNOWN_FOLDERS[folder])
+        for writer, text in WRITERS.items()
+        for folder in KNOWN_FOLDERS
+    }
+    alone = {name: refusal(handed(command)) for name, command in commands.items()}
+    # what stands in a substitution is not read for a path the guard cannot pin, with or without a front
+    assert None not in alone.values() or handed is HANDED["substitution"]
+    assert {
+        name: refusal(handed(f"{IN_FRONT[front]} {command}")) for name, command in commands.items()
+    } == alone
+
+
+@pytest.mark.parametrize("front", ["", *(f"{IN_FRONT[name]} " for name in QUOTED_FRONTS)])
+@pytest.mark.parametrize("variable", ["${B%/}", "${HOME%/}", "${!B}", "${B:-${HOME}}"])
+def test_an_operand_behind_a_variable_with_an_operator_is_read(
+    refusal: Refusal, variable: str, front: str
+) -> None:
+    """A reader that splits at braces still finds the home folder behind them."""
+    for command in (f'rm -rf "{variable}" ~', f'cp -r "{variable}" ~/.config'):
+        assert _rule(refusal(front + command)) == "write"
+
+
+# The same forms where they lead to a free place, and in an ordinary build or test command.
+FREE_WITH_AN_OPERATOR: dict[str, str] = {
+    "project": 'rm -rf "${B:-${PROJECT}}/build"',
+    "project-in-words": 'rm -rf "build/${NAME%.*}/out"',
+    "cache": 'cp -r /tmp/a "${XDG_CACHE_HOME:-/srv/cache}/app"',
+    "cache-nested": 'rm -rf "${CACHE:-${TMPDIR}/cache}/app"',
+    "temporary": 'tee "/tmp/out/${NAME##*/}.log"',
+    "temporary-nested": 'rm -rf "/tmp/out/${NAME:-${OTHER}}"',
+    "build-trimmed": 'make "${NAME%.*}"',
+    "build-trimmed-in-front": 'docker build -t "${NAME##*/}" .',
+    "tests-replaced": 'uv run pytest "tests/${NAME/a/b}" -q',
+    "tests-nested": 'uv run pytest "tests/${NAME:-${OTHER}}" -q',
+}
+
+
+@pytest.mark.parametrize("command", FREE_WITH_AN_OPERATOR.values(), ids=FREE_WITH_AN_OPERATOR)
+def test_a_free_place_with_an_operator_passes_behind_a_quoted_word(
+    refusal: Refusal, command: str
+) -> None:
+    fronts = ("", *(IN_FRONT[front] for front in QUOTED_FRONTS))
+    assert [refusal(f"{front} {command}") for front in fronts] == [None] * len(fronts)
+
+
+# A command of each of CHANGES_FILES that changes a protected place, with `{}` for another operand.
+CHANGED_BEHIND: dict[str, str] = {
+    "rm": "rm -rf {} ~",
+    "rmdir": "rmdir {} ~/.config",
+    "unlink": "unlink {} ~/.config",
+    "mv": "mv {} ~",
+    "ln": "ln -sfn {} ~/.config",
+    "chmod": "chmod -R 700 {} ~",
+    "chown": "chown -R me {} ~",
+    "chgrp": "chgrp -R me {} ~",
+    "truncate": "truncate -s 0 {} ~/.config",
+    "shred": "shred {} ~/.config",
+    "tee": "tee {} ~/.config",
+    "cp": "cp -r {} ~",
+    "install": "install {} ~/.config",
+    "rsync": "rsync -a --delete {} ~/.config",
+    "find": "find {} ~ -delete",
+    "tar": "tar -xf {} -C ~",
+    "unzip": "unzip {} -d ~",
+}
+CHANGED_IN_PLACES: dict[str, str] = {
+    "by-name": 'cp -r {} "$HOME/.config"',
+    "by-name-in-braces": 'rm -rf {} "${HOME}"',
+    "config-file": "cp {} ~/.config/coven/config.json",
+    "settings": "cp {} ~/.claude/settings.json",
+    "store": "mv {} ~/coven-memory",
+    "above-home": "rm -rf {} /home ~",
+    "two": "rm -rf {} {} ~",
+    "redirect": "rm -rf {} ~ 2>/dev/null",
+    "redirect-first": "rm -rf 2>/dev/null {} ~",
+    "redirect-copy": "cp -r {} ~ >/tmp/out 2>&1",
+    "after-cd": "cd ~ && rm -rf {} .config",
+    "list": "rm -rf {a,b} {} ~",
+    "group": "{ rm -rf {} ~; }",
+}
+# A variable in braces as an operand, each with the same one without.
+IN_BRACES: dict[str, tuple[str, str]] = {
+    "quoted": ('"${B}"', '"$B"'),
+    "plain": ("${B}", "$B"),
+    "default": ('"${B:-x}"', '"$B"'),
+    "default-plain": ("${B:-x}", "$B"),
+    "default-blank": ('"${B:-x y}"', '"$B"'),
+    "default-nested": ('"${B:-${C:-${D}}}"', '"$B"'),
+    "goes-on": ('"${B}/a"', '"$B/a"'),
+}
+# The same commands with nothing protected among the operands.
+FREE_BEHIND: dict[str, str] = {
+    "remove": "rm -rf {} ./dist",
+    "remove-list": "rm -rf {} build/{a,b}",
+    "remove-in-group": "{ rm -rf {} ./dist; }",
+    "remove-after-cd": "cd {} && rm -rf dist",
+    "copy": "cp -r {} /tmp/out",
+    "copy-from-home": "cp -r ~/a {} /tmp/out",
+    "move": 'mv {} "${A}"',
+    "archive": "tar -czf {} ~",
+    "find": "find {} ~ -name x",
+    "print": "echo {} ~ > out.log",
+}
+
+
+def test_each_program_that_changes_files_has_a_command() -> None:
+    assert set(CHANGED_BEHIND) == pg.CHANGES_FILES
+
+
+@pytest.mark.parametrize("role", sorted({"pm", "implementer", "reviewer"}))
+@pytest.mark.parametrize(("braced", "plain"), IN_BRACES.values(), ids=IN_BRACES)
+def test_the_operands_behind_a_variable_in_braces_are_read(
+    store: Path, braced: str, plain: str, role: str
+) -> None:
+    def verdicts(operand: str) -> dict[str, str | None]:
+        return {
+            name: pg.explain(
+                bash(text.replace("{}", operand), str(home() / "work")),
+                store,
+                role,
+                NOW,
+                use_approvals=False,
+            ).message
+            for name, text in (CHANGED_BEHIND | CHANGED_IN_PLACES).items()
+        }
+
+    expected, found = verdicts(plain), verdicts(braced)
+    # the rule on remote hosts is asked before the one on places, and refuses rsync for the variable
+    assert expected.pop("rsync")
+    assert found.pop("rsync")
+    assert None not in expected.values()
+    assert found == expected
+
+
+@pytest.mark.parametrize(("braced", "plain"), IN_BRACES.values(), ids=IN_BRACES)
+def test_a_command_on_free_places_passes_with_a_variable_in_braces(
+    refusal: Refusal, braced: str, plain: str
+) -> None:
+    for operand in (braced, plain):
+        refused = {name: refusal(text.replace("{}", operand)) for name, text in FREE_BEHIND.items()}
+        assert refused == dict.fromkeys(FREE_BEHIND)
+
+
+@pytest.mark.parametrize("command", ["${X}rm -rf ~", "${X} rm -rf ~", "echo ${X:-$(rm -rf ~)}"])
+def test_a_command_behind_or_in_a_variable_in_braces_is_read(
+    refusal: Refusal, command: str
+) -> None:
+    """The variable may be empty, and its default may run a command."""
+    assert _rule(refusal(command)) == "write"
+
+
 # A write whose place hangs on which words are operands, with `{}` where a redirect may stand.
 PLACED: dict[str, str] = {
     "copy": "cp -r /tmp/a ~ {}",
