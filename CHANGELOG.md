@@ -38,6 +38,8 @@
   that the message shows may be taken, once.
 - The production guard knows more of the actions by which `find` deletes or writes a file, and the push
   check judges more of the options of the `gh` commands it approves.
+- The production guard judges a few more writes, and a refusal for a folder that it cannot tell says
+  better how to write the command.
 
 ## 0.5.1 (2027-01-01)
 
