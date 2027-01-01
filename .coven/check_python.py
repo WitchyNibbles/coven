@@ -668,7 +668,7 @@ XDIST = "pytest-xdist"
 XDIST_MISSING = re.compile(r"(?:unrecognized arguments|no such option): -n\b")
 PYTEST_NOTHING_COLLECTED = 5
 # What the summary of a run can hold when no test passed and none failed.
-NONE_PASSED = re.compile(r"\b\d+ (?:skipped|xfailed)\b")
+NONE_PASSED = re.compile(r"\b\d+ (?:skipped|xfailed|xpassed)\b")
 
 
 def _show_failed_tests(output: str) -> None:

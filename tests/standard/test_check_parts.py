@@ -13,6 +13,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from _pytest.terminal import KNOWN_TYPES
 from support import (
     CHECK,
     CHECK_MODULES,
@@ -450,10 +451,22 @@ def test_a_failing_test_fails_its_part_and_leaves_no_record(run_check, check_par
     assert run_check(many, "part", "1/2", "--out", str(tmp_path / "good")).returncode == 0
 
 
-def test_a_part_whose_tests_all_skip_ran_none(run_check, py_project, check_parts, tmp_path):
+@pytest.mark.parametrize(
+    ("mark", "body"),
+    [
+        ('skip(reason="no")', "pass"),
+        ("xfail", "raise ValueError"),
+        ("xfail(strict=False)", "pass"),
+    ],
+    ids=["skipped", "xfailed", "xpassed"],
+)
+def test_a_part_in_which_no_test_passes_or_fails_ran_none(
+    run_check, py_project, check_parts, tmp_path, mark, body
+):
     here, other = name_in(check_parts, 1), name_in(check_parts, 2)
     (py_project / "tests/test_core.py").write_text(
-        f'import pytest\n\n\ndef {here}():\n    pytest.skip("no")\n\n\ndef {other}():\n    pass\n'
+        f"import pytest\n\n\n@pytest.mark.{mark}\ndef {here}():\n    {body}\n\n\n"
+        f"def {other}():\n    pass\n"
     )
     commit_all(py_project)
     out = run_check(py_project, "part", "1/2", "--out", str(tmp_path / "out"))
@@ -461,6 +474,33 @@ def test_a_part_whose_tests_all_skip_ran_none(run_check, py_project, check_parts
     assert "tests: part 1/2 ran no test" in out.stdout
     assert " tests=0 of=2 " in receipt(out)
     assert list((tmp_path / "out").iterdir()) == []
+
+
+# Each word pytest's summary can count, and what a part with only that word ran: None is a failure.
+ONLY = {
+    "passed": 2,
+    "skipped": 0,
+    "xfailed": 0,
+    "xpassed": 0,
+    "failed": None,
+    "error": None,
+    # These come next to the word of a test, or say that none ran.
+    "deselected": None,
+    "warnings": None,
+    "subtests passed": None,
+    "subtests failed": None,
+    "subtests skipped": None,
+}
+
+
+def test_every_word_of_pytests_summary_has_a_meaning_here():
+    assert set(KNOWN_TYPES) == set(ONLY)
+
+
+@pytest.mark.parametrize(("word", "passed"), ONLY.items())
+def test_what_a_part_with_one_kind_of_result_ran(check_parts, check_python, word, passed):
+    found = check_parts.Collected(total=5, digest="", kept=2)
+    assert check_python.part_passed(0, f"2 {word} in 0.01s", found) == passed
 
 
 def test_a_part_that_keeps_no_test_at_all_fails(run_check, check_parts, py_project, tmp_path):
