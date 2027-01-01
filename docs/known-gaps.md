@@ -97,8 +97,8 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
     own config names.
 
   Some harmless commands are still refused to a PM:
-  - a repo script that gets the output of a git command as an argument or a file, and a loop that runs
-    a script on the files git lists: run the git command first, and give the script plain words;
+  - some forms of a repo script that gets the output of a git command, and of a loop that runs a script
+    on the files git lists: run the git command first, and give the script plain words;
   - a quote in `git branch` or `gh run list`, and in any command that changes something, but for the
     title of `gh pr create`. A quoted `--format` and any `--jq` may hold only what the hook has on its
     list;
@@ -302,8 +302,8 @@ runs with.
     coven command that changes the store, a protected folder or a glob (a comment mark counts as one):
     write the file with the Write tool and run it in its own Bash call;
   - the name of a transfer program as text in a heredoc whose delimiter is not quoted: quote it;
-  - a test run started through a variable when a test path names `codex` or `claude`: write the program
-    out;
+  - some test runs started through a variable when a test path names `codex` or `claude`: write the
+    program out;
   - a copy into `.` after a `cd` to a variable: write the folder out.
 - More false positives for the user folder, kept on purpose since they fail closed:
   - an MCP tool's repo-relative path that names `.claude` (github's `path=".claude/CLAUDE.md"`,
