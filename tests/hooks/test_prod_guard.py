@@ -184,7 +184,8 @@ def fresh(tmp_path: Path) -> Path:
 @pytest.fixture
 def run(run_hook: Run) -> Run:
     """`run(payload, role=None, args=(), env=None)`: the guard's answer, judged in this process. What
-    the process itself decides is run as one: arguments, a PATH, a text that may not be JSON."""
+    the process itself decides is run as one: arguments, a PATH, a text that may not be JSON. An
+    answer given in this process has the longer time limits of `patient_guard`, not the shipped ones."""
 
     def runner(
         payload: object,
