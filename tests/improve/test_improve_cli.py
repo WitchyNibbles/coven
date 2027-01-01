@@ -176,7 +176,6 @@ def test_the_text_shows_the_numbers_and_what_a_time_holds(coven: Coven) -> None:
     coven(*IMPORT, str(SAMPLE))
     code, out, err = coven("improve", "summary")
     assert (code, err) == (0, "")
-    (project,) = coven.summary()["projects"]
     block = [
         "  15 events, 1 duplicates, 0 copies",
         "  tasks: 3 attempted, 2 passed, 1 incomplete",
@@ -197,11 +196,37 @@ def test_the_text_shows_the_numbers_and_what_a_time_holds(coven: Coven) -> None:
         "15 events from 16 lines",
         "0 conflicts, 0 invalid lines, 0 dropped fields, 0 cut lines",
         "all projects:",
-        *block,
-        f"project {project}:",
-        *block,
+        *block,  # the one project of the sample would have the same block
         "The time of a call holds the wait for a permission, if there was one.",
     ]
+
+
+def test_the_text_names_several_projects_by_the_start_of_their_hash(coven: Coven) -> None:
+    coven.load(line("e1"), line("e2", project="p2"), line("e3", project="p2"))
+    lines = coven("improve", "summary")[1].splitlines()
+
+    projects = coven.summary()["projects"]
+    headings = [each for each in lines if each.startswith("project ")]
+    assert headings == [f"project {key[:8]}:" for key in projects]
+    for heading, block in zip(headings, projects.values(), strict=True):
+        events = lines[lines.index(heading) + 1]
+        assert events.startswith(f"  {block['unique_events']} events, ")
+    note = "A project is the start of its hash: the store cannot give its name back."
+    assert lines.count(note) == 1
+
+
+def test_two_projects_whose_hashes_start_alike_both_get_their_block(
+    coven: Coven, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coven.load(line("e1"), line("e2", project="p2"))
+    monkeypatch.setattr("coven.improve.cli.PROJECT_PREFIX", 0)
+    assert coven("improve", "summary")[1].splitlines().count("project :") == 2
+
+
+def test_the_help_of_import_names_what_writes_the_events(coven: Coven) -> None:
+    code, out, err = coven("improve", "import", "--help")
+    assert (code, err) == (0, "")
+    assert "bench/usage_events.py" in out
 
 
 def test_a_rate_without_a_base_is_not_available(coven: Coven) -> None:
@@ -304,6 +329,35 @@ def test_a_folder_that_cannot_be_written_stops_only_this_command(
         assert coven("memory", "init", "--path", str(tmp_path / "memory"))[0] == 0
     finally:
         cache.chmod(0o700)
+
+
+# A Python that was built without SQLite.
+
+
+def without_sqlite(*argv: str) -> subprocess.CompletedProcess[str]:
+    script = f"import sys; sys.modules['_sqlite3'] = None; {COVEN[2]}"
+    return subprocess.run(
+        [sys.executable, "-c", script, *argv],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=CHILD_TIMEOUT,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("argv", [("doctor", "--help"), ("improve", "import", "--help")])
+def test_without_sqlite_the_other_commands_work(argv: tuple[str, ...]) -> None:
+    done = without_sqlite(*argv)
+    assert (done.returncode, done.stderr) == (0, "")
+    assert done.stdout.startswith("usage: coven ")
+
+
+@pytest.mark.parametrize("argv", [(*IMPORT, "-"), ("improve", "summary"), ("improve", "clear")])
+def test_without_sqlite_the_store_is_one_line(argv: tuple[str, ...]) -> None:
+    done = without_sqlite(*argv)
+    assert (done.returncode, done.stdout) == (1, "")
+    assert done.stderr == "coven: coverage is incomplete: this Python has no SQLite\n"
 
 
 # Two processes.
