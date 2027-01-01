@@ -210,6 +210,92 @@ def test_commands_that_only_name_a_test_are_work(
     assert kinds_of(usage_time, tmp_path, one_call(bash("t", command), 7)) == {"work": 7}
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash -c 'cd /a && pytest -q'",
+        "timeout -k 5 300 pytest",
+        "timeout 300 bash -lc 'pytest -q | tail -5'",
+        "npm run test:unit",
+        "npm --prefix web test",
+        "pnpm --filter web test",
+        "pnpm exec vitest run",
+        "pnpm vitest run",
+        "uvx pytest",
+        "uvx --with pytest-xdist pytest -n 2",
+        "poetry run pytest",
+        "coverage run -m pytest",
+        "python3 -m coverage run --source src -m pytest",
+        "python3 -m unittest",
+        "env -u X pytest",
+        "{ pytest; }",
+        "timeout 300 \\\n  pytest -q",
+        'echo "$(pytest -q)"',
+        "make -C web test",
+    ],
+)
+def test_other_ways_to_start_tests_are_checks(
+    usage_time: ModuleType, tmp_path: Path, command: str
+) -> None:
+    assert kinds_of(usage_time, tmp_path, one_call(bash("t", command), 7)) == {"checks": 7}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sleep 30; tail -5 /tmp/log 2>&1",
+        "sleep $DELAY && echo done",
+        "timeout 60 tail -f /tmp/log | grep -m1 ready",
+        "until curl -sf localhost:1/health; do sleep 1; done",
+        "until [ -f /tmp/ready ]; do :; done",
+        'while [ "$(gh run view 5 --json status | jq -r .status)" != completed ]; do sleep 9; done',
+        "for i in $(seq 1 30); do if grep -q ok /tmp/log; then break; fi; sleep 2; done",
+        "bash -c 'sleep 5; echo x'",
+    ],
+)
+def test_a_command_that_only_waits_is_polling(
+    usage_time: ModuleType, tmp_path: Path, command: str
+) -> None:
+    assert kinds_of(usage_time, tmp_path, one_call(bash("t", command), 7)) == {"polling": 7}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "make build && sleep 2",
+        "docker build . ; sleep 1; curl x",
+        "make build & sleep 5",
+        "until make build; do sleep 5; done",
+        "until [ -f x ]; do make x; done",
+        'echo "$(make build)"; sleep 2',
+        "echo `make build`; sleep 2",
+        "python3 -c 'build()'; sleep 2",
+        "npm run build; sleep 2",
+        "sleep 5; echo 'a quote that never ends",
+        "sleep 1; pytest",
+    ],
+)
+def test_a_command_that_waits_and_works_is_unknown(
+    usage_time: ModuleType, tmp_path: Path, command: str
+) -> None:
+    assert kinds_of(usage_time, tmp_path, one_call(bash("t", command), 7)) == {"unknown": 7}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git commit -m 'drop the sleep 5 call'",
+        "grep -rn 'sleep 5' src",
+        'git commit -m "wait until we do it; sleep 5"',
+        "make build 2>&1 | tail -5",
+    ],
+)
+def test_a_command_that_only_names_a_wait_is_work(
+    usage_time: ModuleType, tmp_path: Path, command: str
+) -> None:
+    assert kinds_of(usage_time, tmp_path, one_call(bash("t", command), 7)) == {"work": 7}
+
+
 def test_a_wait_too_long_to_be_one_is_unknown(usage_time: ModuleType, tmp_path: Path) -> None:
     """The report's waiting block drops a wait of more than two hours: the machine slept."""
     lines = one_call(bash("t", "sleep 60"), 3 * 3600)
@@ -311,6 +397,20 @@ def test_a_call_with_no_end_is_unknown(usage_time: ModuleType, tmp_path: Path) -
     ]
 
     assert kinds_of(usage_time, tmp_path, lines) == {"work": 2, "unknown": 28}
+
+
+def test_an_unanswered_call_after_an_answered_one_is_unknown(
+    usage_time: ModuleType, tmp_path: Path
+) -> None:
+    lines = [
+        prompt(at(0)),
+        assistant(at(1), "m1", bash("a", "ls")),
+        tool_result(at(2), "a"),
+        assistant(at(3), "m1", bash("b", "ls")),  # the same message goes on
+        assistant(at(1000), "m2"),
+    ]
+
+    assert kinds_of(usage_time, tmp_path, lines) == {"model": 3, "unknown": 997}
 
 
 def test_time_after_an_interruption_is_not_the_models(
@@ -454,6 +554,9 @@ def check_twice(between: dict[str, object] | None = None, **result: object) -> L
             {"is_error": True, "content": HOOK_REFUSAL},
             id="a-refused-command",
         ),
+        pytest.param(bash("b", "sed -n 1,5p my-init.py"), {}, id="sed-that-prints"),
+        pytest.param(bash("b", "ls | tee /tmp/out"), {}, id="tee-to-tmp"),
+        pytest.param(bash("b", 'ls > "/tmp/out"'), {}, id="quoted-tmp"),
     ],
 )
 def test_the_same_check_with_no_edit_between_is_repeated(
@@ -480,12 +583,45 @@ def test_the_same_check_with_no_edit_between_is_repeated(
         bash("b", "echo x > a.py"),
         bash("b", "git -C /shop checkout main"),
         bash("b", "uv run ruff check --fix"),
+        bash("b", "sed -n -i s/a/b/p a.py"),
+        bash("b", "perl -pi -e s/a/b/ a.py"),
+        bash("b", "ls | tee  a.txt"),
+        bash("b", "ls | tee /tmp/out a.txt"),
+        bash("b", "cd /other"),
+        bash("b", "cd .. && ls"),
+        bash("b", "(cd /other; ls)"),
+        # A tool that is not known to only read may have edited.
+        tool_use("b", "mcp__serena__replace_content", path="a.py"),
+        tool_use("b", "a-tool-of-tomorrow"),
     ],
 )
 def test_the_same_check_after_an_edit_is_not_repeated(
     usage_time: ModuleType, tmp_path: Path, between: dict[str, object]
 ) -> None:
     assert kinds_of(usage_time, tmp_path, check_twice(between)) == {"checks": 10}
+
+
+@pytest.mark.parametrize(
+    ("between", "kinds"),
+    [
+        ("cd /shop && git log", {"checks": 5, "repeated": 5}),
+        ("cd /other && git log", {"checks": 10}),
+    ],
+)
+def test_only_a_change_of_folder_makes_a_check_new(
+    usage_time: ModuleType, tmp_path: Path, between: str, kinds: dict[str, float]
+) -> None:
+    check = "cd /shop && pytest -q | tee /tmp/out"
+    lines = [
+        assistant(at(0), "m1", bash("a", check)),
+        tool_result(at(5), "a"),
+        assistant(at(5), "m2", bash("b", between)),
+        tool_result(at(5), "b"),
+        assistant(at(5), "m3", bash("c", check)),
+        tool_result(at(10), "c"),
+    ]
+
+    assert kinds_of(usage_time, tmp_path, lines) == kinds
 
 
 def test_another_check_is_not_repeated(usage_time: ModuleType, tmp_path: Path) -> None:

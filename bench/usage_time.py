@@ -10,13 +10,13 @@ the section holds numbers and the fixed role names only.
 """
 
 import re
-import shlex
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
 
+from usage_commands import Does, may_write, new_folder, what_it_does
 from usage_transcripts import ROLES, Call, Session, Timeline
 
 MAX_WAIT = timedelta(hours=2)
@@ -53,46 +53,19 @@ SAVABLE = {
     Kind.UNKNOWN: "unknown",
 }
 
-# --- which command runs tests or coven's check ----------------------------------------------------
-
-# A command without one of these words is no check; only the others are split into words.
-CHECK_HINT = re.compile(r"test|check\.py|jest|\b(?:tox|nox)\b")
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^\s*\2\s*$", re.DOTALL | re.MULTILINE)
-COMMAND_ENDS = ";&|()\n"
-# What may stand before the program: variables, shell words and programs that start another one.
-LEADING = (
-    r"(?:\w+=\S*\s+"
-    r"|(?:if|then|else|do|while|until|!|env|time|nohup|exec|command|npx)\s+"
-    r"|timeout\s+(?:-\S+\s+)*[\d.]+[smhd]?\s+"
-    r"|(?:ba|z)?sh\s+-l?c\s+"
-    r"|(?:\S*/)?uv\s+run\s+(?:--(?:group|with|extra|python|package|project|directory)\s+\S+\s+"
-    r"|-\S+\s+)*)*"
+# The tools that change no file. Any other one may have: an MCP tool, another agent, a new tool.
+READ_ONLY_TOOLS = frozenset(
+    {"Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "ToolSearch", "AskUserQuestion"}
+    | {"TaskOutput", "BashOutput", "TodoWrite"}
 )
-CHECK = re.compile(
-    LEADING + r"(?:"
-    r"(?:(?:\S*/)?python[\d.]*\s+(?:-[A-Za-z]\s+)*)?"
-    r"(?:(?:\S*/)?(?:pytest|py\.test|vitest|jest|tox|nox)|(?:\S*/)?(?:\.coven|standard)/check\.py)"
-    r"|(?:\S*/)?python[\d.]*\s+-m\s+unittest"
-    r"|node\s+(?:\S+\s+)*?--test"
-    r"|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test"
-    r"|(?:go|cargo|make)\s+test"
-    r")(?!\S)"
-)
-
-# --- which call may have changed a file -----------------------------------------------------------
-
+# These change their file or fail; another tool that fails may have changed something before.
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
-# Another agent works after these, maybe on the same files.
-AGENT_TOOLS = ("Agent", "Task", "SendMessage")
-# A redirect to a file (not to /dev or /tmp, where output goes), and the usual commands that write.
-EDIT_COMMAND = re.compile(
-    r"(?<![=>-])>>?(?![>&]|\s*(?:/dev/|/tmp/))"
-    r"|\b(?:tee|cp|mv|rm|patch|touch|ln|rsync)\s"
-    r"|\bsed\s[^\n]*-\w*i"
-    r"|--fix\b|\bprettier\b|\b(?:ruff|cargo|npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:format|fmt)\b"
-    r"|\bgit\s[^\n]*\b(?:apply|am|checkout|switch|restore|reset|merge(?!-)|pull|rebase|stash|cherry-pick|revert)\b"
-    r"|\b(?:npm|pnpm|yarn|bun|uv|pip)\s+(?:add|install|i|ci|sync|lock|remove)\b"
-)
+BASH_KINDS = {
+    Does.CHECK: Kind.CHECKS,
+    Does.WAIT: Kind.POLLING,
+    Does.WORK: Kind.WORK,
+    Does.UNCLEAR: None,
+}
 
 
 @dataclass(frozen=True)
@@ -156,40 +129,10 @@ def waited(call: Call) -> timedelta | None:
     return length if timedelta(0) <= length <= MAX_WAIT else None
 
 
-def _commands(text: str) -> Iterator[str]:
-    """The simple commands of a shell line, without here-documents; ValueError when a quote never
-    ends. A quoted text stays inside its command, so a check named in one starts none."""
-    lexer = shlex.shlex(HEREDOC.sub(r" \3\n", text), posix=True, punctuation_chars=COMMAND_ENDS)
-    lexer.whitespace = " \t\r"
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    words: list[str] = []
-    for word in lexer:
-        if word and not word.strip(COMMAND_ENDS):
-            yield " ".join(words)
-            words = []
-        else:
-            words.append(word)
-    yield " ".join(words)
-
-
-def _runs_check(text: str) -> bool | None:
-    """Whether a command runs tests or coven's check; None when its words cannot be told apart."""
-    if not CHECK_HINT.search(text):
-        return False
-    try:
-        return any(CHECK.match(command) for command in _commands(text))
-    except ValueError:
-        return None
-
-
-def _bash_kind(call: Call) -> Kind | None:
-    check = _runs_check(call.text)
-    if WAIT.search(call.text):
-        return Kind.POLLING if check is False and waited(call) is not None else None
-    if check is None:
-        return None
-    return Kind.CHECKS if check else Kind.WORK
+def _bash_kind(call: Call, ended: datetime) -> Kind | None:
+    kind = BASH_KINDS[what_it_does(call.text)]
+    slept = kind is Kind.POLLING and ended - call.at > MAX_WAIT  # the machine did, not the command
+    return None if slept else kind
 
 
 def _kind(call: Call) -> Kind | None:
@@ -200,32 +143,53 @@ def _kind(call: Call) -> Kind | None:
         return Kind.REFUSED
     if call.tool == "AskUserQuestion":
         return Kind.PERSON if any(dialog.answered for dialog in call.dialogs) else None
-    return _bash_kind(call) if call.tool == "Bash" else Kind.WORK
+    return _bash_kind(call, call.ended) if call.tool == "Bash" else Kind.WORK
 
 
 def _may_edit(call: Call) -> bool:
-    if call.refused:
-        return False
-    if call.tool in EDIT_TOOLS:
-        return not call.failed
-    return call.tool in AGENT_TOOLS or (
-        call.tool == "Bash" and EDIT_COMMAND.search(call.text) is not None
-    )
+    if call.tool == "Bash":
+        return may_write(call.text)
+    return call.tool not in READ_ONLY_TOOLS and not (call.tool in EDIT_TOOLS and call.failed)
+
+
+class _ChecksRun:
+    """The checks that ran since the last call that may have changed a file or the folder."""
+
+    def __init__(self) -> None:
+        self._commands: set[str] = set()
+        self._folder = ""  # not known
+
+    def again(self, call: Call, kind: Kind | None) -> bool:
+        """Takes the next call of the session in; whether it is a check that already ran."""
+        if call.refused:
+            return False
+        self._follow_folder(call)
+        if _may_edit(call):
+            self._commands.clear()
+            return False
+        if kind is not Kind.CHECKS:
+            return False
+        command = call.text.strip()
+        ran = command in self._commands
+        self._commands.add(command)
+        return ran
+
+    def _follow_folder(self, call: Call) -> None:
+        folder = new_folder(call.text) if call.tool == "Bash" else None
+        if folder is None:
+            return
+        if not folder or folder != self._folder:
+            self._commands.clear()
+        self._folder = folder
 
 
 def _call_spans(calls: Iterable[Call]) -> Iterator[_Span]:
-    """The calls whose kind is known. A check is repeated when the same command already ran since
-    the last call that may have changed a file."""
-    checked: set[str] = set()
+    """The calls whose kind is known."""
+    checks = _ChecksRun()
     for call in sorted(calls, key=lambda made: made.at):
         kind = _kind(call)
-        if _may_edit(call):
-            checked.clear()
-        elif kind is Kind.CHECKS:
-            command = call.text.strip()
-            if command in checked:
-                kind = Kind.REPEATED
-            checked.add(command)
+        if checks.again(call, kind):
+            kind = Kind.REPEATED
         if kind is not None and call.ended is not None:
             yield _Span(call.at, call.ended, kind)
 
