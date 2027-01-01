@@ -56,6 +56,10 @@ Subagent (coven:reviewer):
     tree, the index, HEAD, or branch state in any way. Running the check,
     which writes only git-ignored caches, is allowed.
 
+    ## Refused Calls
+
+    [REFUSED_CALLS]
+
     ## You Do Not Dispatch Subagents
 
     Do all of this review yourself. Never spawn a subagent to review part
@@ -159,8 +163,8 @@ Subagent (coven:reviewer):
 
     Your final message is the report itself: begin directly with the
     spec-compliance verdict. Every line is a verdict, a finding with
-    file:line, or a check you ran — no preamble, no process narration,
-    no closing summary.
+    file:line, or a check you ran or could not run — no preamble, no process
+    narration, no closing summary.
 
     ## Calibration
 
@@ -189,7 +193,8 @@ Subagent (coven:reviewer):
       ✅/❌ verdict for everything you could verify]
 
     ### Strengths
-    [What's well done? Be specific.]
+    [What's well done? Be specific. Cut this part first when the report would
+    pass 40 lines.]
 
     ### Issues
 
@@ -220,6 +225,10 @@ Subagent (coven:reviewer):
   are already in this template)
 - `[REPORT_FILE]` — REQUIRED: the file the implementer wrote its detailed
   report to; one path per task when several tasks are reviewed as one package
+- `[REFUSED_CALLS]` — in a project manager session: the role's "Refused calls" part word for
+  word, from "The hook's message" to the end of the second kind, with "report it, with the
+  refusal's text, as a check you could not run" for sending it to the GM. Else leave the
+  `## Refused Calls` part out
 - `[BASE_SHA]` — commit before this task, or before the first of several
 - `[HEAD_SHA]` — current commit
 - `[DIFF_FILE]` — REQUIRED: the path the controller gives you for the review package it

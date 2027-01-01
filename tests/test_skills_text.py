@@ -2447,6 +2447,25 @@ def test_an_exploration_has_at_most_40_lines_and_still_every_answer(runtime: str
     ) in role_text(runtime, "explorer")
 
 
+REVIEW_TEMPLATES = {
+    "task-reviewer-prompt.md": TEMPLATE_FOLDERS,
+    "re-review-prompt.md": TEMPLATE_FOLDERS,
+    "code-reviewer.md": {
+        "claude": SKILLS / "requesting-code-review",
+        "opencode": CONTENT / "skills" / "coven-requesting-code-review",
+    },
+}
+
+
+@HARNESSES
+@pytest.mark.parametrize("name", ["task-reviewer-prompt.md", "code-reviewer.md"])
+def test_a_review_template_gives_up_its_strengths_before_a_finding(harness: str, name: str) -> None:
+    assert (
+        "### Strengths [What's well done? Be specific. Cut this part first when the report would"
+        " pass 40 lines.]"
+    ) in flat(REVIEW_TEMPLATES[name][harness] / name)
+
+
 @RUNTIMES
 def test_the_implementer_role_names_its_three_reasons_to_stop(runtime: str) -> None:
     assert (
@@ -2470,3 +2489,28 @@ def test_the_pm_names_the_setting_that_lists_the_bases(harness: str) -> None:
         " coven's config), bring the base into your own feature branch."
     ) in flat(PM_SOURCES[harness])
     assert "pm_base_merge" in {field.name for field in dataclasses.fields(Config)}
+
+
+@HARNESSES
+@pytest.mark.parametrize("name", sorted(REVIEW_TEMPLATES))
+def test_a_reviewer_template_has_a_place_for_the_two_kinds_of_refusal(
+    harness: str, name: str
+) -> None:
+    path = REVIEW_TEMPLATES[name][harness] / name
+    prompt, notes = flat(path).split("**Placeholders:**", 1)
+    assert "## Refused Calls [REFUSED_CALLS] ## You Do Not Dispatch Subagents" in prompt
+    assert (
+        '- `[REFUSED_CALLS]` — in a project manager session: the role\'s "Refused calls" part word'
+        ' for word, from "The hook\'s message" to the end of the second kind, with "report it, with'
+        " the refusal's text, as a check you could not run\" for sending it to the GM. Else leave"
+        " the `## Refused Calls` part out"
+    ) in notes
+
+
+@HARNESSES
+@pytest.mark.parametrize("name", ["task-reviewer-prompt.md", "re-review-prompt.md"])
+def test_a_report_may_hold_a_check_that_could_not_run(harness: str, name: str) -> None:
+    assert (
+        "Every line is a verdict, a finding with file:line, or a check you ran or could not run —"
+        " no preamble, no process narration"
+    ) in flat(REVIEW_TEMPLATES[name][harness] / name)

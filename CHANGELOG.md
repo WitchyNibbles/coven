@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Role agents wait for tests without a `sleep` loop, and a reviewer's or explorer's report has at
+  most 40 lines without dropping a finding or an answer. The implementer role names what stops it.
+- The review templates hold the rule on refused calls in a project manager's session.
+
 ## 0.5.1 (2027-01-01)
 
 - The production guard reads more of the operands of a command that deletes, copies or moves.
