@@ -255,6 +255,20 @@ def test_a_part_without_coverage_data_that_another_has_is_named(check_parts, tmp
     assert problems(check_parts, tmp_path) == ["part 2: has no coverage data of project ."]
 
 
+def test_a_part_that_kept_no_test_of_a_project_needs_no_coverage_data_of_it(check_parts, tmp_path):
+    records = {part: record(check_parts, part) for part in (1, 2)}
+    for part, data in records.items():
+        data["projects"]["tools"] = {
+            **data["projects"]["."],
+            "total": 1,
+            "kept": 2 - part,
+            "passed": 2 - part,
+            "data": "part-1-1.coverage" if part == 1 else None,
+        }
+        save(tmp_path, data)
+    assert problems(check_parts, tmp_path, (".", "tools")) == []
+
+
 def test_a_coverage_file_outside_the_folder_is_refused(check_parts, tmp_path):
     (tmp_path / "parts").mkdir()
     (tmp_path / "stray.coverage").write_text("")
@@ -494,6 +508,14 @@ def test_a_bad_part_is_a_setup_error(run_check, py_project, tmp_path, text):
     assert out.returncode == 2
     sha = git(py_project, "rev-parse", "--short=7", "HEAD").strip()
     assert receipt(out) == f'CHECK part exit=2 sha={sha} dirty=no error="{PARTS_RULE}"'
+
+
+@pytest.mark.parametrize("mode", [["part", "1/2", "--out", "out"], ["full"]], ids=["part", "full"])
+def test_an_option_the_mode_does_not_know_is_refused(run_check, py_project, mode):
+    out = run_check(py_project, *mode, "--deselect=tests/test_core.py")
+    assert out.returncode == 2
+    assert "unrecognized arguments: --deselect=tests/test_core.py" in out.stderr
+    assert out.stdout == ""
 
 
 def test_a_folder_that_holds_a_record_is_a_setup_error(run_check, py_project, tmp_path):
@@ -740,6 +762,20 @@ def test_a_dirty_or_overridden_part_shows_in_the_receipt(run_check, many, tmp_pa
     data = json.loads(file.read_text())
     file.write_text(json.dumps({**data, "dirty": True}))
     assert " dirty=yes " in receipt(join(run_check, many, tmp_path / "out"))
+
+
+def test_an_overridden_part_shows_in_the_receipt_of_a_check_that_used_uv(
+    check, check_parts, tmp_path, monkeypatch
+):
+    monkeypatch.delenv("COVEN_CHECK_RUNNER", raising=False)
+    runners = {}
+    for second in ("uv", "override"):
+        folder = tmp_path / second
+        folder.mkdir()
+        save(folder, record(check_parts, 1))
+        save(folder, {**record(check_parts, 2), "runner": second})
+        runners[second] = check._runner(check_parts.read_joined(folder, SHA, 2, ["."]))
+    assert runners == {"uv": "uv", "override": "override"}
 
 
 def test_an_overridden_part_shows(check_parts, tmp_path):
