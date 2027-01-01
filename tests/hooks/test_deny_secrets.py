@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import reaping
+from in_process import judge
 from path_spellings import SPELLINGS, spellings
 from support import best_time, cpu_clock, load_module
 
@@ -27,8 +28,13 @@ def home() -> Path:
 
 @pytest.fixture
 def run(run_hook: Run) -> Run:
+    """`run(payload, cwd=None)`: the hook's answer, judged in this process. A text, which may not be
+    JSON, goes to a real process."""
+
     def runner(payload: object, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-        return run_hook(SCRIPT, payload, cwd=cwd)
+        if isinstance(payload, str):
+            return run_hook(SCRIPT, payload, cwd=cwd)
+        return judge(deny_secrets, payload, cwd=cwd)
 
     return runner
 
