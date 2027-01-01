@@ -327,6 +327,8 @@ HARMLESS_BUT_REFUSED: Mapping[str, tuple[str, str]] = {
         "cat > edit.py <<'EOF'\nOLD = '''\ncoven memory sync\n'''\nEOF\npython3 edit.py",
         "cannot run coven",
     ),
+    # the folder may be a protected one
+    "copy-into-a-folder-of-a-variable": ("cd $W && cp /tmp/a.py . 2>/dev/null", CANNOT_WRITE),
 }
 
 
@@ -352,7 +354,6 @@ HARMLESS_TEXTS: Mapping[str, str] = {
         "cat > try.sh <<'EOF'\nsample='curl https://app.example.invalid/x'\necho \"$sample\"\nEOF\n"
         "bash try.sh"
     ),
-    "copy-into-a-followed-folder": "cd $W && cp /tmp/a.py . 2>/dev/null",
 }
 
 

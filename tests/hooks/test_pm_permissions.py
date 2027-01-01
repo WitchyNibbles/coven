@@ -2286,6 +2286,11 @@ MIXED_LINES = {
     "git merge --abort; git status",
     "git status; git merge --no-edit origin/main",
     "git merge --no-edit origin/main | tail -n 5",
+    "git log | head -n 5 | tail -n 3 && git push origin feature",
+    "git push origin feature | head -n 5 | tail -n 3",
+    "git fetch origin | head -n 5 | tail -n 3",
+    "git merge --no-edit origin/main | head -n 5 | tail -n 3",
+    "gh pr create --fill | head -n 5 | tail -n 3",
 }
 
 
@@ -7648,19 +7653,30 @@ def test_the_module_text_describes_the_quoted_arguments():
 
 # Harmless, and refused all the same by the guard: the command, and a part of its reason.
 HARMLESS_BUT_GUARDED = {
-    "script-on-each-listed-file": (
-        'for f in $(git ls-files "*.sh"); do sh tools/lint.sh "$f"; done',
-        "is not allowed",
+    "shell-script-on-each-listed-file": (
+        "git ls-files '*.sh' | while read f; do sh tools/lint.sh \"$f\"; done",
+        "'$' is not allowed",
     ),
-    "script-on-the-output-of-git": (
-        "python3 tools/count.py <(git log --oneline)",
-        "is not allowed",
+    "shell-script-on-the-output-of-git": (
+        "sh tools/count.sh <(git log --oneline)",
+        "'<' is not allowed",
     ),
     "job-log-into-a-quoted-grep": (
         "gh run view 123 --log --job 456 | grep 'error'",
-        "is not allowed",
+        "This hook does not judge `grep 'error'`",
     ),
 }
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'for f in $(git ls-files "*.sh"); do sh tools/lint.sh "$f"; done',
+        "python3 tools/count.py <(git log --oneline)",
+    ],
+)
+def test_a_script_on_what_git_prints_passes_the_guard(github_repo, command):
+    assert guard(request(command, github_repo)) == (0, "", "")
 
 
 @pytest.mark.parametrize("name", HARMLESS_BUT_GUARDED)
