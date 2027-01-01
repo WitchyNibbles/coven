@@ -162,11 +162,14 @@ def _requirement_name(requirement: str) -> str:
 
 
 def _pyproject(project: Path) -> dict[str, Any]:
-    """The project's pyproject.toml; empty when it is not valid UTF-8 TOML."""
-    try:
-        return tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+    """The project's pyproject.toml; empty without one, a ProjectError when it cannot be read."""
+    path = project / "pyproject.toml"
+    if not path.is_file():
         return {}
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        raise ProjectError(f"{path}: cannot be read as TOML ({error})") from error
 
 
 def _dev_dependencies(project: Path) -> set[str]:
@@ -394,13 +397,13 @@ def _projects(project: Path) -> tuple[ModuleType, list[Project]]:
         projects: list[Project] = check.check_repo.discover(project)
     if not projects:
         raise ProjectError(f"no Python, TypeScript or Claude Code mod project found in {project}")
+    for found in projects:
+        _pyproject(found.root)  # one that cannot be read stops coven before it writes anything
     return check, projects
 
 
 def _check_parts(project: Path) -> int | None:
     """In how many jobs CI runs the repo's Python tests; None without the setting."""
-    if not (project / "pyproject.toml").is_file():
-        return None
     tool = _pyproject(project).get("tool")
     if not isinstance(tool, dict) or "coven" not in tool:
         return None

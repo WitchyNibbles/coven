@@ -149,6 +149,30 @@ def test_a_setting_coven_does_not_know_is_refused_by_name(bare_repo: Path, table
     assert not (bare_repo / ".coven").exists()
 
 
+@pytest.mark.parametrize(
+    "content", [b"[tool.coven\ncheck-parts = 3\n", b"# \xff\n"], ids=["not TOML", "not UTF-8"]
+)
+@pytest.mark.parametrize("directory", [".", "backend"])
+def test_a_pyproject_that_cannot_be_read_stops_before_anything_is_written(
+    bare_repo: Path, directory: str, content: bytes
+):
+    set_parts(bare_repo, 3)
+    setup(bare_repo)
+    script = bare_repo / ".coven/check.py"
+    script.write_text("# stale copy\n")
+    workflow = (bare_repo / WORKFLOW).read_bytes()
+    broken = bare_repo / directory / "pyproject.toml"
+    broken.parent.mkdir(exist_ok=True)
+    broken.write_bytes(content)
+    said = re.escape(f"{broken}: cannot be read as TOML (")
+    with pytest.raises(ProjectError, match=said):
+        setup(bare_repo, force=True)
+    with pytest.raises(ProjectError, match=said):
+        drift(bare_repo)
+    assert (bare_repo / WORKFLOW).read_bytes() == workflow
+    assert script.read_text() == "# stale copy\n"
+
+
 def test_an_empty_table_leaves_the_workflow_at_one_job(bare_repo: Path):
     (bare_repo / "pyproject.toml").write_text(f"{BARE}\n[tool.coven]\n")
     setup(bare_repo)
