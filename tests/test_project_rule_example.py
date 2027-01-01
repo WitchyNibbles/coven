@@ -1,6 +1,5 @@
 """The sample rule in the project-standard skill works as written, in a made-up project."""
 
-import importlib.util
 import re
 import subprocess
 import sys
@@ -8,7 +7,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
-from support import REPO
+from support import REPO, load_module
 
 GUIDE = REPO / "skills/project-standard/project-rule.md"
 VIEW = "orders/views/create.py"
@@ -37,11 +36,7 @@ def findings(tmp_path: Path) -> Findings:
 
     def judge(files: Mapping[str, str]) -> list[str]:
         write(tmp_path, {**files, "tests/test_imports.py": sample()})
-        spec = importlib.util.spec_from_file_location("rule", tmp_path / "tests/test_imports.py")
-        assert spec
-        assert spec.loader
-        rule = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(rule)
+        rule = load_module(tmp_path / "tests/test_imports.py", "rule")
         lines: list[str] = rule.findings()
         return lines
 
@@ -71,6 +66,15 @@ def test_a_direct_import_is_found_with_its_place_and_the_way_out(
 def test_an_import_inside_a_function_is_found(findings: Findings) -> None:
     assert findings({VIEW: "def create():\n    import requests\n"}) == [
         f"ORD001 {VIEW}:2: {ADVICE}"
+    ]
+
+
+def test_every_bad_import_is_listed(findings: Findings) -> None:
+    other = "orders/views/list.py"
+    assert findings({VIEW: "import httpx\nimport requests\n", other: "import httpx\n"}) == [
+        f"ORD001 {VIEW}:1: {ADVICE}",
+        f"ORD001 {VIEW}:2: {ADVICE}",
+        f"ORD001 {other}:1: {ADVICE}",
     ]
 
 

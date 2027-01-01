@@ -17,7 +17,8 @@ ticket), and write that in the rule's docstring.
 
 ## Example: views do not send HTTP themselves
 
-`tests/test_imports.py` in the project. The normal test run picks it up, so nothing else is set up:
+`tests/test_imports.py` in the project. Nothing else is set up: `check.py full` and CI run it, and
+`check.py fast` does when you name the file.
 
 ```python
 """ORD001: the order views send HTTP through the integration client, which retries and times out."""
@@ -66,10 +67,12 @@ def test_views_do_not_import_an_http_library() -> None:
 What to keep when you write your own:
 
 - The message has a code, the file and line, what to do instead, and why.
-- The files come from a pattern, so a new module is covered. A pattern that matches nothing fails.
+- The files come from a pattern, so a new module is covered. When no file matches at all, the test
+  fails. Nothing tells you when only some of the files moved: correct the paths in the same change.
 - A file that does not parse stops the test with its name. Do not catch that error.
 - Say what the rule does not see. This one reads only imports that are written out: it misses
-  `importlib.import_module("requests")` and a helper in another module that sends the request.
+  `importlib.import_module("requests")`, a helper in another module that sends the request, and the
+  library passed on by another module (`from integrations.services import requests`).
 
 Before you commit, see it fail on a real or made-up case and pass with the fix.
 
