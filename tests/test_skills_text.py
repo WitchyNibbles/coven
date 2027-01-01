@@ -2213,7 +2213,8 @@ def test_the_implementer_returns_its_choices_with_the_short_reply(harness: str) 
     ],
 )
 def test_the_worked_example_stops_on_a_contradiction(harness: str, redispatch: str) -> None:
-    example = section(SDD_SOURCES[harness], "## Example Workflow", "Task 2: Recovery modes")
+    path = TEMPLATE_FOLDERS[harness] / "example.md"
+    example = section(path, "## Example Workflow", "Task 2: Recovery modes")
     assert (
         "Implementer: NEEDS_CONTEXT - the brief says to install the hook in"
         " ~/.config/example-tool/hooks/, but the code only loads hooks from"
@@ -2227,11 +2228,13 @@ def test_the_worked_example_stops_on_a_contradiction(harness: str, redispatch: s
 
 @HARNESSES
 def test_no_step_waits_for_questions_before_the_work_starts(harness: str) -> None:
-    text = flat(SDD_SOURCES[harness])
-    assert "asks questions" not in text
-    assert "[No questions]" not in text
+    folder = TEMPLATE_FOLDERS[harness]
+    process = flat(folder / "process.md")
+    for text in (flat(SDD_SOURCES[harness]), process, flat(folder / "example.md")):
+        assert "asks questions" not in text
+        assert "[No questions]" not in text
     asks = '"Implementer stops with a question?"'
-    assert f'{asks} -> "Answer it, re-dispatch" [label="yes"];' in text
+    assert f'{asks} -> "Answer it, re-dispatch" [label="yes"];' in process
 
 
 THREE_REASONS_TO_STOP = (
@@ -2579,3 +2582,182 @@ def test_the_implementer_template_takes_every_receipt_of_a_split_check(harness: 
         "both pasted verbatim, run after your last commit; for a split check, every command with its"
         " receipt (in a repo without `.coven/`, the test command and its output)"
     ) in section(path, "## Report Format", "Then report back with ONLY")
+
+
+# --- what a session reads at the start, and what it reads on demand -------------------------------
+
+LARGE_SKILLS = {"subagent-driven-development": SDD_SOURCES}
+RENDERED_SKILLS = {
+    skill: {
+        "claude": SKILLS / skill,
+        "opencode": CONTENT / "skills" / f"coven-{skill}",
+    }
+    for skill in LARGE_SKILLS
+}
+# A little above what each text needs. A longer SKILL.md costs every session that runs on it:
+# say the rule once, or move a layout or an example to a file read on demand.
+SIZE_LIMITS = {
+    ("subagent-driven-development", "claude"): 23_000,
+    ("subagent-driven-development", "opencode"): 25_000,
+}
+# When each file beside a SKILL.md is read: the words of the SKILL.md that name the moment.
+READ_ON_DEMAND = {
+    ("subagent-driven-development", "example.md"): (
+        "When you are unsure how a step looks in practice (a question, a fix round, a ledger line),"
+        " read [example.md](example.md)"
+    ),
+    ("subagent-driven-development", "process.md"): (
+        "When you are unsure which step comes next, weigh inline execution against this skill, or"
+        " feel like leaving out a review, a re-review or a ledger entry, read"
+        " [process.md](process.md)"
+    ),
+}
+
+
+@pytest.mark.parametrize(("skill", "harness"), sorted(SIZE_LIMITS))
+def test_a_large_skill_does_not_grow_back(skill: str, harness: str) -> None:
+    size = len(LARGE_SKILLS[skill][harness].read_bytes())
+    assert size <= SIZE_LIMITS[skill, harness]
+
+
+@HARNESSES
+@pytest.mark.parametrize(("skill", "name"), sorted(READ_ON_DEMAND))
+def test_a_file_read_on_demand_is_there_and_named_with_its_moment(
+    skill: str, name: str, harness: str
+) -> None:
+    folder = RENDERED_SKILLS[skill][harness]
+    assert (folder / name).is_file()
+    assert READ_ON_DEMAND[skill, name] in flat(folder / "SKILL.md")
+
+
+@HARNESSES
+@pytest.mark.parametrize("skill", sorted(LARGE_SKILLS))
+def test_every_file_beside_a_large_skill_is_linked_from_it(skill: str, harness: str) -> None:
+    folder = RENDERED_SKILLS[skill][harness]
+    text = (folder / "SKILL.md").read_text(encoding="utf-8")
+    linked = {link for link in re.findall(r"\]\(([^)#]+\.md)\)", text) if "/" not in link}
+    assert linked == {path.name for path in folder.glob("*.md")} - {"SKILL.md"}
+
+
+# Rules of the development skill that no test above holds, each a whole clause of both texts.
+SDD_RULES = (
+    # the user's word and approvals
+    "Do not pause to check in with your human partner between tasks",
+    "The only reasons to stop are the four named below, or all tasks complete.",
+    "The spec is the binding authority, the plan is its argument, and your judgment settles what"
+    " neither answers. Record every decision in the ledger as `Ruling: <what you decided> — <why> —"
+    " <what it costs if wrong>`, and keep going.",
+    "Four things stop you, and only these: an irreversible or destructive operation; a"
+    " security-sensitive action; a side effect outside this worktree that norms say you ask about"
+    " first (a merge, a push to a shared branch, a publish); and a plan so broken that every path"
+    " forward is a guess.",
+    "Never start implementation on a main/master branch without your human partner's explicit"
+    " consent.",
+    "A plan with no reachable spec gets a ledger note saying so — rulings made without one are"
+    " provisional.",
+    "Before you delete anything, collect every ledger line containing `Ruling:` — preflight"
+    " rulings, parked findings, breaker adjudications, all of them — into your final message under"
+    ' "Rulings I made", in the order you made them, each with what it costs if wrong. The list is'
+    " exhaustive: if the ledger holds a ruling, the list holds it.",
+    "Residual load-bearing findings surface to your human partner when"
+    " finishing-a-development-branch presents the options.",
+    # the scan before the first task
+    "One row for every pair of tasks that share a file or an interface: the two tasks, what one"
+    " produces against what the other consumes, and what you found. One row for every task: whether"
+    " its own text agrees with itself",
+    '"The scan is clean" without those rows is not a scan you ran.',
+    "Rule on everything you find before execution begins — each finding against the plan text that"
+    " mandates it — and record the ruling beside its row.",
+    # the review
+    "the implementer never dispatches subagents — not helpers, and never a reviewer. Review arrives"
+    " from you, after the report. A reviewer that a worker started is a defect to flag, not extra"
+    " assurance.",
+    "If they are about correctness or scope, address them before review.",
+    "Never skip the task review, and never accept a report missing either verdict — spec compliance"
+    " AND task quality are both required. Implementer self-review never replaces the task review.",
+    "Use the BASE you recorded before dispatching the implementer — never `HEAD~1`, which silently"
+    " drops all but the last commit of a multi-commit task. Never dispatch a task reviewer without a"
+    " diff file.",
+    "Copy the binding requirements verbatim from the plan's Global Constraints section or the spec",
+    "never instruct a reviewer to ignore or not flag a specific issue. If you believe a finding"
+    " would be a false positive, let the reviewer raise it and adjudicate it in the review loop. If"
+    ' the prompt you are writing contains "do not flag," "don\'t treat X as a defect," "at most'
+    ' Minor," or "the plan chose" — stop: you are pre-judging.',
+    "you must resolve each one yourself before marking the task complete. An item you confirm as a"
+    " real gap is a failed spec review: it enters the fix loop with the other findings.",
+    # the receipts
+    "Its receipt must show `exit=0`, `dirty=no`, `runner=uv`, and `sha=` equal to the reviewed HEAD;"
+    " the implementer's receipt must match it on `exit=`, `format=`, `lint=`, `types=`, `tests=` and"
+    " `coverage=`, and show `dirty=no` and `sha=` equal to the reviewed HEAD. A missing receipt, a"
+    " mismatch, `runner=override`, or `tests=0` for a task that changed behaviour is a finding",
+    "The reviewer also runs every test file the diff adds or changes that the pasted command leaves"
+    " out; an omitted test file the diff touches is a finding. In a repo without `.coven/`, the"
+    " reviewer runs the repo's own test command for the named tests and reports exactly what it"
+    " ran.",
+    "Before re-dispatching the reviewer, confirm the fix report contains the covering test paths,"
+    " the check command line and the receipt line; dispatch the re-review once all three are"
+    " present.",
+    "which requires the full-mode check receipt for the branch HEAD.",
+    # the fix loop
+    "The loop triggers when the review reports spec ❌, any Critical or Important finding, or a ⚠️"
+    " item you confirmed as a real gap.",
+    "point the final whole-branch review at that list so it can triage which must be fixed before"
+    " merge.",
+    "Do not dismiss the finding because the plan mandates it, and do not dispatch a fix that"
+    " contradicts the plan without a recorded ruling.",
+    "Everything else enters the loop and leaves it only fixed, or adjudicated at the cap. A fix round"
+    " is one fix dispatch plus one scoped re-review, however small the fix. Five rounds maximum per"
+    " task:",
+    "The re-reviewer verdicts each finding ADDRESSED or NOT ADDRESSED and flags new breakage in the"
+    " fix diff only. New Critical/Important breakage in the fix diff joins the open findings list."
+    " Out-of-scope observations go to the ledger as deferred minors — they never extend the loop.",
+    "Never fix findings yourself in the controller session: controller fixes skip review.",
+    "When round 5's re-review still leaves findings open, stop dispatching. Adjudicate each open"
+    " finding yourself:",
+    "never park it silently. Rule on the smallest change that unblocks the dependent work, ledger it"
+    " as `Task <N>: Ruling: <finding> — <what you decided and why>`, and carry it into the next"
+    " task's dispatch.",
+    "Adjudicate only at the cap: earlier, to end a loop, is pre-judging with a different name. Every"
+    " adjudication is a ledger entry — a silent discard is forbidden, also of a finding you think is"
+    " obviously wrong.",
+    "Never move to the next task while the review has open Critical/Important issues that are"
+    " neither fixed nor parked-with-ruling at the cap.",
+    # the final review
+    "dispatch ONE fix subagent with the complete findings list — not one fixer per finding. Then run"
+    " exactly one scoped re-review of the fix wave",
+    "There is no second fix wave. Adjudicate any residual findings as in the task loop's breaker:"
+    " park with rulings, or rule on the load-bearing ones and ledger what you decided.",
+    "When the final whole-branch review is clean and its fixes are merged, delete this plan's"
+    " workspace",
+)
+
+
+@HARNESSES
+@pytest.mark.parametrize("rule", SDD_RULES)
+def test_the_shorter_development_skill_keeps_each_rule(harness: str, rule: str) -> None:
+    assert rule in flat(SDD_SOURCES[harness])
+
+
+def test_every_review_runs_on_a_reviewer_role() -> None:
+    text = flat(SDD_SOURCES["claude"])
+    assert (
+        "Every review dispatch (task reviewer, re-review) uses the `coven:reviewer` role"
+        ' (`subagent_type: "coven:reviewer"`)'
+    ) in text
+    assert (
+        "Never dispatch an implementer or a reviewer as `general-purpose`: it would inherit your"
+        " session's model and lose the role's rules."
+    ) in text
+
+
+@HARNESSES
+def test_the_excuses_for_leaving_out_a_review_stay_answered(harness: str) -> None:
+    excuses = flat(TEMPLATE_FOLDERS[harness] / "process.md").split("## Common Rationalizations")[1]
+    for answer in (
+        "Fix or hit the cap and adjudicate — those are the only exits.",
+        "Controller fixes pollute your context and skip review.",
+        "Silent discards are forbidden.",
+        "Every round ends with a scoped re-review.",
+        "A worker-spawned reviewer is a defect to flag, not rigor.",
+    ):
+        assert answer in excuses
