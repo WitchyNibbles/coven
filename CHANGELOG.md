@@ -5,6 +5,11 @@
 - The CI workflow no longer repeats the full check on main after a merge that leaves exactly the
   files its pull request's run tested: the job ends green and names that run. In any doubt it checks.
   Run `coven project --force` to take the new workflow; it now also reads runs and pull requests.
+- The CI workflow can run the Python tests of the full check in several jobs at once; the job `check`
+  then joins them in one receipt. It is off by default. To turn it on, set `check-parts` under
+  `[tool.coven]` in the repo's top `pyproject.toml` to a number from 2 to 16 and run
+  `coven project --force`. That workflow needs two more pinned actions, `actions/upload-artifact` and
+  `actions/download-artifact`. [How to set it up](README.md#the-code-standard).
 
 ## 0.5.1 (2027-01-01)
 
