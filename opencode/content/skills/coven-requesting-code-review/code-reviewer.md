@@ -77,6 +77,10 @@ subagent (agent: reviewer or final-reviewer):
 
     Your review is read-only on this checkout. Do not mutate the working tree, the index, HEAD, or branch state in any way. Use tools like `git show`, `git diff`, and `git log` to inspect history. If you need a working copy of a different revision, check it out into a separate temporary directory (e.g. `git worktree add /tmp/review-[SHA] [SHA]`) — never move HEAD on this checkout. Running the check, which writes only git-ignored caches, is allowed.
 
+    ## Refused Calls
+
+    [REFUSED_CALLS]
+
     ## You Do Not Dispatch Subagents
 
     Do all of this review yourself. Never spawn a subagent to review part
@@ -132,7 +136,8 @@ subagent (agent: reviewer or final-reviewer):
     ## Output Format
 
     ### Strengths
-    [What's well done? Be specific.]
+    [What's well done? Be specific. Cut this part first when the report would
+    pass 40 lines.]
 
     ### Issues
 
@@ -180,6 +185,10 @@ subagent (agent: reviewer or final-reviewer):
 **Placeholders:**
 - `[DESCRIPTION]` — brief summary of what was built
 - `[PLAN_OR_REQUIREMENTS]` — what it should do (plan file path, task text, or requirements)
+- `[REFUSED_CALLS]` — in a project manager session: the role's "Refused calls" part word for
+  word, from "The hook's message" to the end of the second kind, with "report it, with the
+  refusal's text, as a check you could not run" for sending it to the GM. Else leave the
+  `## Refused Calls` part out
 - `[BASE_SHA]` — starting commit
 - `[HEAD_SHA]` — ending commit
 

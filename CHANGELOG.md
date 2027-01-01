@@ -13,6 +13,13 @@
 - `coven project` and `coven project --check` now stop with an error, before writing anything, when the
   repo's top `pyproject.toml` cannot be read as TOML. Before, `coven project` installed the standard
   and listed the broken file among the wiring left to do.
+- The routing text that every session gets at its start is 9% shorter. It holds the adaptive route in
+  short; the full rule stands in the project manager's text and in the skill.
+- Role agents wait for tests without a `sleep` loop, and a reviewer's or explorer's report has at
+  most 40 lines without dropping a finding or an answer. The implementer role names what stops it.
+- The review templates hold the rule on refused calls in a project manager's session.
+- The manager and subagent-driven-development skills are shorter with the same rules: layouts,
+  resume steps, the process diagram and the example are in files beside them, read when needed.
 
 ## 0.5.1 (2027-01-01)
 
