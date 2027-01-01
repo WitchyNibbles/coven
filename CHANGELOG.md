@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- The text that every session gets at its start is 13% shorter. No rule went: the full rule of the
-  adaptive route stands in the project manager's text and in the skill.
+- The routing text that every session gets at its start is 9% shorter. It holds the adaptive route in
+  short; the full rule stands in the project manager's text and in the skill.
 
 ## 0.5.1 (2027-01-01)
 
