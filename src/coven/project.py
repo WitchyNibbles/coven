@@ -36,6 +36,7 @@ OWNED_PYTHON: dict[str, str] = {
         for name in (
             "check.py",
             "check_mod.py",
+            "check_parts.py",
             "check_python.py",
             "check_repo.py",
             "check_stages.py",
@@ -49,6 +50,13 @@ OWNED_TYPESCRIPT: dict[str, str] = {
     TS_BASE: "standard/typescript/tsconfig.base.json",
     ESLINT_BASE: "standard/typescript/eslint.config.mjs",
 }
+# The workflow of a repo whose pyproject.toml sets CHECK_PARTS: its Python tests run in that many
+# jobs. The two markers in it stand for the list of the parts and for their number.
+PARTS_WORKFLOW = "standard/workflows/coven-check-parts.yml"
+PART_LIST_MARKER = "@PART_LIST@"
+PARTS_MARKER = "@PARTS@"
+CHECK_PARTS = "check-parts"  # in [tool.coven]
+PARTS_ALLOWED: Final = range(2, 17)
 # What a person may have edited: coven shows a diff and overwrites it only with --force.
 GUARDED: Final = frozenset({WORKFLOW, RUFF, *OWNED_TYPESCRIPT})
 # The project kind each optional owned file is for; every repo gets the others.
@@ -154,15 +162,21 @@ def _requirement_name(requirement: str) -> str:
 
 
 def _pyproject(project: Path) -> dict[str, Any]:
-    """The project's pyproject.toml; empty when it is not valid UTF-8 TOML."""
-    try:
-        return tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+    """The project's pyproject.toml; empty without one, a ProjectError when it cannot be read."""
+    path = project / "pyproject.toml"
+    if not path.is_file():
         return {}
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        raise ProjectError(f"{path}: cannot be read as TOML ({error})") from error
 
 
 def _dev_dependencies(project: Path) -> set[str]:
-    data = _pyproject(project)
+    try:
+        data = _pyproject(project)
+    except ProjectError:
+        return set()  # the wiring names a file that is not valid TOML
     groups = data.get("dependency-groups")
     dev = groups.get("dev") if isinstance(groups, dict) else None
     if not isinstance(dev, list):
@@ -389,10 +403,50 @@ def _projects(project: Path) -> tuple[ModuleType, list[Project]]:
     return check, projects
 
 
-def _owned(kinds: set[str]) -> dict[str, str]:
-    """The owned files a repo with these project kinds gets."""
-    owned = {**OWNED_PYTHON, **OWNED_TYPESCRIPT}
-    return {rel: source for rel, source in owned.items() if KIND_OF.get(rel, "") in {"", *kinds}}
+def _check_parts(project: Path) -> int | None:
+    """In how many jobs CI runs the repo's Python tests; None without the setting."""
+    tool = _pyproject(project).get("tool")
+    if not isinstance(tool, dict) or "coven" not in tool:
+        return None
+    coven = tool["coven"]
+    if not isinstance(coven, dict):
+        raise ProjectError(f"pyproject.toml: [tool.coven] must be a table with {CHECK_PARTS}")
+    # A misspelt key would leave the tests in one job without a word.
+    unknown = sorted(set(coven) - {CHECK_PARTS})
+    if unknown:
+        raise ProjectError(
+            f"pyproject.toml: [tool.coven] has no setting {', '.join(unknown)} (only {CHECK_PARTS})"
+        )
+    if CHECK_PARTS not in coven:
+        return None
+    parts = coven[CHECK_PARTS]
+    # By type: a bool is an int, and 4.0 equals 4.
+    if type(parts) is not int or parts not in PARTS_ALLOWED:
+        raise ProjectError(
+            f"pyproject.toml: [tool.coven] {CHECK_PARTS} must be a whole number from "
+            f"{PARTS_ALLOWED[0]} to {PARTS_ALLOWED[-1]}, not {parts!r}"
+        )
+    return parts
+
+
+def _workflow(project: Path) -> bytes:
+    """The CI workflow for the repo's own settings."""
+    parts = _check_parts(project)
+    if parts is None:
+        return (paths.root() / OWNED_PYTHON[WORKFLOW]).read_bytes()
+    text = (paths.root() / PARTS_WORKFLOW).read_text(encoding="utf-8")
+    listed = ", ".join(str(part) for part in range(1, parts + 1))
+    return text.replace(PART_LIST_MARKER, listed).replace(PARTS_MARKER, str(parts)).encode("utf-8")
+
+
+def _owned(project: Path, kinds: set[str]) -> dict[str, bytes]:
+    """What each owned file holds in a repo with these project kinds."""
+    sources = {**OWNED_PYTHON, **OWNED_TYPESCRIPT}
+    return {
+        rel: _workflow(project) if rel == WORKFLOW else (paths.root() / source).read_bytes()
+        for rel, source in sources.items()
+        if KIND_OF.get(rel, "") in {"", *kinds}
+    }
 
 
 def _unused(project: Path, kinds: set[str]) -> list[tuple[str, str]]:
@@ -404,12 +458,7 @@ def _unused(project: Path, kinds: set[str]) -> list[tuple[str, str]]:
     ]
 
 
-def _source(rel: str) -> Path:
-    return paths.root() / (OWNED_PYTHON.get(rel) or OWNED_TYPESCRIPT[rel])
-
-
-def _install(source: Path, target: Path) -> bool:
-    content = source.read_bytes()
+def _install(content: bytes, target: Path) -> bool:
     if target.is_file() and target.read_bytes() == content:
         return False
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -421,14 +470,13 @@ def _text(content: bytes) -> list[str]:
     return content.decode("utf-8", errors="replace").splitlines()
 
 
-def _conflicts(project: Path, owned: dict[str, str]) -> list[str]:
+def _conflicts(project: Path, owned: dict[str, bytes]) -> list[str]:
     """A unified diff for each guarded file the repo has that differs from coven's."""
     diffs: list[str] = []
-    for rel in owned:
+    for rel, ours in owned.items():
         target = project / rel
         if rel not in GUARDED or not target.is_file():
             continue
-        ours = _source(rel).read_bytes()
         if target.read_bytes() != ours:
             diff = difflib.unified_diff(
                 _text(target.read_bytes()),
@@ -441,7 +489,7 @@ def _conflicts(project: Path, owned: dict[str, str]) -> list[str]:
     return diffs
 
 
-def _require_inside(project: Path, owned: dict[str, str]) -> None:
+def _require_inside(project: Path, owned: dict[str, bytes]) -> None:
     """No owned file may resolve (through a symlink) to a place outside the repo."""
     top = project.resolve()
     outside = [rel for rel in owned if not (project / rel).resolve().is_relative_to(top)]
@@ -457,7 +505,7 @@ def setup(project: Path, *, force: bool = False) -> SetupResult:
     unless `force`."""
     check, projects = _projects(project)
     kinds = {p.kind for p in projects}
-    owned = _owned(kinds)
+    owned = _owned(project, kinds)
     _require_inside(project, owned)
     conflicts = [] if force else _conflicts(project, owned)
     if conflicts:
@@ -467,8 +515,8 @@ def setup(project: Path, *, force: bool = False) -> SetupResult:
         )
     written: list[str] = []
     unchanged: list[str] = []
-    for rel in owned:
-        changed = _install(_source(rel), project / rel)
+    for rel, content in owned.items():
+        changed = _install(content, project / rel)
         (written if changed else unchanged).append(rel)
     stale = [f"delete {rel}: no {kind} project uses it" for rel, kind in _unused(project, kinds)]
     with _git_answers(check):
@@ -481,11 +529,11 @@ def drift(project: Path) -> list[str]:
     _, projects = _projects(project)
     kinds = {p.kind for p in projects}
     lines = []
-    for rel in _owned(kinds):
+    for rel, content in _owned(project, kinds).items():
         target = project / rel
         if not target.is_file():
             lines.append(f"{rel}: missing")
-        elif target.read_bytes() != _source(rel).read_bytes():
+        elif target.read_bytes() != content:
             lines.append(f"{rel}: differs from coven's standard (re-run coven project)")
     lines += [
         f"{rel}: no {kind} project uses it (delete it)" for rel, kind in _unused(project, kinds)

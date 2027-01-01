@@ -41,6 +41,7 @@ CHECK = REPO / "standard/check.py"
 CHECK_MODULES = (
     "check.py",
     "check_mod.py",
+    "check_parts.py",
     "check_python.py",
     "check_repo.py",
     "check_stages.py",

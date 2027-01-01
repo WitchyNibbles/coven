@@ -5,6 +5,22 @@
 - The CI workflow no longer repeats the full check on main after a merge that leaves exactly the
   files its pull request's run tested: the job ends green and names that run. In any doubt it checks.
   Run `coven project --force` to take the new workflow; it now also reads runs and pull requests.
+- The CI workflow can run the Python tests of the full check in several jobs at once; the job `check`
+  then joins them in one receipt. It is off by default. To turn it on, set `check-parts` under
+  `[tool.coven]` in the repo's top `pyproject.toml` to a number from 2 to 16 and run
+  `coven project --force`. That workflow needs two more pinned actions, `actions/upload-artifact` and
+  `actions/download-artifact`. [How to set it up](README.md#the-code-standard).
+- `coven project` and `coven project --check` now stop with an error, before writing anything, when the
+  repo's top `pyproject.toml` cannot be read as TOML. Before, `coven project` installed the standard
+  and listed the broken file among the wiring left to do. They also stop when `[tool.coven]` there
+  holds a setting that coven does not know.
+- The routing text that every session gets at its start is 9% shorter. It holds the adaptive route in
+  short; the full rule stands in the project manager's text and in the skill.
+- Role agents wait for tests without a `sleep` loop, and a reviewer's or explorer's report has at
+  most 40 lines without dropping a finding or an answer. The implementer role names what stops it.
+- The review templates hold the rule on refused calls in a project manager's session.
+- The manager and subagent-driven-development skills are shorter with the same rules: layouts,
+  resume steps, the process diagram and the example are in files beside them, read when needed.
 
 ## 0.5.1 (2027-01-01)
 

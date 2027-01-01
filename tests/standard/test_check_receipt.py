@@ -1702,7 +1702,10 @@ def test_shard_mode_is_rejected(run_check, py_project):
     sha = git(py_project, "rev-parse", "--short=7", "HEAD").strip()
     assert out.returncode == 2
     assert "Traceback" not in out.stderr
-    assert receipt(out).startswith(f'CHECK shard exit=2 sha={sha} dirty=no error="')
+    assert receipt(out) == (
+        f"CHECK shard exit=2 sha={sha} dirty=no "
+        'error="shard mode does not exist (modes: fast, full, part, install)"'
+    )
     assert "usage:" not in out.stdout + out.stderr
 
 
