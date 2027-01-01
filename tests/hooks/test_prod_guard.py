@@ -6877,9 +6877,9 @@ def test_a_refusal_with_another_cause_has_no_hint(run: Run, store: Path, command
 def test_a_refusal_after_a_literal_cd_from_a_folder_that_holds_the_zone_has_no_hint(
     run: Run, store: Path
 ) -> None:
-    """The default cwd, `/tmp`, holds the test home: the literal `cd` is no help to say."""
+    """The cwd holds the test home: the literal `cd` is no help to say."""
     command = "cd /srv/work/wt-x && uv run privacy-scan docs/x/*.json"
-    proc = run(bash(command), role="pm")
+    proc = run(bash(command, str(home().parent)), role="pm")
     assert proc.returncode == 2
     assert "cannot write to Claude Code's user folder" in proc.stderr
     assert EXPECTED_CD_HINT not in proc.stderr
