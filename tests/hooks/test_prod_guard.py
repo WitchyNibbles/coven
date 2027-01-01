@@ -1559,6 +1559,10 @@ TEXT_ONLY = [
     "ls docs # psql -h orders-db",
     "git tag -a v1 -m 'psql -h orders-db'",
     "git commit -m 'after review: git push origin main'",
+    "pgrep -af 'psql -h orders-db' | head",
+    'pgrep -f "psql -h orders-db -c x"',
+    "ps aux | grep 'psql -h orders-db' | head",
+    "ps -ef | grep 'psql -h orders-db' | grep -v grep",
 ]
 
 
@@ -1591,6 +1595,21 @@ TWINS = {
     "commit-then-push-main": "git commit -m x && git push origin main",
     "expanding-word-keeps-the-message": "cd $HOME/r && git commit -m 'psql -h orders-db'",
     "arithmetic-runs-the-message": "git commit -m 'a[$(psql -h orders-db)]'; echo $[$_]",
+    "pgrep-then-run": "pgrep -af 'psql -h orders-db'; psql -h orders-db -c x",
+    "pgrep-and-run": "pgrep -af 'psql -h orders-db' && psql -h orders-db -c x",
+    "pgrep-newline-run": "pgrep -af 'psql -h orders-db'\npsql -h orders-db -c x",
+    "pgrep-substitution": "pgrep -af $(psql -h orders-db -c x)",
+    "pgrep-into-xargs": "pgrep -af 'psql -h orders-db' | xargs -I{} sh -c {}",
+    "pgrep-into-sh": "pgrep -af 'psql -h orders-db' | sh",
+    "pgrep-function": 'pgrep() { "$@"; }; pgrep psql -h orders-db -c x',
+    "pgrep-alias": "alias pgrep=env; pgrep psql -h orders-db -c x",
+    "ps-function": "ps() { psql -h orders-db -c x; }; ps aux | grep x",
+    "ps-alias": "alias ps='psql -h orders-db'; ps aux | grep x",
+    "pgrep-into-a-file-then-run": "pgrep -af 'psql -h orders-db' > x.sh; sh x.sh",
+    "pgrep-written-then-called": "cat a > ~/bin/pgrep; pgrep -f 'psql -h orders-db'",
+    "ps-written-then-called": "cat a > ~/bin/ps; ps aux | grep 'psql -h orders-db'",
+    "kill-what-pgrep-finds": "kill $(pgrep -f 'psql -h orders-db')",
+    "pkill": "pkill -f 'psql -h orders-db'",
 }
 
 
