@@ -2566,3 +2566,16 @@ def test_the_review_skill_lists_every_placeholder_of_the_template(harness: str) 
     listed = skill.split("**Placeholders:**", 1)[1].split("**3. Act on feedback:**", 1)[0]
     assert used == set(re.findall(r"^- `\[([A-Z_]+)\]`", notes, re.MULTILINE))
     assert used == set(re.findall(r"^- `\{([A-Z_]+)\}`", listed, re.MULTILINE))
+
+
+@HARNESSES
+def test_the_implementer_template_takes_every_receipt_of_a_split_check(harness: str) -> None:
+    path = TEMPLATE_FOLDERS[harness] / "implementer-prompt.md"
+    assert (
+        "paste the receipt line exactly as printed. For a split check, paste every command with its"
+        " receipt. Then reply"
+    ) in section(path, "## After Review Findings", "## Report Format")
+    assert (
+        "both pasted verbatim, run after your last commit; for a split check, every command with its"
+        " receipt (in a repo without `.coven/`, the test command and its output)"
+    ) in section(path, "## Report Format", "Then report back with ONLY")
