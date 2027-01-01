@@ -76,9 +76,10 @@ steps and results.
    With a guard on, read its `guard refusals` line too (the last five, newest first). A refusal is
    the guard working, not a problem. One about a command's form never comes back to you. One about
    the action (production, a secret, an approval, a write to a protected place, a session start, a
-   merge or a push it may not make) that has no `BLOCKED`, `QUESTION` or `PROD-STEP` from its PM may be a PM that went around
-   it: ask that PM about it (`coven guard explain` shows the rule that refused it). In doubt, and for
-   a second refusal of the same step, it is about the action. If the doctor says the store's
+   merge or a push it may not make) that has no `BLOCKED`, `QUESTION` or `PROD-STEP` from its PM may
+   be a PM that went around it: ask that PM about it (`coven guard explain` shows the rule that
+   refused it). In doubt, and for a second refusal of the same step, it is about the action. If the
+   doctor says the store's
    pre-commit hook is older than coven's (coven now ships hook version 4), run `coven memory init`.
    This matters only for a store with no guard, because a guarded store never pushes.
 6. Ask what to work on (Asking the user). When the records hold work the user handed over that is
