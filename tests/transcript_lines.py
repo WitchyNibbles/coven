@@ -26,24 +26,40 @@ def assistant(
     *content: dict[str, object],
     usage: Mapping[str, object] | None = None,
     model: str = OPUS,
+    stop_reason: str | None = None,
 ) -> dict[str, object]:
     message = {
         "id": message_id,
         "model": model,
         "usage": usage_of() if usage is None else usage,
         "content": list(content),
+        "stop_reason": stop_reason,
     }
     return line("assistant", at, message=message)
 
 
 def tool_result(
-    at: str, call_id: str, *, is_error: bool = False, answers: Mapping[str, str] | None = None
+    at: str,
+    call_id: str,
+    *,
+    is_error: bool = False,
+    answers: Mapping[str, str] | None = None,
+    content: object = "",
 ) -> dict[str, object]:
-    block = {"type": "tool_result", "tool_use_id": call_id, "is_error": is_error}
+    block = {
+        "type": "tool_result",
+        "tool_use_id": call_id,
+        "is_error": is_error,
+        "content": content,
+    }
     fields: dict[str, object] = {"message": {"role": "user", "content": [block]}}
     if answers is not None:
         fields["toolUseResult"] = {"answers": dict(answers)}
     return line("user", at, **fields)
+
+
+def prompt(at: str, text: str = "go on", **fields: object) -> dict[str, object]:
+    return line("user", at, message={"role": "user", "content": text}, **fields)
 
 
 def write_lines(path: Path, *lines: object) -> Path:
