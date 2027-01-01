@@ -2553,3 +2553,15 @@ def test_a_review_template_matches_every_receipt_of_a_split_check(harness: str, 
         "A check that was split has several commands, each with its receipt: run every one and match"
         " each receipt. Your receipt must show"
     ) in flat(path)
+
+
+@HARNESSES
+def test_the_review_skill_lists_every_placeholder_of_the_template(harness: str) -> None:
+    template = REVIEW_TEMPLATES["code-reviewer.md"][harness] / "code-reviewer.md"
+    prompt, notes = template.read_text(encoding="utf-8").split("**Placeholders:**", 1)
+    # [SHA] is part of an example command, not a value the dispatcher fills in.
+    used = set(re.findall(r"\[([A-Z_]+)\]", prompt)) - {"SHA"}
+    skill = REVIEW_SKILLS[harness].read_text(encoding="utf-8")
+    listed = skill.split("**Placeholders:**", 1)[1].split("**3. Act on feedback:**", 1)[0]
+    assert used == set(re.findall(r"^- `\[([A-Z_]+)\]`", notes, re.MULTILINE))
+    assert used == set(re.findall(r"^- `\{([A-Z_]+)\}`", listed, re.MULTILINE))

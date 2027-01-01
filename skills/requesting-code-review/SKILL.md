@@ -39,6 +39,7 @@ Dispatch a `coven:reviewer` subagent (`subagent_type: "coven:reviewer"`), never 
 **Placeholders:**
 - `{DESCRIPTION}` - Brief summary of what you built
 - `{PLAN_OR_REQUIREMENTS}` - What it should do
+- `{REFUSED_CALLS}` - In a project manager session, the rule on refused calls as the template describes it; else leave that part out
 - `{BASE_SHA}` - Starting commit
 - `{HEAD_SHA}` - Ending commit
 
