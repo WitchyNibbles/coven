@@ -21,6 +21,16 @@
 - The review templates hold the rule on refused calls in a project manager's session.
 - The manager and subagent-driven-development skills are shorter with the same rules: layouts,
   resume steps, the process diagram and the example are in files beside them, read when needed.
+- The production guard and the push check for project managers refuse fewer harmless commands. These
+  pass now: a read by a glob in a folder that cannot hold the settings; a quoted search pattern with a
+  program's name beside `git ls-files` or a plain `find`; quoted arguments of read-only git,
+  `gh pr view`, `gh pr checks` and `gh run view`; and `head` and `tail` together after a command that
+  only reads. [What is still refused](docs/known-gaps.md#production-guard).
+- A refusal of these two hooks ends by saying whether it is about the action or about the form. About
+  the action: it goes to the general manager and is not tried another way. About the form: the way
+  that the message shows may be taken, once.
+- The production guard knows more of the actions by which `find` deletes or writes a file, and the push
+  check judges more of the options of the `gh` commands it approves.
 
 ## 0.5.1 (2027-01-01)
 

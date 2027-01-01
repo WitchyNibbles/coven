@@ -92,7 +92,17 @@ A spike on Claude Code 2.1.323 (2026-11-13) checked what carries into a backgrou
   - on Python older than 3.12 the git-push guard fails open: the shell fallback in `fail-closed.sh`
     cannot see the session role, so only deny-secrets still runs for that guard. The production
     guard has a degraded mode there: the fallback refuses Bash and MCP tool calls while the guard
-    is on, ignoring role and config validity. Install Python 3.12 or later.
+    is on, ignoring role and config validity. Install Python 3.12 or later;
+  - a read-only git command whose output format, in some spellings, makes git start a program that its
+    own config names.
+
+  Some harmless commands are still refused to a PM:
+  - a repo script that gets the output of a git command as an argument or a file, and a loop that runs
+    a script on the files git lists: run the git command first, and give the script plain words;
+  - a quote in `git branch` or `gh run list`, and in any command that changes something, but for the
+    title of `gh pr create`. A quoted `--format` and any `--jq` may hold only what the hook has on its
+    list;
+  - a pipe from git or gh into anything but `head` and `tail`: read the output and search there.
 
   The guards are best effort against an agent that follows its role.
   GitHub branch protection on the default branch (and any release branch) is the real wall: turn
@@ -229,7 +239,11 @@ runs with.
     worktree): the link check resolves only the words that can name the plugins folder;
   - a copy whose last operand is a variable that may expand to nothing, so that the operand
     before it becomes the target, when that operand starts with another variable
-    (`C=~; cp /tmp/x $C/.claude/skills/y $Z`): the last operand is taken as the target.
+    (`C=~; cp /tmp/x $C/.claude/skills/y $Z`): the last operand is taken as the target;
+  - some writes into Claude Code's user folder by a program that mostly reads, or by way of a folder
+    that the same text copied;
+  - an assistant's program that a shell is handed as text, in some spellings of its path, and some
+    operands on a line whose brackets do not match.
 - A guard hook that runs past its time limit or cannot start (its files are gone, say) blocks the call
   from Claude Code 2.1.295 on. So when the plugin's folder goes away during a session, every tool
   call is refused until it is back. A session started without the plugin has no guard: install it
@@ -279,6 +293,18 @@ runs with.
     file's own path (`/etc/os-release`), or read it with `cat`;
   - an include option whose folder ends like a protected path (`-Iinc/etc/codex/x`). Write a space
     after the option (`-I inc/etc/codex/x`) or start the folder with `./`.
+- Harmless lines refused because the guard cannot tell them from a dangerous twin:
+  - any Bash command that names the memory store, a plain read included: use `coven memory search` and
+    the Read tool;
+  - a glob in a command that only reads, where the folder may hold the settings or the text has a
+    variable, a loop or a program off the guard's short list (`rg` and `uniq` among them);
+  - a script or a table in a heredoc that the same call runs, when its text names a session start, a
+    coven command that changes the store, a protected folder or a glob (a comment mark counts as one):
+    write the file with the Write tool and run it in its own Bash call;
+  - the name of a transfer program as text in a heredoc whose delimiter is not quoted: quote it;
+  - a test run started through a variable when a test path names `codex` or `claude`: write the program
+    out;
+  - a copy into `.` after a `cd` to a variable: write the folder out.
 - More false positives for the user folder, kept on purpose since they fail closed:
   - an MCP tool's repo-relative path that names `.claude` (github's `path=".claude/CLAUDE.md"`,
     serena's `relative_path=".claude/agents"`): the guard cannot tell the server's root, which

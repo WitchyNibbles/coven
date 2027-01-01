@@ -32,9 +32,9 @@ Files: `hooks/prod_guard.py`, `tests/hooks/guard_corpus.py` or the file beside i
 - [ ] Rule 4. A quoted search pattern of `grep` or `rg` is set aside also when the other commands of the line
   are `git ls-files` or a `find` whose every word is on a list of tests (`-name`, `-iname`, `-path`,
   `-type`, `-maxdepth`, `-mindepth`, `-not`, `-o`, parentheses, `-print`, `-newer`, `-size`, `-mtime`).
-  Refused, each in its own row: `-fprint`, `-fprintf`, `-fls`, `-ok`, `-okdir`, `-exec`, `-execdir`, `-delete`,
-  `-files0-from`, a made-up test that is not on the list; the same pattern with a `| sh` behind it; a listing
-  piped into the program; the program after a `;`.
+  Refused, each in its own row: every action that writes, deletes or runs something, `-files0-from`, a
+  made-up test that is not on the list; the same pattern with a `| sh` behind it; a listing piped into the
+  program; the program after a `;`.
 - [ ] Every rule's rows judged for each of the roles the guard holds, and for the GM and a plain session
   as before.
 
