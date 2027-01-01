@@ -44,6 +44,10 @@ inherited from the parent session.
 Use the native agent messaging and waiting tools to steer and wait for
 each child's result before taking dependent action. Close completed
 threads using native controls. Do not introduce shell polling loops.
+Before the review, read the choices an implementer's report lists: one
+about behavior, permissions, security or secrets, and any question, is
+decided by the same rules as your own, by the user or the parent agent
+where you may not decide it.
 If delegation is unavailable, perform direct local work, report which
 independent verification could not run, and do not claim it happened.
 

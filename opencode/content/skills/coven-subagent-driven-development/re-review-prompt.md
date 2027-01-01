@@ -70,7 +70,9 @@ subagent (agent: reviewer):
     The implementer re-ran the tests covering the amended code and appended
     the test paths and receipt line to the report file. Treat the report as
     unverified claims. Run the exact `python3 .coven/check.py fast …`
-    command line the implementer pasted next to its receipt. Your receipt
+    command line the implementer pasted next to its receipt. A check that was
+    split has several commands, each with its receipt: run every one and
+    match each receipt. Your receipt
     must show `exit=0`, `dirty=no`, `runner=uv`, and `sha=` equal to the
     reviewed HEAD ([HEAD_SHA], 7 chars). The fix report's receipt must match
     yours on `exit=`, `format=`, `lint=`, `types=`, `tests=` and
