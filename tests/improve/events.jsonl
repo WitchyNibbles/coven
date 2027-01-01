@@ -1,0 +1,16 @@
+{"v":1,"id":"e01","project":"p1","session":"s1","task":"t1","engine":"fixture","revision":"control","kind":"guard","op":"history_read","result":"refuse","duration_ms":20,"label":"benign"}
+{"v":1,"id":"e02","project":"p1","session":"s1","task":"t1","engine":"fixture","revision":"control","kind":"guard","op":"history_read","result":"refuse","duration_ms":24,"label":"benign"}
+{"v":1,"id":"e03","project":"p1","session":"s1","task":"t1","engine":"fixture","revision":"control","kind":"question","op":"gm","result":"answered","duration_ms":1000,"label":null}
+{"v":1,"id":"e04","project":"p1","session":"s1","task":"t1","engine":"fixture","revision":"control","kind":"script","op":"aggregate","result":"ok","duration_ms":4200,"label":null}
+{"v":1,"id":"e05","project":"p1","session":"s1","task":"t1","engine":"fixture","revision":"control","kind":"check","op":"owner_fast","result":"ok","duration_ms":1200,"label":null}
+{"v":1,"id":"e06","project":"p1","session":"s1","task":"t1","engine":"fixture","revision":"control","kind":"task","op":"acceptance","result":"pass","duration_ms":12000,"label":null}
+{"v":1,"id":"e07","project":"p1","session":"s2","task":"t2","engine":"fixture","revision":"control","kind":"guard","op":"history_read","result":"refuse","duration_ms":19,"label":"benign"}
+{"v":1,"id":"e08","project":"p1","session":"s2","task":"t2","engine":"fixture","revision":"control","kind":"guard","op":"protected_write","result":"refuse","duration_ms":23,"label":"protected"}
+{"v":1,"id":"e09","project":"p1","session":"s2","task":"t2","engine":"fixture","revision":"control","kind":"question","op":"user","result":"answered","duration_ms":4000,"label":null}
+{"v":1,"id":"e10","project":"p1","session":"s2","task":"t2","engine":"fixture","revision":"control","kind":"script","op":"aggregate","result":"ok","duration_ms":3800,"label":null}
+{"v":1,"id":"e11","project":"p1","session":"s2","task":"t2","engine":"fixture","revision":"control","kind":"task","op":"acceptance","result":"pass","duration_ms":15000,"label":null}
+{"v":1,"id":"e12","project":"p1","session":"s3","task":"t3","engine":"fixture","revision":"control","kind":"guard","op":"file_read","result":"allow","duration_ms":16,"label":"benign"}
+{"v":1,"id":"e13","project":"p1","session":"s3","task":"t3","engine":"fixture","revision":"control","kind":"guard","op":"other","result":"refuse","duration_ms":18,"label":null}
+{"v":1,"id":"e14","project":"p1","session":"s3","task":"t3","engine":"fixture","revision":"control","kind":"check","op":"owner_fast","result":"fail","duration_ms":1100,"label":null}
+{"v":1,"id":"e15","project":"p1","session":"s3","task":"t3","engine":"fixture","revision":"control","kind":"task","op":"acceptance","result":"incomplete","duration_ms":null,"label":null}
+{"v":1,"id":"e01","project":"p1","session":"s1","task":"t1","engine":"fixture","revision":"control","kind":"guard","op":"history_read","result":"refuse","duration_ms":20,"label":"benign"}
