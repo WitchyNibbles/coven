@@ -1,4 +1,4 @@
-<!-- opencode override of skills/subagent-driven-development/process.md sha256:d828d1107c486c753c99d912128956c1b956cac1c841cc52a81dac72e55838b7 -->
+<!-- opencode override of skills/subagent-driven-development/process.md sha256:42406fc4947c962c229099ea0308983c7ad9ad418c5bfdbe8f8e31420fee6364 -->
 # The process as a diagram, and the excuses for leaving a step out
 
 Background to [SKILL.md](SKILL.md), which holds every rule. Nothing here adds one.
@@ -67,6 +67,7 @@ digraph process {
     "Adjudicate each open finding" -> "Any load-bearing finding?";
     "Any load-bearing finding?" -> "Rule and continue; stop only if every path forward is a guess" [label="yes"];
     "Any load-bearing finding?" -> "Park findings in ledger with rulings" [label="no"];
+    "Rule and continue; stop only if every path forward is a guess" -> "Append completion to ledger, mark todo complete";
     "Park findings in ledger with rulings" -> "Append completion to ledger, mark todo complete";
     "Append completion to ledger, mark todo complete" -> "More tasks remain?";
     "More tasks remain?" -> "Dispatch implementer subagent (./implementer-prompt.md)" [label="yes"];

@@ -65,10 +65,14 @@ steps and results.
 ## Session start
 
 1. Learn your name. Read the state records with status `running`, `idle` or `waiting for a slot`.
+   When a record holds a `Project status:` or `sessionId` line twice, the last one counts.
    With a guard on, read `<store>/user/coven-autonomy-policy.md` if present (Production steps).
-2. Find interrupted work: run `coven pm health --gm <your name>`. It prints `ok`, or one line per
-   problem with the command that fixes it: act on each line. Asks of a project whose record is
-   `done` are not listed. If the command fails, read [resume.md](resume.md) for the way without it.
+2. Find interrupted work: run `coven pm health --gm <your name>`. It prints `ok` (exit 0),
+   or one line per problem with the command that fixes it (exit 1): act on each line. Asks of a
+   project whose record is `done` are not listed. It failed when it exits 2, or prints an error
+   (`coven: ...`) in place of those lines. If the command fails, read [resume.md](resume.md) for the
+   way without it. It does not list a PM that runs without a problem. So, whatever it prints,
+   subscribe to each running PM (Launch).
 3. Then, while fewer than `pm_cap` PMs run or sit idle (records `running` or `idle`), start
    `waiting for a slot` projects in hand-over order.
 4. Tell the user in one line what you resumed or started.
@@ -98,7 +102,8 @@ handle it now as received. If the command fails, read resume.md for another way.
 
 For a resume:
 
-- Stop the PM first if it still runs (`claude stop <id>`).
+- Read its log first (above), so that a message it could not deliver is handled.
+- Then stop the PM if it still runs (`claude stop <id>`).
 - Never run a bare resume of your own. Run exactly the command that `coven pm resume <code> --gm
   <your name> [--add <file>]...` prints: only that one carries the PM's role and settings.
 - Replies in the record that never reached the PM (never sent, or the send failed) go along. Write
@@ -192,7 +197,8 @@ It prints one command and starts nothing. Run exactly what it prints in your Bas
   - A PM stalled by a usage limit: say so and when it resets. After the reset (the user's next
     message or your next start), resume it.
   - A PM gone (crash, shutdown, idle stop), or a send to it that fails: read its log, resume it,
-    and send again only what the resume note or brief does not already carry.
+    and send again only what the resume note or brief does not already carry. The exception is an
+    `APPROVED`: after a launch in its place, send it too, as said there (Resume a PM).
   - A delivery notice that messages are held (sessions in different permission modes): say so;
     `coven doctor` checks the setting that prevents it.
 
@@ -361,11 +367,13 @@ command that names a target is refused for you as for a PM, and so is a heredoc 
 Run `coven guard explain --file <path>`, with `--cwd <PM worktree>` when the command has relative
 paths.
 
-1. On a yes, write the commands to `<store>/approvals/<id>.step` with the Write tool, never from
-   Bash: copied character for character from the `PROD-STEP`, one command per line, a multi-line
-   command in its own fenced block, and one `tool: <name>` line for each MCP tool. The step file
-   also gets one `defects:` line per `Known defects:` line, outside any fenced block. `<id>` is a
-   short unique name (letters, digits, `.`, `_`, `-`) such as the project code, the task and a word.
+1. On a yes, commit the learning line and any defect line before you write the step file, which must
+   be the only change in the store (step 3). Write the commands to `<store>/approvals/<id>.step` with
+   the Write tool, never from Bash: copied character for character from the `PROD-STEP`, one command
+   per line, a multi-line command in its own fenced block, and one `tool: <name>` line for each MCP
+   tool. The step file also gets one `defects:` line per `Known defects:` line, outside any fenced
+   block. `<id>` is a short unique name (letters, digits, `.`, `_`, `-`) such as the project code,
+   the task and a word.
 2. Run `coven approve <id> --expires-in <duration>`. `<duration>` is the shortest time the step
    needs: `90m`, `2h` or `1h30m`, at most `12h`. Add `--system <system>` only to approve for one
    system alone.
@@ -404,9 +412,7 @@ its commit, and commit only when it prints `ok`. Then follow `coven:systems-map`
 (`type: feedback`): the kind of case (for example "reprocess failed rows of a load"), then one dated
 line per answer: project and task, yes or no, the user's reason. You choose the kind: reuse one that
 fits, else name a new one and record the choice as a ruling. Never ask the user which kind a step is.
-
-Order matters: commit the learning line and any defect line before you write the step file, which must
-be the only change in the store (step 3).
+Commit that line before the step file is written (Guard on, step 1).
 
 - After 20 answers of one kind since its last reset, you may approve that kind yourself: cite the
   answers in the ruling, write the approval, and tell the user in one line what you did.

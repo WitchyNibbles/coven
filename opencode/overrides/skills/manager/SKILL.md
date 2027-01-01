@@ -1,4 +1,4 @@
-<!-- opencode override of skills/manager/SKILL.md sha256:0ae73df7f649ba0ef80788c6e6c35f36e0689a389c6381737a97b92aa0e9b365 -->
+<!-- opencode override of skills/manager/SKILL.md sha256:b781db36fa18e139bc1f548eb26eef9661810bc651deb22dce9634fbb9e7ae89 -->
 ---
 name: manager
 description: Act as the user's general manager. Take the projects they hand over, run one background project manager per project, answer its questions from evidence, and bring the user only real questions, production steps and results. Use when the user hands over a project or tasks, asks "what's next?", or asks to manage or continue their projects.
@@ -206,8 +206,9 @@ status `running` in the state record.
   - A PM stalled by a usage limit: say so and when it resets. After the reset (the user's next
     message or your next start), resume it.
   - A PM gone (a server restart, a deleted session), or a send to it that fails: resume it, and
-    send again only what the resume text or brief does not already carry. After a restart, resume
-    every PM whose turn it cut off (Session start).
+    send again only what the resume text or brief does not already carry. The exception is an
+    `APPROVED`: after a launch in its place, send it too, as said there (Resume a PM). After a
+    restart, resume every PM whose turn it cut off (Session start).
   - A tool that refuses with the reason: read it; never retry with changes to get around a refusal.
 
 ## Answering a QUESTION

@@ -1,4 +1,4 @@
-<!-- opencode override of skills/subagent-driven-development/example.md sha256:11c9a3bd0461830007a121057eeefae36bae346903eed1258dec03f844d98016 -->
+<!-- opencode override of skills/subagent-driven-development/example.md sha256:14c0d190a7c37cbc20bcf2f7826fb446e357dc1e24c79d9ad75fddf92f51e262 -->
 # A worked example
 
 It shows the rules of [SKILL.md](SKILL.md) on two tasks. The script names stand for the full
@@ -70,6 +70,11 @@ Re-reviewer: Missing progress reporting — ADDRESSED (src/recovery.js:41).
 [After all tasks]
 [Run review-package PLAN_FILE MERGE_BASE HEAD; dispatch the final code review with `agent: "final-reviewer"`, no model named; `await_agents` on it]
 Final reviewer: All requirements met. Deferred minors triaged: none block merge.
+
+[Collect every ledger line with `Ruling:` for the final message]
+You: Rulings I made:
+  1. Task 1: install where the code loads hooks — the spec asks for a hook that runs —
+     one path to change if wrong
 
 [Delete this plan's workspace — the record now lives in git]
 

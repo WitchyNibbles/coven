@@ -404,11 +404,13 @@ def test_manager_learns_by_kind_but_learning_cannot_delegate_gated_or_deletions(
 
 def test_manager_commits_the_learning_line_before_writing_the_step_file() -> None:
     """`coven approve` refuses unless the step file is the only change in the store."""
-    learning = " ".join(body("manager").split("**Learning.**")[1].split())
-    assert "commit the learning line" in learning
-    assert "before" in learning
-    assert "step file" in learning
-    assert "only change in the store" in learning
+    flow = flat(MANAGER_SOURCES["claude"]).split("### Guard on")[1]
+    first = flow[flow.index(" 1. ") : flow.index(" 2. ")]
+    assert first.index("commit the learning line") < first.index("Write the commands to")
+    assert "before you write the step file" in first
+    assert "only change in the store" in first
+    learning = flow.split("**Learning.**")[1]
+    assert "Commit that line before the step file is written (Guard on, step 1)." in learning
 
 
 def test_manager_reads_the_doctor_refusals_and_the_hook_note() -> None:
@@ -1375,8 +1377,9 @@ def test_the_step_file_is_compared_with_the_known_defects_lines_and_the_ids_put_
 
 
 def test_the_defect_lines_are_committed_before_the_step_file_is_written() -> None:
-    learning = flat(MANAGER_SOURCES["claude"]).split("**Learning.**")[1]
-    assert "commit the learning line and any defect line before you write the step file" in learning
+    flow = flat(MANAGER_SOURCES["claude"]).split("### Guard on")[1]
+    first = flow[flow.index(" 1. ") : flow.index(" 2. ")]
+    assert "commit the learning line and any defect line before you write the step file" in first
 
 
 def test_a_blocked_for_a_defect_is_not_left_to_unblock_from_a_fact(manager_path: Path) -> None:
@@ -2227,6 +2230,33 @@ def test_the_worked_example_stops_on_a_contradiction(harness: str, redispatch: s
 
 
 @HARNESSES
+def test_the_worked_example_lists_its_rulings_before_it_deletes_the_workspace(harness: str) -> None:
+    example = flat(TEMPLATE_FOLDERS[harness] / "example.md")
+    end = example.split("[After all tasks]")[1]
+    assert (
+        "You: Rulings I made: 1. Task 1: install where the code loads hooks — the spec asks for a"
+        " hook that runs — one path to change if wrong"
+    ) in end
+    assert end.index("Rulings I made") < end.index("[Delete this plan's workspace")
+
+
+@HARNESSES
+def test_a_ruling_on_a_load_bearing_finding_leads_to_the_completion_line(harness: str) -> None:
+    text = flat(SDD_SOURCES[harness])
+    fourth = text.split("### 4. The fix loop")[1].split("### 5. Complete the task")[0]
+    fifth = text.split("### 5. Complete the task")[1].split("## Final Review")[0]
+    assert "With the ruling in the ledger, complete the task (step 5)." in fourth
+    counts = "A load-bearing finding with its ruling in the ledger counts here like a parked one."
+    assert counts in fifth
+    assert "`Task <N>: complete (commits <base7>..<head7>, <K> parked or ruled on)`" in fifth
+    process = flat(TEMPLATE_FOLDERS[harness] / "process.md")
+    assert (
+        '"Rule and continue; stop only if every path forward is a guess" ->'
+        ' "Append completion to ledger, mark todo complete";'
+    ) in process
+
+
+@HARNESSES
 def test_no_step_waits_for_questions_before_the_work_starts(harness: str) -> None:
     folder = TEMPLATE_FOLDERS[harness]
     process = flat(folder / "process.md")
@@ -2595,12 +2625,14 @@ RENDERED_SKILLS = {
     for skill in LARGE_SKILLS
 }
 # A little above what each text needs. A longer SKILL.md costs every session that runs on it:
-# say the rule once, or move a layout or an example to a file read on demand.
+# say the rule once, or move a layout or an example to a file read on demand. Rules on production,
+# secrets, approvals and refused calls never move out of SKILL.md to meet the limit: raise the limit
+# instead, and say why.
 SIZE_LIMITS = {
-    ("manager", "claude"): 36_600,
+    ("manager", "claude"): 37_500,
     ("manager", "opencode"): 28_000,
-    ("subagent-driven-development", "claude"): 23_000,
-    ("subagent-driven-development", "opencode"): 25_000,
+    ("subagent-driven-development", "claude"): 23_400,
+    ("subagent-driven-development", "opencode"): 25_500,
 }
 # When each file beside a SKILL.md is read: the words of the SKILL.md that name the moment.
 READ_ON_DEMAND = {
@@ -2920,10 +2952,51 @@ MANAGER_ON_DEMAND = (
         "An `ANSWER` or a `DENIED` it has not got yet goes under `Answers given:`, a `TASK` among the"
         " tasks.",
     ),
-    ("claude", "SKILL.md", "Stop the PM first if it still runs (`claude stop <id>`)."),
-    ("claude", "resume.md", "1. If the PM still runs, `claude stop <id>` first"),
+    ("claude", "SKILL.md", "For a resume: - Read its log first (above)"),
+    ("claude", "SKILL.md", "Then stop the PM if it still runs (`claude stop <id>`)."),
+    ("claude", "resume.md", '## Resume 1. Read its log first (SKILL.md, "Read a PM\'s log")'),
+    ("claude", "resume.md", "2. If the PM still runs, `claude stop <id>` before you resume it"),
+    (
+        "claude",
+        "SKILL.md",
+        "It does not list a PM that runs without a problem. So, whatever it prints, subscribe to"
+        " each running PM (Launch).",
+    ),
+    (
+        "claude",
+        "SKILL.md",
+        "When a record holds a `Project status:` or `sessionId` line twice, the last one counts.",
+    ),
+    (
+        "claude",
+        "SKILL.md",
+        "It prints `ok` (exit 0), or one line per problem with the command that fixes it (exit 1)",
+    ),
+    (
+        "claude",
+        "SKILL.md",
+        "It failed when it exits 2, or prints an error (`coven: ...`) in place of those lines.",
+    ),
+    (
+        "claude",
+        "SKILL.md",
+        "send again only what the resume note or brief does not already carry. The exception is an"
+        " `APPROVED`: after a launch in its place, send it too, as said there (Resume a PM).",
+    ),
+    (
+        "opencode",
+        "SKILL.md",
+        "send again only what the resume text or brief does not already carry. The exception is an"
+        " `APPROVED`: after a launch in its place, send it too, as said there (Resume a PM).",
+    ),
+    (
+        "claude",
+        "resume.md",
+        "For any other refusal, fix the reason it names and resume again. Do not launch: `coven pm"
+        " launch` does not check whether the PM still runs.",
+    ),
     ("claude", "resume.md", "record the copy's new `id` and `sessionId`"),
-    ("claude", "resume.md", "The transcript is gone: launch a new PM"),
+    ("claude", "resume.md", "If the transcript is gone, launch a new PM"),
     ("claude", "resume.md", "`coven pm health`: fall back to `claude agents --json --all`"),
     ("claude", "resume.md", "Its PM is listed and not stopped: subscribe to it again"),
     (

@@ -205,8 +205,9 @@ status `running` in the state record.
   - A PM stalled by a usage limit: say so and when it resets. After the reset (the user's next
     message or your next start), resume it.
   - A PM gone (a server restart, a deleted session), or a send to it that fails: resume it, and
-    send again only what the resume text or brief does not already carry. After a restart, resume
-    every PM whose turn it cut off (Session start).
+    send again only what the resume text or brief does not already carry. The exception is an
+    `APPROVED`: after a launch in its place, send it too, as said there (Resume a PM). After a
+    restart, resume every PM whose turn it cut off (Session start).
   - A tool that refuses with the reason: read it; never retry with changes to get around a refusal.
 
 ## Answering a QUESTION

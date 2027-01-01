@@ -303,7 +303,8 @@ each open finding yourself:
 - **Real and load-bearing** — a later task builds on it, or it reveals a plan defect: never park it
   silently. Rule on the smallest change that unblocks the dependent work, ledger it as
   `Task <N>: Ruling: <finding> — <what you decided and why>`, and carry it into the next task's
-  dispatch. Stop only when the defect leaves every path forward a guess.
+  dispatch. With the ruling in the ledger, complete the task (step 5). Stop only when the defect
+  leaves every path forward a guess.
 
 Adjudicate only at the cap: earlier, to end a loop, is pre-judging with a different name. Every
 adjudication is a ledger entry — a silent discard is forbidden, also of a finding you think is
@@ -312,10 +313,11 @@ obviously wrong.
 ### 5. Complete the task
 
 When the review comes back clean — or every open finding is parked with a ruling at the cap — append
-the completion line to the ledger in the same message as your other bookkeeping:
+the completion line to the ledger in the same message as your other bookkeeping. A load-bearing
+finding with its ruling in the ledger counts here like a parked one.
 
 - `Task <N>: complete (commits <base7>..<head7>, review clean)`
-- `Task <N>: complete (commits <base7>..<head7>, <K> parked)` after a tripped breaker
+- `Task <N>: complete (commits <base7>..<head7>, <K> parked or ruled on)` after a tripped breaker
 
 Then mark the todo complete and move on. Never move to the next task while the review has open
 Critical/Important issues that are neither fixed nor parked-with-ruling at the cap.

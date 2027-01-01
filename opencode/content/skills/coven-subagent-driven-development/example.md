@@ -70,6 +70,11 @@ Re-reviewer: Missing progress reporting — ADDRESSED (src/recovery.js:41).
 [Run review-package PLAN_FILE MERGE_BASE HEAD; dispatch the final code review with `agent: "final-reviewer"`, no model named; `await_agents` on it]
 Final reviewer: All requirements met. Deferred minors triaged: none block merge.
 
+[Collect every ledger line with `Ruling:` for the final message]
+You: Rulings I made:
+  1. Task 1: install where the code loads hooks — the spec asks for a hook that runs —
+     one path to change if wrong
+
 [Delete this plan's workspace — the record now lives in git]
 
 Done! Using superpowers-finishing-a-development-branch.
