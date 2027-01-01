@@ -37,6 +37,18 @@ def check_parts() -> ModuleType:
     return load_module(CHECK_PARTS, "coven_check_parts_under_test", register=True)
 
 
+@pytest.fixture
+def check_env(
+    check_env: dict[str, str | None], tmp_path_factory: pytest.TempPathFactory
+) -> dict[str, str | None]:
+    """The nested pytest runs of a test keep their temporary folders in a folder of their own.
+
+    In the shared one, two runs that clear the same old folder at once get in each other's way:
+    pytest warns, and the fixture project makes an error of every warning.
+    """
+    return {**check_env, "PYTEST_DEBUG_TEMPROOT": str(tmp_path_factory.mktemp("nested"))}
+
+
 # --- the split --------------------------------------------------------------------
 
 
