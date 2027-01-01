@@ -173,6 +173,13 @@ def test_a_small_task_on_the_route_needs_no_plan_and_still_uses_the_skill(runtim
     ) in words(runtime.routing)
 
 
+def test_only_the_full_mode_of_check_py_waits_for_the_pr(runtime: Runtime) -> None:
+    """A repo whose one check is its full suite still runs it during work."""
+    routing = words(runtime.routing)
+    assert "Run step 6's `check.py full` only when preparing the PR." in routing
+    assert routing.count("only when preparing the PR") == 1
+
+
 def test_step_six_names_the_check_and_no_skill_beside_it(runtime: Runtime) -> None:
     routing = words(runtime.routing)
     assert (

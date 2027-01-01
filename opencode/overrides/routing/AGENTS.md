@@ -1,4 +1,4 @@
-<!-- opencode override of instructions/routing.md sha256:680267e7fe59070ee78214642483392b819db541653367df9f8889def37ab585 -->
+<!-- opencode override of instructions/routing.md sha256:d849b390d8996497096b3120f9dbcd3822b3a6ae18456c994414673c21eff7a0 -->
 # coven routing
 
 Project config is off in this profile: at the start of work in a repo, read its `AGENTS.md` and
@@ -108,7 +108,7 @@ whatever a tool's default says.
 - Every task adds or changes tests for the behaviour it touches, written first. Each new test must
   fail if the behaviour breaks and keep passing if only internals change.
 - During work run `python3 .coven/check.py fast <relevant tests>`, also after you change code to
-  simplify it. Run the full check of step 6 only when preparing the PR.
+  simplify it. Run step 6's `check.py full` only when preparing the PR.
 - Every success claim carries the check's receipt line. Every final report says what was not
   checked.
 - Never edit tests, fixtures, CI, or lint/type config, or add a suppression, to pass a check
