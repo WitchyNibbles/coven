@@ -7,6 +7,9 @@
   Run `coven project --force` to take the new workflow; it now also reads runs and pull requests.
 - The routing text that every session gets at its start is 9% shorter. It holds the adaptive route in
   short; the full rule stands in the project manager's text and in the skill.
+- Role agents wait for tests without a `sleep` loop, and a reviewer's or explorer's report has at
+  most 40 lines without dropping a finding or an answer. The implementer role names what stops it.
+- The review templates hold the rule on refused calls in a project manager's session.
 
 ## 0.5.1 (2027-01-01)
 

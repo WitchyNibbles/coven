@@ -1,14 +1,17 @@
 """The plugin's skills: frontmatter, agent names, upstream notices and the commands they cite."""
 
 import contextlib
+import dataclasses
 import io
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
 from support import REPO, SHIPPED_SKILLS
 
 from coven import cli, defects, settings
+from coven.config import Config
 from coven.pm.text import GM_PREFIXES, PM_PREFIXES
 
 SKILLS = REPO / "skills"
@@ -2103,7 +2106,7 @@ def test_the_pms_decision_ladder_wins_over_the_skills_rulings_by_name(
 def test_parallel_implementers_each_have_their_own_files(pm_path: Path) -> None:
     assert (
         "Start independent tasks in parallel, each implementer with its own files or its own"
-        " worktree;"
+        " worktree, made from this branch's HEAD;"
     ) in flat(pm_path)
 
 
@@ -2392,3 +2395,187 @@ def test_the_parent_of_head_is_seen_as_an_offered_base_and_not_in_a_warning() ->
     assert HEAD_PARENT_AS_A_BASE.search("BASE_SHA=$(git rev-parse HEAD~1)  # or: merge base")
     assert HEAD_PARENT_AS_A_BASE.search("git diff HEAD^..HEAD")
     assert not HEAD_PARENT_AS_A_BASE.search("never `HEAD~1`, which drops commits")
+
+
+# --- what the role agents are told: waiting, report length, when to stop -------------------------
+
+
+def role_text(runtime: str, role: str) -> str:
+    """The flat text a role agent gets in `runtime`."""
+    if runtime == "codex":
+        path = REPO / "codex" / "content" / "agents" / f"coven-{role}.toml"
+        agent = tomllib.loads(path.read_text(encoding="utf-8"))
+        return " ".join(str(agent["developer_instructions"]).split())
+    folder = REPO / "agents" if runtime == "claude" else CONTENT / "agents"
+    return flat(folder / f"{role}.md")
+
+
+RUNTIMES = pytest.mark.parametrize("runtime", ["claude", "opencode", "codex"])
+REVIEWERS = pytest.mark.parametrize("role", ["reviewer", "final-reviewer"])
+
+
+@RUNTIMES
+@pytest.mark.parametrize("role", ["implementer", "reviewer", "final-reviewer"])
+def test_a_role_that_runs_tests_never_waits_in_a_sleep_loop(runtime: str, role: str) -> None:
+    # Not every runtime announces the end of a background run, so the text says "where".
+    assert (
+        "in another repo, use its helper when it has one. Run tests in the foreground with a"
+        " timeout or, where your tools notify you when a background run ends, wait for that"
+        " notification. Never wait in a `sleep` loop. A background run has ended before you report."
+    ) in role_text(runtime, role)
+
+
+SPLIT_OTHER_RUNS = (
+    "Split any other test run that takes longer than one call may last by test file where that is"
+    " possible."
+)
+
+
+@RUNTIMES
+@REVIEWERS
+def test_a_reviewer_never_splits_a_check_whose_receipt_must_match(runtime: str, role: str) -> None:
+    text = role_text(runtime, role)
+    assert (
+        "Never split a check whose receipt must match: give the call a long enough timeout or run it"
+        " in the background as above. If neither lasts long enough, report it as a check you could"
+        " not run; in a whole-branch review, the CI run that the dispatch names may give the receipt"
+        f" instead. {SPLIT_OTHER_RUNS}"
+    ) in text
+    assert (
+        "- An implementer that could not run the check in one call pastes several commands, each"
+        " with its receipt: re-run every one and match each receipt."
+    ) in text.split("Evidence (task review):")[1].split("Evidence (whole-branch")[0]
+
+
+@RUNTIMES
+def test_the_implementers_check_is_one_run_or_a_receipt_for_every_part(runtime: str) -> None:
+    assert (
+        "The check whose receipt you paste is one run: give the call a long enough timeout or run it"
+        " in the background as above. Only when neither lasts long enough, split it by test file and"
+        f" paste every command with its receipt. {SPLIT_OTHER_RUNS}"
+    ) in role_text(runtime, "implementer")
+
+
+@RUNTIMES
+@REVIEWERS
+def test_a_review_has_at_most_40_lines_and_still_every_finding(runtime: str, role: str) -> None:
+    assert (
+        "- At most 40 lines. The limit never drops a finding: when the findings alone need more,"
+        " every finding stays, shorter, and the rest is cut first (strengths, what was fine)."
+        " Required receipts and verdicts, what you did not check and every list the prompt asks"
+        " for stay."
+    ) in role_text(runtime, role).split(" Report: ")[1]
+
+
+@RUNTIMES
+def test_an_exploration_has_at_most_40_lines_and_still_every_answer(runtime: str) -> None:
+    assert (
+        "Your report has at most 40 lines. The limit never drops a fact the caller asked for or a"
+        ' "not found": when those alone need more, every one stays, shorter and with its path and'
+        " line, and the rest is cut first."
+    ) in role_text(runtime, "explorer")
+
+
+REVIEW_TEMPLATES = {
+    "task-reviewer-prompt.md": TEMPLATE_FOLDERS,
+    "re-review-prompt.md": TEMPLATE_FOLDERS,
+    "code-reviewer.md": {
+        "claude": SKILLS / "requesting-code-review",
+        "opencode": CONTENT / "skills" / "coven-requesting-code-review",
+    },
+}
+
+
+@HARNESSES
+@pytest.mark.parametrize("name", ["task-reviewer-prompt.md", "code-reviewer.md"])
+def test_a_review_template_gives_up_its_strengths_before_a_finding(harness: str, name: str) -> None:
+    assert (
+        "### Strengths [What's well done? Be specific. Cut this part first when the report would"
+        " pass 40 lines.]"
+    ) in flat(REVIEW_TEMPLATES[name][harness] / name)
+
+
+@RUNTIMES
+def test_the_implementer_role_names_its_three_reasons_to_stop(runtime: str) -> None:
+    assert (
+        "If the plan is wrong or blocked, stop and report why instead of improvising. A missing"
+        " tool, missing access or a refused call that goes back to the caller is a block too. Besides"
+        " a block, three things stop you, now and while you work:"
+        " - The plan contradicts the code or itself, so that following it would build the wrong"
+        " thing."
+        " - The next step is hard to undo: it deletes data, touches production or sends something"
+        " outside this machine."
+        " - The plan leaves open a choice about permissions, security or secrets."
+        " For anything else that is unclear, choose the most sensible option and keep going. List"
+        " in your report every choice the plan left open, one line each with the reason."
+    ) in role_text(runtime, "implementer")
+
+
+@HARNESSES
+def test_the_pm_names_the_setting_that_lists_the_bases(harness: str) -> None:
+    assert (
+        "- Only with `guard` set to `required` and the repo and base listed by the user with"
+        " `coven setup --pm-base-merge <owner>/<repo>:<base>` (kept in the list `pm_base_merge` of"
+        " coven's config), bring the base into your own feature branch."
+    ) in flat(PM_SOURCES[harness])
+    assert "pm_base_merge" in {field.name for field in dataclasses.fields(Config)}
+
+
+@HARNESSES
+@pytest.mark.parametrize("name", sorted(REVIEW_TEMPLATES))
+def test_a_reviewer_template_has_a_place_for_the_two_kinds_of_refusal(
+    harness: str, name: str
+) -> None:
+    path = REVIEW_TEMPLATES[name][harness] / name
+    prompt, notes = flat(path).split("**Placeholders:**", 1)
+    assert "## Refused Calls [REFUSED_CALLS] ## You Do Not Dispatch Subagents" in prompt
+    assert (
+        '- `[REFUSED_CALLS]` — in a project manager session: the role\'s "Refused calls" part word'
+        ' for word, from "The hook\'s message" to the end of the second kind, with "report it, with'
+        " the refusal's text, as a check you could not run\" for sending it to the GM. Else leave"
+        " the `## Refused Calls` part out"
+    ) in notes
+
+
+@HARNESSES
+@pytest.mark.parametrize("name", ["task-reviewer-prompt.md", "re-review-prompt.md"])
+def test_a_report_may_hold_a_check_that_could_not_run(harness: str, name: str) -> None:
+    assert (
+        "Every line is a verdict, a finding with file:line, or a check you ran or could not run —"
+        " no preamble, no process narration"
+    ) in flat(REVIEW_TEMPLATES[name][harness] / name)
+
+
+@HARNESSES
+@pytest.mark.parametrize("name", ["task-reviewer-prompt.md", "re-review-prompt.md"])
+def test_a_review_template_matches_every_receipt_of_a_split_check(harness: str, name: str) -> None:
+    path = REVIEW_TEMPLATES[name][harness] / name
+    assert (
+        "A check that was split has several commands, each with its receipt: run every one and match"
+        " each receipt. Your receipt must show"
+    ) in flat(path)
+
+
+@HARNESSES
+def test_the_review_skill_lists_every_placeholder_of_the_template(harness: str) -> None:
+    template = REVIEW_TEMPLATES["code-reviewer.md"][harness] / "code-reviewer.md"
+    prompt, notes = template.read_text(encoding="utf-8").split("**Placeholders:**", 1)
+    # [SHA] is part of an example command, not a value the dispatcher fills in.
+    used = set(re.findall(r"\[([A-Z_]+)\]", prompt)) - {"SHA"}
+    skill = REVIEW_SKILLS[harness].read_text(encoding="utf-8")
+    listed = skill.split("**Placeholders:**", 1)[1].split("**3. Act on feedback:**", 1)[0]
+    assert used == set(re.findall(r"^- `\[([A-Z_]+)\]`", notes, re.MULTILINE))
+    assert used == set(re.findall(r"^- `\{([A-Z_]+)\}`", listed, re.MULTILINE))
+
+
+@HARNESSES
+def test_the_implementer_template_takes_every_receipt_of_a_split_check(harness: str) -> None:
+    path = TEMPLATE_FOLDERS[harness] / "implementer-prompt.md"
+    assert (
+        "paste the receipt line exactly as printed. For a split check, paste every command with its"
+        " receipt. Then reply"
+    ) in section(path, "## After Review Findings", "## Report Format")
+    assert (
+        "both pasted verbatim, run after your last commit; for a split check, every command with its"
+        " receipt (in a repo without `.coven/`, the test command and its output)"
+    ) in section(path, "## Report Format", "Then report back with ONLY")

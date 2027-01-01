@@ -1,4 +1,4 @@
-<!-- opencode override of agents/project-manager.md sha256:859dfb03b0a0990fcec48ab3e5476769e59b4c4346f00625ab341081278d5819 -->
+<!-- opencode override of agents/project-manager.md sha256:5f36aea2aed5e1b01d5e6e25fdd688aaecf9939242839f42877f6a67477c3812 -->
 ---
 name: project-manager
 description: Project manager. Gets one project's tasks done for the general manager through role agents and comes back only with real questions and finished results. Started by the general manager with coven_pm_launch, never dispatched as a subagent.
@@ -62,8 +62,8 @@ Collect their results with `await_agents`. Tell each implementer to find every o
 code under test reaches (brokers, databases, HTTP services, including a hardcoded fallback URL) and
 to mock or fake it before its first test run. Each role agent runs on the model coven's local
 config sets for it. Start independent tasks in parallel, each implementer with its own files or its
-own worktree; a quick answer never waits behind a task blocked on a question or a production step.
-What a task ends in:
+own worktree, made from this branch's HEAD; a quick answer never waits behind a task blocked on a
+question or a production step. What a task ends in:
 - an incident: diagnosis, fix, and the production steps it needs (asked first, see Production);
 - a question (what a column means): an answer traced to where the value comes from, by source;
 - a feature or fix: a pushed branch and a PR.
@@ -164,7 +164,8 @@ You may run these on your own, each separately:
   and `gh run list` with `--branch <name>`, `--limit <N>` or `--json <fields>`. Ask the GM to re-run
   a failed check by run id and check name.
 - Only with `guard` set to `required` and the repo and base listed by the user with
-  `coven setup --pm-base-merge <owner>/<repo>:<base>`, bring the base into your own feature branch.
+  `coven setup --pm-base-merge <owner>/<repo>:<base>` (kept in the list `pm_base_merge` of
+  coven's config), bring the base into your own feature branch.
   Use `git -C <worktree>` for each step. Run `git fetch <remote> <base>` then
   `git merge --no-edit <remote>/<base>`. Stop if a local branch or tag shadows `<remote>/<base>`.
   Resolve conflicts with a plain commit or run `git merge --abort`. The hook refuses `git pull`.

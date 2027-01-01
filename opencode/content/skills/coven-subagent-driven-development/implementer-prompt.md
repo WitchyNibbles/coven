@@ -127,8 +127,9 @@ subagent (agent: implementer):
     change>` and append a fix report to your report file: what you changed,
     the covering test paths, that exact command line, and the receipt line it
     printed, pasted verbatim. The reviewer re-runs that exact command; paste
-    the receipt line exactly as printed. Then reply with the same short
-    status contract as your first report.
+    the receipt line exactly as printed. For a split check, paste every
+    command with its receipt. Then reply with the same short status
+    contract as your first report.
 
     ## Report Format
 
@@ -137,7 +138,8 @@ subagent (agent: implementer):
     - What you tested: the list of test paths, the exact command line
       `python3 .coven/check.py fast <the tests covering the change>`, and
       the receipt line it printed, both pasted verbatim, run after your last
-      commit (in a repo without `.coven/`, the test command and its output)
+      commit; for a split check, every command with its receipt (in a repo
+      without `.coven/`, the test command and its output)
     - **TDD Evidence** (if TDD was required for this task):
       - RED: command run, relevant failing output before implementation, and why the failure was expected
       - GREEN: command run and relevant passing output after implementation
