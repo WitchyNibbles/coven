@@ -709,8 +709,8 @@ def _project_part(
 ) -> tuple[check_parts.Collected | None, check_parts.ProjectPart | None]:
     """Run the project's tests of this part: what it collected, and its entry in the record.
 
-    The entry is None when the run failed. Its coverage data is then in the folder `tmp`, under
-    the name the entry gives.
+    The entry is None when the run failed. After a good run its coverage data lies in the folder
+    `tmp`, under the name the entry gives.
     """
     parts = load_parts()
     work = tmp / f"work-{index}"
