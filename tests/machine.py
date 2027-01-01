@@ -7,7 +7,8 @@ with, for the calls made in the test's own process:
 
 - a folder in the test's `tmp_path`, in this checkout or in Python's own folders is listed for real;
 - a folder of `FOLDERS` has the listing written there, and one of `ABSENT` is not there. Nor is a
-  folder with a pattern in its path (`/tmp/.*`), which a walk asks for by the pattern's own text;
+  folder with a pattern in its path (`/tmp/.*`), which a walk asks for by the pattern's own text,
+  nor one below a folder that the table has empty (`/tmp/x`);
 - a folder above `tmp_path` also holds the way down to it, and nothing else that is not in the table;
 - any other folder fails the test. Add it to the table, or use a scratch folder.
 
@@ -56,6 +57,7 @@ FOLDERS: dict[str, Listing] = {
         "stdout": Kind.LINK_TO_FILE,
         "tty": Kind.FILE,
     },
+    "/dev/shm": {},
     "/proc": {
         "1": Kind.FOLDER,
         "cpuinfo": Kind.FILE,
@@ -73,10 +75,9 @@ ABSENT = frozenset(
         "/home/user/proj/.claude/worktrees",
         "/home/user/proj/.claude/worktrees/x",
         "/home/user/project",
+        "/codex",
         "/p/.claude",
-        "/srv/in",
-        "/srv/work/docs/x",
-        "/tmp/out",
+        *(f"/{name}/codex" for name in FOLDERS["/"]),  # `/*/codex`
         "/work",
     }
 )
@@ -135,6 +136,15 @@ def _fixed_listing(folder: str, scratch: str) -> Listing | None:
     return {**(listing or {}), way: Kind.FOLDER}
 
 
+def _is_below_an_empty_folder(folder: str, scratch: str) -> bool:
+    """Whether the nearest folder above with a fixed listing holds nothing, or only the way to
+    `scratch`. One with names in the table does not answer: the table may just lack this name."""
+    for above in map(str, Path(folder).parents):
+        if _fixed_listing(above, scratch) is not None:
+            return not FOLDERS.get(above)
+    return False
+
+
 @pytest.fixture(autouse=True)
 def fixed_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A listing never comes from a folder of the machine; one nobody wrote down fails the test."""
@@ -162,7 +172,7 @@ def fixed_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             if name in ABSENT:
                 raise FileNotFoundError(2, ABSENT_TEXT, written)
         # Only where the path really leads: a link named like a pattern may lead to a real folder.
-        if A_PATTERN.search(folder):
+        if A_PATTERN.search(folder) or _is_below_an_empty_folder(folder, scratch):
             raise FileNotFoundError(2, ABSENT_TEXT, written)
         # Not an Exception, so no hook's `except Exception` or `except OSError` can swallow it.
         pytest.fail(

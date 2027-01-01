@@ -71,6 +71,23 @@ def test_a_folder_the_fixed_machine_lacks_is_not_there(folder: str) -> None:
         os.scandir(folder)
 
 
+@pytest.mark.parametrize("folder", ["/tmp/a", "/srv/a/b"])
+def test_an_empty_folder_of_the_table_has_no_folder_in_it(folder: str) -> None:
+    with pytest.raises(FileNotFoundError):
+        os.scandir(folder)
+
+
+def test_a_folder_next_to_the_way_to_the_scratch_folder_is_not_there(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        os.scandir(tmp_path.parent / "another" / "folder")
+
+
+@pytest.mark.parametrize("folder", ["/usr/lib", "/usr/lib/a", "/proc/self/fd", "/opt"])
+def test_a_folder_below_one_that_holds_something_must_be_written_down(folder: str) -> None:
+    with pytest.raises(pytest.fail.Exception, match=folder):
+        os.scandir(folder)
+
+
 def test_an_unknown_folder_fails_the_test_with_an_error_no_hook_swallows() -> None:
     with pytest.raises(
         pytest.fail.Exception, match=r"/opt/unknown.*tests/machine\.py.*tmp_path"
