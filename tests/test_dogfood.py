@@ -93,6 +93,18 @@ def test_workflow_template_runs_the_installed_check(name):
     assert '        run: python3 .coven/check.py full --base "$BASE"' in run
 
 
+@pytest.mark.parametrize(("name", "job"), CHECKING_JOBS)
+def test_workflow_installs_the_locked_dependencies_with_the_installed_check(name, job):
+    install = step_with(name, job, "name: Install locked dependencies")
+    assert "        run: python3 .coven/check.py install\n" in install
+
+
+@pytest.mark.parametrize(("name", "job"), CHECKING_JOBS)
+def test_workflow_checks_out_the_whole_history(name, job):
+    # The check looks for the base commit, and a repo's tests may read the history.
+    assert "          fetch-depth: 0\n" in step_with(name, job, "actions/checkout@")
+
+
 @pytest.mark.parametrize(
     ("name", "job", "step"),
     [
@@ -149,8 +161,10 @@ def test_every_action_is_pinned_by_its_full_commit(name):
 @pytest.mark.parametrize("name", TEMPLATES)
 def test_no_script_holds_a_workflow_expression(name):
     steps = [step for job in workflow_jobs(name) for step in workflow_steps(name, job)]
-    scripts = [step.split("        run: ", 1)[1] for step in steps if "        run: " in step]
-    # `run` is the last key of each step, so what follows it is the script.
+    # A step's text starts after its "- ", so a `run` that is its first key starts the text. What
+    # follows `run` is the script: it is the last key of each step.
+    parts = [re.split(r"^ *run:", step, maxsplit=1, flags=re.MULTILINE) for step in steps]
+    scripts = [found[1] for found in parts if len(found) == 2]
     assert scripts
     for script in scripts:
         assert "${{" not in script

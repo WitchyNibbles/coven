@@ -391,6 +391,11 @@ def test_one_failing_part_does_not_stop_the_others():
     assert strategy in workflow_jobs(IN_PARTS)["part"]
 
 
+@pytest.mark.parametrize("job", ["part", "check"])
+def test_no_failure_is_passed_over_in_a_job_that_checks(job: str):
+    assert "continue-on-error" not in workflow_jobs(IN_PARTS)[job]
+
+
 def test_the_required_job_always_runs_after_both_others():
     # GitHub counts a skipped required check as passed.
     assert workflow_jobs(IN_PARTS)["check"].startswith(
