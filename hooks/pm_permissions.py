@@ -16,9 +16,10 @@ This hook answers instead:
   `gh pr view` and `gh pr checks`, the PATCH of a pull request body with `gh api`, and `gh run view`
   and `gh run list`; it refuses everything else, with a message that sends the step to the GM (the user's main session).
 
-Claude Code ignores exit 2 on this event and lets any other failure through to the prompt, so the
-only way to fail closed is a deny decision on stdout: a bad payload, an internal error and a check
-running past DEADLINE all print one.
+Claude Code ignores exit 2 on this event, and fail-closed.sh, which starts the hook, turns every
+other failure into exit 2: a hook that crashes leaves the prompt open, and the PM waits on it. So
+the only way to fail closed is a deny decision on stdout: a bad payload, an internal error and a
+check running past DEADLINE all print one.
 
 A command is approved only when the whole text is understood. Any of the characters in FORBIDDEN
 (control characters but tab, Unicode spaces, quotes, `$`, backticks, redirects, globs, comments,
@@ -3372,8 +3373,8 @@ def _checked(argv: Sequence[str], stdin: TextIO) -> Decision:
             signal.setitimer(signal.ITIMER_REAL, 0)
     except DeadlineError:
         raise
-    # Fail closed on any error (closed stdin, a broken sibling module, a bug): Claude lets the call
-    # through to the prompt on anything but a decision.
+    # Fail closed on any error (closed stdin, a broken sibling module, a bug): without a decision
+    # the prompt stays open.
     except Exception as exc:
         logging.exception("coven %s: internal error; refusing", HOOK)
         return Decision(UNCHECKED.format(why=f"internal error {exc!r}"), guard=_guarding(argv))
@@ -3441,8 +3442,8 @@ def main(
 
 
 def cli() -> int:
-    """main() for the command line, with a last catch: an uncaught exception would exit 1, which
-    lets the call through to the prompt."""
+    """main() for the command line, with a last catch: an uncaught exception prints no decision,
+    which leaves the prompt open."""
     try:
         return main()
     except DeadlineError:

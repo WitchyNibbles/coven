@@ -496,8 +496,8 @@ class _Counted:
 def test_a_crowd_of_wrappers_is_looked_through_for_redirects_once(
     monkeypatch: pytest.MonkeyPatch, crowd: str
 ) -> None:
-    """Not once more for each word of it: that is quadratic, and a hook that outlasts its deadline
-    decides nothing."""
+    """The words are looked through once in all, not once more for each word: that is quadratic, and
+    a check that outlasts its deadline refuses a call it would let pass."""
     counted = _Counted(pg.REDIRECT_WORD)
     monkeypatch.setattr(pg, "REDIRECT_WORD", counted)
     text = crowd * 100 + "ls"
