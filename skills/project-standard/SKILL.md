@@ -85,6 +85,10 @@ Each job `part` then runs its share of the tests, and the job `check` joins them
 of the full check. That workflow also uses `actions/upload-artifact` and
 `actions/download-artifact`, both pinned by commit. Without the setting nothing changes.
 
+A repo whose Python projects are all in subfolders, with no `pyproject.toml` at the top, cannot use
+the setting. Do not create a top `pyproject.toml` for it: the check would take the top folder for a
+Python project.
+
 Every part must have a test that passes. A test's name decides its part, so with few tests a part
 can stay empty, and running it again does not help: lower the number or remove the setting, then run
 `coven project --force` again.

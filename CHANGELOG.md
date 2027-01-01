@@ -12,7 +12,8 @@
   `actions/download-artifact`. [How to set it up](README.md#the-code-standard).
 - `coven project` and `coven project --check` now stop with an error, before writing anything, when the
   repo's top `pyproject.toml` cannot be read as TOML. Before, `coven project` installed the standard
-  and listed the broken file among the wiring left to do.
+  and listed the broken file among the wiring left to do. They also stop when `[tool.coven]` there
+  holds a setting that coven does not know.
 - The routing text that every session gets at its start is 9% shorter. It holds the adaptive route in
   short; the full rule stands in the project manager's text and in the skill.
 - Role agents wait for tests without a `sleep` loop, and a reviewer's or explorer's report has at
