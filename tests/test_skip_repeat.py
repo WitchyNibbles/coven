@@ -228,8 +228,6 @@ def test_a_push_that_is_not_the_tested_merge_runs_the_check(
         {"event": "push"},
         {"head_sha": "1" * 40},
         {"pull_requests": [{"base": {"ref": "release"}}]},
-        {"run_number": None},
-        {"run_started_at": None},
         {"html_url": None},
         {"html_url": f"{RUN_URL}\nrun=x"},
     ],
@@ -246,36 +244,32 @@ def test_no_run_at_all_runs_the_check(push: Push):
 
 
 @pytest.mark.parametrize("newest_first", [True, False])
-def test_the_newest_run_decides_over_an_older_one_that_passed(push: Push, newest_first: bool):
-    older = run_entry(push)
-    newest = run_entry(
-        push, run_number=8, run_started_at="2027-01-01T07:30:00Z", conclusion="failure"
-    )
-    set_runs(push, *([newest, older] if newest_first else [older, newest]))
+@pytest.mark.parametrize(
+    ("older", "newer"),
+    [
+        ({"conclusion": "failure"}, {}),
+        ({"conclusion": None, "status": "in_progress"}, {}),
+        ({}, {"conclusion": "failure"}),
+    ],
+    ids=["older failed", "older still runs", "newer failed"],
+)
+def test_one_run_that_did_not_pass_runs_the_check(
+    push: Push, older: dict, newer: dict, newest_first: bool
+):
+    # Two pull requests can share a head commit and have different bases. GitHub may not say which
+    # one a run belongs to, so the run that passed may not be the merged one's.
+    later = {"run_number": 8, "run_started_at": "2027-01-01T07:30:00Z"}
+    runs = [run_entry(push, **older), run_entry(push, **newer, **later)]
+    set_runs(push, *(reversed(runs) if newest_first else runs))
     assert_check_runs(push)
 
 
-def test_an_older_run_that_failed_does_not_undo_the_newest(push: Push):
-    older = run_entry(
-        push, run_number=6, run_started_at="2027-01-01T06:00:00Z", conclusion="failure"
-    )
-    set_runs(push, older, run_entry(push))
-    push.decide()
+def test_two_runs_that_both_passed_skip_the_check(push: Push):
+    other = run_entry(push, run_number=6, html_url=RUN_URL.replace("/7", "/6"))
+    set_runs(push, run_entry(push), other)
+    done = push.decide()
+    assert done.returncode == 0, done.stderr
     assert push.output() == f"run={RUN_URL}\n"
-
-
-def test_an_older_run_that_was_started_again_and_failed_runs_the_check(push: Push):
-    again = run_entry(
-        push, run_number=6, run_started_at="2027-01-01T07:30:00Z", conclusion="failure"
-    )
-    set_runs(push, run_entry(push), again)
-    assert_check_runs(push)
-
-
-def test_an_older_run_that_was_started_again_and_passed_does_not_hide_a_newer_failure(push: Push):
-    newer = run_entry(push, run_number=8, conclusion="failure")
-    set_runs(push, run_entry(push, run_started_at="2027-01-01T07:30:00Z"), newer)
-    assert_check_runs(push)
 
 
 def test_runs_beyond_the_first_page_run_the_check(push: Push):

@@ -47,20 +47,17 @@ jobs:
           workflow=${workflow%%@*}
           runs=$(timeout 60 gh api "repos/$GITHUB_REPOSITORY/actions/workflows/${workflow##*/}/runs?event=pull_request&head_sha=$head&per_page=100") ||
             check_all "GitHub did not list the runs"
-          # Newest by number and by start: an older run that was started again counts as well.
+          # All of them passed: one may belong to another pull request with the same head commit.
           run=$(jq -r --arg head "$head" --arg path "$workflow" --arg branch "$GITHUB_REF_NAME" '
             .total_count as $total | .workflow_runs
             | select(length > 0 and length == $total)
             | select(all(.[];
                 .event == "pull_request" and .head_sha == $head and .path == $path
-                and .run_number != null and .run_started_at != null
+                and .conclusion == "success"
                 and all(.pull_requests[]?; .base.ref == $branch)))
-            | max_by(.run_number) as $last
-            | select($last.conclusion == "success"
-                and max_by(.run_started_at).conclusion == "success")
-            | $last.html_url' <<< "$runs") || check_all "the list of runs is not as expected"
+            | .[0].html_url' <<< "$runs") || check_all "the list of runs is not as expected"
           [[ $run =~ ^https://[^[:space:]]+$ ]] ||
-            check_all "no pull request run that passed is the newest one for $head"
+            check_all "$head has no pull request run, or not all of its runs passed for this branch"
 
           pulls=$(timeout 60 gh api "repos/$GITHUB_REPOSITORY/commits/$head/pulls?per_page=100") ||
             check_all "GitHub did not list the pull requests"
