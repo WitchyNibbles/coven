@@ -10,9 +10,11 @@ who guesses a name can check the guess. So the lines are for the pipe and not fo
 hashes them again with its own key.
 
 The two tables below say what a command does and why a hook refused. They look for words, so they
-are wrong now and then: a command that only prints `; git log` counts as `git`. A changed table gives
-old calls another op or cause, which the store takes for a conflict: run `coven improve clear` and
-import again after a change.
+are wrong now and then: a command that only prints `; git log` counts as `git`.
+
+A changed table gives old calls another op or cause, and the store takes each of them for a conflict. A
+change in `what_it_does` of `usage_commands.py` does the same. After either, run `coven improve clear`
+and import again. That also deletes the events whose transcripts are gone: they do not come back.
 """
 
 import argparse
@@ -107,8 +109,11 @@ REFUSAL_HEAD = 4_000
 
 # Only the end of `COVEN_CHECK`: with its free start, a search reads a long word again from each letter.
 CHECK_MODE = re.compile(r"(?:\.coven|standard)/check\.py[\"']?\s+(fast|full)\b")
-# How the result of a call starts that the person turned down.
+# How the result of a call starts that the person turned down, and the field that says a command went
+# on in the background. Unconfirmed: nobody has looked at a real transcript for them yet. If they are
+# wrong, such a call counts as `fail` or `ok` and not as `unknown`.
 TURNED_DOWN = ("The user doesn't want to proceed with this tool use", INTERRUPTED)
+BACKGROUND_ID = "backgroundTaskId"
 # The folder of a worktree that Claude Code or a person made inside the project's own folder.
 WORKTREE = re.compile(r"--(?:claude-)?worktrees-")
 LONGEST = timedelta(days=30)  # what the form of an event allows
@@ -199,7 +204,7 @@ def _ended(
     if failed and REFUSAL.match(text):
         return _refusal(text, at)
     started = call.outcome
-    if started is None or call.in_background or details.get("backgroundTaskId"):
+    if started is None or call.in_background or details.get(BACKGROUND_ID):
         return started
     if failed and text.startswith(TURNED_DOWN):
         return started
@@ -295,10 +300,12 @@ def _first_time(path: Path) -> datetime:
 
 
 def events(projects: Path) -> Iterator[dict[str, object]]:
-    """An event for each tool call with a result under `projects`, the transcript that began first first.
+    """An event for each tool call with a result under `projects`, by the first time in its transcript.
 
     A resumed session copies its history, and a copied call keeps its id. The store leaves a copy
-    with the session it met first, which the order makes the original one.
+    with the session it met first. That is the original one only when the resumed transcript begins
+    with a later time. When the copy keeps the first time of the history, the two tie and the file's
+    name decides, so the call may count for the resumed session.
     """
     started = {path: _first_time(path) for path in _transcripts(projects)}
     for path in sorted(started, key=lambda path: (started[path], str(path))):
