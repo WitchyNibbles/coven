@@ -62,6 +62,9 @@ REFUSAL = re.compile(r"\s*(?:PreToolUse:\S+ hook error\b|coven [a-z-]+: )")
 INTERRUPTED = "[Request interrupted by user"
 # The model of a message that Claude Code wrote itself (an API error, a resumed session).
 ENGINE_MODEL = "<synthetic>"
+# The stop reasons of a message that ends its turn. Any other one says that more should follow;
+# a message without one says neither.
+TURN_ENDS = ("end_turn", "stop_sequence")
 
 
 @dataclass(frozen=True)
@@ -99,6 +102,10 @@ class Timeline:
     days: frozenset[date]  # in UTC, each day with a record
     # From a prompt or a tool result to the end of the message that answers it.
     model: tuple[tuple[datetime, datetime], ...]
+    # From the end of a turn to the prompt or the message that starts the next one.
+    between_turns: tuple[tuple[datetime, datetime], ...]
+    # From a call that never got a result to the message or the prompt that follows it.
+    no_result: tuple[tuple[datetime, datetime], ...]
     ends_in_call: bool  # no result, message or prompt follows the last call
 
 
@@ -201,6 +208,33 @@ def _first_text(content: object) -> str:
     return next((text for text in texts if isinstance(text, str)), "")
 
 
+class _Turn:
+    """When the turn ended, as far as the file shows it clearly: with a message of the model that
+    makes no call, in a turn where every call has its result."""
+
+    def __init__(self, *, message_calls: bool = False) -> None:
+        self.ended: datetime | None = None
+        self.ended_by_word = False  # the message itself says so
+        self.message_calls = message_calls
+        self._all_answered = True
+
+    def message(self, at: datetime, stop_reason: object, *, is_new: bool) -> None:
+        self.message_calls = self.message_calls and not is_new
+        ends = stop_reason is None or stop_reason in TURN_ENDS
+        self.ended = at if ends and self._all_answered and not self.message_calls else None
+        self.ended_by_word = self.ended is not None and stop_reason is not None
+
+    def call(self) -> None:
+        self.message_calls = True
+        self.ended = None
+
+    def unanswered_call(self) -> None:
+        self._all_answered = False
+
+    def lost_track(self) -> None:
+        self.ended = None
+
+
 class _Clock:
     """Builds a `Timeline` from the records of one file, in the file's order.
 
@@ -219,7 +253,10 @@ class _Clock:
         self._model: list[tuple[datetime, datetime]] = []
         self._message_id: str | None = None
         self._asked: datetime | None = None
-        self._open_calls: set[str] = set()
+        self._open_calls: dict[str, datetime] = {}
+        self._no_result: list[tuple[datetime, datetime]] = []
+        self._between_turns: list[tuple[datetime, datetime]] = []
+        self._turn = _Turn()
 
     def copied_message(self) -> None:
         """A message of an earlier file: what came before it in this file is a copy too."""
@@ -237,38 +274,68 @@ class _Clock:
         self._after_history = False
         self.record(at)
         self._asked = at
-        self._open_calls.clear()
+        self._drop_open_calls(at)
+        self._next_turn(at)
 
     def interrupted(self, at: datetime) -> None:
         self.record(at)
         self.lost_track()
-        self._open_calls.clear()
+        self._drop_open_calls(at)
 
     def result(self, call_id: object, at: datetime) -> None:
         self.record(at)
         if isinstance(call_id, str):
-            self._open_calls.discard(call_id)
+            self._open_calls.pop(call_id, None)
+        self._turn.lost_track()
         self._asked = None if self._after_history or self._open_calls else at
 
-    def message(self, message_id: str, at: datetime, *, by_model: bool) -> None:
+    def message(
+        self, message_id: str, at: datetime, *, by_model: bool, stop_reason: object
+    ) -> None:
         self._after_history = False
         self.record(at)
-        if message_id != self._message_id:
+        is_new = message_id != self._message_id
+        if is_new:
+            if self._turn.ended_by_word and by_model:
+                self._next_turn(at)
             self._message_id = message_id
             asked = at if self._asked is None else min(self._asked, at)
             self._model.append((asked if by_model else at, at))
             self._asked = None
-            self._open_calls.clear()
+            if self._open_calls:
+                self._turn.unanswered_call()
+            self._drop_open_calls(at)
         elif by_model:
             start, end = self._model[-1]
             self._model[-1] = (start, max(end, at))
+            if self._between_turns and self._between_turns[-1][0] == end:
+                self._between_turns.pop()  # a prompt came while the model still wrote
+        if by_model:
+            self._turn.message(at, stop_reason, is_new=is_new)
+        else:
+            self._turn.lost_track()
 
-    def call(self, call_id: str) -> None:
-        self._open_calls.add(call_id)
+    def call(self, call_id: str, at: datetime) -> None:
+        self._open_calls[call_id] = at
+        self._turn.call()
         self._asked = None  # the message goes on after an earlier result: this call is open now
 
     def lost_track(self) -> None:
         self._asked = None
+        self._turn.lost_track()
+
+    def _next_turn(self, at: datetime) -> None:
+        if self._turn.ended is not None:
+            self._between_turns.append((self._turn.ended, at))
+        # The last message may still go on after a prompt that came while it was written.
+        self._turn = _Turn(message_calls=self._turn.message_calls)
+
+    def _unanswered(self, at: datetime) -> tuple[tuple[datetime, datetime], ...]:
+        return ((min(self._open_calls.values()), at),) if self._open_calls else ()
+
+    def _drop_open_calls(self, at: datetime) -> None:
+        self._no_result += self._unanswered(at)
+        self._open_calls.clear()
 
     def timeline(self) -> Timeline | None:
         if self._first is None or self._last is None:
@@ -278,6 +345,8 @@ class _Clock:
             self._last,
             frozenset(self._days),
             tuple(span for span in self._model if span[0] < span[1]),
+            tuple(self._between_turns),
+            (*self._no_result, *self._unanswered(self._last)),
             bool(self._open_calls),
         )
 
@@ -348,7 +417,8 @@ class _Transcript:
             self._clock.copied_message()
             return
         model = message.get("model")
-        self._clock.message(message_id, at, by_model=model != ENGINE_MODEL)
+        by_model, stop_reason = model != ENGINE_MODEL, message.get("stop_reason")
+        self._clock.message(message_id, at, by_model=by_model, stop_reason=stop_reason)
         known = self._messages.get(message_id)
         self._messages[message_id] = (
             Message(message_id, at, model if isinstance(model, str) else "", usage)
@@ -368,7 +438,7 @@ class _Transcript:
         questions = _questions(tool_input) if tool == "AskUserQuestion" else ()
         dialogs = tuple(_dialog(question, {}) for question in questions)
         self._calls[call_id] = Call(tool, at, None, False, text, dialogs)
-        self._clock.call(call_id)
+        self._clock.call(call_id, at)
         if questions:
             self._questions[call_id] = questions
         self.runs_manager = self.runs_manager or _runs_manager(tool, tool_input, text)

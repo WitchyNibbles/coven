@@ -26,12 +26,14 @@ def assistant(
     *content: dict[str, object],
     usage: Mapping[str, object] | None = None,
     model: str = OPUS,
+    stop_reason: str | None = None,
 ) -> dict[str, object]:
     message = {
         "id": message_id,
         "model": model,
         "usage": usage_of() if usage is None else usage,
         "content": list(content),
+        "stop_reason": stop_reason,
     }
     return line("assistant", at, message=message)
 

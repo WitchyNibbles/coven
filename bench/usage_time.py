@@ -32,11 +32,21 @@ class Kind(StrEnum):
     POLLING = "polling"
     PERSON = "person"
     REFUSED = "refused"
+    BETWEEN_TURNS = "between turns"
     UNKNOWN = "unknown"
 
 
-# The first open kind of a second gets it. UNKNOWN is what no kind here explains.
-ORDER = (
+class Unknown(StrEnum):
+    """Why a second is unknown."""
+
+    UNCLEAR = "unclear commands"
+    LONG_WAIT = "waits over two hours"
+    NO_RESULT = "calls with no result"
+    OTHER = "other"
+
+
+# The first open one of a second gets it. What none of them explains is unknown for another reason.
+ORDER: tuple[Kind | Unknown, ...] = (
     Kind.MODEL,
     Kind.WORK,
     Kind.CHECKS,
@@ -44,12 +54,17 @@ ORDER = (
     Kind.POLLING,
     Kind.PERSON,
     Kind.REFUSED,
+    Kind.BETWEEN_TURNS,
+    Unknown.UNCLEAR,
+    Unknown.LONG_WAIT,
+    Unknown.NO_RESULT,
 )
 SAVABLE = {
     Kind.POLLING: "polling",
     Kind.REPEATED: "repeated checks",
     Kind.REFUSED: "refused calls",
     Kind.PERSON: "person",
+    Kind.BETWEEN_TURNS: "between turns",
     Kind.UNKNOWN: "unknown",
 }
 
@@ -60,11 +75,11 @@ READ_ONLY_TOOLS = frozenset(
 )
 # These change their file or fail; another tool that fails may have changed something before.
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
-BASH_KINDS = {
+BASH_KINDS: Mapping[Does, Kind | Unknown] = {
     Does.CHECK: Kind.CHECKS,
     Does.WAIT: Kind.POLLING,
     Does.WORK: Kind.WORK,
-    Does.UNCLEAR: None,
+    Does.UNCLEAR: Unknown.UNCLEAR,
 }
 
 
@@ -90,10 +105,12 @@ class Window:
 
 @dataclass(frozen=True)
 class RoleTime:
-    """The time of one role's sessions: `kinds` adds up to the session time."""
+    """The time of one role's sessions: `kinds` adds up to the session time, and `unknown` to
+    the unknown one of them."""
 
     sessions: int
     kinds: Mapping[Kind, timedelta]
+    unknown: Mapping[Unknown, timedelta]
     elapsed: timedelta
 
     @property
@@ -118,7 +135,7 @@ class TimeReport:
 class _Span:
     start: datetime
     end: datetime
-    kind: Kind
+    kind: Kind | Unknown
 
 
 def waited(call: Call) -> timedelta | None:
@@ -129,13 +146,13 @@ def waited(call: Call) -> timedelta | None:
     return length if timedelta(0) <= length <= MAX_WAIT else None
 
 
-def _bash_kind(call: Call, ended: datetime) -> Kind | None:
+def _bash_kind(call: Call, ended: datetime) -> Kind | Unknown:
     kind = BASH_KINDS[what_it_does(call.text)]
     slept = kind is Kind.POLLING and ended - call.at > MAX_WAIT  # the machine did, not the command
-    return None if slept else kind
+    return Unknown.LONG_WAIT if slept else kind
 
 
-def _kind(call: Call) -> Kind | None:
+def _kind(call: Call) -> Kind | Unknown | None:
     """What a call spends its time on; None when that is not known."""
     if call.ended is None:
         return None
@@ -159,7 +176,7 @@ class _ChecksRun:
         self._commands: set[str] = set()
         self._folder = ""  # not known
 
-    def again(self, call: Call, kind: Kind | None) -> bool:
+    def again(self, call: Call, kind: Kind | Unknown | None) -> bool:
         """Takes the next call of the session in; whether it is a check that already ran."""
         if call.refused:
             return False
@@ -184,7 +201,7 @@ class _ChecksRun:
 
 
 def _call_spans(calls: Iterable[Call]) -> Iterator[_Span]:
-    """The calls whose kind is known."""
+    """The calls that have an end, but a dialog with no answer."""
     checks = _ChecksRun()
     for call in sorted(calls, key=lambda made: made.at):
         kind = _kind(call)
@@ -194,26 +211,37 @@ def _call_spans(calls: Iterable[Call]) -> Iterator[_Span]:
             yield _Span(call.at, call.ended, kind)
 
 
-def _divide(spans: Iterable[_Span], start: datetime, end: datetime) -> dict[Kind, timedelta]:
-    """The time from `start` to `end`, each moment in the first open kind of `ORDER`."""
-    edges: list[tuple[datetime, int, Kind]] = []
+def _record_spans(timeline: Timeline) -> Iterator[_Span]:
+    found: tuple[tuple[Kind | Unknown, tuple[tuple[datetime, datetime], ...]], ...] = (
+        (Kind.MODEL, timeline.model),
+        (Kind.BETWEEN_TURNS, timeline.between_turns),
+        (Unknown.NO_RESULT, timeline.no_result),
+    )
+    return (_Span(start, end, kind) for kind, spans in found for start, end in spans)
+
+
+def _divide(
+    spans: Iterable[_Span], start: datetime, end: datetime
+) -> dict[Kind | Unknown, timedelta]:
+    """The time from `start` to `end`, each moment in the first open one of `ORDER`."""
+    edges: list[tuple[datetime, int, Kind | Unknown]] = []
     for span in spans:
         opened, closed = max(span.start, start), min(span.end, end)
         if opened < closed:
             edges += [(opened, 1, span.kind), (closed, -1, span.kind)]
-    spent = dict.fromkeys(Kind, timedelta())
-    open_spans: Counter[Kind] = Counter()
+    spent: defaultdict[Kind | Unknown, timedelta] = defaultdict(timedelta)
+    open_spans: Counter[Kind | Unknown] = Counter()
     reached = start
     for moment, step, kind in sorted(edges, key=lambda edge: edge[0]):
         spent[_first_open(open_spans)] += moment - reached
         reached = moment
         open_spans[kind] += step
-    spent[Kind.UNKNOWN] += end - reached  # every span is closed by now
+    spent[Unknown.OTHER] += end - reached  # every span is closed by now
     return spent
 
 
-def _first_open(open_spans: Mapping[Kind, int]) -> Kind:
-    return next((kind for kind in ORDER if open_spans[kind]), Kind.UNKNOWN)
+def _first_open(open_spans: Mapping[Kind | Unknown, int]) -> Kind | Unknown:
+    return next((kind for kind in ORDER if open_spans[kind]), Unknown.OTHER)
 
 
 def _union(intervals: Iterable[tuple[datetime, datetime]]) -> timedelta:
@@ -231,16 +259,21 @@ class _Sum:
     """The sessions of one role, or of all of them, added so far."""
 
     def __init__(self) -> None:
-        self._kinds = dict.fromkeys(Kind, timedelta())
+        self._spent: defaultdict[Kind | Unknown, timedelta] = defaultdict(timedelta)
         self._intervals: list[tuple[datetime, datetime]] = []
 
-    def add(self, kinds: Mapping[Kind, timedelta], interval: tuple[datetime, datetime]) -> None:
+    def add(
+        self, spent: Mapping[Kind | Unknown, timedelta], interval: tuple[datetime, datetime]
+    ) -> None:
         self._intervals.append(interval)
-        for kind, spent in kinds.items():
-            self._kinds[kind] += spent
+        for kind, time_in_it in spent.items():
+            self._spent[kind] += time_in_it
 
     def role_time(self) -> RoleTime:
-        return RoleTime(len(self._intervals), dict(self._kinds), _union(self._intervals))
+        unknown = {reason: self._spent[reason] for reason in Unknown}
+        kinds = {kind: self._spent[kind] for kind in Kind}
+        kinds[Kind.UNKNOWN] = sum(unknown.values(), timedelta())
+        return RoleTime(len(self._intervals), kinds, unknown, _union(self._intervals))
 
 
 class TimeTally:
@@ -273,10 +306,10 @@ class TimeTally:
     def _add_time(self, session: Session, timeline: Timeline) -> None:
         start = max(timeline.first, self._window.start)
         end = min(timeline.last, self._window.end)
-        spans = [_Span(begun, done, Kind.MODEL) for begun, done in timeline.model]
-        kinds = _divide([*spans, *_call_spans(session.calls)], start, end)
+        spans = [*_record_spans(timeline), *_call_spans(session.calls)]
+        spent = _divide(spans, start, end)
         for total in (self._total, self._roles[session.role]):
-            total.add(kinds, (start, end))
+            total.add(spent, (start, end))
 
     def report(self) -> TimeReport:
         days = (self._window.until - self._window.since).days + 1
@@ -301,6 +334,7 @@ SHOWN_KINDS = (
     Kind.POLLING,
     Kind.REFUSED,
     Kind.PERSON,
+    Kind.BETWEEN_TURNS,
     Kind.UNKNOWN,
 )
 
@@ -314,10 +348,21 @@ def _totals_row(label: str, role: RoleTime) -> str:
     return f"  {label:<16}{role.sessions:>9}{session:>12}{elapsed:>12}"
 
 
+def _in_columns(values: Mapping[Kind, str]) -> str:
+    return "".join(f"{values[kind]:>{max(10, len(kind) + 2)}}" for kind in SHOWN_KINDS)
+
+
 def _kinds_row(label: str, role: RoleTime) -> str:
     shown = dict(role.kinds)
     shown[Kind.CHECKS] += shown[Kind.REPEATED]
-    return f"  {label:<16}" + "".join(f"{_whole_seconds(shown[kind]):>10}" for kind in SHOWN_KINDS)
+    return f"  {label:<16}" + _in_columns(
+        {kind: _whole_seconds(spent) for kind, spent in shown.items()}
+    )
+
+
+def _reasons(total: RoleTime) -> str:
+    parts = (f"{reason} {_whole_seconds(spent)}" for reason, spent in total.unknown.items())
+    return "  unknown by reason: " + ", ".join(parts)
 
 
 def _ranking(total: RoleTime) -> list[str]:
@@ -356,8 +401,9 @@ def _measured(report: TimeReport) -> Sequence[str]:
         "the first may be larger",
         "",
         "Time by kind (session seconds; checks holds the repeated ones)",
-        f"  {'role':<16}" + "".join(f"{kind:>10}" for kind in SHOWN_KINDS),
+        f"  {'role':<16}" + _in_columns({kind: kind.value for kind in Kind}),
         *(_kinds_row(label, role) for label, role in rows),
+        _reasons(report.total),
         f"  refused calls: {report.refused_calls}",
         "",
         "Time that a change could save, at most (session hours, share of session time)",

@@ -405,18 +405,143 @@ def test_a_question_from_the_pm_to_the_gm_is_not_the_person(
         assistant(at(62), "m3"),
     ]
 
-    assert kinds_of(usage_time, tmp_path, lines) == {"work": 1, "model": 4, "unknown": 57}
+    assert kinds_of(usage_time, tmp_path, lines) == {"work": 1, "model": 4, "between turns": 57}
+
+
+# --- between turns --------------------------------------------------------------------------------
+
+
+def test_the_time_from_the_end_of_a_turn_to_the_next_prompt_is_between_turns(
+    usage_time: ModuleType, tmp_path: Path
+) -> None:
+    lines = [assistant(at(0), "m1"), line("system", at(1)), prompt(at(50)), assistant(at(52), "m2")]
+
+    assert kinds_of(usage_time, tmp_path, lines) == {"between turns": 50, "model": 2}
+
+
+def test_a_turn_ends_with_its_last_message(usage_time: ModuleType, tmp_path: Path) -> None:
+    lines = [
+        prompt(at(0)),
+        assistant(at(1), "m1", bash("a", "ls")),
+        tool_result(at(3), "a"),
+        assistant(at(5), "m2"),
+        assistant(at(6), "m2", stop_reason="end_turn"),  # the same message goes on
+        prompt(at(60)),
+    ]
+
+    assert kinds_of(usage_time, tmp_path, lines) == {"model": 4, "work": 2, "between turns": 54}
+
+
+def test_a_message_starts_a_turn_when_the_last_one_said_that_its_turn_ended(
+    usage_time: ModuleType, tmp_path: Path
+) -> None:
+    lines = [
+        assistant(at(0), "m1", stop_reason="end_turn"),
+        prompt(at(5), "a note of the engine", isMeta=True),
+        assistant(at(9), "m2"),
+    ]
+
+    assert kinds_of(usage_time, tmp_path, lines) == {"between turns": 9}
+
+
+OPEN_CALL = bash("a", "ls")
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        pytest.param([assistant(at(0), "m1", OPEN_CALL)], id="an-open-call"),
+        pytest.param(
+            [assistant(at(0), "m1", OPEN_CALL), assistant(at(0), "m2")], id="an-unanswered-call"
+        ),
+        pytest.param(
+            [assistant(at(0), "m1", OPEN_CALL), tool_result(at(0), "a")], id="a-result-to-read"
+        ),
+        pytest.param(
+            [
+                assistant(at(0), "m1", OPEN_CALL),
+                tool_result(at(0), "a"),
+                assistant(at(0), "m1"),
+            ],
+            id="a-message-with-a-call",
+        ),
+        pytest.param(
+            [assistant(at(0), "m1"), prompt(at(0), "[Request interrupted by user]")],
+            id="interrupted",
+        ),
+        pytest.param(
+            [
+                assistant(at(0), "m1", OPEN_CALL),
+                tool_result(at(0), "a"),
+                prompt(at(0)),
+                assistant(at(0), "m1"),
+            ],
+            id="a-message-with-a-call-before-a-prompt",
+        ),
+        pytest.param([assistant(at(0), "m1", model="<synthetic>")], id="synthetic"),
+        pytest.param([assistant(at(0), "m1", stop_reason="max_tokens")], id="cut-off"),
+        pytest.param([assistant(at(0), "m1", stop_reason="tool_use")], id="a-call-to-come"),
+    ],
+)
+def test_time_after_a_turn_that_did_not_clearly_end_is_unknown(
+    usage_time: ModuleType, tmp_path: Path, turn: Lines
+) -> None:
+    assert kinds_of(usage_time, tmp_path, [*turn, prompt(at(50))]) == {"unknown": 50}
+
+
+def test_time_after_a_turn_and_a_torn_line_is_unknown(
+    usage_time: ModuleType, tmp_path: Path
+) -> None:
+    path = write_lines(tmp_path / "projects" / "a.jsonl", assistant(at(0), "m1"))
+    later = write_lines(tmp_path / "later", prompt(at(50))).read_text(encoding="utf-8")
+    with path.open("a", encoding="utf-8") as file:
+        file.write('{"type": "assistant", "timest\n' + later)
+
+    assert seconds(read(usage_time, tmp_path / "projects").total.kinds) == {"unknown": 50}
+
+
+def test_a_prompt_inside_a_message_ends_no_turn(usage_time: ModuleType, tmp_path: Path) -> None:
+    lines = [
+        assistant(at(0), "m1"),
+        prompt(at(5), "typed while the model wrote"),
+        assistant(at(8), "m1", bash("a", "ls")),
+        tool_result(at(9), "a"),
+    ]
+
+    assert kinds_of(usage_time, tmp_path, lines) == {"model": 8, "work": 1}
 
 
 # --- unknown --------------------------------------------------------------------------------------
 
 
-def test_the_time_from_the_end_of_a_turn_to_the_next_prompt_is_unknown(
-    usage_time: ModuleType, tmp_path: Path
-) -> None:
-    lines = [assistant(at(0), "m1"), prompt(at(50)), assistant(at(52), "m2")]
+def test_unknown_time_is_split_by_its_reason(usage_time: ModuleType, tmp_path: Path) -> None:
+    lines = [
+        prompt(at(0)),
+        assistant(at(0), "m1", bash("a", "sleep 5; make")),
+        tool_result(at(10), "a"),
+        assistant(at(10), "m2", bash("b", "sleep 5")),
+        tool_result(at(10 + 3 * 3600), "b"),
+        assistant(at(10 + 3 * 3600), "m3", bash("c", "ls")),
+        prompt(at(30 + 3 * 3600)),
+        assistant(at(30 + 3 * 3600), "m4", dialog("d")),
+        tool_result(at(70 + 3 * 3600), "d", is_error=True),
+        assistant(at(70 + 3 * 3600), "m5", bash("e", "ls")),
+        line("system", at(75 + 3 * 3600)),  # the file ends with the call open
+    ]
 
-    assert kinds_of(usage_time, tmp_path, lines) == {"unknown": 50, "model": 2}
+    report = tally(usage_time, tmp_path, lines)
+
+    assert seconds(report.total.unknown) == {
+        "unclear commands": 10,
+        "waits over two hours": 3 * 3600,
+        "calls with no result": 25,
+        "other": 40,
+    }
+    assert seconds(report.total.kinds) == {"unknown": 75 + 3 * 3600}
+    assert (
+        "  unknown by reason: unclear commands 10, waits over two hours 10800, "
+        "calls with no result 25, other 40\n"
+    ) in printed(usage_time, report)
 
 
 def test_a_call_with_no_end_is_unknown(usage_time: ModuleType, tmp_path: Path) -> None:
@@ -524,7 +649,7 @@ def test_calls_side_by_side_share_the_time_by_the_order_of_the_kinds(
         (dialog("e"), 15, {"answers": {"Ship?": "yes"}}),
         (bash("f", "ls"), 21, {"is_error": True, "content": HOOK_REFUSAL}),
     )
-    lines = [*lines, assistant(at(28), "m2"), prompt(at(36))]
+    lines = [*lines, assistant(at(28), "m2"), prompt(at(36)), line("system", at(45))]
 
     assert kinds_of(usage_time, tmp_path, lines) == {
         "work": 1,
@@ -534,7 +659,8 @@ def test_calls_side_by_side_share_the_time_by_the_order_of_the_kinds(
         "person": 5,
         "refused": 6,
         "model": 7,
-        "unknown": 8,
+        "between turns": 8,
+        "unknown": 9,
     }
 
 
@@ -759,13 +885,14 @@ def test_the_kinds_to_save_are_ranked_and_end_with_do_nothing(
         tool_result(at(10 * hour), "c"),
     ]
 
-    rows = printed(usage_time, tally(usage_time, tmp_path, lines)).splitlines()[-6:]
+    rows = printed(usage_time, tally(usage_time, tmp_path, lines)).splitlines()[-7:]
 
     assert [row.split() for row in rows] == [
         ["person", "3.00", "30.0%"],
         ["polling", "1.00", "10.0%"],
         ["repeated", "checks", "0.00", "0.0%"],
         ["refused", "calls", "0.00", "0.0%"],
+        ["between", "turns", "0.00", "0.0%"],
         ["unknown", "0.00", "0.0%"],
         ["do", "nothing", "0.00", "0.0%"],
     ]
@@ -785,7 +912,8 @@ def test_the_section_prints_both_totals_and_why_they_differ(
 def test_the_checks_column_holds_the_repeated_ones(usage_time: ModuleType, tmp_path: Path) -> None:
     rows = printed(usage_time, tally(usage_time, tmp_path, check_twice())).splitlines()
 
-    header = [row.split() for row in rows if row.split()[:1] == ["role"]][1]
+    header = [row.replace("between turns", "between").split() for row in rows]
+    header = [row for row in header if row[:1] == ["role"]][1]
     total = [row.split() for row in rows if row.split()[:1] == ["total"]][1]
     shown = dict(zip(header, total, strict=True))
     assert (shown["checks"], shown["repeated"]) == ("10", "5")
@@ -811,7 +939,9 @@ def shop_sessions() -> list[Lines]:
         tool_result(at(1542), "c", is_error=True, content=HOOK_REFUSAL),
         assistant(at(1560), "pm5", dialog("d")),
         tool_result(at(1800), "d", answers={"Ship?": "yes"}),
-        assistant(at(1810), "pm6"),
+        assistant(at(1810), "pm6", bash("e", "sleep 60; gh pr checks 4")),
+        tool_result(at(1880), "e"),
+        assistant(at(1890), "pm7"),
     ]
     worker = [
         role("implementer", 630),
@@ -829,6 +959,7 @@ def shop_sessions() -> list[Lines]:
         role("reviewer", 1000),
         prompt(at(1000)),
         assistant(at(1100), "r1", bash("a", "git diff")),
+        line("system", at(1130)),
     ]
     return [manager, worker, other_worker, reviewer]
 

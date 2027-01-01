@@ -735,6 +735,8 @@ def test_the_time_section_holds_no_transcript_text(
         begun, ended = (f"2026-12-10T10:{minute:02d}:{second}Z" for second in ("10", "40"))
         lines.append(assistant(begun, f"m{minute}", block, model=secret))
         lines.append(tool_result(ended, str(block["id"]), **result))
+    lines.append(assistant("2026-12-10T10:07:10Z", "m7", model=secret))
+    lines.append(prompt("2026-12-10T10:08:00Z", secret))
     lines.append(line("system", "2026-12-10T10:09:00Z", content=secret))
     path = write_lines(tmp_path / "projects" / f"-{secret}" / f"{secret}.jsonl", *lines)
     with path.open("a", encoding="utf-8") as file:
