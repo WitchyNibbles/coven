@@ -28,7 +28,8 @@ The rules on approvals, on what the PM may be started with and on asking the use
 
 If the transcript is gone, launch a new PM (SKILL.md, "Launch") with a resume brief built from the
 record. For any other refusal, fix the reason it names and resume again. Do not launch: `coven pm
-launch` does not check whether the PM still runs.
+launch` does not check whether the PM still runs. If the reason cannot be fixed and the PM does
+not run, launch a new one in its place.
 
 Beside the fields of every brief, a resume brief has:
 

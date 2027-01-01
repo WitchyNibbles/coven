@@ -1,4 +1,4 @@
-<!-- opencode override of skills/manager/SKILL.md sha256:b781db36fa18e139bc1f548eb26eef9661810bc651deb22dce9634fbb9e7ae89 -->
+<!-- opencode override of skills/manager/SKILL.md sha256:42e5521858d9118a03b6df71516f73dc2eee35b5c4667bfac8a3114ca7b7c5f4 -->
 ---
 name: manager
 description: Act as the user's general manager. Take the projects they hand over, run one background project manager per project, answer its questions from evidence, and bring the user only real questions, production steps and results. Use when the user hands over a project or tasks, asks "what's next?", or asks to manage or continue their projects.
@@ -28,8 +28,9 @@ with the same rules for decisions, production steps and results.
   `memory_path` in `~/.config/coven/config.json`; default `~/coven-memory`). Only you write it: PMs
   send you facts. Commit every write and sync per the `coven-shared-memory` skill.
 - **One state record per project:** `<store>/projects/<key>/<key>-state.md`, where `<key>` is the
-  folder name of the repo's main checkout. Before you create a record, and before your first write to
-  one in a session or after a compaction, read [state-record.md](state-record.md): its layout, and
+  folder name of the repo's main checkout. Before you create a record or launch a PM, and before your
+  first write to a record in a session or after a compaction, read
+  [state-record.md](state-record.md): its layout, and
   how the PM code `<code>` is made from `<key>`. It holds:
   - the hand-over, verbatim, and the main repo's path;
   - the PM session's name and id, and the project status (`running`, `idle`, `waiting for a slot`,

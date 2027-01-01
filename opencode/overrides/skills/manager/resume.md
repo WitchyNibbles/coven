@@ -1,4 +1,4 @@
-<!-- opencode override of skills/manager/resume.md sha256:83f15d75e5aee2c7b36636d4269c495c793bbe6e90c1d5cc938b2733437f850b -->
+<!-- opencode override of skills/manager/resume.md sha256:94b6db4efe72186c73686cd9088a3db5b1d8b112fc5c092966afa77cb341609c -->
 # Resuming a PM, or launching one in its place
 
 The rules on approvals and on asking the user stand in [SKILL.md](SKILL.md), "Session start". This

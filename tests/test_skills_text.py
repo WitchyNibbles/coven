@@ -2626,8 +2626,8 @@ RENDERED_SKILLS = {
 }
 # A little above what each text needs. A longer SKILL.md costs every session that runs on it:
 # say the rule once, or move a layout or an example to a file read on demand. Rules on production,
-# secrets, approvals and refused calls never move out of SKILL.md to meet the limit: raise the limit
-# instead, and say why.
+# secrets, approvals, refused calls, tests, reviews, the user's word, merging or publishing, and
+# known defects never move out of SKILL.md to meet the limit: raise the limit instead, and say why.
 SIZE_LIMITS = {
     ("manager", "claude"): 37_500,
     ("manager", "opencode"): 28_000,
@@ -2640,8 +2640,8 @@ READ_ON_DEMAND = {
         "Before you resume one, or launch one in its place, read [resume.md](resume.md)"
     ),
     ("manager", "state-record.md"): (
-        "Before you create a record, and before your first write to one in a session or after a"
-        " compaction, read [state-record.md](state-record.md)"
+        "Before you create a record or launch a PM, and before your first write to a record in a"
+        " session or after a compaction, read [state-record.md](state-record.md)"
     ),
     ("subagent-driven-development", "example.md"): (
         "When you are unsure how a step looks in practice (a question, a fix round, a ledger line),"
@@ -2994,6 +2994,11 @@ MANAGER_ON_DEMAND = (
         "resume.md",
         "For any other refusal, fix the reason it names and resume again. Do not launch: `coven pm"
         " launch` does not check whether the PM still runs.",
+    ),
+    (
+        "claude",
+        "resume.md",
+        "If the reason cannot be fixed and the PM does not run, launch a new one in its place.",
     ),
     ("claude", "resume.md", "record the copy's new `id` and `sessionId`"),
     ("claude", "resume.md", "If the transcript is gone, launch a new PM"),
