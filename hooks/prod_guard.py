@@ -581,8 +581,20 @@ PROGRAM_WORDS = {
     # Before a `/` it is a folder (`src/codex/a.py`). Claude Code's own program is in such a folder.
     "codex": re.compile(r"(?<![\w.-])codex(?![\w./-])"),
 }
-# A folder of tests for codex, which is no program: `python -m pytest tests/codex`.
-CODEX_TESTS = re.compile(r"(?:^|[/=])tests?/codex$")
+# A folder of tests for codex is no program where pytest is the program and the folder one of its
+# plain operands (`python -m pytest tests/codex`). The ways to start pytest are this short list:
+# any other word before it may take `pytest` as a value and run the word after. (The walk over a
+# command's head ends at a `pytest` with no option before it: that one needs no exception.) No
+# quote, backslash or expansion may stand before the folder: the words are the ones the shell reads.
+CODEX_TESTS = re.compile(r"(?<=[ \t])(?:[\w.~-]*/)*tests?/codex(?=[ \t]|$)", re.ASCII)
+PYTEST_CALL = re.compile(
+    r"[ \t]*(?:env[ \t]+)?(?:[A-Za-z_]\w*=[\w.,:/-]*[ \t]+)*(?:timeout[ \t]+\d+[ \t]+)?"
+    r"(?:uv[ \t]+run[ \t]+--frozen|(?:uv[ \t]+run[ \t]+)?(?:[\w./-]*/)?python[\d.]*[ \t]+-m)"
+    r"[ \t]+pytest(?:[ \t]+[\w.,:=/~-]+)+(?=[ \t]|$)",
+    re.ASCII,
+)
+# What can make a name run something else on the same line: beside one no folder is set aside.
+REDEFINES = re.compile(r"[()]|alias|function|hash")
 # `npx @anthropic-ai/claude-code`. Searched in the command without its data parts (a commit message,
 # a PR body, a search pattern), so that `--body "... https://claude.com/claude-code"` passes.
 CLAUDE_PACKAGE = "claude-code"
@@ -1828,10 +1840,16 @@ def _runs_command(segment: str, program: str) -> bool:
     """Whether one simple command runs `program`, maybe through wrappers such as `sudo -u me`.
     Quotes and backslashes are dropped as the shell drops them."""
     words = _split_env_strings(_unquoted(segment).split())
-    return any(
-        _basename(words[index]) == program and not CODEX_TESTS.search(words[index])
-        for index in _command_candidates(words)
-    )
+    return any(_basename(words[index]) == program for index in _command_candidates(words))
+
+
+def _without_tests_folder(segment: str) -> str:
+    """One simple command with each folder of tests for codex that pytest is given as an operand
+    (`PYTEST_CALL`) under another name; unchanged when pytest is not its program."""
+    call = PYTEST_CALL.match(segment)
+    if call is None:
+        return segment
+    return CODEX_TESTS.sub("tests", call[0]) + segment[call.end() :]
 
 
 def _backtick_segment(before: str, fed: bool, run: str, inside: bool) -> tuple[str, bool]:
@@ -2060,7 +2078,9 @@ def _view_starts(text: str, program: str, said: str) -> bool:
     variable), while a bare lookup passes; or `program` is a word of `said`, the text with its words
     as written, where a shell runs what stdin holds (`echo 'codex exec hi' | sh`)."""
     segments = COMMAND_SPLIT.split(text)
-    if any(_runs_command(segment, program) for segment in segments):
+    redefines = REDEFINES.search(_unquoted(text))
+    commands = segments if redefines else [_without_tests_folder(segment) for segment in segments]
+    if any(_runs_command(command, program) for command in commands):
         return True
     substitutes = any(opener in text for opener in SUBSTITUTIONS)
     if substitutes and any(_looks_up(segment, program) for segment in segments):
