@@ -370,7 +370,7 @@ PYTHON_SCRIPT_OPTIONS = frozenset("IBEsSuO")
 SED_PRINT_OPTIONS = frozenset("nErsuz")  # sed options that change neither files nor the script
 SED_PRINT_SCRIPT = re.compile(r"[\d,;pq=]+")  # line numbers and print or quit only: no w or e
 UNIQ_FLAGS = frozenset("cdDiuz")  # the short options of `uniq` that take no value
-FIND_ACTION_PREFIXES = ("-exec", "-ok", "-delete", "-fprint", "-fls")  # find writes or runs
+FIND_ACTION_PREFIXES = ("-exec", "-ok", "-delete", "-rm", "-fprint", "-fls")  # find writes or runs
 BRACE_OR_GLOB = frozenset("{*?[")  # unquoted, a word may expand to other words
 # What a command that only lists files may have (`_lists_files`): the options of `git ls-files`, and
 # the tests of `find`, with a value and without one. Any other word is not read.
