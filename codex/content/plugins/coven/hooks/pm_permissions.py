@@ -566,12 +566,13 @@ QUOTED_GH_REASON = (
     " next word after --json or --repo"
 )
 # A quoted `--jq` filter: strings, fields, numbers, punctuation and these functions. jq's others
-# print the environment (`env`) or read more input; `env` is refused inside any word as well.
+# print the environment (`env`) or read more input; `env` is refused inside any word as well. A name
+# right behind a dot is a field and never a function: two readings of it would take exponential time.
 JQ_FILTER = re.compile(
     r'(?!-)(?:"[A-Za-z0-9 ._,:|()\[\]{}-]*"'
     r"|\.[A-Za-z_][A-Za-z0-9_]*(?!\w)|[0-9]+(?!\w)|[ .,:|()\[\]{}-]"
-    r"|(?:add|all|and|any|contains|empty|endswith|first|join|keys|last|length|map|not|or|reverse"
-    r"|select|sort|sort_by|startswith|tostring|type|unique)(?!\w))+"
+    r"|(?<!\.)(?:add|all|and|any|contains|empty|endswith|first|join|keys|last|length|map|not|or"
+    r"|reverse|select|sort|sort_by|startswith|tostring|type|unique)(?!\w))+"
 )
 JQ_ENVIRONMENT = "env"
 TRIMMERS = frozenset({"tail", "head"})

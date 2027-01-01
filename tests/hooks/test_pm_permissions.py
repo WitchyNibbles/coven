@@ -7492,6 +7492,39 @@ def test_a_quoted_word_that_does_more_is_refused(github_repo, command, reason):
     assert reason in denied(fill(command, github_repo), github_repo)
 
 
+JQ_FUNCTIONS = (
+    *("add", "all", "and", "any", "contains", "empty", "endswith", "first", "join", "keys"),
+    *("last", "length", "map", "not", "or", "reverse", "select", "sort", "sort_by"),
+    *("startswith", "tostring", "type", "unique"),
+)
+# Two kinds of piece that start or end alike: read in more than one way, 40 of them never end.
+REPEATED_IN_A_FILTER = [
+    *(f".{name}" for name in JQ_FUNCTIONS),
+    *("..", "..add", ". add", ".5", ".a5", "5.", "12", "  ", ". ", "sort_by ", '"a"', "-1", ".[0]"),
+]
+REPEATED_IN_A_FORMAT = ["%h", "%an", "%cn", "a", " ", "format:", "%h format:", "full"]
+
+
+@pytest.mark.parametrize("piece", REPEATED_IN_A_FILTER)
+def test_a_long_filter_with_a_wrong_end_is_refused_for_its_end(repo, piece):
+    """The reason is the filter's, not the deadline: each piece can be read in one way only."""
+    message = denied(f"gh pr view 12 --json title --jq '(.a){piece * 40}@'", repo)
+    assert FILTER in message
+    assert pm.TOO_SLOW not in message
+
+
+@pytest.mark.parametrize("piece", REPEATED_IN_A_FORMAT)
+def test_a_long_format_with_a_wrong_end_is_refused_for_its_end(repo, piece):
+    message = denied(f"git log --format='{piece * 40}%G'", repo)
+    assert PLACEHOLDER in message
+    assert pm.TOO_SLOW not in message
+
+
+@pytest.mark.parametrize("name", JQ_FUNCTIONS)
+def test_a_field_named_like_a_function_and_the_function_are_approved(repo, name):
+    assert_allowed(f"gh pr view 12 --json title --jq '.{name}.{name} | {name}'", repo)
+
+
 def test_there_are_more_refused_quotes_than_approved_ones():
     assert len(QUOTED_REFUSED) > 2 * len([*QUOTED_GIT, *QUOTED_GH])
 

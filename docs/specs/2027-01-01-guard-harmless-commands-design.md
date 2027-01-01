@@ -49,7 +49,8 @@ A text that names these files is refused as today, reads included: the Read tool
 A word in one pair of quotes, or with a quoted part, and with no `$`, backtick, backslash, newline or
 control character, is turned into exactly the word bash makes of it. It then meets the same option
 lists as an unquoted one. This holds only in the arguments of the read-only git subcommands and of
-`gh pr view`, `gh pr checks`, `gh run view` and `gh run list`.
+`gh pr view`, `gh pr checks` and `gh run view`. `gh run list` keeps refusing quotes: none of its
+values needs them, and an existing case covers the refusal.
 
 - Refused as today: a quote in a command name or a subcommand, in a push, fetch, merge or branch, in
   `gh api` and `gh pr create` (its title keeps its own rule), and `--template`.
