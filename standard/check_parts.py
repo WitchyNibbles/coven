@@ -169,13 +169,18 @@ def _keep_part(split: Split, notes: Path, config: pytest.Config, items: list[pyt
 
 @dataclass(frozen=True)
 class ProjectPart:
-    """One project's tests in one part. `data` is its coverage data file, beside the record."""
+    """One project's tests in one part. `data` is its coverage data file, beside the record.
+
+    `data_digest` is that file's sha256: `coverage combine` leaves out a file it cannot read
+    and ends well, so a broken copy has to be seen before.
+    """
 
     total: int
     digest: str
     kept: int
     passed: int
     data: str | None
+    data_digest: str | None
 
 
 @dataclass(frozen=True)
@@ -192,7 +197,7 @@ class Record:
 
 RECORD_GLOB = "part-*.json"
 RECORD_KEYS = ("sha", "dirty", "runner", "part", "parts", "projects")
-PROJECT_KEYS = ("total", "digest", "kept", "passed", "data")
+PROJECT_KEYS = ("total", "digest", "kept", "passed", "data", "data_digest")
 
 
 def data_name(split: Split, index: int) -> str:
@@ -201,6 +206,11 @@ def data_name(split: Split, index: int) -> str:
     No leading dot: an upload leaves hidden files out.
     """
     return f"part-{split.part}-{index}.coverage"
+
+
+def file_digest(path: Path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 def write_record(folder: Path, record: Record) -> None:
@@ -223,8 +233,9 @@ def _project_part(where: str, data: object) -> ProjectPart:
             "kept": int(kept),
             "passed": int(passed),
             "data": (str() | None) as name,
+            "data_digest": (str() | None) as data_digest,
         }:
-            return ProjectPart(total, digest, kept, passed, name)
+            return ProjectPart(total, digest, kept, passed, name, data_digest)
         case _:
             raise ValueError(f"project {where} has a value of the wrong kind")
 
@@ -354,13 +365,18 @@ class Joined:
 
 
 def _data_problems(folder: Path, record: Record) -> list[str]:
-    """The coverage data files the record names that are not beside it."""
-    return [
-        f"part {record.part}: the coverage data of project {where} is missing ({project.data})"
-        for where, project in record.projects.items()
-        if project.data is not None
-        and (Path(project.data).name != project.data or not (folder / project.data).is_file())
-    ]
+    """What is wrong with the coverage data files the record names, which lie beside it."""
+    problems = []
+    for where, project in record.projects.items():
+        if project.data is None:
+            continue
+        of = f"part {record.part}: the coverage data of project {where}"
+        file = folder / project.data
+        if Path(project.data).name != project.data or not file.is_file():
+            problems.append(f"{of} is missing ({project.data})")
+        elif file_digest(file) != project.data_digest:
+            problems.append(f"{of} is not what the part wrote ({project.data})")
+    return problems
 
 
 def read_joined(folder: Path, sha: str, parts: int, projects: Iterable[str]) -> Joined:

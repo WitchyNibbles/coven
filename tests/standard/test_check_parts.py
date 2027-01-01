@@ -1,5 +1,8 @@
 """The full check in parts: how the tests are split, what a part records, when the parts join."""
 
+import copy
+import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -10,7 +13,19 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
-from support import CHECK_MODULES, CORE, REPO, TEST_CORE, commit_all, git, load_module, receipt
+from support import (
+    CHECK,
+    CHECK_MODULES,
+    CORE,
+    GOOD,
+    REPO,
+    TEST_CORE,
+    commit_all,
+    dump_toml,
+    git,
+    load_module,
+    receipt,
+)
 
 CHECK_PARTS = REPO / "standard/check_parts.py"
 PLAIN_ID = "tests/test_core.py::test_add"
@@ -75,6 +90,32 @@ def test_a_part_is_read_from_its_text(check_parts):
     assert check_parts.parse_split("2/4") == check_parts.Split(2, 4)
 
 
+# --- what the pytest processes of one run collected ---------------------------------
+
+
+def note(check_parts: ModuleType, folder: Path, name: str, nodeids: list[str]) -> None:
+    collected = check_parts.collected_of(nodeids, check_parts.Split(1, 2))
+    (folder / f"{name}.json").write_text(json.dumps(dataclasses.asdict(collected)))
+
+
+def test_workers_that_collected_the_same_agree(check_parts, tmp_path):
+    note(check_parts, tmp_path, "1", ["a", "b", "c"])
+    note(check_parts, tmp_path, "2", ["c", "b", "a"])
+    assert check_parts.read_collected(tmp_path).total == 3
+
+
+def test_workers_that_collected_different_tests_are_refused(check_parts, tmp_path):
+    note(check_parts, tmp_path, "1", ["a", "b"])
+    note(check_parts, tmp_path, "2", ["a", "c"])
+    with pytest.raises(ValueError, match="the pytest workers collected different tests"):
+        check_parts.read_collected(tmp_path)
+
+
+def test_a_run_that_noted_nothing_is_refused(check_parts, tmp_path):
+    with pytest.raises(ValueError, match="pytest did not say which tests it collected"):
+        check_parts.read_collected(tmp_path / "none")
+
+
 # --- the join of the records ------------------------------------------------------
 
 SHA = "a" * 40
@@ -90,6 +131,7 @@ def record(check_parts: ModuleType, part: int, **changes: object) -> dict:
         "kept": KEPT[part],
         "passed": KEPT[part],
         "data": f"part-{part}-0.coverage",
+        "data_digest": hashlib.sha256(b"").hexdigest(),
         **changes,
     }
     return {
@@ -239,7 +281,7 @@ def test_a_record_without_a_key_is_named(check_parts, tmp_path, key):
     assert f"part-2.json: lacks {key}" in problems(check_parts, tmp_path)
 
 
-@pytest.mark.parametrize("key", ["total", "digest", "kept", "passed", "data"])
+@pytest.mark.parametrize("key", ["total", "digest", "kept", "passed", "data", "data_digest"])
 def test_a_project_without_a_key_is_named(check_parts, tmp_path, key):
     save(tmp_path, record(check_parts, 1))
     data = record(check_parts, 2)
@@ -513,3 +555,249 @@ def test_a_check_parts_from_another_version_is_a_setup_error(run_check, py_proje
     assert out.returncode == 2
     assert ".coven/check_parts.py: " in receipt(out)
     assert receipt(out).endswith('re-run coven project"')
+
+
+# --- check.py full --parts N --from DIR ---------------------------------------------
+
+
+def sub_tested_in(check_parts: ModuleType, repo: Path, part: int | None) -> None:
+    """On a branch, add `sub`; its test, if there is one, is in `part` of 2."""
+    git(repo, "checkout", "-q", "-b", "feature")
+    core = repo / "src/pkg/core.py"
+    core.write_text(CORE + "\n\ndef sub(a: int, b: int) -> int:\n    return a - b\n")
+    if part is not None:
+        name = name_in(check_parts, part, "tests/test_sub.py")
+        (repo / "tests/test_sub.py").write_text(
+            f"from pkg.core import sub\n\n\ndef {name}():\n    assert sub(3, 1) == 2\n"
+        )
+    commit_all(repo)
+
+
+def run_parts(run_check, repo: Path, folder: Path, check: Path = CHECK) -> None:
+    """Both parts of two, each with a folder of its own, as two CI jobs leave them."""
+    for part in ("1", "2"):
+        out = run_check(repo, "part", f"{part}/2", "--out", str(folder / part), check=check)
+        assert out.returncode == 0, out.stdout
+
+
+def join(run_check, repo: Path, folder: Path, check: Path = CHECK):
+    return run_check(
+        repo, "full", "--base", "main", "--parts", "2", "--from", str(folder), check=check
+    )
+
+
+@pytest.mark.parametrize("run_options", [{}, {"parallel": True, "patch": ["subprocess"]}])
+def test_the_join_gives_the_receipt_of_a_full_check(
+    run_check, check_parts, many, tmp_path, run_options
+):
+    pyproject = copy.deepcopy(GOOD)
+    pyproject["tool"]["coverage"]["run"].update(run_options)
+    (many / "pyproject.toml").write_text(dump_toml(pyproject))
+    sub_tested_in(check_parts, many, 2)
+    full = run_check(many, "full", "--base", "main")
+    assert full.returncode == 0, full.stdout
+    assert " tests=10 coverage=100 " in receipt(full)
+    assert receipt(full).endswith(" runner=override")
+    run_parts(run_check, many, tmp_path / "out")
+    joined = join(run_check, many, tmp_path / "out")
+    assert joined.returncode == 0, joined.stdout
+    assert receipt(joined) == receipt(full) + " parts=2"
+
+
+def test_the_join_runs_no_test(run_check, many, tmp_path):
+    run_parts(run_check, many, tmp_path / "out")
+    (many / "tests/test_core.py").write_text("raise RuntimeError\n")
+    out = join(run_check, many, tmp_path / "out")
+    assert " tests=9 " in receipt(out)
+
+
+def test_a_changed_line_no_part_reaches_fails_the_coverage(run_check, check_parts, many, tmp_path):
+    sub_tested_in(check_parts, many, None)
+    run_parts(run_check, many, tmp_path / "out")
+    out = join(run_check, many, tmp_path / "out")
+    assert out.returncode == 1
+    assert " tests=9 coverage=50 " in receipt(out)
+    assert receipt(out).endswith(" parts=2")
+
+
+def test_a_changed_file_no_part_imports_fails_the_coverage(run_check, many, tmp_path):
+    git(many, "checkout", "-q", "-b", "feature")
+    (many / "src/pkg/new.py").write_text("X: int = 1\nY: int = 2\n")
+    commit_all(many)
+    run_parts(run_check, many, tmp_path / "out")
+    out = join(run_check, many, tmp_path / "out")
+    assert out.returncode == 1
+    assert " coverage=0 " in receipt(out)
+
+
+def test_a_missing_part_fails_the_check(run_check, many, tmp_path):
+    run_parts(run_check, many, tmp_path / "out")
+    shutil.rmtree(tmp_path / "out/2")
+    out = join(run_check, many, tmp_path / "out")
+    assert out.returncode == 1
+    assert "tests: part 2: missing" in out.stdout.splitlines()
+    assert " tests=fail " in receipt(out)
+    assert receipt(out).endswith(" parts=2")
+
+
+def test_a_part_of_another_commit_fails_the_check(run_check, many, tmp_path):
+    run_parts(run_check, many, tmp_path / "out")
+    old = git(many, "rev-parse", "HEAD").strip()
+    git(many, "commit", "-q", "--allow-empty", "-m", "next")
+    new = git(many, "rev-parse", "HEAD").strip()
+    out = join(run_check, many, tmp_path / "out")
+    assert out.returncode == 1
+    for part in (1, 2):
+        assert f"tests: part {part}: ran on commit {old}, not {new}" in out.stdout
+
+
+def test_broken_coverage_data_fails_the_check(run_check, check_parts, many, tmp_path):
+    sub_tested_in(check_parts, many, 1)
+    run_parts(run_check, many, tmp_path / "out")
+    (tmp_path / "out/2/part-2-0.coverage").write_text("not a database")
+    out = join(run_check, many, tmp_path / "out")
+    assert out.returncode == 1
+    assert (
+        "tests: part 2: the coverage data of project . is not what the part wrote "
+        "(part-2-0.coverage)"
+    ) in out.stdout.splitlines()
+    assert " tests=fail " in receipt(out)
+
+
+def test_the_join_wants_one_passing_test_of_each_project(run_check, check_parts, many, tmp_path):
+    run_parts(run_check, many, tmp_path / "out")
+    for part in ("1", "2"):
+        file = tmp_path / f"out/{part}/part-{part}.json"
+        data = json.loads(file.read_text())
+        data["projects"]["."]["passed"] = 0
+        data["projects"]["gone"] = {**data["projects"]["."], "passed": 1, "data": None}
+        file.write_text(json.dumps(data))
+    out = join(run_check, many, tmp_path / "out")
+    assert out.returncode == 1
+    assert "tests: no tests ran (full mode needs at least one passing test)" in out.stdout
+
+
+@pytest.mark.parametrize(
+    ("source", "field"),
+    [
+        ("\n\ndef bad(items: list[int] = []) -> None:\n    pass\n", "lint"),
+        ("\n\ndef untyped(x):\n    return x\n", "types"),
+        ("\n\nx=1\n", "format"),
+    ],
+    ids=["lint", "types", "format"],
+)
+def test_another_stage_still_fails_the_joined_check(run_check, many, tmp_path, source, field):
+    (many / "src/pkg/core.py").write_text(CORE + source)
+    commit_all(many)
+    run_parts(run_check, many, tmp_path / "out")
+    out = join(run_check, many, tmp_path / "out")
+    assert out.returncode == 1
+    assert fields(out)[field] == "fail"
+    assert fields(out)["tests"] == "9"
+
+
+def test_a_settings_problem_still_fails_the_joined_check(run_check, many, tmp_path):
+    (many / "mypy.ini").write_text("[mypy]\n")
+    commit_all(many)
+    run_parts(run_check, many, tmp_path / "out")
+    out = join(run_check, many, tmp_path / "out")
+    assert out.returncode == 1
+    assert fields(out)["settings"] == "fail"
+    assert fields(out)["tests"] == "9"
+
+
+def test_a_project_with_fewer_tests_than_parts_joins(run_check, many, tmp_path):
+    service = many / "service"
+    shutil.copytree(many / "src", service / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    (service / "tests").mkdir()
+    (service / "tests/test_core.py").write_text(TEST_CORE)
+    (service / "uv.lock").write_text("")
+    pyproject = copy.deepcopy(GOOD)
+    pyproject["tool"]["ruff"]["extend"] = "../.coven/ruff.toml"
+    (service / "pyproject.toml").write_text(dump_toml(pyproject))
+    root = copy.deepcopy(GOOD)
+    root["tool"]["pytest"]["ini_options"]["testpaths"] = ["tests"]
+    (many / "pyproject.toml").write_text(dump_toml(root))
+    commit_all(many)
+    (service / "src/pkg/core.py").write_text(CORE + "\n\nLIMIT: int = 1\n")
+    commit_all(many)
+    full = run_check(many, "full", "--base", "HEAD~1")
+    assert full.returncode == 0, full.stdout
+    assert " projects=2 " in receipt(full)
+    run_parts(run_check, many, tmp_path / "out")
+    joined = run_check(
+        many, "full", "--base", "HEAD~1", "--parts", "2", "--from", str(tmp_path / "out")
+    )
+    assert joined.returncode == 0, joined.stdout
+    assert receipt(joined) == receipt(full) + " parts=2"
+    assert fields(joined)["tests"] == "10"
+
+
+def test_a_dirty_or_overridden_part_shows_in_the_receipt(run_check, many, tmp_path, check):
+    run_parts(run_check, many, tmp_path / "out")
+    assert " dirty=no " in receipt(join(run_check, many, tmp_path / "out"))
+    file = tmp_path / "out/2/part-2.json"
+    data = json.loads(file.read_text())
+    file.write_text(json.dumps({**data, "dirty": True}))
+    assert " dirty=yes " in receipt(join(run_check, many, tmp_path / "out"))
+
+
+def test_an_overridden_part_shows(check_parts, tmp_path):
+    for part, runner in ((1, "uv"), (2, "override")):
+        save(tmp_path, {**record(check_parts, part), "runner": runner})
+    joined = check_parts.read_joined(tmp_path, SHA, 2, ["."])
+    assert joined.override() is True
+    assert joined.dirty() is False
+
+
+def test_parts_and_their_join_leave_the_repo_as_it_was(run_check, many, tmp_path):
+    check = install_standard(many)
+    run_parts(run_check, many, tmp_path / "out", check)
+    out = join(run_check, many, tmp_path / "out", check)
+    assert out.returncode == 0, out.stdout
+    assert git(many, "status", "--porcelain") == ""
+    assert not (many / ".coven/__pycache__").exists()
+
+
+@pytest.mark.parametrize(
+    ("options", "error"),
+    [
+        (["--parts", "2"], "--parts and --from go together"),
+        (["--from", "out"], "--parts and --from go together"),
+        (["--parts", "1", "--from", "out"], "--parts is a whole number from 2"),
+        (["--parts", "x", "--from", "out"], "--parts is a whole number from 2"),
+    ],
+)
+def test_bad_join_options_are_setup_errors(run_check, py_project, options, error):
+    out = run_check(py_project, "full", *options)
+    assert out.returncode == 2
+    sha = git(py_project, "rev-parse", "--short=7", "HEAD").strip()
+    assert receipt(out) == f'CHECK full exit=2 sha={sha} dirty=no error="{error}"'
+
+
+def test_a_join_needs_a_python_project(run_check, git_repo, tmp_path):
+    out = run_check(git_repo, "full", "--parts", "2", "--from", str(tmp_path))
+    assert out.returncode == 2
+    assert receipt(out).endswith('error="no Python project found: there are no tests to split"')
+
+
+def test_a_measured_file_that_is_gone_does_not_stop_the_join(
+    run_check, check_parts, many, tmp_path
+):
+    # pytest-cov leaves such a file out of a full check's report; the join's report does the same.
+    sub_tested_in(check_parts, many, 1)
+    (many / "tests/test_gone.py").write_text(
+        "import importlib\nfrom pathlib import Path\n\nimport pkg\n\n\n"
+        "def test_gone():\n"
+        '    file = Path(pkg.__file__).with_name("gone.py")\n'
+        '    file.write_text("X = 1\\n")\n'
+        "    importlib.invalidate_caches()\n"
+        '    importlib.import_module("pkg.gone")\n'
+        "    file.unlink()\n"
+    )
+    commit_all(many)
+    full = run_check(many, "full", "--base", "main")
+    assert full.returncode == 0, full.stdout
+    run_parts(run_check, many, tmp_path / "out")
+    joined = join(run_check, many, tmp_path / "out")
+    assert receipt(joined) == receipt(full) + " parts=2"

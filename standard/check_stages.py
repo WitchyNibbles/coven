@@ -19,7 +19,10 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
-from typing import IO, NamedTuple
+from typing import IO, TYPE_CHECKING, NamedTuple
+
+if TYPE_CHECKING:
+    import check_parts
 
 # The standard's version: the same in every module of it (check.py refuses a mismatch).
 STANDARD_VERSION = 8
@@ -56,6 +59,7 @@ RUNNER_MODULES = {
     "ruff": "ruff",
     "mypy": "mypy",
     "pytest": "pytest",
+    "coverage": "coverage",
     "diff-cover": "diff_cover.diff_cover_tool",
 }
 COVERAGE_PCT = re.compile(r"Coverage:\s*(\d+)%")
@@ -392,3 +396,5 @@ class Run:
     repo: Path
     mode: str
     base: str | None  # the commit changed lines are measured from (full mode)
+    # The parts whose tests stand for the Python projects' own (full mode with --parts).
+    joined: check_parts.Joined | None = None

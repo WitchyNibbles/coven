@@ -954,6 +954,49 @@ def part_passed(code: int, output: str, collected: check_parts.Collected | None)
     return passed
 
 
+def _joined_stage(
+    project: check_repo.Project, where: str, joined: check_parts.Joined, xml: Path
+) -> tuple[str, bool]:
+    """The tests stage when parts ran the tests: their sum, and one coverage report of them all."""
+    for problem in joined.problems:
+        print(f"tests: {problem}")
+    if joined.problems:
+        return "fail", False
+    passed = joined.passed(where)
+    if passed == 0:
+        print(NO_PASSING_TEST)
+        return "fail", False
+    data = joined.data_files(where)
+    if data and not _join_coverage(project.root, data, xml):
+        return "fail", False
+    return str(passed), True
+
+
+def _join_coverage(root: Path, data: list[Path], xml: Path) -> bool:
+    """Write the report of all the parts' coverage data, as pytest-cov writes that of one run."""
+    work = xml.parent
+    try:
+        rc = write_coverage_rc(root, work / "coveragerc")
+    except ValueError as error:
+        print(f"tests: the coverage settings cannot be used ({error})")
+        return False
+    for args in (
+        ["combine", "--keep", f"--rcfile={rc}", *map(str, data)],
+        ["xml", "--ignore-errors", f"--rcfile={rc}", "-o", str(xml)],
+    ):
+        code, output = check_stages.run_tool(
+            root,
+            "coverage",
+            *args,
+            stage="tests",
+            extra_env={"COVERAGE_FILE": str(work / COVERAGE_DATA)},
+        )
+        if code != 0:
+            check_stages.show_tail("tests", output)
+            return False
+    return True
+
+
 def _has_code(path: Path) -> bool:
     """Whether the file has a line besides blanks and comments (coverage may skip the rest)."""
     try:
@@ -1081,13 +1124,19 @@ def python_stages(
         project.root, check_repo.project_files(project.root, check_repo.PYTHON_SUFFIXES, listing)
     )
     exclude = exclude_args(project.root, skipped, listing)
+
+    def tests() -> tuple[str, bool]:
+        if run.joined is None:
+            return _tests_stage(project, run.mode, paths, xml)
+        return _joined_stage(project, check_repo.where(run.repo, project), run.joined, xml)
+
     return check_stages.Stages(
         settings=_settings_stage(project, run.repo, listing, skipped),
         suppressions=_suppressions_stage(project, skipped, listing),
         format=_tool_stage(project, "format", "ruff", "format", "--check", *exclude, "."),
         lint=_tool_stage(project, "lint", "ruff", "check", *exclude, "."),
         types=_tool_stage(project, "types", "mypy"),
-        tests=_tests_stage(project, run.mode, paths, xml),
+        tests=tests(),
         coverage=_coverage_stage(project, run.mode, run.base, xml, listing),
         skipped=len(skipped),
     )

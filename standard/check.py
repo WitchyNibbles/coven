@@ -175,6 +175,8 @@ class Receipt:
     base: str = "-"
     runner: str = "uv"
     error: str | None = None
+    # How many parts ran the Python tests; None when this check ran them itself.
+    parts: int | None = None
 
     @classmethod
     def setup_error(cls, mode: str, sha: str | None, dirty: bool, error: str) -> Receipt:
@@ -189,6 +191,7 @@ class Receipt:
             f"suppressions={self.suppressions} skipped={self.skipped} format={self.format} "
             f"lint={self.lint} types={self.types} tests={self.tests} coverage={self.coverage} "
             f"base={self.base} runner={self.runner}"
+            f"{'' if self.parts is None else f' parts={self.parts}'}"
         )
 
 
@@ -221,6 +224,12 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
         "--base",
         default=None,
         help="ref to diff against (default: where HEAD left the default branch)",
+    )
+    full.add_argument(
+        "--parts", metavar="N", help="take the Python tests from N parts that ran already"
+    )
+    full.add_argument(
+        "--from", dest="parts_from", metavar="DIR", help="the folder that holds the parts' records"
     )
     part = modes.add_parser("part", help="one part of the Python tests of a full check")
     part.add_argument("split", metavar="K/N", help="which part (from 1), of how many (from 2)")
@@ -576,6 +585,12 @@ def _repo_settings(repo: Path, projects: list[check_repo.Project], base: str | N
     return not problems
 
 
+def _runner(joined: check_parts.Joined | None = None) -> str:
+    """The receipt's `runner`: `override` when this check or a part it joins replaced uv."""
+    replaced = check_stages.runner_override() or (joined is not None and joined.override())
+    return "override" if replaced else "uv"
+
+
 def _run_stages(
     repo: Path,
     cwd: Path,
@@ -588,7 +603,8 @@ def _run_stages(
     routes = _routes(cwd, projects, getattr(args, "paths", []))
     repo_ok = _repo_settings(repo, projects, base)
     results = []
-    run = check_stages.Run(repo, args.mode, base)
+    joined = _joined(repo, cwd, projects, args)
+    run = check_stages.Run(repo, args.mode, base, joined)
     with tempfile.TemporaryDirectory(prefix="coven-check-") as tmp:
         for index, project in enumerate(projects):
             where = check_repo.where(repo, project)
@@ -611,7 +627,7 @@ def _run_stages(
         mode=args.mode,
         exit=0 if passed else 1,
         sha=state.sha,
-        dirty=state.dirty,
+        dirty=state.dirty or (joined is not None and joined.dirty()),
         projects=len(projects),
         settings=fold_ok([r.settings[0] for r in results] + ([] if repo_ok else ["fail"])),
         suppressions=sum(r.suppressions[0] for r in results),
@@ -622,7 +638,8 @@ def _run_stages(
         tests=fold_tests([r.tests[0] for r in results]),
         coverage=fold_coverage([r.coverage[0] for r in results]),
         base=_base_field(repo, args.mode, base),
-        runner="override" if check_stages.runner_override() else "uv",
+        runner=_runner(joined),
+        parts=None if joined is None else joined.parts,
     )
 
 
@@ -655,6 +672,33 @@ def _part_problem(
     return problem or _setup_problem(repo, cwd, python, args) or _out_problem(cwd / args.out)
 
 
+def _join_problem(python: list[check_repo.Project], args: argparse.Namespace) -> str | None:
+    """Why the parts `full` names cannot be joined, or None; also None when it names none."""
+    if args.mode != "full" or (args.parts is None and args.parts_from is None):
+        return None
+    if args.parts is None or args.parts_from is None:
+        return "--parts and --from go together"
+    problem = _python_version_error() or _check_parts_problem()
+    if problem is not None:
+        return problem
+    if load_parts().parse_split(f"1/{args.parts}") is None:
+        return "--parts is a whole number from 2"
+    return None if python else NO_PYTHON_PROJECT
+
+
+def _joined(
+    repo: Path, cwd: Path, projects: list[check_repo.Project], args: argparse.Namespace
+) -> check_parts.Joined | None:
+    """The parts that stand for the Python tests of this check, when it names some."""
+    if getattr(args, "parts", None) is None:
+        return None
+    python = [check_repo.where(repo, project) for project in projects if project.kind == "python"]
+    joined: check_parts.Joined = load_parts().read_joined(
+        cwd / args.parts_from, _full_sha(repo) or "none", int(args.parts), python
+    )
+    return joined
+
+
 def _full_sha(repo: Path) -> str | None:
     head = check_repo.git(repo, "rev-parse", "HEAD")
     return head.stdout.strip() if head.returncode == 0 else None
@@ -685,11 +729,12 @@ def _project_part(
     if passed is None or collected is None:
         return collected, None
     data = check_python.part_data(work)
-    name = parts.data_name(split, index) if data.is_file() else None
-    if name is not None:
+    name = digest = None
+    if data.is_file():
+        name, digest = parts.data_name(split, index), parts.file_digest(data)
         shutil.move(data, tmp / name)
     return collected, parts.ProjectPart(
-        collected.total, collected.digest, collected.kept, passed, name
+        collected.total, collected.digest, collected.kept, passed, name, digest
     )
 
 
@@ -710,7 +755,7 @@ def _run_part(
 ) -> PartReceipt:
     """Run one part of every Python project's tests; leave its record in `out` if all passed."""
     sha = _full_sha(repo) or ""  # before the tests, which could commit
-    runner = "override" if check_stages.runner_override() else "uv"
+    runner = _runner()
     entries: dict[str, check_parts.ProjectPart] = {}
     totals: list[int | None] = []
     with tempfile.TemporaryDirectory(prefix="coven-check-") as tmp:
@@ -824,7 +869,7 @@ def _receipt_for(cwd: Path, args: argparse.Namespace) -> Receipt | PartReceipt:
     if args.mode == "part":
         problem = _part_problem(found, cwd, python, args)
     else:
-        problem = _setup_problem(found, cwd, projects, args)
+        problem = _join_problem(python, args) or _setup_problem(found, cwd, projects, args)
     if problem:
         return Receipt.setup_error(args.mode, state.sha, state.dirty, problem)
     if args.mode == "part":
