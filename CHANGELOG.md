@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The CI workflow no longer repeats the full check on main after a merge that leaves exactly the
+  files its pull request's run tested: the job ends green and names that run. In any doubt it checks.
+  Run `coven project --force` to take the new workflow; it now also reads runs and pull requests.
+
 ## 0.5.0 (2027-01-01)
 
 - No session reads Claude Code's `.credentials.json` or Codex's `auth.json` any more, yours
