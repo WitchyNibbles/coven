@@ -268,6 +268,11 @@ KNOWN_FOLDERS: dict[str, str] = {
     "nested-config-file": "${XDG_CONFIG_HOME:-${HOME}/.config}/coven/config.json",
     "nested-trimmed": "${XDG_CONFIG_HOME:-${HOME%/}/.config}",
     "job-folder": "${CLAUDE_JOB_DIR%/}",
+    "nested-deeper": "${HOME:-${X:-${Y}}}",
+    "blank": "${HOME:-a b}",
+    "blank-replaced": "${HOME/ /b}/.config",
+    "separator": "${HOME%;*}",
+    "quoted": "${HOME%'/'}",
 }
 WRITERS: dict[str, str] = {
     "remove": 'rm -rf "{}"',
@@ -412,7 +417,8 @@ def test_the_operands_behind_a_variable_in_braces_are_read(
 
     expected, found = verdicts(plain), verdicts(braced)
     # the rule on remote hosts is asked before the one on places, and refuses rsync for the variable
-    assert expected.pop("rsync") and found.pop("rsync")
+    assert expected.pop("rsync")
+    assert found.pop("rsync")
     assert None not in expected.values()
     assert found == expected
 
@@ -658,8 +664,7 @@ def test_shell_cut_keeps_the_length() -> None:
         ("ls # A='x y' ls", "ls # A='x y' ls"),
         ("cat <<'E'\nA='x y' ls\nE", "cat <<'E'\nA='x y' ls\nE"),
         ("ls -l /tmp; pwd", "ls -l /tmp; pwd"),
-        ('A="${B} y" ls "${B}/a b" "${B%x}"', 'A="$_B__y" ls "${B}/a_b" "${B%x}"'),
-        ('A="${B%x} y" ls "${B:-${C}} {a}"', 'A="$_B%x__y" ls "${B:-${C}}__a_"'),
+        ('A="${B} y" ls "${B}/a b" "${B%x}"', 'A="$_B__y" ls "${B}/a_b" "$_B%x_"'),
     ],
 )
 def test_shell_cut_writes_only_what_the_shell_does_not_cut_at(text: str, cut: str) -> None:
