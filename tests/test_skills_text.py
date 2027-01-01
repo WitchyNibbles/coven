@@ -2920,6 +2920,7 @@ MANAGER_ON_DEMAND = (
         "An `ANSWER` or a `DENIED` it has not got yet goes under `Answers given:`, a `TASK` among the"
         " tasks.",
     ),
+    ("claude", "SKILL.md", "Stop the PM first if it still runs (`claude stop <id>`)."),
     ("claude", "resume.md", "1. If the PM still runs, `claude stop <id>` first"),
     ("claude", "resume.md", "record the copy's new `id` and `sessionId`"),
     ("claude", "resume.md", "The transcript is gone: launch a new PM"),

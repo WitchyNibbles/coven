@@ -79,9 +79,9 @@ steps and results.
    merge or a push it may not make) that has no `BLOCKED`, `QUESTION` or `PROD-STEP` from its PM may
    be a PM that went around it: ask that PM about it (`coven guard explain` shows the rule that
    refused it). In doubt, and for a second refusal of the same step, it is about the action. If the
-   doctor says the store's
-   pre-commit hook is older than coven's (coven now ships hook version 4), run `coven memory init`.
-   This matters only for a store with no guard, because a guarded store never pushes.
+   doctor says the store's pre-commit hook is older than coven's (coven now ships hook version 4),
+   run `coven memory init`. This matters only for a store with no guard, because a guarded store
+   never pushes.
 6. Ask what to work on (Asking the user). When the records hold work the user handed over that is
    waiting (a project `waiting for a slot`, an idle project with open tasks), those are the
    options. If no work is waiting, ask in plain text. Never start work the user did not hand
@@ -98,6 +98,7 @@ handle it now as received. If the command fails, read resume.md for another way.
 
 For a resume:
 
+- Stop the PM first if it still runs (`claude stop <id>`).
 - Never run a bare resume of your own. Run exactly the command that `coven pm resume <code> --gm
   <your name> [--add <file>]...` prints: only that one carries the PM's role and settings.
 - Replies in the record that never reached the PM (never sent, or the send failed) go along. Write
