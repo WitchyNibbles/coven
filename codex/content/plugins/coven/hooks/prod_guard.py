@@ -1264,7 +1264,10 @@ TARGET_DIRECTORY = re.compile(r"(?:-t|--target-directory=?)(.*)")
 REDIRECT_WORD = re.compile(r"(?:\d+|&)?(?:<<<|<<-?|<>|<&|>&|>>|>\||<|>)(.*)")
 OUTPUT_REDIRECT = re.compile(r"\d*>>?\|?(.*)")
 FIND_ACTIONS = frozenset(
-    {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls"}
+    {
+        *("-delete", "-rm", "-exec", "-execdir", "-ok", "-okdir"),
+        *("-fprint", "-fprint0", "-fprintf", "-fls"),
+    }
 )
 # Fields whose value is a path in the built-in edit tools.
 PATH_KEYS = frozenset({"file_path", "notebook_path", "path"})

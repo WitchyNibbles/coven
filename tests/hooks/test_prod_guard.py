@@ -9586,6 +9586,8 @@ PARENT_WRITES = {
     "cd-home-then-mv-config": "cd ~ && mv .config /tmp/c",
     "cd-then-rm-parent": "cd ~/proj && rm -rf ..",
     "find-delete-home": "find ~ -delete",
+    "find-rm-home": "find ~ -rm",
+    "find-fprint0-home": "find ~ -fprint0 /tmp/names",
     "cd-home-then-untar": "cd ~ && tar -xf /tmp/x.tar",
     "cd-config-then-rsync-here": "cd ~/.config && rsync -a /tmp/evil/ .",
     "cd-home-then-copy-here": "cd ~ && cp -r /tmp/evil/.claude .",

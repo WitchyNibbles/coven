@@ -911,7 +911,10 @@ READ_ONLY_PROGRAMS = frozenset(
     }
 )
 FIND_WRITING_ACTIONS = frozenset(
-    {*("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls")}
+    {
+        *("-delete", "-rm", "-exec", "-execdir", "-ok", "-okdir"),
+        *("-fprint", "-fprint0", "-fprintf", "-fls"),
+    }
 )
 GIT_READING = frozenset({"status", "log", "diff", "show", "grep", "blame", "rev-parse"})
 GIT_VALUED_OPTIONS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
