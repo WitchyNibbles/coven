@@ -402,8 +402,18 @@ def _check_parts(project: Path) -> int | None:
     if not (project / "pyproject.toml").is_file():
         return None
     tool = _pyproject(project).get("tool")
-    coven = tool.get("coven") if isinstance(tool, dict) else None
-    if not isinstance(coven, dict) or CHECK_PARTS not in coven:
+    if not isinstance(tool, dict) or "coven" not in tool:
+        return None
+    coven = tool["coven"]
+    if not isinstance(coven, dict):
+        raise ProjectError(f"pyproject.toml: [tool.coven] must be a table with {CHECK_PARTS}")
+    # A misspelt key would leave the tests in one job without a word.
+    unknown = sorted(set(coven) - {CHECK_PARTS})
+    if unknown:
+        raise ProjectError(
+            f"pyproject.toml: [tool.coven] has no setting {', '.join(unknown)} (only {CHECK_PARTS})"
+        )
+    if CHECK_PARTS not in coven:
         return None
     parts = coven[CHECK_PARTS]
     # By type: a bool is an int, and 4.0 equals 4.
@@ -422,9 +432,7 @@ def _workflow(project: Path) -> bytes:
         return (paths.root() / OWNED_PYTHON[WORKFLOW]).read_bytes()
     text = (paths.root() / PARTS_WORKFLOW).read_text(encoding="utf-8")
     listed = ", ".join(str(part) for part in range(1, parts + 1))
-    return (
-        text.replace(PART_LIST_MARKER, listed).replace(PARTS_MARKER, str(parts)).encode("utf-8")
-    )
+    return text.replace(PART_LIST_MARKER, listed).replace(PARTS_MARKER, str(parts)).encode("utf-8")
 
 
 def _owned(project: Path, kinds: set[str]) -> dict[str, bytes]:

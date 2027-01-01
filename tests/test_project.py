@@ -131,6 +131,30 @@ def test_a_number_of_parts_that_cannot_be_is_refused_by_name(bare_repo: Path, pa
     assert not (bare_repo / ".coven").exists()
 
 
+@pytest.mark.parametrize(
+    ("table", "said"),
+    [
+        ("[tool.coven]\ncheck_parts = 4\n", "[tool.coven] has no setting check_parts"),
+        ("[tool.coven]\ncheck-parts = 4\nparts = 4\n", "[tool.coven] has no setting parts"),
+        ("[tool]\ncoven = 4\n", "[tool.coven] must be a table"),
+    ],
+    ids=["misspelt", "one more", "no table"],
+)
+def test_a_setting_coven_does_not_know_is_refused_by_name(bare_repo: Path, table: str, said: str):
+    (bare_repo / "pyproject.toml").write_text(f"{BARE}\n{table}")
+    with pytest.raises(ProjectError, match=re.escape(said)):
+        setup(bare_repo, force=True)
+    with pytest.raises(ProjectError, match=re.escape(said)):
+        drift(bare_repo)
+    assert not (bare_repo / ".coven").exists()
+
+
+def test_an_empty_table_leaves_the_workflow_at_one_job(bare_repo: Path):
+    (bare_repo / "pyproject.toml").write_text(f"{BARE}\n[tool.coven]\n")
+    setup(bare_repo)
+    assert hashlib.sha256((bare_repo / WORKFLOW).read_bytes()).hexdigest() == ONE_JOB_SHA256
+
+
 def test_setup_lists_wiring(bare_repo: Path):
     wiring = setup(bare_repo).wiring
     assert any("[tool.ruff] extend" in line for line in wiring)
