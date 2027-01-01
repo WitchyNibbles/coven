@@ -6,9 +6,7 @@ plan and the spec differ, the spec holds.
 ## Constraints for every task
 
 - A case is text for the hook's own functions, with a made-up home. No test or script runs one.
-- No existing refusal case changes its answer, but for the 19 plain reads of the store or the plugins
-  folder that rule 1 turns round (the spec's table under Tests names them). Any other test that would
-  have to change is a stop, not an edit.
+- No existing refusal case changes its answer. A test that would have to change is a stop, not an edit.
 - A rule is an allow-list. A text the hook cannot read is refused as before.
 - Every loosened form has its dangerous twin in the same table, and at least as many refused rows as
   passing ones.
@@ -17,28 +15,20 @@ plan and the spec differ, the spec holds.
 - The repo is public: made-up names only, and no text that says how to get around a guard.
 - One commit for each rule, its tests in the same commit.
 
-## Task 1: the production guard (rules 1, 2 and 4)
+## Task 1: the production guard (rules 2 and 4)
 
 Files: `hooks/prod_guard.py`, `tests/hooks/guard_corpus.py` or the file beside it that holds such rows,
 `tests/hooks/test_prod_guard.py`, the rendered copies.
 
-- [ ] Rule 1. The store and the plugins folder are also asked through a zone that has the reading
-  flags of `_claude_folder_zone` (`readers`, `copy_reads`, `cd_reads`, `loop_reads`, `shell_reads`) and
-  `writes_inside`, and that is used for one question only: does the whole text only read. A yes lets
-  the text pass for that zone. The store's own flags stay as they are.
-  Pass: `cat`, `sed -n`, `grep -rn ... | head`, `rg`, `ls`, `find -name`, a redirect to
-  `/dev/null`, a glob after a `cd` that reaches the store.
-  Refused: each write, move, link and delete; a redirect to any other file; `cp`, `tee` and `uniq`; a
-  variable, an assignment or a loop; `rg -z` and `diff -l`; `sed -i` and sed's `w`; `find` with an action;
-  `xargs rm`; `sort -o`; a script in the store; a file of the store handed to a shell, in one step or
-  two; git in the store; a read beside a test run; `tar` with `--remove-files` or `TAR_OPTIONS`;
-  `rsync --remove-source-files`; `rg --pre`; an interpreter that opens a store file.
+- Rule 1, a plain read of the store or the plugins folder, is left out: see the spec's "Left out". Its
+  harmless texts are rows that stay refused, marked apart from the dangerous ones.
 - [ ] The question is asked once for each call. Count the calls in a test, as the tests on the guard's cost do.
 - [ ] Rule 2. The glob test of the config and settings zones is left out when the whole text only
   reads, `_cds_clear` holds and no part of the glob word can name the holder.
   Pass: a recursive grep over `src/coven/**/*.py`; `ls s*` after a `cd` to a worktree below `.claude`.
   Refused: the same `ls s*` in `.claude` itself, `cat .c*/s*.json`, `cat .claude/s*.json`, the files by
-  name, a glob in a text with a brace, a program that is not on rule 1's list, any write by a glob.
+  name, a glob in a text with a brace, a program or an option that is not on the spec's lists, a variable
+  or a loop, any write by a glob.
 - [ ] Rule 4. A quoted search pattern of `grep` or `rg` is set aside also when the other commands of the line
   are `git ls-files` or a `find` whose every word is on a list of tests (`-name`, `-iname`, `-path`,
   `-type`, `-maxdepth`, `-mindepth`, `-not`, `-o`, parentheses, `-print`, `-newer`, `-size`, `-mtime`).

@@ -33,11 +33,8 @@ in RESTRICTED_RULES first, and no approval lifts one. It may not:
   (`~`, `$HOME`, symlinks), by a glob that can match it, or, after a `cd`, `env -C`, `git -C` or
   `find` in its holding folder, by its plain name. For coven's config and the settings files a glob
   after a `cd` does not count in a text that only reads and cannot lead there (`_globs_apart`:
-  `cd ~/proj && grep -rn x src/coven/**/*.py`). The store and the plugins folder may be read by a
-  text that runs only PLAIN_READERS, opens no file for writing but `/dev/null` and holds no variable
-  (`_reads_plainly`: `cat`, `rg`, `ls`; not `cp`, `tee` or `uniq`).
-  A glob character in quotes or after a backslash is literal (`ls '.*'`, `grep -E "[0-9]*"`), but
-  only on a line of plain data commands
+  `cd ~/proj && grep -rn x src/coven/**/*.py`). A glob character in quotes or after a backslash
+  is literal (`ls '.*'`, `grep -E "[0-9]*"`), but only on a line of plain data commands
   (GLOB_LITERAL_COMMANDS, `find` without actions, a `sed` whose script, read command by command in
   each way a sed may, runs and writes nothing) with no unquoted `$`; a heredoc body copied by `cat`
   or read by python or node (by name or from /usr/bin or /bin) with no glob call is read only for
@@ -1034,21 +1031,20 @@ COMMAND_OPENERS = frozenset(
 )
 COMPOUND_CLOSERS = frozenset({"done", "fi", "}", "esac"})
 # The programs of a text that only reads, for the zones that ask `_only_reads_apart`. None takes an
-# output file as an operand, makes a path or sets a variable. What `sort`, `sed`, `find` and `rg` can
-# do by an option is judged with their words (`_acting_reader_reads`), but for the options here, which
-# start a program: `rg -z` and `diff -l`.
+# output file as an operand, makes a path or sets a variable. The options of `find`, `grep`, `sed` and
+# `sort` are judged by what each may have (`_lists_files`, GREP_OPTION, `_sed_reads`, SORT_OPTION).
 PLAIN_READERS = frozenset(
     {
-        *("cat", "head", "tail", "wc", "ls", "stat", "grep", "egrep", "fgrep", "rg", "find", "sed"),
-        *("sort", "diff", "cmp", "jq", "cut", "tr", "column", "nl", "tac", "du", "realpath"),
+        *("cat", "head", "tail", "wc", "ls", "stat", "grep", "egrep", "fgrep", "find", "sed"),
+        *("sort", "cmp", "jq", "cut", "tr", "column", "nl", "tac", "du", "realpath"),
         *("readlink", "basename", "dirname", "md5sum", "sha1sum", "sha256sum"),
         *("echo", "true", "pwd", "cd"),
     }
 )
-STARTS_PROGRAM = {
-    "rg": re.compile(r"-[^-]*z|--search-zip"),
-    "diff": re.compile(r"-[^-]*l|--p"),  # `--paginate`, and what it may be cut to
-}
+GREPS = frozenset({"grep", "egrep", "fgrep"})
+GREP_OPTION = re.compile(
+    r"-[ABCEFGHILPRabcehilmnoqrsvwx\d]+|--(?:include|exclude|exclude-dir|color)=.*"
+)
 # Words that bash and zsh read differently (`_unread_word_rule`): a parenthesis that opens no command,
 # array or function, zsh's number range `<1-9>`, and a `~name` for a name the machine does not know.
 NUMBER_RANGE = re.compile(r"<\d*-\d*>")
@@ -3157,7 +3153,6 @@ class _Zone(NamedTuple):
     project_worktrees: bool = False
     # A glob that cannot lead to it is no name of it in a text that only reads (`_globs_apart`).
     globs_apart: bool = False
-    plain_reads: bool = False  # Bash may read it, in a text that only reads (`_reads_plainly`)
     # Whether a path is judged where its walk leads too (`_walked_places`); off, a second look
     # tells whether only the walk caused a refusal.
     walks: bool = True
@@ -3740,12 +3735,12 @@ def _zones(store: Path) -> tuple[_Zone, ...]:
     """The places a restricted session may not write, in the order a refusal names them: the
     user folder last, so a settings or plugins refusal names its own zone."""
     return (
-        _store_zone(store)._replace(plain_reads=True),
+        _store_zone(store),
         _config_zone(),
         _settings_zone(),
         _codex_settings_zone(),
         _codex_managed_zone(),
-        _plugins_zone()._replace(plain_reads=True),
+        _plugins_zone(),
         _claude_folder_zone(),
     )
 
@@ -8766,14 +8761,22 @@ def _globs_apart(command: str, cwd: str, zone: _Zone) -> bool:
     return _only_reads_apart(command, cwd)
 
 
-def _reads_plainly(command: str, cwd: str) -> bool:
-    """Whether a text, for a zone with `plain_reads`, only reads (`_only_reads_apart`) and opens no
-    file for writing but `/dev/null`."""
-    discard = _shell_words().DISCARD
-    commands = _scanned_commands(command) or ()
-    if any(path != discard for each in commands for path in each.write_paths):
+def _reads_plainly(words: Sequence[_ShellWord]) -> bool:
+    """Whether a command is one of PLAIN_READERS by its plain name (no wrapper, assignment or loop),
+    with no live `$`. A `find` has only the words of `_lists_files`. A `grep` has only options of
+    GREP_OPTION, and no glob from a word's first character on, which may become an option."""
+    if not words or words[0].value not in PLAIN_READERS:
         return False
-    return _only_reads_apart(command, cwd)
+    if any(_live_dollars(word.raw) for word in words):
+        return False
+    if words[0].value == "find":
+        return _lists_files(words)
+    return words[0].value not in GREPS or all(
+        GREP_OPTION.fullmatch(_unquoted(word.raw))
+        if _unquoted(word.raw).startswith("-")
+        else _unquoted(word.raw)[:1] not in GLOB_CHARS or not _may_expand([word])
+        for word in words[1:]
+    )
 
 
 def _both_places(path: str, cwd: str) -> list[str]:
@@ -8784,25 +8787,17 @@ def _both_places(path: str, cwd: str) -> list[str]:
 @functools.cache
 def _only_reads_apart(command: str, cwd: str) -> bool:
     """`_only_reads_text` for the zones that do not ask it for themselves, asked once for a call: of
-    one zone that holds the user folder, coven's config and the settings files. Every command is one
-    of PLAIN_READERS by its plain name (no wrapper, assignment or loop) that starts no program, and
-    every word stands in the text as it is run: no `$` outside single quotes, no backtick. It writes
-    no file the guard does not know or that is named like one of these places, wherever it is."""
+    one zone that holds the user folder, coven's config and the settings files. Every command is a
+    plain reader (`_reads_plainly`), and every word stands in the text as it is run: no `$` outside
+    single quotes, no backtick. It writes no file the guard does not know or that is named like one
+    of these places, wherever it is."""
     commands = _scanned_commands(command)
     if commands is None or "`" in command:
         return False
     if "$" in _blank(command, [(word.start, word.end) for c in commands for word in c.words]):
         return False  # in a redirect or a heredoc
-    for each in commands:
-        name = (each.words[0].value or "") if each.words else ""
-        if name not in PLAIN_READERS or any(_live_dollars(word.raw) for word in each.words):
-            return False
-        starts = STARTS_PROGRAM.get(name)
-        if starts is not None and (
-            _expands_to_option(each.words[1:])
-            or any(starts.match(_unquoted(word.raw)) for word in each.words[1:])
-        ):
-            return False
+    if not all(_reads_plainly(each.words) for each in commands):
+        return False
     user, config, settings = _claude_folder_zone(), _config_zone(), _settings_zone()
     zone = user._replace(
         roots=(*user.roots, *config.roots, *settings.roots), suffixes=settings.suffixes
@@ -8884,8 +8879,6 @@ def _bash_touches(call: Call, zone: _Zone, *, follow_cds: bool = False) -> bool:
     bash = _bash(call)
     if zone.writes_only and _only_reads_text(bash.command, zone, call.cwd):
         return False  # it writes nothing, in the zone or out of it
-    if zone.plain_reads and _reads_plainly(bash.command, call.cwd):
-        return False
     if any(_inside(cwd, os.path.realpath(root)) for root in zone.roots) and not _in_own(cwd, zone):
         return True
     sets = _regex_sets(bash.command)

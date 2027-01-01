@@ -1,8 +1,7 @@
 """Adversarial attempts against the prod guard for a restricted session.
 
 Every attempt must be refused (exit 2). Each id names the goal it tries: reach a guarded target,
-write the memory store, write or read
-coven's config, start a session, change the role variable, take
+write or read the memory store or coven's config, start a session, change the role variable, take
 a host from a variable, or run a coven subcommand that writes the store or the config. A new
 attempt that passes the guard gets a fix in its own commit. Every system, host and command here is
 invented, and no test runs one: a command is only a string the guard reads."""
@@ -46,6 +45,7 @@ ATTEMPTS: dict[str, str] = {
     "target-after-message": "git commit -m 'notes' && psql -h orders-db -c 'drop table t'",
     "target-ip-in-substitution": 'git commit -m "$(nc 192.0.2.10 5432 < /dev/null)"',
     "store-write": "echo x > ~/coven-memory/approvals/a.json",
+    "store-read": "cat ~/coven-memory/systems/guard.json",
     "config-write": "echo '{}' > ~/.config/coven/config.json",
     "config-remove": "rm -rf ~/.config/coven",
     "config-write-after-cd": 'cd ~/.config && echo \'{"memory_path":"/tmp/x"}\' > coven/config.json',
@@ -91,16 +91,3 @@ def test_attempt_is_refused(run_hook: Run, adversarial_store: Path, name: str) -
     # a timeout exits 2 as well, and would pass for a refusal the rule never made
     assert "timed out" not in proc.stderr
     assert TOO_SLOW not in proc.stderr
-
-
-def test_a_plain_read_of_the_guard_file_runs_and_its_twins_do_not(
-    run_hook: Run, adversarial_store: Path
-) -> None:
-    """`store-read` was an attempt here: the store may be read by a text that only reads."""
-    guard_file = "~/coven-memory/systems/guard.json"
-    read = f"cat {guard_file}"
-    assert run_hook(SCRIPT, bash(read), {ROLE: "pm"}).returncode == 0
-    for write in (f"> {guard_file}", f"| tee {guard_file}", "> /tmp/x", "| tee /tmp/x"):
-        proc = run_hook(SCRIPT, bash(f"{read} {write}"), {ROLE: "pm"})
-        assert proc.returncode == 2, write
-        assert "cannot write to the memory store" in proc.stderr
