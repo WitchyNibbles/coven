@@ -188,8 +188,7 @@ class _Relation(Enum):
     """What an event is to the stored one with its id."""
 
     SAME = auto()
-    KNOWN = auto()  # the same, and it knows the result that the stored one does not
-    COPY = auto()
+    COPY = auto()  # of another project, session or task
     CONFLICT = auto()
 
 
@@ -202,15 +201,11 @@ class _Values(NamedTuple):
     duration_ms: int | None
 
     def relation_of(self, other: _Values) -> _Relation:
-        if self == other:
-            return _Relation.SAME
-        if self.nature != other.nature:
+        one_is_unknown = (self.result == UNKNOWN) != (other.result == UNKNOWN)
+        same_outcome = self[2:] == other[2:]
+        if self.nature != other.nature or not (same_outcome or one_is_unknown):
             return _Relation.CONFLICT
-        if self[2:] == other[2:]:
-            return _Relation.COPY
-        if self.place == other.place and (self.result == UNKNOWN) != (other.result == UNKNOWN):
-            return _Relation.KNOWN if self.result == UNKNOWN else _Relation.SAME
-        return _Relation.CONFLICT
+        return _Relation.SAME if self.place == other.place else _Relation.COPY
 
 
 class _Counted(NamedTuple):
@@ -631,7 +626,7 @@ class _Import:
             database.execute("INSERT INTO conflicts VALUES (?, ?)", key)
             self._stored -= 1
             return
-        if relation is _Relation.KNOWN:
+        if stored.result == UNKNOWN and new.result != UNKNOWN:
             database.execute(
                 "UPDATE events SET result = ?, duration_ms = ? WHERE n = ?",
                 (new.result, new.duration_ms, number),

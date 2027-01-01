@@ -1,5 +1,6 @@
 """The store: what counts once, what the summary says, and who may read the file."""
 
+import itertools
 import json
 import os
 import sqlite3
@@ -208,6 +209,44 @@ class TestEqualIds:
         found = both_orders(path, *(reversed(pair) if swapped else pair), one_file=one_file)
         assert counted(found) == (1, 0, 1, 0)
 
+    @pytest.mark.parametrize("name", ["project", "session", "task"])
+    @pytest.mark.parametrize("known_first", [True, False])
+    @pytest.mark.parametrize("known_is_moved", [True, False])
+    def test_a_copy_gives_and_takes_the_known_result(
+        self, path: Path, one_file: bool, name: str, known_first: bool, known_is_moved: bool
+    ) -> None:
+        moved, unmoved = {name: "other"}, dict[str, object]()
+        known = {"kind": "script", "op": "git", "result": "ok", "duration_ms": 70}
+        unknown = {"kind": "script", "op": "git", **UNKNOWN}
+        pair = [
+            line(**known, **(moved if known_is_moved else unmoved)),
+            line(**unknown, **(unmoved if known_is_moved else moved)),
+        ]
+        first, second = pair if known_first else reversed(pair)
+        add(path, first, file="a")
+        places = set(summary(path).projects)
+        found = both_orders(path, first, second, one_file=one_file)
+        assert found.copies == 1
+        assert (found.unique_events, found.conflicts) == (1, 0)
+        assert (found.script["git"].total_ms, found.completeness.unknown_result) == (70, 0)
+        assert set(found.projects) == places
+
+    def test_a_copy_and_a_known_result_agree_in_every_order(
+        self, path: Path, one_file: bool, tmp_path: Path
+    ) -> None:
+        waiting = line(**UNKNOWN)
+        rows = (waiting, line(), line(session="resumed", **UNKNOWN))
+        for number, order in enumerate(itertools.permutations(rows)):
+            store = tmp_path / str(number) / "improve" / "events.sqlite3"
+            if one_file:
+                add(store, *order)
+            else:
+                for file, row in zip("abc", order, strict=True):
+                    add(store, row, file=file)
+            found = summary(store)
+            assert (found.unique_events, found.conflicts) == (1, 0)
+            assert found.completeness.unknown_result == 0
+
     def test_the_first_place_stays(self, path: Path, one_file: bool) -> None:
         add(path, line(project="other"), file="first")
         first = set(summary(path).projects)
@@ -228,7 +267,7 @@ class TestEqualIds:
             {"duration_ms": None},
             {"result": "unknown", "label": "benign"},
             {"project": "other", "result": "allow"},
-            {"project": "other", **UNKNOWN},
+            {"project": "other", "label": "benign", **UNKNOWN},
         ],
         ids=repr,
     )

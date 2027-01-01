@@ -81,6 +81,7 @@ Two events with the same dataset and id:
 | nothing | the first stays | duplicate |
 | only `result` and `duration_ms`, and one of the two says `unknown` | the known one stays, whichever came first | duplicate |
 | only `project`, `session` or `task` (a resumed session copies its history) | the first stays | copy |
+| both of the rows above | the first `project`, `session` and `task` stay, with the known `result` and `duration_ms` | copy |
 | anything else | it is out of every count, for good | conflict |
 
 - The numbers of lines, invalid lines and dropped fields are kept per dataset and file name and replaced when that
