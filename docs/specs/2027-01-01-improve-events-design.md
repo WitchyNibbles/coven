@@ -94,8 +94,8 @@ Two events with the same dataset and id:
 
 ## From transcripts
 
-One event per tool call, with the message's id and the call's id as its id. Names are hashed before they are
-printed, so the printed lines hold no name either.
+One event per tool call that has a result, with the message's id and the call's id as its id. Names are hashed
+before they are printed, so the printed lines hold no name either.
 
 - A hook refused the call: `guard`. The op is the hook's name. The cause is found by the fixed words of
   coven's own messages; a test holds these words to the hooks' sources. The revision is the plugin's version in
@@ -106,8 +106,11 @@ printed, so the printed lines hold no name either.
 - A question to the person: `question`, `user`, with its time. A `QUESTION` to the manager: `question`, `gm`,
   result `unknown` and no time, because the call only sends it.
 - Other tools give no event.
-- No result yet, a background command, or a call that the person turned down: `unknown`, without a time. A
-  later run fills in the first case.
+- A call without a result gives no event; the next run finds it with its result. Before that nobody knows whether
+  a hook refuses it, and a `script` that turns into a `guard` would be a conflict. A call that was cut off and never
+  gets a result is in no count.
+- A result that does not tell (a background command, or a call that the person turned down): `unknown`, without a
+  time.
 - The session of a subagent is the one that started it. The worktrees of a project count as that project.
 - The task and the label are always null: a transcript does not say which task a call belongs to, or whether a
   refusal was right. Nothing is guessed.

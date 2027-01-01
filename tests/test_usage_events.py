@@ -66,6 +66,12 @@ def bash(command: str, call_id: str = "t1", **more: object) -> dict[str, object]
     return tool_use(call_id, "Bash", command=command, **more)
 
 
+def ran(moment: str, message_id: str, *calls: dict[str, object]) -> list[dict[str, object]]:
+    """A message with calls, and the plain result of each."""
+    results = [tool_result(moment, str(call["id"])) for call in calls]
+    return [assistant(moment, message_id, *calls), *results]
+
+
 def hook_error(message: str, script: str = f"{PLUGIN}/prod_guard_gate.py") -> str:
     """A refusal as Claude Code writes it into the result of the call."""
     return f'PreToolUse:Bash hook error: [sh "{PLUGIN}/fail-closed.sh" "{script}"]: {message}'
@@ -107,11 +113,11 @@ def test_the_id_is_of_the_message_and_the_call(exporter: ModuleType, tmp_path: P
     found = events_of(
         exporter,
         tmp_path,
-        assistant(at(0), "m1", bash("ls", "t1")),
-        assistant(at(1), "m1", bash("ls", "t2")),
-        assistant(at(1), "m1", bash("ls", "t2")),  # the same line again is the same call
-        assistant(at(2), "m1t", bash("ls", "3")),
-        assistant(at(3), "m1", bash("ls", "t3")),
+        *ran(at(0), "m1", bash("ls", "t1")),
+        *ran(at(1), "m1", bash("ls", "t2")),
+        *ran(at(1), "m1", bash("ls", "t2")),  # the same line again is the same call
+        *ran(at(2), "m1t", bash("ls", "3")),
+        *ran(at(3), "m1", bash("ls", "t3")),
     )
 
     assert len(found) == len({e.id for e in found}) == 4
@@ -153,7 +159,7 @@ def test_another_tool_gives_no_event(exporter: ModuleType, tmp_path: Path, tool:
 def test_task_and_label_are_never_guessed(exporter: ModuleType, tmp_path: Path) -> None:
     write_lines(
         tmp_path / "-shop" / "main.jsonl",
-        assistant(at(0), "m1", bash("pytest -q"), tool_use("t2", "AskUserQuestion")),
+        *ran(at(0), "m1", bash("pytest -q"), tool_use("t2", "AskUserQuestion")),
     )
 
     assert [(e["task"], e["label"]) for e in exporter.events(tmp_path)] == [(None, None)] * 2
@@ -163,10 +169,30 @@ def test_task_and_label_are_never_guessed(exporter: ModuleType, tmp_path: Path) 
 
 
 @pytest.mark.parametrize(
+    "after",
+    [
+        pytest.param([], id="still running"),
+        pytest.param([prompt(at(1), "[Request interrupted by user for tool use]")], id="cut"),
+    ],
+)
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(bash("git log"), id="script"),
+        pytest.param(bash("sleep 9", run_in_background=True), id="in the background"),
+        pytest.param(tool_use("t1", "AskUserQuestion"), id="to the person"),
+        pytest.param(tool_use("t1", "SendMessage", message="QUESTION a/1: b?"), id="to the gm"),
+    ],
+)
+def test_a_call_without_a_result_gives_no_event(
+    exporter: ModuleType, tmp_path: Path, call: dict[str, object], after: list[object]
+) -> None:
+    assert events_of(exporter, tmp_path, assistant(at(0), "m1", call), *after) == []
+
+
+@pytest.mark.parametrize(
     ("more", "after"),
     [
-        pytest.param({}, [], id="no result yet"),
-        pytest.param({}, [prompt(at(1), "[Request interrupted by user for tool use]")], id="cut"),
         pytest.param(
             {"run_in_background": True}, [tool_result(at(1), "t1", content="started")], id="asked"
         ),
@@ -194,7 +220,7 @@ def test_task_and_label_are_never_guessed(exporter: ModuleType, tmp_path: Path) 
         ),
     ],
 )
-def test_a_call_that_did_not_show_its_end_is_unknown_and_has_no_time(
+def test_a_result_that_does_not_tell_is_unknown_and_has_no_time(
     exporter: ModuleType, tmp_path: Path, more: dict[str, object], after: list[object]
 ) -> None:
     event = event_of(exporter, tmp_path, assistant(at(0), "m1", bash("git log", **more)), *after)
@@ -240,7 +266,8 @@ def test_a_line_that_cannot_be_used_is_passed_over(exporter: ModuleType, tmp_pat
         assistant(at(0), "m0", {"type": "tool_use", "id": 7, "name": "Bash"}),
         assistant(at(0), "m0", {"type": "tool_use", "id": "t0", "name": None}),
         tool_result(at(0), "another"),
-        assistant(at(0), "m1", bash("git log"), tool_use("t2", "Bash", command=["ls"])),
+        tool_result(at(0), "t0"),
+        *ran(at(0), "m1", bash("git log"), tool_use("t2", "Bash", command=["ls"])),
     )
     with path.open("ab") as file:
         file.write(b'\xff\xfe\n{"type": "assistant", "mess')
@@ -553,7 +580,7 @@ def test_a_refusal_in_words_that_are_not_known_has_another_cause(
 def test_a_command_that_runs_the_check_or_the_tests_is_a_check(
     exporter: ModuleType, tmp_path: Path, command: str, op: str
 ) -> None:
-    event = event_of(exporter, tmp_path, assistant(at(0), "m1", bash(command)))
+    event = event_of(exporter, tmp_path, *ran(at(0), "m1", bash(command)))
 
     assert (event.kind, event.op) == ("check", op)
 
@@ -589,7 +616,7 @@ COUNTS_JSON = "import json, os\nn = sum(json.loads(x)['n'] for x in open('orders
 def test_another_command_is_a_script_named_by_its_first_mark(
     exporter: ModuleType, tmp_path: Path, command: str, op: str
 ) -> None:
-    event = event_of(exporter, tmp_path, assistant(at(0), "m1", bash(command)))
+    event = event_of(exporter, tmp_path, *ran(at(0), "m1", bash(command)))
 
     assert (event.kind, event.op) == ("script", op)
 
@@ -633,7 +660,7 @@ def test_a_long_command_takes_time_that_grows_with_its_length(
     def seconds(length: int) -> float:
         folder = tmp_path / str(length)
         text = before + again * (length // len(again))
-        write_lines(folder / "-shop" / "main.jsonl", assistant(at(0), "m1", bash(text)))
+        write_lines(folder / "-shop" / "main.jsonl", *ran(at(0), "m1", bash(text)))
         return best_time(lambda: list(exporter.events(folder)))
 
     small, large = seconds(100_000), seconds(1_000_000)
@@ -684,7 +711,6 @@ def test_a_question_to_the_person_has_the_time_of_its_answer(
 @pytest.mark.parametrize(
     "after",
     [
-        pytest.param([], id="open"),
         pytest.param([tool_result(at(1), "t1", answers={})], id="no answer"),
         pytest.param(
             [tool_result(at(1), "t1", is_error=True, content=TURNED_DOWN)], id="turned down"
@@ -715,13 +741,13 @@ def test_a_subagent_belongs_to_the_session_that_started_it(
     exporter: ModuleType, tmp_path: Path
 ) -> None:
     folder = tmp_path / "-shop"
-    write_lines(folder / "s1.jsonl", assistant(at(0), "m1", bash("ls")))
-    write_lines(folder / "s1" / "subagents" / "agent-7.jsonl", assistant(at(1), "m2", bash("ls")))
+    write_lines(folder / "s1.jsonl", *ran(at(0), "m1", bash("ls")))
+    write_lines(folder / "s1" / "subagents" / "agent-7.jsonl", *ran(at(1), "m2", bash("ls")))
     write_lines(
         folder / "s1" / "subagents" / "more" / "agent-8.jsonl",
-        assistant(at(2), "m3", bash("ls")),
+        *ran(at(2), "m3", bash("ls")),
     )
-    write_lines(folder / "s2.jsonl", assistant(at(3), "m4", bash("ls")))
+    write_lines(folder / "s2.jsonl", *ran(at(3), "m4", bash("ls")))
 
     first, second, third, other = exported(exporter, tmp_path)
 
@@ -733,9 +759,9 @@ def test_a_subagent_belongs_to_the_session_that_started_it(
 def test_a_worktree_counts_as_its_project(
     exporter: ModuleType, tmp_path: Path, folder: str
 ) -> None:
-    write_lines(tmp_path / "-srv-shop" / "s1.jsonl", assistant(at(0), "m1", bash("ls")))
-    write_lines(tmp_path / folder / "s2.jsonl", assistant(at(1), "m2", bash("ls")))
-    write_lines(tmp_path / "-srv-shop-worktrees" / "s3.jsonl", assistant(at(2), "m3", bash("ls")))
+    write_lines(tmp_path / "-srv-shop" / "s1.jsonl", *ran(at(0), "m1", bash("ls")))
+    write_lines(tmp_path / folder / "s2.jsonl", *ran(at(1), "m2", bash("ls")))
+    write_lines(tmp_path / "-srv-shop-worktrees" / "s3.jsonl", *ran(at(2), "m3", bash("ls")))
 
     shop, worktree, other = exported(exporter, tmp_path)
 
@@ -746,11 +772,11 @@ def test_a_resumed_copy_keeps_the_id_and_comes_after_the_first(
     exporter: ModuleType, tmp_path: Path
 ) -> None:
     folder = tmp_path / "-shop"
-    history = assistant(at(0), "m1", bash("git log"))
+    history = ran(at(0), "m1", bash("git log"))
     # "a-resumed" sorts first by name but starts later.
-    write_lines(folder / "a-resumed.jsonl", line("system", at(9)), history)
-    write_lines(folder / "b-original.jsonl", history)
-    write_lines(folder / "a-no-time.jsonl", assistant("", "m9", bash("ls")))
+    write_lines(folder / "a-resumed.jsonl", line("system", at(9)), *history)
+    write_lines(folder / "b-original.jsonl", *history)
+    write_lines(folder / "a-no-time.jsonl", *ran("", "m9", bash("ls")))
 
     original, copy, last = exported(exporter, tmp_path)
 
@@ -787,7 +813,7 @@ def test_the_projects_folder_is_the_one_of_claude_code(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    write_lines(tmp_path / "projects" / "-shop" / "s.jsonl", assistant(at(0), "m1", bash("ls")))
+    write_lines(tmp_path / "projects" / "-shop" / "s.jsonl", *ran(at(0), "m1", bash("ls")))
 
     assert exporter.main([]) == 0
     assert len(capsys.readouterr().out.splitlines()) == 1
@@ -807,7 +833,7 @@ def test_a_transcript_that_cannot_be_read_is_told_and_the_rest_is_read(
     exporter: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (tmp_path / "-shop" / "private-name.jsonl").mkdir(parents=True)
-    write_lines(tmp_path / "-shop" / "s.jsonl", assistant(at(0), "m1", bash("ls")))
+    write_lines(tmp_path / "-shop" / "s.jsonl", *ran(at(0), "m1", bash("ls")))
 
     assert exporter.main(["--projects", str(tmp_path)]) == 0
 
@@ -818,7 +844,7 @@ def test_a_transcript_that_cannot_be_read_is_told_and_the_rest_is_read(
 
 def test_a_reader_that_stops_early_gets_no_traceback(tmp_path: Path) -> None:
     calls = [bash("ls", f"t{number}") for number in range(5_000)]  # far more than a pipe holds
-    write_lines(tmp_path / "-shop" / "s.jsonl", assistant(at(0), "m1", *calls))
+    write_lines(tmp_path / "-shop" / "s.jsonl", *ran(at(0), "m1", *calls))
 
     with subprocess.Popen(
         [sys.executable, str(SCRIPT), "--projects", str(tmp_path)],
@@ -837,6 +863,42 @@ def test_a_reader_that_stops_early_gets_no_traceback(tmp_path: Path) -> None:
             child.kill()
 
     assert (code, err) == (1, b"")
+
+
+@pytest.mark.parametrize(
+    ("result", "kind"),
+    [
+        pytest.param(tool_result(at(1), "t1"), "script", id="plain result"),
+        pytest.param(
+            tool_result(at(1), "t1", is_error=True, content=hook_error("coven prod-guard: no")),
+            "guard",
+            id="refusal",
+        ),
+    ],
+)
+def test_an_import_while_a_call_runs_does_not_spoil_the_next_one(
+    exporter: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    result: dict[str, object],
+    kind: str,
+) -> None:
+    require_scratch_home()
+    projects, lines = tmp_path / "projects", tmp_path / "events.jsonl"
+    call = assistant(at(0), "m1", bash("git log"))
+
+    for records in ([call], [call, result]):
+        write_lines(projects / "-shop" / "s.jsonl", *records)
+        assert exporter.main(["--projects", str(projects)]) == 0
+        lines.write_text(capsys.readouterr().out, encoding="utf-8")
+        assert cli.main(["improve", "import", "--dataset", "claude", str(lines)]) == 0
+    capsys.readouterr()
+    assert cli.main(["improve", "summary", "--json"]) == 0
+    found = json.loads(capsys.readouterr().out)
+
+    assert (found["unique_events"], found["conflicts"]) == (1, 0)
+    assert bool(found["guard"]["by_cause"]) == (kind == "guard")
+    assert bool(found["script"]) == (kind == "script")
 
 
 def test_from_transcripts_to_the_summary(
@@ -870,7 +932,7 @@ def test_from_transcripts_to_the_summary(
 
     for new in (4, 0):
         assert cli.main(["improve", "import", "--dataset", "claude", str(lines)]) == 0
-        assert capsys.readouterr() == (f"{new} new events from 7 lines\n", "")
+        assert capsys.readouterr() == (f"{new} new events from 6 lines\n", "")
     assert cli.main(["improve", "summary", "--json"]) == 0
     found = json.loads(capsys.readouterr().out)
 

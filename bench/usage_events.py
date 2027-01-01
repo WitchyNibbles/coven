@@ -115,7 +115,7 @@ LONGEST = timedelta(days=30)  # what the form of an event allows
 
 @dataclass(frozen=True, slots=True)
 class _Outcome:
-    """What an event says of its call. The defaults are what a call without a result has."""
+    """What an event says of its call. The defaults are for a result that does not tell."""
 
     kind: str
     op: str
@@ -131,6 +131,7 @@ class _Call:
     at: datetime | None
     in_background: bool
     outcome: _Outcome | None  # None: a tool that gives no event, unless a hook refuses it
+    has_result: bool = False
 
 
 def _text(value: object) -> str:
@@ -228,6 +229,8 @@ def _records(path: Path) -> Iterator[dict[str, object]]:
 
 
 def _calls(path: Path) -> list[_Call]:
+    """The calls that have a result. Until then nobody knows whether a call is a script or a
+    refusal, and the store takes one id with two kinds for a conflict: a later run finds it."""
     calls: dict[str, _Call] = {}
     for record in _records(path):
         at = timestamp(record.get("timestamp"))
@@ -241,10 +244,11 @@ def _calls(path: Path) -> list[_Call]:
                     calls.setdefault(*new)
             elif kind == "tool_result":
                 call = calls.get(_text(block.get("tool_use_id")))
-                if call is not None:
+                if call is not None and not call.has_result:
                     details = as_object(record.get("toolUseResult"))
                     call.outcome = _ended(call, block, details, at)
-    return list(calls.values())
+                    call.has_result = True
+    return [call for call in calls.values() if call.has_result]
 
 
 def _milliseconds(start: datetime | None, end: datetime | None) -> int | None:
@@ -278,7 +282,7 @@ def _first_time(path: Path) -> datetime:
 
 
 def events(projects: Path) -> Iterator[dict[str, object]]:
-    """An event for each tool call under `projects`, the transcript that began first first.
+    """An event for each tool call with a result under `projects`, the transcript that began first first.
 
     A resumed session copies its history, and a copied call keeps its id. The store leaves a copy
     with the session it met first, which the order makes the original one.
