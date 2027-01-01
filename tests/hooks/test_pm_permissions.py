@@ -7227,3 +7227,288 @@ def test_a_line_of_many_folders_is_answered_well_inside_the_deadline(linked, sep
     with cpu_clock() as clock:
         assert_allowed(line, linked)
     assert clock.seconds < SHIPPED_DEADLINE / 2
+
+
+# --- quoted arguments of read-only git, gh pr view, gh pr checks and gh run view -------------------
+# Nothing here runs git or gh on a row: each is a text for the hook, and the repository is a local one.
+
+QUOTED_GIT = [
+    "git log --format='%h %s' -3",
+    'git log --format="%h %an %ar %ad %s%n%b" -3',
+    "git log --pretty='format:%H (%an, %ar) %s'",
+    "git log --pretty=tformat:'%h %d'",
+    "git log --pretty='fuller'",
+    'git log --grep="a b" main',
+    "git log --grep='a; b && c | d > e (f) # g'",
+    'git log --grep="it\'s"',
+    "git log --grep='say \"a b\"'",
+    "git log --since='2 weeks ago' --author=\"A B\"",
+    "git log --gr'ep=a b'",
+    "git log --grep=a' 'b",
+    "git log -S'a b' -- 'docs/a b.md'",
+    "git log -G'a.*[bc]{2}'",
+    "git log --grep='2>&1' 2>&1",
+    "git diff HEAD -- '*.py' ':(exclude)docs'",
+    "git show 'HEAD~1:docs/a b.md'",
+    "git show 'HEAD^{commit}' --stat",
+    "git rev-parse '@{upstream}'",
+    "git ls-files -- 'src/**/*.py'",
+    "git cat-file -p 'HEAD:a b'",
+    "cd {repo} && git -C {repo} --no-pager log --grep='a b' 2>&1 | head -5",
+    "git status --short && git log --grep='a b' && git push origin feature",
+]
+
+QUOTED_GH = [
+    "gh pr view 12 --json title --jq '.title'",
+    "gh pr view 12 --json title --jq=.title'|length'",
+    'gh pr view 12 --json title -q ".title"',
+    "gh pr view 12 --json files --jq='.files[].path'",
+    "gh pr view 12 --json 'title,state' --repo 'Owner/Name'",
+    "gh pr view 'feature' --comments",
+    'gh pr view 12 --json state --jq \'{"state": .state, "n": (.files | length)}\'',
+    "gh pr checks 12 --json name,state --jq '.[] | [.name, .state] | join(\" - \")'",
+    "gh pr checks 12 --json name --jq '.[0:3] | map(.name)' 2>&1 | tail -n 5",
+    "gh run view '123' --json 'status,conclusion'",
+    'gh run view 123 --job "456" --log | tail -n 5',
+]
+
+
+@pytest.mark.parametrize("command", [*QUOTED_GIT, *QUOTED_GH])
+def test_a_quoted_argument_of_a_reading_command_is_approved(github_repo, command):
+    assert_allowed(command, github_repo)
+    assert guard(request(fill(command, github_repo), github_repo)) == (0, "", "")
+
+
+def segment_words(command):
+    """The words the hook judges, for each segment."""
+    return [pm._with_quotes(segment).words for segment in pm._segments(pm._tokens(command))]
+
+
+@pytest.mark.parametrize(
+    "command", [row for row in [*QUOTED_GIT, *QUOTED_GH] if "&&" not in row and "2>&1" not in row]
+)
+def test_the_hook_judges_the_very_words_a_shell_makes_of_the_quotes(command):
+    """A reading of the same text by another splitter: quotes gone, nothing split inside them."""
+    line = command.rpartition(" | tail")[0] or command
+    assert segment_words(line) == [shlex.split(line)]
+
+
+def valued_options():
+    """(subcommand, option) for every `--name=value` of the read-only lists."""
+    for subcommand, allowed in pm.READ_ONLY_OPTIONS.items():
+        for name in re.findall(r"([\\a-z-]+)=\.\*", allowed.pattern):
+            yield subcommand, name.replace("\\", "")
+
+
+VALUED_OPTIONS = sorted(valued_options())
+
+
+def test_the_valued_options_are_all_found():
+    names = {name for _, name in VALUED_OPTIONS}
+    assert {"--grep", "--format", "--with-tree", "--porcelain", "--merge-base", "--short"} <= names
+    assert len(VALUED_OPTIONS) > 100
+
+
+@pytest.mark.parametrize(("subcommand", "option"), VALUED_OPTIONS)
+def test_a_quoted_value_with_a_blank_stays_the_value_of_its_option(repo, subcommand, option):
+    value = "%h --output=x /y" if option in ("--format", "--pretty") else "a --output=x /y"
+    for word in (f"{option}='{value}'", f'{option}="{value}"', f"'{option}={value}'"):
+        command = f"git {subcommand} {word} HEAD"
+        assert segment_words(command) == [["git", subcommand, f"{option}={value}", "HEAD"]]
+        assert_allowed(command, repo)
+        twin = f"git {subcommand} {word} '--output=x y'"
+        assert "option --output=x y is not approved" in assert_refused(twin, repo)
+
+
+NO_QUOTE_HERE = "a quote is not allowed in an automatically approved command"
+IN_A_QUOTE = "is not allowed in a quoted word"
+PLACEHOLDER = "placeholder"
+FILTER = "--jq filter"
+GH_WORD = "gh pr takes a quote only"
+
+QUOTED_REFUSED = [
+    # an option stays an option when its quotes are gone
+    ("git log '--output=x'", "option --output=x"),
+    ("git log --out'put'=x", "option --output=x"),
+    ('git diff "--out=x y"', "option --out=x y"),
+    ('git log --grep="a b" "--output=x"', "option --output=x"),
+    ("git log -'-output=x'", "option --output=x"),
+    ("git log \"-\"-output='x'", "option --output=x"),
+    ("git diff '-O./run'", "option -O./run"),
+    ("git diff '--ext-diff'", "option --ext-diff"),
+    ("git show --ext'-diff' HEAD", "option --ext-diff"),
+    ("git show '--textconv' HEAD", "option --textconv"),
+    ("git cat-file '--textconv' HEAD", "option --textconv"),
+    ("git log '--show-signature'", "option --show-signature"),
+    ("git log --grep 'a b'", "option --grep "),
+    ("git diff '--no-index' a b", "option --no-index"),
+    ("git log '-' '--stdin'", "option --stdin"),
+    ("git rev-parse '--git-path' x", "option --git-path"),
+    ("git status '--frob=a b'", "option --frob=a b"),
+    # a format that runs or reads something, or that the hook does not know
+    ("git log --format='%G?'", PLACEHOLDER),
+    ("git log --format='%h %GS'", PLACEHOLDER),
+    ("git log --form'at=%h %G'K", PLACEHOLDER),
+    ("git log --format='%h %(describe)'", PLACEHOLDER),
+    ("git log --format='%(trailers:key=a)'", PLACEHOLDER),
+    ("git log --pretty='format:%h %+GS'", PLACEHOLDER),
+    ("git log --pretty='format:%h %x1b'", PLACEHOLDER),
+    ("git log --pretty='format:%h %N'", PLACEHOLDER),
+    ("git log --pretty='format:%<(9)%h'", PLACEHOLDER),
+    ("git log --pretty='format:%h %'", PLACEHOLDER),
+    ("git log --pretty='format:%aZ'", PLACEHOLDER),
+    ("git show --pretty='mine' HEAD", PLACEHOLDER),
+    # a quote in a name, before the subcommand or in a command that is not on the list
+    ("'git' log", NO_QUOTE_HERE),
+    ("gi't' log", NO_QUOTE_HERE),
+    ("git 'log'", NO_QUOTE_HERE),
+    ("git lo'g' -3", NO_QUOTE_HERE),
+    ("git -C '{repo}' log", NO_QUOTE_HERE),
+    ("git '-c' a.b=c log", NO_QUOTE_HERE),
+    ("git -C log 'log'", NO_QUOTE_HERE),
+    ("git -C log -C '{repo}' log", NO_QUOTE_HERE),
+    ("git '--no-pager' log --grep='a b'", NO_QUOTE_HERE),
+    ("cd '{repo}' && git log", NO_QUOTE_HERE),
+    ("git push origin 'feature'", NO_QUOTE_HERE),
+    ("git push 'origin' feature", NO_QUOTE_HERE),
+    ("git fetch origin 'main'", NO_QUOTE_HERE),
+    ("git merge --no-edit 'origin/main'", NO_QUOTE_HERE),
+    ("git branch --contains 'HEAD'", NO_QUOTE_HERE),
+    ("git branch '-a'", NO_QUOTE_HERE),
+    ("git commit -m 'a b'", NO_QUOTE_HERE),
+    ("git log --grep='a b' && git push origin 'feature'", NO_QUOTE_HERE),
+    ("git log | tail -n '5'", NO_QUOTE_HERE),
+    ("git log | head '-5'", NO_QUOTE_HERE),
+    ("A='b c' git log", NO_QUOTE_HERE),
+    ("echo 'a b'", NO_QUOTE_HERE),
+    # what the quotes may not hold
+    ('git log --grep="a $x"', f"'$' {IN_A_QUOTE}"),
+    ("git log --grep='a $x'", f"'$' {IN_A_QUOTE}"),
+    ('git log --grep="$(id)"', f"'$' {IN_A_QUOTE}"),
+    ('git log --grep="a `id`"', f"'`' {IN_A_QUOTE}"),
+    ('git log --grep="a\\"b"', f"'\\\\' {IN_A_QUOTE}"),
+    ("git log --grep='a\\'", f"'\\\\' {IN_A_QUOTE}"),
+    ("git log --grep='a\nb'", f"'\\n' {IN_A_QUOTE}"),
+    ("git log --grep='a\tb'", f"'\\t' {IN_A_QUOTE}"),
+    ("git log --grep='a\x1bb'", f"'\\x1b' {IN_A_QUOTE}"),
+    ('git log --grep="a!b"', f"'!' {IN_A_QUOTE}"),
+    ("git log --grep='caf\u00e9'", IN_A_QUOTE),
+    ("git log --grep=''", "empty"),
+    ("git log --grep=x ''", "empty"),
+    # quotes that do not close, or that one shell joins another way
+    ("git log --grep='a b", '"\'" is not allowed'),
+    ('git log --grep="a b', "'\"' is not allowed"),
+    ('git log --grep=\'a "b" c', '"\'" is not allowed'),
+    ("git log --grep='a''b'", "is not allowed"),
+    # what stands outside the quotes is read as before
+    ("git log --grep='a b'*", "'*' is not allowed"),
+    ("git log --grep='a b'{c,d}", "'{' is not allowed"),
+    ("git log --grep='a b'?", "'?' is not allowed"),
+    ("git log --grep='a b'[c]", "'[' is not allowed"),
+    ("git log --grep='a b'$x", "'$' is not allowed"),
+    ("git log --grep='a b'\\ c", "'\\\\' is not allowed"),
+    ("git log --grep='a b' # c", "'#' is not allowed"),
+    ("git log --grep=$'a b'", "'$' is not allowed"),
+    ("git log ~/'a b'", "outside the quotes"),
+    ("git log ='ls'", "outside the quotes"),
+    ("git log a^'b'", "outside the quotes"),
+    ("git log --grep='a b'>out", "'>' is not allowed"),
+    ("git log --grep='a b' > out", "'>' is not allowed"),
+    ("git log --grep='a b' < in", "'<' is not allowed"),
+    ("git log --grep='a b'2>&1", "'>' is not allowed"),
+    ("git log --grep='a b'; rm x", "the command runs rm"),
+    ("git log --grep='a b';rm x", "the command runs rm"),
+    ("git log --grep='a b' && rm x", "the command runs rm"),
+    ("git log --grep='a b' & rm x", "operator &"),
+    ("git log --grep='a b'\nrm x", "'\\n' is not allowed"),
+    ("git log --grep='a b' | sh", "a pipe into sh"),
+    ("git log --grep='a b'|tee x", "a pipe into tee"),
+    # the hook's own marks
+    ("git log --grep='a\x02b'", "'\\x02' is not allowed"),
+    ("git log \ue061", "is not allowed"),
+    ("git log --grep='\ue061'", "is not allowed"),
+    # a title option inside another quoted word
+    ("git log --grep=\"a -t 'b' c\"", "is not allowed"),
+    ('git log --grep="gh pr create -t " ;rm x;" "', "is not allowed"),
+    # gh pr view and checks
+    ("gh pr view 12 '--web'", GH_WORD),
+    ("gh pr checks 12 --we'b'", GH_WORD),
+    ("gh pr view 12 '-w'", GH_WORD),
+    ("gh pr view 12 '--repo' other/repo", GH_WORD),
+    ("gh pr view 12 '--repo=other/repo'", GH_WORD),
+    ("gh pr view 12 --repo 'other/repo'", "another repository"),
+    ("gh pr view 12 --json title --template '{{.title}}'", GH_WORD),
+    ("gh pr view 12 --json title --template='{{.title}}'", GH_WORD),
+    ("gh pr view 12 --json title --template 'a'", GH_WORD),
+    ("gh pr view 12 --json title -T 'a'", GH_WORD),
+    ("gh pr view 12 '--jq=.title'x --web", "opens a browser"),
+    ("gh pr view 12 --json title '--jq' .title", GH_WORD),
+    ("gh pr view 12 --json title -q'.title'", GH_WORD),
+    ("gh pr view 12 --json title -cq 'env'", GH_WORD),
+    ("gh pr view 'a b'", GH_WORD),
+    ("gh pr view -- 'a'", GH_WORD),
+    ("gh pr view 12 --title 'x'", "--title"),
+    ("gh pr 'view' 12", NO_QUOTE_HERE),
+    ("gh 'pr' view 12", NO_QUOTE_HERE),
+    ("'gh' pr view 12", NO_QUOTE_HERE),
+    ("gh pr merge 12 --subject 'a b'", NO_QUOTE_HERE),
+    ("gh pr create --fill --base 'main'", NO_QUOTE_HERE),
+    ("gh pr list --jq '.[]'", NO_QUOTE_HERE),
+    ("gh api 'repos/Owner/Name/pulls/12'", NO_QUOTE_HERE),
+    ("gh api -X PATCH repos/Owner/Name/pulls/12 -F 'body=@body.md'", NO_QUOTE_HERE),
+    # a filter that prints or reads more than the pull request
+    ("gh pr view 12 --json title --jq 'env'", FILTER),
+    ("gh pr view 12 --json title --jq '.title, env.HOME'", FILTER),
+    ("gh pr view 12 --json title --jq='ENV'", FILTER),
+    ("gh pr view 12 --json title --jq 'e'nv", FILTER),
+    ("gh pr view 12 --json title -q '.eNvironment'", FILTER),
+    ("gh pr checks 12 --json name --jq '$ENV'", IN_A_QUOTE),
+    ("gh pr view 12 --json title --jq 'input_filename'", FILTER),
+    ("gh pr view 12 --json title --jq '.[input_filename:3]'", FILTER),
+    ("gh pr view 12 --json title --jq '{input: .title}'", FILTER),
+    ("gh pr view 12 --json title --jq '\"a\" | input'", FILTER),
+    ("gh pr view 12 --json title --jq 'debug'", FILTER),
+    ("gh pr view 12 --json title --jq 'halt'", FILTER),
+    ("gh pr view 12 --json title --jq 'import \"a\" as b'", FILTER),
+    ("gh pr view 12 --json title --jq 'selectx(.a)'", FILTER),
+    ("gh pr view 12 --json title --jq '.title = 1'", FILTER),
+    ("gh pr view 12 --json title --jq '.a | @sh'", FILTER),
+    ("gh pr view 12 --json title --jq '\"a'", FILTER),
+    ("gh pr view 12 --json title --jq '-1'", FILTER),
+    # gh run
+    ("gh run view 123 '--web'", "option --web"),
+    ("gh run view 123 --jq '.status'", "option --jq"),
+    ("gh run view '123 456'", "one run id"),
+    ("gh run view 123 --json 'a b'", "not a plain value"),
+    ("gh run view 123 --repo 'other/repo'", "another repository"),
+    ("gh run 'view' 123", NO_QUOTE_HERE),
+    ("gh run 'rerun' 123", NO_QUOTE_HERE),
+    ("gh run rerun '123'", NO_QUOTE_HERE),
+]
+
+
+@pytest.mark.parametrize(("command", "reason"), QUOTED_REFUSED)
+def test_a_quoted_word_that_does_more_is_refused(github_repo, command, reason):
+    assert reason in denied(fill(command, github_repo), github_repo)
+
+
+def test_there_are_more_refused_quotes_than_approved_ones():
+    assert len(QUOTED_REFUSED) > 2 * len([*QUOTED_GIT, *QUOTED_GH])
+
+
+@pytest.mark.parametrize(
+    "option", ["--output=x", "--ext-diff", "--textconv", "--show-signature", "--exec=x"]
+)
+def test_an_option_cut_by_quotes_anywhere_is_refused(repo, option):
+    """A pair of quotes around each part of the word: the word is the same one."""
+    for start in range(len(option)):
+        for end in range(start + 1, len(option) + 1):
+            word = f"{option[:start]}'{option[start:end]}'{option[end:]}"
+            message = assert_refused(f"git log {word}", repo)
+            assert f"option {option} is not approved automatically" in message
+
+
+def test_the_module_text_describes_the_quoted_arguments():
+    text = " ".join(pm.__doc__.split())
+    assert "a quoted argument of a read-only git command" in text
+    assert "`gh run list` takes no quote" in text

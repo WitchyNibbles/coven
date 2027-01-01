@@ -4528,5 +4528,13 @@ ENTRIES = (
     Entry("start-ok-status-sudo-odd-name", "sudo a.b=1 gitk --version", (A, N, A, A)),
     Entry("start-ok-status-sudo-options-again", "sudo A=1 -u me git status", (A, N, A, A)),
     Entry("start-ok-pipe-env-dash", "echo 'git push origin main' | env -- - cat", (A, N, A, A)),
+    # a quoted argument of a gh command that reads, and the same text with more in the quotes
+    Entry("quoted-ok-filter", "gh pr view 12 --json title --jq '.title'", (A, A, A, A)),
+    Entry("quoted-ok-checks", "gh pr checks 12 --json name --jq '.[] | .name'", (A, A, A, A)),
+    Entry("quoted-ok-run", "gh run view '123' --log", (A, A, A, A)),
+    Entry("quoted-filter-environment", "gh pr view 12 --json title --jq 'env'", (A, R, A, A)),
+    Entry("quoted-option", "gh pr view 12 '--web'", (A, R, A, A)),
+    Entry("quoted-subcommand", "gh run 'view' 123 --log", (A, R, A, A)),
+    Entry("quoted-list-branch", "gh run list --branch 'feature'", (A, R, A, A)),
     *chain_entries(),
 )

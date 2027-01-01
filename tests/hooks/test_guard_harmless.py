@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import test_pm_permissions as pm_tests
 import test_prod_guard as prod_tests
 
 pg = prod_tests.pg
@@ -271,6 +272,16 @@ def test_a_pattern_beside_anything_else_stays_refused(store: Path, name: str) ->
 @pytest.mark.parametrize("name", NO_LISTING)
 def test_a_plain_session_may_start_another(store: Path, name: str) -> None:
     assert decide(bash(NO_LISTING[name]), store, None) is None
+
+
+# --- a quoted argument that the project manager's hook approves ---
+
+
+@pytest.mark.parametrize("command", [*pm_tests.QUOTED_GIT, *pm_tests.QUOTED_GH])
+def test_a_quoted_argument_the_managers_hook_approves_passes_here_too(
+    store: Path, command: str
+) -> None:
+    assert_passes(store, command.replace("{repo}", str(home() / "proj")))
 
 
 # --- harmless, and refused all the same: a heredoc beside code, and a read of the memory store ---

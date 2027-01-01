@@ -31,11 +31,24 @@ must be `cd` with one directory, `gh pr create|view|checks ...` or `gh run view|
 as below), the one `gh api` call below, or
 `git [-C dir] [--no-pager] <push|fetch|merge|read-only command> ...`.
 
-Quotes are refused everywhere but one place: the tokenizer cannot tell a quoted word from an
-injection, so `gh pr create --body "..."` is denied, and the message tells the PM to write the body
-to a file and pass `--body-file <path>` (words with no quote, `$` or other metacharacter are
-fine: `--title Add_login`, `--fill`). The one quoted thing approved is the whole value of the title
-option of `gh pr create` (`--title "..."`, `--title '...'`, `--title="..."`, `-t "..."`). Before
+Quotes are refused everywhere but in two places. The first is a quoted argument of a read-only git
+command (not `git branch`), of `gh pr view`, `gh pr checks` or `gh run view`: a word in one pair of
+quotes, or with a quoted part. The quotes may hold ASCII letters, digits, spaces and
+`-_.,:;()/#?*&|<>[]{}+=@%^~'"` (never `$`, a backtick, a backslash, `!` or a control character), and
+next to them in the word stand only letters, digits and `_.,:/@%+=-`. The hook hides the quoted text
+from its split, so nothing in it is an operator or a blank, and then puts the word together exactly
+as a shell does: `'--output=x'` and `--out'put'=x` meet the option lists as `--output=x`, and a
+blank or a dash in a quoted value stays in the value. A quoted `--format` or `--pretty` may hold
+only the placeholders of QUOTED_FORMAT, a quoted `--jq` filter (`gh pr view` and `gh pr checks`)
+only fields, strings and the functions of JQ_FILTER, with no `env` in it (jq prints the
+environment), and every other quoted word of those two is a plain name. A quote in a command name, a
+subcommand or anything before it, a push, a fetch, a merge, a branch or `gh api` is refused, and
+`gh run list` takes no quote either.
+
+The second is a title. `gh pr create --body "..."` is denied, and the message tells the PM to write
+the body to a file and pass `--body-file <path>` (words with no quote, `$` or other metacharacter
+are fine: `--title Add_login`, `--fill`). The one quoted thing approved there is the whole value of
+the title option of `gh pr create` (`--title "..."`, `--title '...'`, `--title="..."`, `-t "..."`). Before
 anything else reads the text, each such value is checked (ASCII letters, digits, spaces and
 `-_.,:;()/#?!*&|<>[]{}+=@%^~` and the quote it is not wrapped in, so `"Don't"` and `'Say "hi"'`:
 no `$`, backtick, backslash, control character or non-ASCII character, and not empty) and swapped for the control character TITLE_WORD, which the
@@ -320,7 +333,8 @@ GH_HINT = (
     " 2>&1 and a final | tail or | head are accepted). A quote is approved only around the whole"
     " value of --title (or -t) of gh pr create, which must be a double- or single-quoted --title of"
     " ASCII letters, digits, spaces and plain punctuation, with no `$`, backtick, backslash or the"
-    " quote it is wrapped in. Put the body in a file and pass --body-file <path>, a relative path"
+    " quote it is wrapped in; gh pr view and gh pr checks also take a quoted --jq filter, as in --jq"
+    " '.title'. Put the body in a file and pass --body-file <path>, a relative path"
     " inside the worktree or an absolute path to a file you own (one link, not writable by others)"
     " under /tmp or $TMPDIR. --repo (or -R) is approved only for the repository of this"
     " directory's origin remote."
@@ -514,6 +528,52 @@ TITLE_OPTION = re.compile(
 # is not wrapped in (TITLE_OPTION ends the value at its own quote, so that one cannot occur). Never
 # `$`, a backtick, a backslash, a control character or any non-ASCII character.
 TITLE_CHARACTERS = re.compile(r"""[A-Za-z0-9 _.,:;()/#?!*&|<>\[\]{}+=@%^~'"-]*""")
+# Any other quoted text. Each of its characters is swapped for one of a private range before the
+# FORBIDDEN check and the split, so none of them is an operator, a blank or a pattern there, and a
+# word still shows which part of it was quoted. The range is refused in the original text. A single
+# quote right behind a closing one is no match: zsh may read the two as a quote inside the word.
+QUOTED_PART = re.compile(r"""'([^']*)'(?!')|"([^"]*)\"""")
+QUOTED_BASE = 0xE000
+HIDE_QUOTED = {code: QUOTED_BASE + code for code in range(0x80)}
+SHOW_QUOTED = {hidden: code for code, hidden in HIDE_QUOTED.items()}
+HIDDEN = re.compile(r"[\ue000-\ue07f]")
+# What the quotes may hold: what a title may, but for `!`, which an interactive shell may expand.
+QUOTED_CHARACTERS = re.compile(r"""[A-Za-z0-9 _.,:;()/#?*&|<>\[\]{}+=@%^~'"-]""")
+# A word with a quoted part: outside the quotes only characters that no shell expands. zsh reads a
+# word that starts with `=` as the path of a program.
+PARTLY_QUOTED = re.compile(r"(?!=)[A-Za-z0-9_.,:/@%+=\ue000-\ue07f-]+")
+QUOTE_REASON = (
+    "a quote is not allowed in an automatically approved command but around the title of gh pr"
+    " create and in the arguments of read-only git (not branch), gh pr view, gh pr checks and gh run"
+    " view"
+)
+# The gh commands that may have a quoted argument. Not `gh run list`: none of its values needs one.
+QUOTED_GH_COMMANDS = frozenset({("pr", "view"), ("pr", "checks"), ("run", "view")})
+# `--format` and `--pretty` with a quoted part: a built-in name, or a text of these placeholders.
+# No other one: git runs gpg for `%G.` and git describe for `%(describe)`, and a name that is not
+# built in is read from the config.
+QUOTED_FORMAT = re.compile(
+    r"oneline|short|medium|full|fuller|reference|raw"
+    r"|(?:t?format:|(?=[^%]*%))(?:[^%]|%(?:[HhTtPpDdsfbBn]|[ac][nedDrtiIsh]))*"
+)
+# The words of gh pr view and gh pr checks that may come before a quoted one, besides an operand.
+JQ_OPTIONS = frozenset({"--jq", "-q"})
+JQ_VALUE = "--jq="
+BEFORE_QUOTED_GH = JQ_OPTIONS | {"--json", "--repo", "-R"}
+QUOTED_GH_WORD = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._,/-]*")
+QUOTED_GH_REASON = (
+    "gh pr takes a quote only around a --jq (or -q) filter, or a plain name as an argument or as the"
+    " next word after --json or --repo"
+)
+# A quoted `--jq` filter: strings, fields, numbers, punctuation and these functions. jq's others
+# print the environment (`env`) or read more input; `env` is refused inside any word as well.
+JQ_FILTER = re.compile(
+    r'(?!-)(?:"[A-Za-z0-9 ._,:|()\[\]{}-]*"'
+    r"|\.[A-Za-z_][A-Za-z0-9_]*(?!\w)|[0-9]+(?!\w)|[ .,:|()\[\]{}-]"
+    r"|(?:add|all|and|any|contains|empty|endswith|first|join|keys|last|length|map|not|or|reverse"
+    r"|select|sort|sort_by|startswith|tostring|type|unique)(?!\w))+"
+)
+JQ_ENVIRONMENT = "env"
 TRIMMERS = frozenset({"tail", "head"})
 TRIM_OPTIONS = re.compile(r"(?:-n [0-9]+|-[0-9]+)?")
 SEPARATORS = frozenset({"&&", "||", ";", "|"})
@@ -871,13 +931,34 @@ def _hide_titles(command: str) -> str:
     return TITLE_OPTION.sub(hide, command)
 
 
+def _hide_quotes(command: str) -> str:
+    """The command with the inside of each pair of quotes in hidden characters (HIDE_QUOTED) and the
+    quotes gone; Unsupported when it is empty or holds anything QUOTED_CHARACTERS does not. With no
+    backslash and no `$` left outside, a shell pairs the quotes the same way; one without its pair
+    is left for the FORBIDDEN check. Where a quote may stand is `_with_quotes`'s question."""
+
+    def hide(found: re.Match[str]) -> str:
+        text = found[1] if found[1] is not None else found[2]
+        if not text:
+            raise Unsupported("an empty pair of quotes is not allowed in an approved command")
+        odd = next((char for char in text if not QUOTED_CHARACTERS.fullmatch(char)), None)
+        if odd is not None:
+            raise Unsupported(f"{odd!r} is not allowed in a quoted word of an approved command")
+        return text.translate(HIDE_QUOTED)
+
+    return QUOTED_PART.sub(hide, command)
+
+
 def _tokens(command: str) -> list[str]:
-    """The words of a command, for approving it: anything the hook cannot follow is Unsupported.
-    (The guard reads a command with its own scanner, `_scan`.)"""
-    for marker in (MERGED, TITLE_WORD):
+    """The words of a command, for approving it: anything the hook cannot follow is Unsupported. A
+    quoted part is still hidden in its word. (The guard reads a command with its own scanner,
+    `_scan`.)"""
+    for marker in (MERGED, TITLE_WORD, *HIDDEN.findall(command)):
         if marker in command:
             raise Unsupported(f"{marker!r} is not allowed in an automatically approved command")
-    text = MERGE_STDERR.sub(MERGED, _hide_titles(command))
+    # The titles first: one that TITLE_OPTION sees inside other quotes leaves its TITLE_WORD there,
+    # where no quoted word may hold it.
+    text = MERGE_STDERR.sub(MERGED, _hide_quotes(_hide_titles(command)))
     found = FORBIDDEN.search(text.replace(MERGED, " ").replace(TITLE_WORD, " "))
     if found:
         raise Unsupported(f"{found[0]!r} is not allowed in an automatically approved command")
@@ -928,6 +1009,72 @@ def _segments(tokens: Iterable[str]) -> list[Segment]:
         for index, part in enumerate(parts)
         if part
     ]
+
+
+def _first_argument(words: Sequence[str]) -> int | None:
+    """Where the arguments start in a command that may have quoted ones; None for any other. Its
+    name and subcommand are looked up as they stand, so a hidden character in them finds none."""
+    if words[0] == "gh" and tuple(words[1:3]) in QUOTED_GH_COMMANDS:
+        return 3
+    if words[0] == "git":
+        at = _git_subcommand_at(words[1:])
+        if at is not None and words[1 + at] in READ_ONLY_OPTIONS:
+            return at + 2
+    return None
+
+
+def _check_quoted_format(option: str) -> None:
+    if not QUOTED_FORMAT.fullmatch(option.partition("=")[2]):
+        raise Unsupported(
+            f"{option} has a placeholder or a name that is not approved in quotes (a %G one runs"
+            " gpg); approved are the built-in names, %H %h %T %t %P %p %D %d %s %f %b %B %n, and %a"
+            " or %c with one of n e d D r t i I s h"
+        )
+
+
+def _check_quoted_filter(text: str) -> None:
+    if JQ_ENVIRONMENT in text.casefold() or not JQ_FILTER.fullmatch(text):
+        raise Unsupported(
+            f"the --jq filter {text!r} is not approved: no env in any word (jq prints the"
+            " environment), only .fields, strings, numbers, the punctuation . , : | ( ) [ ] { } -"
+            " and the plain functions such as map, select, length and join"
+        )
+
+
+def _check_quoted_gh_word(previous: str, word: str) -> None:
+    """A quoted word of `gh pr view` or `gh pr checks`, whose other options are free: it is the
+    filter, or a plain name where gh reads no option and no filter."""
+    if previous in JQ_OPTIONS:
+        _check_quoted_filter(word)
+    elif word.startswith(JQ_VALUE):
+        _check_quoted_filter(word.removeprefix(JQ_VALUE))
+    elif not QUOTED_GH_WORD.fullmatch(word) or (
+        previous.startswith("-") and previous not in BEFORE_QUOTED_GH
+    ):
+        raise Unsupported(QUOTED_GH_REASON)
+
+
+def _with_quotes(segment: Segment) -> Segment:
+    """The segment with its quoted parts shown again: the words a shell makes, which the option
+    lists then judge like any other. Unsupported for a quote that stands anywhere but in the
+    arguments of the commands of QUOTE_REASON, and for what only a quoted word can say."""
+    words = segment.words
+    if not any(HIDDEN.search(word) for word in words):
+        return segment
+    start = _first_argument(words)
+    if start is None or any(HIDDEN.search(word) for word in words[:start]):
+        raise Unsupported(QUOTE_REASON)
+    shown = [word.translate(SHOW_QUOTED) for word in words]
+    for index in range(start, len(words)):
+        if not HIDDEN.search(words[index]):
+            continue
+        if not PARTLY_QUOTED.fullmatch(words[index]):
+            raise Unsupported(f"{shown[index]} holds more than plain characters outside the quotes")
+        if words[:2] == ["gh", "pr"]:
+            _check_quoted_gh_word(shown[index - 1], shown[index])
+        elif shown[index].startswith(FORMAT_OPTIONS):
+            _check_quoted_format(shown[index])
+    return replace(segment, words=shown)
 
 
 def _goes_by_process(path: str, folder: str = os.sep) -> bool:
@@ -1470,7 +1617,7 @@ def _plan(command: str, cwd: str) -> list[GitStep]:
     steps: list[GitStep] = []
     tokens = _tokens(command)
     narrowing = not any(token in PARENS for token in tokens)
-    segments = _segments(tokens)
+    segments = [_with_quotes(segment) for segment in _segments(tokens)]
     for index, segment in enumerate(segments):
         chained = _chain_after(segment.after, possible, chained, narrowing)
         folders = possible if chained is None else chained
@@ -2093,15 +2240,21 @@ def decide(call: Call) -> str | None:
     return _mixed_refusal(call.command, call.cwd) or refusal
 
 
-def _git_subcommand(arguments: Sequence[str]) -> str:
-    """The subcommand of the words after `git`: the first that is not a global option or its value."""
-    words = iter(arguments)
-    for word in words:
+def _git_subcommand_at(arguments: Sequence[str]) -> int | None:
+    """Where the subcommand stands in the words after `git`: the first that is not a global option
+    or its value."""
+    words = enumerate(arguments)
+    for index, word in words:
         if word in GIT_VALUED_OPTIONS:
             next(words, None)
         elif not word.startswith("-"):
-            return word
-    return ""
+            return index
+    return None
+
+
+def _git_subcommand(arguments: Sequence[str]) -> str:
+    index = _git_subcommand_at(arguments)
+    return "" if index is None else arguments[index]
 
 
 class TokenKind(Enum):
