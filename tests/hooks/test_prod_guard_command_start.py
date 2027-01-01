@@ -255,6 +255,80 @@ def test_a_guarded_command_named_as_data_passes_behind_a_word_in_front(
     assert refusal(f"A='x y' {AS_DATA[name]}") is None
 
 
+# Ways to write a folder the guard knows with an operator in the braces of its variable, and commands
+# that change what they are given.
+KNOWN_FOLDERS: dict[str, str] = {
+    "trimmed": "${HOME%/}",
+    "trimmed-below": "${HOME%/}/.config",
+    "trimmed-in-front": "${HOME##x}/.config",
+    "replaced": "${HOME/a/b}",
+    "nested": "${HOME:-${X}}",
+    "nested-below": "${HOME:-${X}}/.config",
+    "nested-config": "${XDG_CONFIG_HOME:-${HOME}/.config}",
+    "nested-config-file": "${XDG_CONFIG_HOME:-${HOME}/.config}/coven/config.json",
+    "nested-trimmed": "${XDG_CONFIG_HOME:-${HOME%/}/.config}",
+    "job-folder": "${CLAUDE_JOB_DIR%/}",
+}
+WRITERS: dict[str, str] = {
+    "remove": 'rm -rf "{}"',
+    "remove-unquoted": "rm -rf {}",
+    "copy": 'cp -r /tmp/a "{}"',
+    "tee": 'tee "{}"',
+}
+QUOTED_FRONTS = ("single-blank", "double-expansion", "redirect-out", "sudo-prompt", "ansi-escaped")
+
+
+@pytest.mark.parametrize("handed", HANDED.values(), ids=HANDED)
+@pytest.mark.parametrize("front", QUOTED_FRONTS)
+def test_a_known_folder_with_an_operator_is_refused_behind_a_quoted_word(
+    refusal: Refusal, front: str, handed: Callable[[str], str]
+) -> None:
+    commands = {
+        f"{writer} {folder}": text.replace("{}", KNOWN_FOLDERS[folder])
+        for writer, text in WRITERS.items()
+        for folder in KNOWN_FOLDERS
+    }
+    alone = {name: refusal(handed(command)) for name, command in commands.items()}
+    # what stands in a substitution is not read for a path the guard cannot pin, with or without a front
+    assert None not in alone.values() or handed is HANDED["substitution"]
+    assert {
+        name: refusal(handed(f"{IN_FRONT[front]} {command}")) for name, command in commands.items()
+    } == alone
+
+
+@pytest.mark.parametrize("front", ["", *(f"{IN_FRONT[name]} " for name in QUOTED_FRONTS)])
+@pytest.mark.parametrize("variable", ["${B%/}", "${HOME%/}", "${!B}", "${B:-${HOME}}"])
+def test_an_operand_behind_a_variable_with_an_operator_is_read(
+    refusal: Refusal, variable: str, front: str
+) -> None:
+    """A reader that splits at braces still finds the home folder behind them."""
+    for command in (f'rm -rf "{variable}" ~', f'cp -r "{variable}" ~/.config'):
+        assert _rule(refusal(front + command)) == "write"
+
+
+# The same forms where they lead to a free place, and in an ordinary build or test command.
+FREE_WITH_AN_OPERATOR: dict[str, str] = {
+    "project": 'rm -rf "${B:-${PROJECT}}/build"',
+    "project-in-words": 'rm -rf "build/${NAME%.*}/out"',
+    "cache": 'cp -r /tmp/a "${XDG_CACHE_HOME:-/srv/cache}/app"',
+    "cache-nested": 'rm -rf "${CACHE:-${TMPDIR}/cache}/app"',
+    "temporary": 'tee "/tmp/out/${NAME##*/}.log"',
+    "temporary-nested": 'rm -rf "/tmp/out/${NAME:-${OTHER}}"',
+    "build-trimmed": 'make "${NAME%.*}"',
+    "build-trimmed-in-front": 'docker build -t "${NAME##*/}" .',
+    "tests-replaced": 'uv run pytest "tests/${NAME/a/b}" -q',
+    "tests-nested": 'uv run pytest "tests/${NAME:-${OTHER}}" -q',
+}
+
+
+@pytest.mark.parametrize("command", FREE_WITH_AN_OPERATOR.values(), ids=FREE_WITH_AN_OPERATOR)
+def test_a_free_place_with_an_operator_passes_behind_a_quoted_word(
+    refusal: Refusal, command: str
+) -> None:
+    fronts = ("", *(IN_FRONT[front] for front in QUOTED_FRONTS))
+    assert [refusal(f"{front} {command}") for front in fronts] == [None] * len(fronts)
+
+
 # A write whose place hangs on which words are operands, with `{}` where a redirect may stand.
 PLACED: dict[str, str] = {
     "copy": "cp -r /tmp/a ~ {}",
@@ -479,7 +553,8 @@ def test_shell_cut_keeps_the_length() -> None:
         ("ls # A='x y' ls", "ls # A='x y' ls"),
         ("cat <<'E'\nA='x y' ls\nE", "cat <<'E'\nA='x y' ls\nE"),
         ("ls -l /tmp; pwd", "ls -l /tmp; pwd"),
-        ('A="${B} y" ls "${B}/a b" "${B%x}"', 'A="$_B__y" ls "${B}/a_b" "$_B%x_"'),
+        ('A="${B} y" ls "${B}/a b" "${B%x}"', 'A="$_B__y" ls "${B}/a_b" "${B%x}"'),
+        ('A="${B%x} y" ls "${B:-${C}} {a}"', 'A="$_B%x__y" ls "${B:-${C}}__a_"'),
     ],
 )
 def test_shell_cut_writes_only_what_the_shell_does_not_cut_at(text: str, cut: str) -> None:

@@ -4491,6 +4491,20 @@ ENTRIES = (
         "case x in (x) A='x y' env -S 'git log --oneline -3';; esac",
         (A, N, A, A),
     ),
+    # a known folder written with an operator, behind such a word
+    Entry("start-folder-operator", "A='x y' rm -rf \"${HOME%/}/.config\"", (A, N, R, R), "start"),
+    Entry(
+        "start-folder-nested",
+        "A='x y' cp -r /tmp/a \"${XDG_CONFIG_HOME:-${HOME}/.config}\"",
+        (A, N, R, R),
+        "start",
+    ),
+    Entry("start-ok-folder-operator", "A='x y' rm -rf \"build/${NAME%.*}/out\"", (A, N, A, R)),
+    Entry(
+        "start-ok-folder-nested",
+        "A='x y' uv run pytest \"tests/${NAME:-${OTHER}}\" -q",
+        (A, N, A, R),
+    ),
     # a push, or a shell that reads one, behind the words that env and sudo read first
     Entry("start-push-env-dash", "env -- - git push origin main", (A, R, A, A), "start"),
     Entry("start-push-env-odd-name", "env a.b=1 git push origin main", (A, R, A, A), "start"),

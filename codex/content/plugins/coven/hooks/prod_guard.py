@@ -1075,8 +1075,15 @@ MAY_HOLD_A_CUT = re.compile(r"""['"\\`{]|\$\(|\]=|\+=""")
 CUTS_A_WORD = re.compile(r"[\s;&|()]")
 CUTS_A_FRONT_WORD = re.compile(r"[\s;&|(){}`]")
 CUTS_A_FLAT_WORD = re.compile(r"[\s;&|()<>]")
-CUTS_IN_QUOTES = re.compile(r"\$\{\w+(?::?-[^{}\s;&|()]*)?\}|(?P<cut>[\s;&|(){}`])")
-BRACED = re.compile(r"\$\{([^{}]*)\}")
+# A variable, plain or with a plain default; one with any operator, which may hold others, one deep.
+PLAIN_BRACES = r"\$\{\w+(?::?-[^{}\s;&|()]*)?\}"
+IN_BRACES = r"[^{}\s;&|()`]"
+WITH_OPERATOR = re.compile(
+    rf"(?!{PLAIN_BRACES})\$\{{[#!]?\w(?:\$\{{{IN_BRACES}*+\}}|{IN_BRACES})*+\}}"
+)
+CUTS_IN_QUOTES = re.compile(rf"{PLAIN_BRACES}|{WITH_OPERATOR.pattern}|(?P<cut>[\s;&|(){{}}`])")
+PLAIN_OR_BRACE = re.compile(rf"(?P<plain>{PLAIN_BRACES})|[{{}}]")
+BRACED = re.compile(r"\$\{(?:\$\{[^{}]*+\}|[^{}])*+\}")
 # The name of an assignment, to an item or one that adds too, and what a plain name does not hold.
 FRONT_ASSIGNMENT = re.compile(r"([A-Za-z_]\w*(?:\[[^\]\n]*\])?\+?)=")
 NOT_IN_A_VARIABLE = re.compile(r"\W")
@@ -6424,7 +6431,7 @@ def _shell_cut(text: str, depth: int = 0, *, operands: bool = False) -> str:
     one. A text a shell runs in it (`sh -c '...'`, `eval`, a heredoc for a shell) is read with its own
     quotes, and what is no code is left as it is. In front of a program an assignment is written as a
     plain one (`A[0]=`, `A+=`), and what follows a `$(...)` in its word as blanks, since such a reader
-    cuts there. The braces of a `${NAME}` or `${NAME:-word}` stay where no program follows: some readers
+    cuts there. The braces of a `${NAME}`, with an operator too, stay where no program follows: some readers
     know a variable by them, and `_braces_joined` writes them over for the others.
 
     An option in front may take no value, so that the word after it is the program (`sudo -E rm`): with
@@ -6690,7 +6697,15 @@ def _wants_split_string(option: str) -> bool:
 def _braces_joined(cut: str) -> str:
     """A `_shell_cut`, equally long, for a reader that splits at braces too: those of a `${...}` as
     `_`. The other readers know a variable by them."""
-    return BRACED.sub(r"$_\1_", cut)
+    return BRACED.sub(lambda found: re.sub("[{}]", "_", found[0]), cut)
+
+
+def _operators_joined(cut: str) -> str:
+    """A `_shell_cut`, equally long, with `_` for the braces of a variable with an operator: a reader that
+    splits at braces finds the operands behind it."""
+    return WITH_OPERATOR.sub(
+        lambda found: PLAIN_OR_BRACE.sub(lambda each: each["plain"] or "_", found[0]), cut
+    )
 
 
 def _judged_cut(text: str, command: str, *, operands: bool = False) -> str:
@@ -8736,10 +8751,12 @@ def _bash_touches(call: Call, zone: _Zone, *, follow_cds: bool = False) -> bool:
 
 def _cut_reaches(text: str, cwd: str, zone: _Zone) -> bool:
     """`_commands_reach` for a `_shell_cut`, as written and with its lines joined, with its variables
-    expanded each way (`_expansions`)."""
+    expanded each way (`_expansions`). What stands behind a variable with an operator is found with its
+    braces written over, and what folder it names with them."""
+    lines = dict.fromkeys((text, text.replace(LINE_CONTINUATION, "")))
     return any(
         _commands_reach(view, cwd, zone)
-        for each in dict.fromkeys((text, text.replace(LINE_CONTINUATION, "")))
+        for each in dict.fromkeys((*lines, *map(_operators_joined, lines)))
         for view, _ in _expansions(each, each)
     )
 
@@ -9996,7 +10013,7 @@ def _bash_refusal(call: Call, store: Path, role: str, now: datetime) -> Refused 
         return None
     refusals = (rule(call, store, role, now) for rule in BASH_RULES)
     found = next(filter(None, refusals), None)
-    if found is None and _shell_cut(call.bash.command) != call.bash.command:
+    if found is None and _operators_joined(_shell_cut(call.bash.command)) != call.bash.command:
         cut = replace(call, cut=True)
         found = next(filter(None, (rule(cut, store, role, now) for rule in CUT_RULES)), None)
     return found or _role_lost_rule(call, store, role, now)
