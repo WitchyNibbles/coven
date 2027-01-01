@@ -769,7 +769,8 @@ requirements file makes Codex refuse every call of every user: remove the file f
 - The other way round, it refuses a session with a role some lines that only name the folder or
   coven's subcommand, as it does for `claude`: `sh -c 'coven codex doctor'`.
   `uv run pytest tests/codex` and `coven codex doctor` pass. A line that sets a variable to the path
-  of such a folder is refused too, even to list it.
+  of such a folder is refused too, even to list it. A line that runs the tests in such a folder with
+  a variable or another program around them may still be refused.
 - A session with a role keeps it when it is resumed or forked without `COVEN_SESSION_ROLE`. `/clear`
   and `/new` in that resumed session start another, empty one without a role, as a new `codex` would.
 - A plain session that is resumed with the variable keeps the role once coven has written it down, at

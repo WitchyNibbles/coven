@@ -2981,6 +2981,17 @@ def test_pm_may_mention_claude_code_as_data(run: Run, store: Path, command: str)
         "python3 -m pytest tests/codex; tests/codex exec hi",
         'python3() { shift 2; "$@"; }; python3 -m pytest tests/codex exec hi',
         "alias python3=env; python3 -m pytest tests/codex exec hi",
+        'ev"al" "x"; python3 -m pytest tests/codex exec hi',
+        "ev\\\nal x; python3 -m pytest tests/codex exec hi",
+        "BASH_CMDS[python3]=/usr/bin/env; python3 -m pytest tests/codex exec hi",
+        # beside a test run whose words something else on the line reads and runs
+        "python3 -m pytest tests/codex; $_ exec hi",
+        "python3 -m pytest tests/codex && ${_} exec hi",
+        "python3 -m pytest /tmp/test/codex; ~_ exec hi",
+        "trap '${BASH_COMMAND##* pytest }' DEBUG; python3 -m pytest tests/codex exec hi",
+        "while read -r a b c d; do $d; done <<'X'\npython3 -m pytest tests/codex exec hi\nX",
+        "xargs sh -c <<'X'\npython3 -m pytest tests/codex exec hi\nX",
+        "python3 -m pytest tests/codex | xargs -I{} sh -c {}",
         "echo 'codex exec src/codex/a.py' | sh",
         "echo '/usr/bin/codex exec hi' | sh",
         "echo 'cd src/codex/ && codex exec hi' | sh",
@@ -3044,6 +3055,10 @@ def test_pm_cannot_run_the_codex_package(run: Run, store: Path, command: str) ->
         "timeout 60 uv run --frozen pytest -q tests/codex -p no:cacheprovider",
         "env A=1 .venv/bin/python -m pytest -q test/codex",
         "uv run pytest tests/codex test/codex -k 'a or b' 2>&1 | tail -4",
+        "python3 -m pytest tests/codex; echo $?",
+        "python3 -m pytest tests/codex > out.log 2>&1",
+        "cd x && python3 -m pytest tests/codex tests/hooks",
+        "cd ~/x && python3 -m pytest ~/x/tests/codex",
         # a folder in a path, where a program that cannot be read has its input redirected
         "$PY -m pytest src/codex/test_a.py </dev/null",
         'T="timeout 60 uv run pytest"; ${=T} tests/codex/test_a.py </dev/null 2>&1 | tail -4',
@@ -4565,6 +4580,15 @@ def test_the_added_reads_are_linear_on_a_long_line(shape: str) -> None:
     small = best_decision_time(LINE_SHAPES[shape](SMALL))
     large = best_decision_time(LINE_SHAPES[shape](LARGE))
     assert large < 8 * small + 0.05, f"{shape}: {small:.2f} s for {SMALL} words, {large:.2f} s"
+
+
+@pytest.mark.parametrize("piece", ["tests/codex ", "a/", "a/ ", "/", "test", "-m pytest ", " "])
+@pytest.mark.parametrize("start", ["python3 -m pytest ", "env ", "A=1 ", "/"])
+def test_a_test_run_is_read_in_linear_time(start: str, piece: str) -> None:
+    """100,000 characters take milliseconds, also where the text is no test run at its end."""
+    text = (start + piece * 100_000)[:100_000] + "'"
+    assert best_time(lambda: pg._without_tests_folder(text), 3) < 1
+    assert best_time(lambda: pg._is_plain_line(text), 3) < 1
 
 
 @pytest.mark.parametrize("piece", ["://", "a://b ", "://x-codex/", "codex.", "x/"])

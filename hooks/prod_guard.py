@@ -597,8 +597,14 @@ PYTEST_CALL = re.compile(
     r"[ \t]+pytest(?:[ \t]+[\w.,:=/~-]+)+(?=[ \t]|$)",
     re.ASCII,
 )
-# What can make a name run something else on the same line: beside one no folder is set aside.
-REDEFINES = re.compile(r"[()]|alias|function|hash")
+# Something else on the line may redefine what runs the tests, or read their words back and run them.
+# So no folder is set aside on a line that is not plain: one with a group, an expansion other than
+# `$?`, a heredoc, a `~name`, a name with a subscript, or a word that can do either.
+NOT_PLAIN = re.compile(
+    r"[(){}`]|\$(?!\?)|<<|~(?![/\s]|$)|\w\["
+    r"|alias|function|hash|trap|eval|source|xargs|coproc|enable",
+    re.IGNORECASE,
+)
 # `npx @anthropic-ai/claude-code`. Searched in the command without its data parts (a commit message,
 # a PR body, a search pattern), so that `--body "... https://claude.com/claude-code"` passes.
 CLAUDE_PACKAGE = "claude-code"
@@ -2084,14 +2090,21 @@ def _looks_up(segment: str, program: str) -> bool:
     return lookup is not None and program in names[lookup + 1 :]
 
 
-def _view_starts(text: str, program: str, said: str) -> bool:
-    """Whether a simple command in `text` runs `program`; or a lookup of it sits next to a
-    substitution, which can put its path in command position (`$(which claude) -p`, or through a
-    variable), while a bare lookup passes; or `program` is a word of `said`, the text with its words
-    as written, where a shell runs what stdin holds (`echo 'codex exec hi' | sh`)."""
+def _is_plain_line(command: str) -> bool:
+    """Whether `command`, as written and with its quotes dropped and its lines joined, holds nothing
+    that may run the words of another command on it (`NOT_PLAIN`)."""
+    joined = _unquoted(command.replace(LINE_CONTINUATION, ""))
+    return not (NOT_PLAIN.search(command) or NOT_PLAIN.search(joined))
+
+
+def _view_starts(text: str, program: str, said: str, *, plain: bool) -> bool:
+    """Whether a simple command in `text` runs `program`, but for a folder of tests on a `plain`
+    line (`_without_tests_folder`); or a lookup of it sits next to a substitution, which can put its
+    path in command position (`$(which claude) -p`, or through a variable), while a bare lookup
+    passes; or `program` is a word of `said`, the text with its words as written, where a shell runs
+    what stdin holds (`echo 'codex exec hi' | sh`)."""
     segments = COMMAND_SPLIT.split(text)
-    redefines = REDEFINES.search(_unquoted(text))
-    commands = segments if redefines else [_without_tests_folder(segment) for segment in segments]
+    commands = [_without_tests_folder(segment) for segment in segments] if plain else segments
     if any(_runs_command(command, program) for command in commands):
         return True
     substitutes = any(opener in text for opener in SUBSTITUTIONS)
@@ -2123,7 +2136,10 @@ def _command_views(command: str) -> tuple[str, ...]:
 def _starts(command: str, program: str, said: str | None = None) -> bool:
     """Whether `command` starts `program` in any of its views (`_command_views`). `said` is the
     command as written when `command` is its `_shell_cut`."""
-    return any(_view_starts(view, program, said or view) for view in _command_views(command))
+    plain = _is_plain_line(said or command)
+    return any(
+        _view_starts(view, program, said or view, plain=plain) for view in _command_views(command)
+    )
 
 
 def programs(command: str) -> Iterator[tuple[str, ...]]:
