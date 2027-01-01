@@ -7,6 +7,9 @@ from subprocess import CompletedProcess
 type Run = Callable[..., CompletedProcess[str]]
 
 ROUTING = Path(__file__).resolve().parents[2] / "instructions" / "routing.md"
+# Every session pays for this text at its start, so it must not grow unseen: its length when it was
+# last cut, rounded up to the next 100. To add a rule, first cut words that say something twice.
+ROUTING_LIMIT = 7_700
 
 
 def test_prints_the_routing_text_in_the_session_start_envelope(
@@ -20,6 +23,12 @@ def test_prints_the_routing_text_in_the_session_start_envelope(
             "additionalContext": ROUTING.read_text(encoding="utf-8"),
         }
     }
+
+
+def test_the_routing_text_does_not_grow(run_hook: Run, hooks_dir: Path) -> None:
+    done = run_hook(hooks_dir / "session_context.py", {"hook_event_name": "SessionStart"})
+    added = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert len(added) <= ROUTING_LIMIT
 
 
 def test_malformed_stdin_still_gives_the_routing_text(run_hook: Run, hooks_dir: Path) -> None:

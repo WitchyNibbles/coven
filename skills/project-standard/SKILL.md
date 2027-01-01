@@ -69,6 +69,8 @@ Do every wiring line:
 Never edit files under `.coven/`; the next `coven project` overwrites them.
 
 CI workflow: `.github/workflows/coven-check.yml` is one job that runs `check.py full`.
+On a push that merges a pull request and leaves exactly the files its run already tested, the job
+skips the check, ends green and names that run. In any doubt the check runs.
 
 ## 3. Fix-up
 

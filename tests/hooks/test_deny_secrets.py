@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import reaping
+from in_process import judge
 from path_spellings import SPELLINGS, spellings
 from support import best_time, cpu_clock, load_module
 
@@ -27,8 +28,13 @@ def home() -> Path:
 
 @pytest.fixture
 def run(run_hook: Run) -> Run:
+    """`run(payload, cwd=None)`: the hook's answer, judged in this process. A text, which may not be
+    JSON, goes to a real process."""
+
     def runner(payload: object, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-        return run_hook(SCRIPT, payload, cwd=cwd)
+        if isinstance(payload, str):
+            return run_hook(SCRIPT, payload, cwd=cwd)
+        return judge(deny_secrets, payload, cwd=cwd)
 
     return runner
 
@@ -1933,10 +1939,13 @@ def test_a_write_by_a_process_link_is_blocked(project, write, spelled, tool, nam
         "  to-fd/../cwd/notes.md ",
     ],
 )
-def test_a_write_that_ends_in_proc_or_goes_by_a_process_is_blocked(project, write, target):
+def test_a_write_that_ends_in_proc_or_goes_by_a_process_is_blocked(project, run_hook, target):
+    """A real process: which descriptors are open decides what the hook finds, and pytest has more."""
     link(project / "to-proc", "/proc")
     link(project / "to-fd", "/dev/fd")
-    proc = write("Write", writer_input("Write", target, "x"), project)
+    tool_input = writer_input("Write", target, "x")
+    payload = {"tool_name": "Write", "tool_input": tool_input, "cwd": str(project)}
+    proc = run_hook(SCRIPT, payload, cwd=project.parent.parent)
     assert proc.returncode == 2, target
     assert "is blocked (proc: " in proc.stderr
 

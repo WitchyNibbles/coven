@@ -21,6 +21,7 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
+from in_process import judge
 from isolation import SCRATCH_HOME, require_scratch_home
 from path_spellings import CURRENT_FOLDER, HARMLESS, SPELLINGS, spellings
 from support import best_time, cpu_clock, load_module
@@ -105,15 +106,14 @@ type TimedRun = Callable[[Payload], Timed]
 
 
 @pytest.fixture
-def timed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> TimedRun:
+def timed(monkeypatch: pytest.MonkeyPatch) -> TimedRun:
     """`timed(payload)`: pm's decision on `payload`, made in this process with the DEADLINE lifted."""
     monkeypatch.setattr(pg, "DEADLINE", UNHURRIED_SECONDS)
 
     def decide(payload: Payload) -> Timed:
-        capsys.readouterr()
         with cpu_clock() as clock:
-            code = pg.main([], io.StringIO(json.dumps(payload)), {ROLE: "pm"})
-        return Timed(code, capsys.readouterr().err, clock.seconds)
+            done = judge(pg, payload, {ROLE: "pm"})
+        return Timed(done.returncode, done.stderr, clock.seconds)
 
     return decide
 
@@ -183,6 +183,10 @@ def fresh(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def run(run_hook: Run) -> Run:
+    """`run(payload, role=None, args=(), env=None)`: the guard's answer, judged in this process. What
+    the process itself decides is run as one: arguments, a PATH, a text that may not be JSON. An
+    answer given in this process has the longer time limits of `patient_guard`, not the shipped ones."""
+
     def runner(
         payload: object,
         role: str | None = None,
@@ -192,7 +196,9 @@ def run(run_hook: Run) -> Run:
         merged = {**(env or {})}
         if role is not None:
             merged[ROLE] = role
-        return run_hook(SCRIPT, payload, merged, args=args)
+        if args or "PATH" in merged or isinstance(payload, str):
+            return run_hook(SCRIPT, payload, merged, args=args)
+        return judge(pg, payload, merged)
 
     return runner
 
