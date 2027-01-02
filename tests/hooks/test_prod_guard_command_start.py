@@ -960,6 +960,13 @@ def test_a_call_refused_before_the_second_lock_keeps_its_message(
     assert "cannot run coven setup" in written
 
 
+# The CPU limit of one call. On a developer machine the dearest case costs 1.7 to 2.2 s, and a slow CI
+# runner took 5.2 s for it. With the cap on what is read again lifted (quadratic), seven of the cases
+# take more than 40 s and the others stay under 0.2 s. The limit leaves the right read 5 times its
+# cost and those seven fail it more than 3 times over.
+SECOND_LOCK_CPU_SECONDS = 12.0
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -985,4 +992,4 @@ def test_the_second_lock_ends_in_time(store: Path, text: str) -> None:
     for command in (f"ls coven; {text * (60_000 // len(text))}", f"{text}{'coven x ' * 8_000}"):
         with cpu_clock() as clock:
             _lost_rule(store, command)
-        assert clock.seconds < 5
+        assert clock.seconds < SECOND_LOCK_CPU_SECONDS
