@@ -1,15 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2027-01-02)
 
+- After the update, in each place where you use coven:
+  - A repo with the code standard: run `coven project --force`. Until then
+    `coven project --check` reports the check files and the CI workflow as drift. `--force` also
+    overwrites your own edits to the files of the standard; without it, coven shows the differences.
+  - Codex: run `coven codex setup --undo --yes`, `coven codex setup --yes` and
+    `coven codex doctor`. Then open Codex and review coven's hooks again with `/hooks`: until you
+    do, Codex skips them or refuses the calls. With the managed copy in `/etc/codex`, also run the
+    new command that doctor prints. [More](codex/README.md#update-remove-or-recover).
+  - OpenCode: run `coven opencode setup` again.
 - New: `coven improve import`, `summary` and `clear` keep a local record of what slows the work down:
   refusals, checks, scripts and questions, one event per line of a file you give.
   `bench/usage_events.py` in this repo writes such lines from your local Claude Code transcripts.
-  Names are stored only as hashes and no other text is stored. The record stays on your machine, and
-  no hook or session writes to it.
-- The CI workflow no longer repeats the full check on main after a merge that leaves exactly the
-  files its pull request's run tested: the job ends green and names that run. In any doubt it checks.
-  Run `coven project --force` to take the new workflow; it now also reads runs and pull requests.
+  Names are stored only as hashes, and no other text of yours is stored. An import deletes
+  events older than 90 days. The record stays on your machine, and no hook or session writes to it.
+- `bench/usage_report.py` in this repo now also says where the elapsed time of the work goes.
+- The CI workflow no longer repeats the full check on main after a merge commit that leaves exactly
+  the files its pull request's run tested: the job ends green and names that run. In any doubt it
+  checks, and always after a squash or a rebase. The workflow now also reads runs and pull requests.
 - The CI workflow can run the Python tests of the full check in several jobs at once; the job `check`
   then joins them in one receipt. It is off by default. To turn it on, set `check-parts` under
   `[tool.coven]` in the repo's top `pyproject.toml` to a number from 2 to 16 and run
@@ -30,14 +40,15 @@
   resume steps, the process diagram and the example are in files beside them, read when needed.
 - The production guard and the push check for project managers refuse fewer harmless commands. These
   pass now: a read by a glob in a folder that cannot hold the settings; a quoted search pattern with a
-  program's name beside `git ls-files` or a plain `find`; quoted arguments of read-only git,
+  program's name beside `git ls-files` or a plain `find`; most quoted arguments of read-only git,
   `gh pr view`, `gh pr checks` and `gh run view`; and `head` and `tail` together after a command that
   only reads. [What is still refused](docs/known-gaps.md#production-guard).
 - A refusal of these two hooks ends by saying whether it is about the action or about the form. About
-  the action: it goes to the general manager and is not tried another way. About the form: the way
-  that the message shows may be taken, once.
-- The production guard knows more of the actions by which `find` deletes or writes a file, and the push
-  check judges more of the options of the `gh` commands it approves.
+  the action: it goes to the general manager, or to you in a session without a role, and is not tried
+  another way. About the form: the way that the message shows may be taken, once.
+- The production guard and OpenCode's server guard know more of the actions by which `find` deletes or
+  writes a file. The push check judges more of the options of the `gh` commands it approves, so a few
+  `--jq` filters that passed before are now refused.
 - The production guard judges a few more writes, and a refusal for a folder that it cannot tell says
   better how to write the command.
 

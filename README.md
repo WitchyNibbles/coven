@@ -34,7 +34,7 @@ A Claude Code plugin for building software with agents. It packs one working met
 - a small shared memory store (a git repo of short notes) that every session reads when it starts.
 
 It is built for Claude Code, and part of it also runs on OpenCode 2.3.2 (see
-[On OpenCode](#on-opencode)). This is version 0.1.0; its rough edges are listed in
+[On OpenCode](#on-opencode)). Its rough edges are listed in
 [docs/known-gaps.md](docs/known-gaps.md).
 
 ## Requirements
@@ -222,8 +222,8 @@ python3 bench/usage_events.py | coven improve import --dataset claude -
 
 `coven improve import` stores each event once, with its names hashed, in a private file in coven's
 cache folder. `coven improve summary` shows the counts and `coven improve clear` deletes the file.
-Nothing runs these but you. Events are kept for 90 days, a call without a result is not counted, and
-an event's kind and cause are guessed from words in the text, so some are wrong.
+Nothing runs these but you. An import deletes events older than 90 days. A call without a result is
+not counted, and an event's kind and cause are guessed from words in the text, so some are wrong.
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/section-dark.svg"><source media="(prefers-color-scheme: light)" srcset="docs/assets/section-light.svg"><img src="docs/assets/section-light.svg" alt="" width="120"></picture></p>
 
